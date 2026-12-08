@@ -1,0 +1,38 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Frontend build & dependencies
+/web/node_modules/
+/web/dist/
+/web/.vite/
+
+# Runtime data, databases, logs, and demo artifacts
+/data/
+/demo_data/
+/demo_strm_output/
+/logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# Secrets, keys, credentials, and environment files
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*service-account*.json
+*credentials*.json
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

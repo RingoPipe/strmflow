@@ -1,0 +1,10033 @@
+use crate::db::Database;
+use crate::gdrive::{DriveChangeEntry, GoogleDriveHub, PoolErrorKind};
+use crate::integrations::{
+    is_strict_descendant_path, norm_slash_path, IntegrationDispatcher, RcloneRefreshHint,
+};
+use crate::metadata::*;
+use crate::models::*;
+use crate::strm::*;
+use anyhow::{anyhow, bail, Result};
+use chrono::Utc;
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, Semaphore};
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+pub struct JobControl {
+    cancelled: AtomicBool,
+    paused: AtomicBool,
+    notify: tokio::sync::Notify,
+    timing: Mutex<(u64, Option<Instant>)>,
+}
+
+impl JobControl {
+    pub fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+            timing: Mutex::new((0, Some(Instant::now()))),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+        let mut t = self.timing.lock();
+        if let Some(since) = t.1.take() {
+            t.0 += since.elapsed().as_secs();
+        }
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::SeqCst);
+        let mut t = self.timing.lock();
+        if t.1.is_none() {
+            t.1 = Some(Instant::now());
+        }
+        drop(t);
+        self.notify.notify_waiters();
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.paused.store(false, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn elapsed_seconds(&self) -> u64 {
+        let t = self.timing.lock();
+        t.0 + t.1.map(|s| s.elapsed().as_secs()).unwrap_or(0)
+    }
+
+    /// Parks cleanly while paused; returns `true` if cancelled, `false` if safe to proceed.
+    pub async fn wait_if_paused_or_cancelled(&self) -> bool {
+        loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                return true;
+            }
+            if !self.paused.load(Ordering::SeqCst) {
+                return false;
+            }
+            let notified = self.notify.notified();
+            if self.cancelled.load(Ordering::SeqCst) {
+                return true;
+            }
+            if !self.paused.load(Ordering::SeqCst) {
+                return false;
+            }
+            notified.await;
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SyncCoordinator {
+    pub db: Database,
+    pub gdrive: GoogleDriveHub,
+    pub dispatcher: IntegrationDispatcher,
+    pub log_tx: broadcast::Sender<RealtimeLogEvent>,
+    pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
+    log_seq: Arc<AtomicU64>,
+    pub started_at: Instant,
+    drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
+    job_controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    running_workflows: Arc<Mutex<HashSet<String>>>,
+}
+
+pub struct ActiveJobGuard {
+    id: String,
+    jobs: Arc<Mutex<Vec<ActiveJob>>>,
+    controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    control: Arc<JobControl>,
+}
+
+impl ActiveJobGuard {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn control(&self) -> Arc<JobControl> {
+        self.control.clone()
+    }
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        self.jobs.lock().retain(|j| j.id != self.id);
+        self.controls.lock().remove(&self.id);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedCloudChange {
+    file_id: String,
+    is_dir: bool,
+    old_path: Option<String>,
+    new_path: Option<String>,
+    old_parent_id: String,
+    old_name: String,
+    old_md5: String,
+    old_size: i64,
+    new_node: Option<CloudNode>,
+    #[allow(dead_code)]
+    deleted_subtree_files: usize,
+}
+
+struct TreeRebuildOutcome {
+    drive: DriveRecord,
+    window_change_count: usize,
+    rclone_hints: Vec<RcloneRefreshHint>,
+    changed_paths: Vec<String>,
+    has_unresolved_delete: bool,
+    pending_window_token: Option<String>,
+}
+
+/// In-memory view of staged incremental mutations applied on top of SQLite `gd_nodes`.
+/// Allows path resolution, subtree listing, and surviving-sibling checks to run identically
+/// for both `dry_run` and real runs BEFORE committing to SQLite atomically with `start_page_token`.
+#[derive(Debug, Default)]
+pub(crate) struct StagedTreeOverlay {
+    pub(crate) upserted: HashMap<String, CloudNode>,
+    pub(crate) deleted_dir_ids: Vec<String>,
+    pub(crate) deleted_file_ids: Vec<String>,
+    pub(crate) deleted_id_set: HashSet<String>,
+}
+
+impl StagedTreeOverlay {
+    pub(crate) fn upsert(&mut self, node: CloudNode) {
+        self.deleted_id_set.remove(&node.id);
+        self.upserted.insert(node.id.clone(), node);
+    }
+
+    pub(crate) fn mark_deleted_file(&mut self, file_id: String) {
+        self.upserted.remove(&file_id);
+        self.deleted_id_set.insert(file_id.clone());
+        self.deleted_file_ids.push(file_id);
+    }
+
+    pub(crate) fn mark_deleted_dir(&mut self, folder_id: String) {
+        self.upserted.remove(&folder_id);
+        self.deleted_id_set.insert(folder_id.clone());
+        self.deleted_dir_ids.push(folder_id);
+    }
+
+    fn get_effective_node(&self, db: &Database, id: &str) -> Result<Option<CloudNode>> {
+        if self.deleted_id_set.contains(id) {
+            return Ok(None);
+        }
+        if let Some(n) = self.upserted.get(id) {
+            return Ok(if n.trashed { None } else { Some(n.clone()) });
+        }
+        match db.get_node(id)? {
+            Some(n) if !n.trashed => Ok(Some(n)),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn resolve_node_path(&self, db: &Database, id: &str) -> Result<Option<String>> {
+        let mut parts = Vec::new();
+        let mut cur = id.to_string();
+        let mut visited = HashSet::new();
+        while !cur.is_empty() {
+            if !visited.insert(cur.clone()) {
+                return Ok(None);
+            }
+            let Some(node) = self.get_effective_node(db, &cur)? else {
+                return Ok(None);
+            };
+            parts.push(Database::sanitize_drive_segment(&node.name));
+            if node.parent_id.is_empty() || node.id == node.drive_id {
+                parts.reverse();
+                return Ok(Some(format!("/{}", parts.join("/"))));
+            }
+            cur = node.parent_id;
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn find_surviving_sibling(
+        &self,
+        db: &Database,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+        excluded_id: &str,
+    ) -> Result<bool> {
+        if parent_id.is_empty() || name.is_empty() {
+            return Ok(false);
+        }
+        // Check newly upserted/moved-in alive siblings first
+        for n in self.upserted.values() {
+            if n.drive_id == drive_id
+                && n.parent_id == parent_id
+                && n.name == name
+                && n.id != excluded_id
+                && !n.trashed
+                && !self.deleted_id_set.contains(&n.id)
+            {
+                return Ok(true);
+            }
+        }
+        // Check existing DB siblings that were NOT deleted or moved/renamed away in this batch
+        for n in db.list_siblings_by_name(drive_id, parent_id, name)? {
+            if n.id == excluded_id || self.deleted_id_set.contains(&n.id) {
+                continue;
+            }
+            if let Some(updated) = self.upserted.get(&n.id) {
+                if updated.trashed
+                    || updated.parent_id != parent_id
+                    || updated.name != name
+                {
+                    continue;
+                }
+            }
+            // Ensure ancestor wasn't deleted as a whole folder in this batch
+            if self.resolve_node_path(db, &n.id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn list_subtree_files_with_rel_path(
+        &self,
+        db: &Database,
+        drive_id: &str,
+        root_folder_id: &str,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        // Pre-index overlay upserts by parent_id for O(1) lookup per folder
+        let mut upserted_by_parent: HashMap<&str, Vec<&CloudNode>> = HashMap::new();
+        for n in self.upserted.values() {
+            if n.drive_id == drive_id && !n.trashed && !self.deleted_id_set.contains(&n.id) {
+                upserted_by_parent
+                    .entry(n.parent_id.as_str())
+                    .or_default()
+                    .push(n);
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut queue: Vec<(String, String)> = vec![(root_folder_id.to_string(), String::new())];
+        let mut visited_dirs: HashSet<String> = HashSet::new();
+        visited_dirs.insert(root_folder_id.to_string());
+
+        while let Some((dir_id, prefix)) = queue.pop() {
+            let mut children: HashMap<String, CloudNode> = HashMap::new();
+            for db_child in db.list_direct_children_alive(drive_id, &dir_id)? {
+                if self.deleted_id_set.contains(&db_child.id) {
+                    continue;
+                }
+                if let Some(ov) = self.upserted.get(&db_child.id) {
+                    if !ov.trashed && ov.parent_id == dir_id {
+                        children.insert(ov.id.clone(), ov.clone());
+                    }
+                    // Otherwise it was moved to another parent or trashed
+                } else {
+                    children.insert(db_child.id.clone(), db_child);
+                }
+            }
+            if let Some(ov_list) = upserted_by_parent.get(dir_id.as_str()) {
+                for ov in ov_list {
+                    children.insert(ov.id.clone(), (*ov).clone());
+                }
+            }
+
+            for child in children.into_values() {
+                let seg = Database::sanitize_drive_segment(&child.name);
+                let rel = if prefix.is_empty() {
+                    seg
+                } else {
+                    format!("{}/{}", prefix, seg)
+                };
+                if child.is_dir {
+                    if visited_dirs.insert(child.id.clone()) {
+                        queue.push((child.id.clone(), rel.clone()));
+                    }
+                }
+                out.push((child, rel));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn ordered_upserts(&self) -> Vec<CloudNode> {
+        let mut v: Vec<CloudNode> = self.upserted.values().cloned().collect();
+        // Directories first so parent rows exist before children
+        v.sort_by_key(|n| !n.is_dir);
+        v
+    }
+}
+
+pub(crate) fn is_pure_attribute_touch(
+    is_dir: bool,
+    old_path: Option<&str>,
+    new_path: Option<&str>,
+    old_md5: &str,
+    old_size: i64,
+    new_node: Option<&CloudNode>,
+) -> bool {
+    let (Some(op), Some(np)) = (old_path, new_path) else {
+        return false;
+    };
+    if op != np {
+        return false;
+    }
+    if is_dir {
+        return true;
+    }
+    if let Some(node) = new_node {
+        node.size == old_size
+            && (node.md5_checksum == old_md5
+                || (node.md5_checksum.is_empty() && old_md5.is_empty()))
+    } else {
+        false
+    }
+}
+
+pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig) -> bool {
+    let has_local_consumer = tasks.iter().any(|t| {
+        t.strm_mode == StrmMode::Local || t.meta_download_source == MetaDownloadSource::LocalMount
+    });
+    if has_local_consumer {
+        return true;
+    }
+    let has_rclone = cfg
+        .rclone_targets
+        .iter()
+        .any(|t| t.enabled && !t.host.trim().is_empty());
+    if !has_rclone {
+        return false;
+    }
+    let has_downstream_consumer = cfg
+        .outbound_webhooks
+        .iter()
+        .any(|w| w.enabled && !w.url.trim().is_empty())
+        || cfg
+            .emby_servers
+            .iter()
+            .any(|e| e.enabled && !e.host.trim().is_empty());
+    has_downstream_consumer
+}
+
+impl SyncCoordinator {
+    pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
+        let (log_tx, _) = broadcast::channel(512);
+        Self {
+            db,
+            gdrive,
+            dispatcher,
+            log_tx,
+            log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
+            log_seq: Arc::new(AtomicU64::new(1)),
+            started_at: Instant::now(),
+            drive_locks: Arc::new(Mutex::new(HashMap::new())),
+            active_jobs: Arc::new(Mutex::new(Vec::new())),
+            job_controls: Arc::new(Mutex::new(HashMap::new())),
+            running_workflows: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
+        self.running_workflows.lock().insert(wf_id.to_string())
+    }
+
+    pub fn unmark_workflow_running(&self, wf_id: &str) {
+        self.running_workflows.lock().remove(wf_id);
+    }
+
+    pub fn begin_job(
+        &self,
+        kind: &str,
+        target_id: &str,
+        target_name: &str,
+        action_label: &str,
+        phase: &str,
+    ) -> ActiveJobGuard {
+        let id = Uuid::new_v4().to_string();
+        let can_pause = matches!(kind, "tree_pull" | "sa_provision");
+        let can_cancel = matches!(kind, "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision");
+        let job = ActiveJob {
+            id: id.clone(),
+            kind: kind.to_string(),
+            target_id: target_id.to_string(),
+            target_name: target_name.to_string(),
+            action_label: action_label.to_string(),
+            phase: phase.to_string(),
+            processed: 0,
+            total: None,
+            started_at: Utc::now(),
+            elapsed_seconds: 0,
+            state: "running".to_string(),
+            can_pause,
+            can_cancel,
+        };
+        let control = Arc::new(JobControl::new());
+        self.active_jobs.lock().push(job);
+        self.job_controls
+            .lock()
+            .insert(id.clone(), control.clone());
+        ActiveJobGuard {
+            id,
+            jobs: self.active_jobs.clone(),
+            controls: self.job_controls.clone(),
+            control,
+        }
+    }
+
+    pub fn get_job_control(&self, job_id: &str) -> Option<Arc<JobControl>> {
+        self.job_controls.lock().get(job_id).cloned()
+    }
+
+    pub fn pause_job(&self, job_id: &str) -> Result<()> {
+        let ctrl = self
+            .job_controls
+            .lock()
+            .get(job_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+        let target_name = {
+            let mut jobs = self.active_jobs.lock();
+            let job = jobs
+                .iter_mut()
+                .find(|j| j.id == job_id)
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            if !job.can_pause {
+                bail!("当前任务类型仅支持停止，不支持暂停");
+            }
+            if job.state == "cancelling" {
+                bail!("任务正在停止中");
+            }
+            job.state = "paused".to_string();
+            job.target_name.clone()
+        };
+        ctrl.pause();
+        self.emit_log(
+            "INFO",
+            "JobControl",
+            format!("任务 '{}' 已暂停，点击继续可从当前页断点续拉", target_name),
+        );
+        Ok(())
+    }
+
+    pub fn resume_job(&self, job_id: &str) -> Result<()> {
+        let ctrl = self
+            .job_controls
+            .lock()
+            .get(job_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+        let target_name = {
+            let mut jobs = self.active_jobs.lock();
+            let job = jobs
+                .iter_mut()
+                .find(|j| j.id == job_id)
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            if job.state == "cancelling" {
+                bail!("任务正在停止中");
+            }
+            job.state = "running".to_string();
+            job.target_name.clone()
+        };
+        ctrl.resume();
+        self.emit_log(
+            "INFO",
+            "JobControl",
+            format!("任务 '{}' 已恢复继续执行", target_name),
+        );
+        Ok(())
+    }
+
+    pub fn cancel_job(&self, job_id: &str) -> Result<()> {
+        let ctrl = self
+            .job_controls
+            .lock()
+            .get(job_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+        let target_name = {
+            let mut jobs = self.active_jobs.lock();
+            let job = jobs
+                .iter_mut()
+                .find(|j| j.id == job_id)
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            if !job.can_cancel {
+                bail!("当前任务不支持手动停止");
+            }
+            job.state = "cancelling".to_string();
+            job.phase = "正在安全停止...".to_string();
+            job.target_name.clone()
+        };
+        ctrl.cancel();
+        self.emit_log(
+            "WARN",
+            "JobControl",
+            format!("已请求安全停止任务 '{}'，等待当前步骤结束...", target_name),
+        );
+        Ok(())
+    }
+
+    pub fn update_job_progress(
+        &self,
+        job_id: &str,
+        phase: impl Into<String>,
+        processed: usize,
+        total: Option<usize>,
+    ) {
+        let phase_s = phase.into();
+        let mut jobs = self.active_jobs.lock();
+        if let Some(j) = jobs.iter_mut().find(|x| x.id == job_id) {
+            if j.state != "cancelling" {
+                j.phase = phase_s;
+            }
+            j.processed = processed;
+            if total.is_some() {
+                j.total = total;
+            }
+        }
+    }
+
+    pub fn has_active_job(&self, kind: &str, target_id: &str) -> bool {
+        self.active_jobs
+            .lock()
+            .iter()
+            .any(|j| j.kind == kind && j.target_id == target_id)
+    }
+
+    pub fn list_active_jobs(&self) -> Vec<ActiveJob> {
+        let now = Utc::now();
+        let controls = self.job_controls.lock();
+        self.active_jobs
+            .lock()
+            .iter()
+            .cloned()
+            .map(|mut j| {
+                if let Some(ctrl) = controls.get(&j.id) {
+                    j.elapsed_seconds = ctrl.elapsed_seconds();
+                } else {
+                    j.elapsed_seconds = (now - j.started_at).num_seconds().max(0) as u64;
+                }
+                j
+            })
+            .collect()
+    }
+
+    pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
+        let msg = message.into();
+        let cfg = self.db.load_config().unwrap_or_default();
+        if cfg.logging.log_level == "quiet" && level != "ERROR" && level != "WARN" {
+            return;
+        }
+        tracing::info!("[{}][{}] {}", level, scope, msg);
+        let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
+        let ev = RealtimeLogEvent {
+            id,
+            timestamp: Utc::now(),
+            level: level.to_string(),
+            scope: scope.to_string(),
+            message: msg.clone(),
+        };
+        {
+            let mut ring = self.log_ring.lock();
+            if ring.len() >= 500 {
+                ring.pop_front();
+            }
+            ring.push_back(ev.clone());
+        }
+        let _ = self.log_tx.send(ev.clone());
+
+        if cfg.logging.log_save_enabled {
+            let dir = PathBuf::from(&cfg.logging.log_dir);
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let fname = format!("strmflow-{}.log", Utc::now().format("%Y-%m-%d"));
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join(fname))
+                {
+                    let _ = writeln!(
+                        f,
+                        "{} [{}][{}] {}",
+                        ev.timestamp.to_rfc3339(),
+                        level,
+                        scope,
+                        msg
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {
+        self.log_ring.lock().iter().cloned().collect()
+    }
+
+    pub fn clear_buffered_logs(&self) {
+        self.log_ring.lock().clear();
+    }
+
+    fn lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self.drive_locks.lock();
+        map.entry(drive_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    async fn ensure_task_mount_healthy(&self, task: &SyncTask, cfg: &AppConfig) -> Result<()> {
+        if task.mount_check_group_id.trim().is_empty() {
+            return Ok(());
+        }
+        if let Some(rule) = cfg
+            .mount_checks
+            .iter()
+            .find(|r| r.id == task.mount_check_group_id && r.enabled)
+        {
+            if let Err(e) = self.dispatcher.check_mount_rule(rule).await {
+                let alert = format!(
+                    "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
+                    task.name, rule.name, e
+                );
+                self.emit_log("ERROR", "MountGuard", &alert);
+                let _ = self
+                    .dispatcher
+                    .broadcast_notification(
+                        cfg,
+                        &self.gdrive.get_client(),
+                        "circuit_breaker",
+                        "StrmFlow 掉盘拦截告警",
+                        &alert,
+                    )
+                    .await;
+                bail!(alert);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resolve_mapping_strm_root(base_strm_dir: &Path, strm_sub_dir: &str) -> PathBuf {
+        let sub = strm_sub_dir.trim();
+        if sub.is_empty() {
+            return base_strm_dir.to_path_buf();
+        }
+        let sub_path = Path::new(sub);
+        if sub_path.is_absolute() || sub.contains(':') {
+            return sub_path.to_path_buf();
+        }
+        Self::join_rel(base_strm_dir, sub)
+    }
+
+    pub fn resolve_mapping_mount_root(
+        task: &SyncTask,
+        drive_name: &str,
+        mapping: &TaskFolderMapping,
+    ) -> String {
+        if !mapping.local_mount_path.trim().is_empty() {
+            return mapping.local_mount_path.trim().to_string();
+        }
+        if task.folder_mappings.is_empty() || task.local_mount_root.trim().is_empty() {
+            return task.local_mount_root.trim().to_string();
+        }
+        let prefix = Self::normalize_monitor_prefix(drive_name, &mapping.cloud_path);
+        let drive_root = format!("/{}", drive_name);
+        let rel_under_drive = if prefix == drive_root {
+            ""
+        } else if let Some(rest) = prefix.strip_prefix(&format!("{}/", drive_root)) {
+            rest
+        } else {
+            prefix.trim_matches('/')
+        };
+        if rel_under_drive.is_empty() {
+            task.local_mount_root.trim().to_string()
+        } else {
+            let base = task.local_mount_root.trim().trim_end_matches(['/', '\\']);
+            if base.contains('\\') {
+                format!("{}\\{}", base, rel_under_drive.replace('/', "\\"))
+            } else {
+                format!("{}/{}", base, rel_under_drive)
+            }
+        }
+    }
+
+    /// Synchronously registers the `tree_pull` ActiveJob before spawning so `/api/jobs/active`
+    /// already contains the job before HTTP 200 returns. Returns `Ok(false)` if already pulling.
+    pub fn spawn_pull_drive_full_tree(&self, drive_id: &str) -> Result<bool> {
+        self.spawn_pull_drive_full_tree_ex(drive_id, false)
+    }
+
+    pub fn spawn_pull_drive_full_tree_ex(
+        &self,
+        drive_id: &str,
+        continue_calibrate: bool,
+    ) -> Result<bool> {
+        if self.has_active_job("tree_pull", drive_id) {
+            return Ok(false);
+        }
+        let drive = self
+            .db
+            .get_drive(drive_id)?
+            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let job_guard = self.begin_job(
+            "tree_pull",
+            &drive.drive_id,
+            &drive.drive_name,
+            if continue_calibrate {
+                "全量拉取目录树（续探）"
+            } else {
+                "全量拉取目录树"
+            },
+            "正在准备从 Google Drive 拉取节点列表...",
+        );
+        let coord = self.clone();
+        let did = drive.drive_id.clone();
+        tokio::spawn(async move {
+            let _guard = job_guard;
+            let jid = _guard.id().to_string();
+            if let Err(e) = coord
+                .pull_drive_full_tree_with_job(&did, Some(&jid), continue_calibrate)
+                .await
+            {
+                coord.emit_log("ERROR", "TreeSync", format!("拉取目录树失败 ({}): {}", did, e));
+            }
+        });
+        Ok(true)
+    }
+
+    pub async fn pull_drive_full_tree(&self, drive_id: &str) -> Result<DriveRecord> {
+        self.pull_drive_full_tree_with_job(drive_id, None, false).await
+    }
+
+    async fn pull_drive_full_tree_with_job(
+        &self,
+        drive_id: &str,
+        existing_job_id: Option<&str>,
+        continue_calibrate: bool,
+    ) -> Result<DriveRecord> {
+        let drive = self
+            .db
+            .get_drive(drive_id)?
+            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let acc = self
+            .db
+            .get_account(&drive.account_id)?
+            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+        let had_prior_token = !drive.start_page_token.trim().is_empty();
+
+        // Phase 1: Pull Google Drive listing pages WITHOUT holding `drive_lock`,
+        // so pausing a 20-minute pull never blocks webhooks or incremental syncs on this drive.
+        let t0 = Instant::now();
+        let Some((token_before, nodes, job_id, _owned_guard)) = self
+            .fetch_drive_tree_pages_controlled(&drive, &acc, existing_job_id, continue_calibrate)
+            .await?
+        else {
+            return Ok(drive);
+        };
+
+        // Phase 2: Acquire per-drive lock ONLY for atomic SQLite commit + window catchup + reconcile.
+        let lock = self.lock_for_drive(drive_id);
+        let _guard = lock.lock().await;
+        if self
+            .get_job_control(&job_id)
+            .map(|c| c.is_cancelled())
+            .unwrap_or(false)
+        {
+            self.emit_log(
+                "WARN",
+                "TreeSync",
+                format!(
+                    "网盘 '{}' 全量拉取已手动停止，原有目录树与游标保持不变",
+                    drive.drive_name
+                ),
+            );
+            return Ok(drive);
+        }
+
+        let outcome = self
+            .commit_tree_pull_locked(drive, &acc, &job_id, t0, token_before, nodes, had_prior_token)
+            .await?;
+
+        let mut reconcile_all_ok = true;
+        if had_prior_token && outcome.window_change_count > 0 {
+            let cfg = self.db.load_config()?;
+            let tasks: Vec<SyncTask> = self
+                .db
+                .list_tasks()?
+                .into_iter()
+                .filter(|t| t.enabled && t.drive_id == drive_id)
+                .collect();
+            let affected_tasks = Self::select_affected_tasks_for_window_changes(
+                &tasks,
+                &outcome.drive.drive_name,
+                &outcome.changed_paths,
+                outcome.has_unresolved_delete,
+            );
+
+            if !affected_tasks.is_empty() {
+                let need_sync_rclone = should_use_sync_rclone_barrier(&affected_tasks, &cfg);
+                if !outcome.rclone_hints.is_empty() {
+                    let rc_logs = self
+                        .dispatcher
+                        .notify_rclone(
+                            &cfg.rclone_shared_mappings,
+                            &cfg.rclone_targets,
+                            &outcome.rclone_hints,
+                            need_sync_rclone,
+                        )
+                        .await;
+                    let did_rclone = !rc_logs.is_empty();
+                    for msg in rc_logs {
+                        self.emit_log("INFO", "Rclone", msg);
+                    }
+                    if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
+                        tokio::time::sleep(Duration::from_secs(
+                            cfg.server.rclone_wait_seconds.min(120),
+                        ))
+                        .await;
+                    }
+                }
+
+                self.emit_log(
+                    "INFO",
+                    "TreeSync",
+                    format!(
+                        "网盘 '{}' 建树窗口期捕获 {} 条并发变更，正在对 {} 个受影响任务执行本地差量对账...",
+                        outcome.drive.drive_name,
+                        outcome.window_change_count,
+                        affected_tasks.len()
+                    ),
+                );
+
+                for t in affected_tasks {
+                    match self
+                        .run_task_full_sync_locked(
+                            &t.id,
+                            SyncTriggerMode::FullTree,
+                            false,
+                            false,
+                            DuplicateStrmPolicy::Skip,
+                            Some("TreeRebuildReconcile"),
+                            true,
+                        )
+                        .await
+                    {
+                        Ok(rep) => {
+                            if rep.strm_created > 0
+                                || rep.strm_deleted > 0
+                                || rep.meta_downloaded > 0
+                                || rep.meta_deleted_or_gc > 0
+                            {
+                                self.emit_log(
+                                    "SUCCESS",
+                                    "TreeRebuildReconcile",
+                                    format!(
+                                        "任务 '{}' 建树并发对账完成：+{} / -{} STRM，元数据 +{}/-{}",
+                                        rep.task_name,
+                                        rep.strm_created,
+                                        rep.strm_deleted,
+                                        rep.meta_downloaded,
+                                        rep.meta_deleted_or_gc
+                                    ),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            reconcile_all_ok = false;
+                            self.emit_log(
+                                "ERROR",
+                                "TreeRebuildReconcile",
+                                format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if reconcile_all_ok {
+            if let Some(ref wtok) = outcome.pending_window_token {
+                let _ = self.db.refresh_drive_stats_and_token(drive_id, wtok);
+            }
+        } else if outcome.pending_window_token.is_some() {
+            self.emit_log(
+                "WARN",
+                "TreeRebuildReconcile",
+                format!(
+                    "网盘 '{}' 建树窗口期部分任务对账失败，暂缓推进窗口游标，待下轮增量自动补齐",
+                    outcome.drive.drive_name
+                ),
+            );
+        }
+
+        Ok(outcome.drive)
+    }
+
+    async fn fetch_drive_tree_pages_controlled(
+        &self,
+        drive: &DriveRecord,
+        acc: &GoogleAccount,
+        existing_job_id: Option<&str>,
+        continue_calibrate: bool,
+    ) -> Result<Option<(String, Vec<CloudNode>, String, Option<ActiveJobGuard>)>> {
+        let owned_job_guard = if existing_job_id.is_none() {
+            Some(self.begin_job(
+                "tree_pull",
+                &drive.drive_id,
+                &drive.drive_name,
+                "全量拉取目录树",
+                "正在从 Google Drive 拉取节点列表...",
+            ))
+        } else {
+            None
+        };
+        let job_id = existing_job_id
+            .map(|s| s.to_string())
+            .or_else(|| owned_job_guard.as_ref().map(|g| g.id().to_string()))
+            .unwrap_or_default();
+        let ctrl = self
+            .get_job_control(&job_id)
+            .unwrap_or_else(|| Arc::new(JobControl::new()));
+
+        let prev_total = if drive.total_nodes > 0 {
+            Some(drive.total_nodes as usize)
+        } else {
+            None
+        };
+        self.update_job_progress(
+            &job_id,
+            "正在从 Google Drive 拉取节点列表...",
+            0,
+            prev_total,
+        );
+
+        let (pool_accounts, pool_key, pool_strategy, _legacy_conc, cooldown_base) =
+            self.resolve_drive_read_pool(drive, acc);
+        let carrier_accounts = pool_accounts.iter().filter(|a| a.enabled).count().max(1);
+        let carrier_projects = crate::gdrive::count_distinct_projects(&pool_accounts);
+        let rec_cap =
+            crate::gdrive::recommended_tree_stream_cap(carrier_accounts, carrier_projects);
+        let hard_cap = crate::gdrive::hard_tree_stream_cap(carrier_accounts);
+        let eff_cap = if drive.pull_stream_cap > 0 {
+            drive.pull_stream_cap.clamp(1, hard_cap)
+        } else {
+            rec_cap
+        };
+        let is_manual = drive.pull_concurrency_mode == "manual";
+        let is_continue_round = continue_calibrate && !is_manual && drive.pull_concurrency > 0;
+        let pull_plan = if !drive.is_team_drive || drive.drive_id == "root" {
+            crate::gdrive::PooledPullPlan {
+                fixed_workers: 1,
+                max_streams: 1,
+                calibrate: false,
+            }
+        } else if is_manual {
+            crate::gdrive::PooledPullPlan {
+                fixed_workers: drive.pull_concurrency.clamp(1, eff_cap),
+                max_streams: eff_cap,
+                calibrate: false,
+            }
+        } else if is_continue_round {
+            crate::gdrive::PooledPullPlan {
+                fixed_workers: drive.pull_concurrency.clamp(1, eff_cap),
+                max_streams: eff_cap,
+                calibrate: true,
+            }
+        } else if drive.pull_concurrency > 0 {
+            crate::gdrive::PooledPullPlan {
+                fixed_workers: drive.pull_concurrency.clamp(1, eff_cap),
+                max_streams: eff_cap,
+                calibrate: false,
+            }
+        } else {
+            let start_streams = if carrier_accounts <= 1 {
+                2
+            } else {
+                (carrier_accounts / 2).clamp(4, 16)
+            }
+            .min(eff_cap)
+            .max(1);
+            crate::gdrive::PooledPullPlan {
+                fixed_workers: start_streams,
+                max_streams: eff_cap,
+                calibrate: true,
+            }
+        };
+
+        self.emit_log(
+            "INFO",
+            "TreeSync",
+            if pull_plan.calibrate {
+                format!(
+                    "开始拉取网盘 '{}' ({}) 全量目录树（{}：从 {} 流起步，上限 {} 流 · 载体 {} 号 / {} 项目）...",
+                    drive.drive_name,
+                    drive.drive_id,
+                    if is_continue_round {
+                        "分轮续探校对"
+                    } else {
+                        "自动快速探顶校对"
+                    },
+                    pull_plan.fixed_workers,
+                    pull_plan.max_streams,
+                    carrier_accounts,
+                    carrier_projects
+                )
+            } else if pull_plan.fixed_workers > 1 {
+                format!(
+                    "开始拉取网盘 '{}' ({}) 全量目录树（{} {} 流，上限 {} 流 · 载体 {} 号 / {} 项目）...",
+                    drive.drive_name,
+                    drive.drive_id,
+                    if is_manual { "手动指定" } else { "已锁定" },
+                    pull_plan.fixed_workers,
+                    pull_plan.max_streams,
+                    carrier_accounts,
+                    carrier_projects
+                )
+            } else {
+                format!(
+                    "开始拉取网盘 '{}' ({}) 全量目录树（单流）...",
+                    drive.drive_name, drive.drive_id
+                )
+            },
+        );
+        let hub = self.clone();
+        let dname = drive.drive_name.clone();
+        let jid_cb = job_id.clone();
+        let hub_log = self.clone();
+        let dname_log = drive.drive_name.clone();
+
+        let pulled = self
+            .gdrive
+            .pull_full_drive_tree_pooled(
+                acc,
+                &pool_accounts,
+                &pool_key,
+                pool_strategy,
+                pull_plan,
+                cooldown_base,
+                &drive.drive_id,
+                drive.is_team_drive,
+                Some(ctrl),
+                move |page, cnt, cur_workers, is_calibrating| {
+                    let phase_msg = if is_calibrating && cur_workers > 1 {
+                        format!(
+                            "已拉取 {} 页（累计 {} 条节点 · 探顶中 {} 流）",
+                            page, cnt, cur_workers
+                        )
+                    } else if cur_workers > 1 {
+                        format!(
+                            "已拉取 {} 页（累计 {} 条节点 · {} 流并发）",
+                            page, cnt, cur_workers
+                        )
+                    } else {
+                        format!("已拉取 {} 页（累计 {} 条节点）", page, cnt)
+                    };
+                    hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
+                    if page == 1 || page % 25 == 0 {
+                        hub.emit_log(
+                            "INFO",
+                            "TreeSync",
+                            format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
+                        );
+                    }
+                },
+                move |msg| {
+                    hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+                },
+            )
+            .await?;
+
+        match pulled {
+            Some(res) => {
+                if let Some(cal_w) = res.calibrated_workers {
+                    if let Err(e) = self.db.save_drive_calibrated_concurrency(
+                        &drive.drive_id,
+                        cal_w,
+                        res.calibration_finalized,
+                    ) {
+                        self.emit_log(
+                            "WARN",
+                            "TreeSync",
+                            format!("保存网盘 '{}' 探顶流数失败: {}", drive.drive_name, e),
+                        );
+                    } else if res.calibration_finalized {
+                        self.emit_log(
+                            "SUCCESS",
+                            "TreeSync",
+                            format!(
+                                "[{}] 探顶校对完成：已最终锁定最优流数 {} 流（后续拉树直接满速起跑，可随时手动修改或重新校对）",
+                                drive.drive_name, cal_w
+                            ),
+                        );
+                    } else {
+                        self.emit_log(
+                            "SUCCESS",
+                            "TreeSync",
+                            format!(
+                                "[{}] 本轮探顶到达 {} 流时整盘已拉完（尚未触顶，上限 {} 流）：已先按 {} 流保底生效；若对当前耗时满意可直接沿用，想继续提速可点击「继续探顶」从 {} 流起步",
+                                drive.drive_name, cal_w, eff_cap, cal_w, cal_w
+                            ),
+                        );
+                    }
+                }
+                Ok(Some((res.start_token, res.nodes, job_id, owned_job_guard)))
+            }
+            None => {
+                self.emit_log(
+                    "WARN",
+                    "TreeSync",
+                    format!(
+                        "网盘 '{}' 全量拉取已手动停止，原有目录树与游标保持不变",
+                        drive.drive_name
+                    ),
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    /// Resolves the active read account pool for a drive (falls back to `[primary_acc]`).
+    pub fn resolve_drive_read_pool(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+    ) -> (Vec<GoogleAccount>, String, PoolScheduleStrategy, usize, u64) {
+        if !drive.pool_id.trim().is_empty() {
+            if let Ok(Some(pool)) = self.db.get_pool(drive.pool_id.trim()) {
+                let mut accts = Vec::new();
+                let mut seen = HashSet::new();
+                for aid in &pool.account_ids {
+                    if seen.insert(aid.clone()) {
+                        if let Ok(Some(a)) = self.db.get_account(aid) {
+                            if a.enabled {
+                                accts.push(a);
+                            }
+                        }
+                    }
+                }
+                if !accts.is_empty() {
+                    return (
+                        accts,
+                        pool.id,
+                        pool.strategy,
+                        pool.max_concurrency.clamp(1, 16),
+                        pool.cooldown_base_secs.max(5),
+                    );
+                }
+            }
+        }
+        (
+            vec![primary_acc.clone()],
+            format!("drive:{}", drive.drive_id),
+            PoolScheduleStrategy::Failover,
+            1,
+            15,
+        )
+    }
+
+    /// Checks whether `acc` is eligible for write operations on `drive_id`,
+    /// combining `enabled`, `!read_only_lock`, and any cached Google Drive role probe.
+    pub fn is_account_writable_for_drive(
+        acc: &GoogleAccount,
+        cached_role: Option<&AccountDriveRole>,
+        require_trash_move: bool,
+    ) -> bool {
+        if !acc.enabled || acc.read_only_lock {
+            return false;
+        }
+        if let Some(r) = cached_role {
+            // Do not permanently block on transient probe network errors; block only definitive insufficient roles.
+            if r.role != "error" {
+                return if require_trash_move {
+                    r.can_trash_move
+                } else {
+                    r.can_upload
+                };
+            }
+        }
+        true
+    }
+
+    /// Resolves writable accounts for a drive (for metadata upload or cloud dedupe).
+    /// - If `explicit_pool_id` is non-empty, ONLY writable accounts in that pool are returned (no silent fallback).
+    /// - Otherwise tries writable accounts in `drive.pool_id`, and falls back to `primary_acc` if writable.
+    pub fn resolve_drive_write_pool(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+        explicit_pool_id: Option<&str>,
+        require_trash_move: bool,
+    ) -> (Vec<GoogleAccount>, String, PoolScheduleStrategy, u64) {
+        let role_map = self
+            .db
+            .list_account_drive_roles_for_drive(&drive.drive_id)
+            .unwrap_or_default();
+
+        let collect_pool = |pid: &str| -> Option<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
+            let pool = self.db.get_pool(pid).ok()??;
+            let mut accts = Vec::new();
+            let mut seen = HashSet::new();
+            for aid in &pool.account_ids {
+                if seen.insert(aid.clone()) {
+                    if let Ok(Some(a)) = self.db.get_account(aid) {
+                        if Self::is_account_writable_for_drive(
+                            &a,
+                            role_map.get(&a.id),
+                            require_trash_move,
+                        ) {
+                            accts.push(a);
+                        }
+                    }
+                }
+            }
+            Some((
+                accts,
+                format!("write:{}", pool.id),
+                pool.strategy,
+                pool.cooldown_base_secs.max(5),
+            ))
+        };
+
+        if let Some(pid) = explicit_pool_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(res) = collect_pool(pid) {
+                return res;
+            }
+            return (
+                Vec::new(),
+                format!("write:{}", pid),
+                PoolScheduleStrategy::LeastInflight,
+                15,
+            );
+        }
+
+        if !drive.pool_id.trim().is_empty() {
+            if let Some((accts, key, strat, cd)) = collect_pool(drive.pool_id.trim()) {
+                if !accts.is_empty() {
+                    return (accts, key, strat, cd);
+                }
+            }
+        }
+
+        if Self::is_account_writable_for_drive(
+            primary_acc,
+            role_map.get(&primary_acc.id),
+            require_trash_move,
+        ) {
+            (
+                vec![primary_acc.clone()],
+                format!("write:drive:{}", drive.drive_id),
+                PoolScheduleStrategy::Failover,
+                15,
+            )
+        } else {
+            (
+                Vec::new(),
+                format!("write:drive:{}", drive.drive_id),
+                PoolScheduleStrategy::Failover,
+                15,
+            )
+        }
+    }
+
+    pub async fn download_cloud_file_bytes(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+        file_id: &str,
+    ) -> Result<Vec<u8>> {
+        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        self.gdrive
+            .download_file_bytes_pooled(&accts, &pkey, strat, cooldown, &drive.drive_id, file_id)
+            .await
+    }
+
+    pub async fn list_live_folder_children_for_drive(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+        folder_id: &str,
+    ) -> Result<Vec<CloudNode>> {
+        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        self.gdrive
+            .list_live_folder_children_pooled(
+                &accts,
+                &pkey,
+                strat,
+                cooldown,
+                &drive.drive_id,
+                drive.is_team_drive,
+                folder_id,
+            )
+            .await
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    async fn pull_drive_full_tree_locked(&self, drive_id: &str) -> Result<TreeRebuildOutcome> {
+        let drive = self
+            .db
+            .get_drive(drive_id)?
+            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let acc = self
+            .db
+            .get_account(&drive.account_id)?
+            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+        let t0 = Instant::now();
+        let Some((token_before, nodes, job_id, _owned_guard)) = self
+            .fetch_drive_tree_pages_controlled(&drive, &acc, None, false)
+            .await?
+        else {
+            bail!("全量拉取目录树已手动停止");
+        };
+        self.commit_tree_pull_locked(drive, &acc, &job_id, t0, token_before, nodes, false)
+            .await
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(&drive.drive_id)`!
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_tree_pull_locked(
+        &self,
+        mut drive: DriveRecord,
+        acc: &GoogleAccount,
+        job_id: &str,
+        t0: Instant,
+        token_before: String,
+        nodes: Vec<CloudNode>,
+        defer_window_token: bool,
+    ) -> Result<TreeRebuildOutcome> {
+        self.update_job_progress(
+            job_id,
+            format!("正在写入 SQLite ({} 节点) 与补齐窗口变更...", nodes.len()),
+            nodes.len(),
+            Some(nodes.len()),
+        );
+
+        drive.start_page_token = token_before.clone();
+        self.db.replace_drive_tree(&drive, &nodes)?;
+
+        // Immediately catch up any changes that occurred during the full-tree listing window
+        let mut window_change_count = 0usize;
+        let mut rclone_hints: Vec<RcloneRefreshHint> = Vec::new();
+        let mut changed_paths: Vec<String> = Vec::new();
+        let mut has_unresolved_delete = false;
+        let mut pending_window_token: Option<String> = None;
+
+        let watch_acc = if drive.effective_watch_account_id() != drive.account_id {
+            self.db
+                .get_account(drive.effective_watch_account_id())?
+                .unwrap_or_else(|| acc.clone())
+        } else {
+            acc.clone()
+        };
+
+        match self
+            .gdrive
+            .fetch_incremental_changes(
+                &watch_acc,
+                &drive.drive_id,
+                drive.is_team_drive,
+                &token_before,
+            )
+            .await
+        {
+            Ok((new_token, raw_window_changes)) => {
+                if !raw_window_changes.is_empty() {
+                    let coalesced = Self::coalesce_raw_changes(raw_window_changes);
+                    window_change_count = coalesced.len();
+                    let token_to_commit = if !defer_window_token
+                        && !new_token.is_empty()
+                        && new_token != token_before
+                    {
+                        Some(new_token.as_str())
+                    } else {
+                        None
+                    };
+                    let (hints, paths, unresolved_del) = Self::apply_window_changes_to_db(
+                        &self.db,
+                        &drive.drive_id,
+                        coalesced,
+                        token_to_commit,
+                    )?;
+                    rclone_hints = hints;
+                    changed_paths = paths;
+                    has_unresolved_delete = unresolved_del;
+                    if defer_window_token && !new_token.is_empty() && new_token != token_before {
+                        pending_window_token = Some(new_token);
+                    }
+                } else if !new_token.is_empty() && new_token != token_before {
+                    self.db.refresh_drive_stats_and_token(&drive.drive_id, &new_token)?;
+                }
+            }
+            Err(e) => {
+                self.emit_log(
+                    "WARN",
+                    "TreeSync",
+                    format!(
+                        "网盘 '{}' 建树后置游标补齐暂未成功（将在下轮增量同步追平）: {}",
+                        drive.drive_name, e
+                    ),
+                );
+            }
+        }
+
+        let updated = self
+            .db
+            .get_drive(&drive.drive_id)?
+            .ok_or_else(|| anyhow!("Drive missing after save"))?;
+
+        self.emit_log(
+            "SUCCESS",
+            "TreeSync",
+            format!(
+                "网盘 '{}' 目录树更新完成：{} 节点，窗口期并发变更 {} 条，耗时 {:.2}s，Token={}",
+                updated.drive_name,
+                updated.total_nodes,
+                window_change_count,
+                t0.elapsed().as_secs_f64(),
+                updated.start_page_token
+            ),
+        );
+
+        Ok(TreeRebuildOutcome {
+            drive: updated,
+            window_change_count,
+            rclone_hints,
+            changed_paths,
+            has_unresolved_delete,
+            pending_window_token,
+        })
+    }
+
+    fn apply_window_changes_to_db(
+        db: &Database,
+        drive_id: &str,
+        coalesced: Vec<DriveChangeEntry>,
+        token_to_commit: Option<&str>,
+    ) -> Result<(Vec<RcloneRefreshHint>, Vec<String>, bool)> {
+        let mut rclone_hints = Vec::new();
+        let mut changed_paths = Vec::new();
+        let mut has_unresolved_delete = false;
+
+        let mut overlay = StagedTreeOverlay::default();
+        let mut alive: Vec<(DriveChangeEntry, Option<String>, bool, String, i64)> = Vec::new();
+        let mut deleted: Vec<(DriveChangeEntry, Option<String>, bool)> = Vec::new();
+
+        for ch in coalesced {
+            let old_node = db.get_node(&ch.file_id)?;
+            let old_path = db.resolve_node_path(&ch.file_id)?;
+            let is_dir = ch
+                .node
+                .as_ref()
+                .map(|n| n.is_dir)
+                .or_else(|| old_node.as_ref().map(|o| o.is_dir))
+                .unwrap_or(false);
+            let (old_md5, old_size) = old_node
+                .as_ref()
+                .map(|o| (o.md5_checksum.clone(), o.size))
+                .unwrap_or_default();
+            if ch.removed_or_trashed {
+                deleted.push((ch, old_path, is_dir));
+            } else {
+                alive.push((ch, old_path, is_dir, old_md5, old_size));
+            }
+        }
+
+        for (ch, _, _, _, _) in &alive {
+            if let Some(ref node) = ch.node {
+                overlay.upsert(node.clone());
+            }
+        }
+        for (ch, old_path, is_dir, old_md5, old_size) in alive {
+            let new_path = if let Some(ref node) = ch.node {
+                overlay.resolve_node_path(db, &node.id)?
+            } else {
+                None
+            };
+            if is_pure_attribute_touch(
+                is_dir,
+                old_path.as_deref(),
+                new_path.as_deref(),
+                &old_md5,
+                old_size,
+                ch.node.as_ref(),
+            ) {
+                continue;
+            }
+            if let Some(op) = old_path {
+                changed_paths.push(op.clone());
+                rclone_hints.push(RcloneRefreshHint {
+                    path: op,
+                    is_dir,
+                    is_deleted: true,
+                });
+            }
+            if let Some(np) = new_path {
+                changed_paths.push(np.clone());
+                rclone_hints.push(RcloneRefreshHint {
+                    path: np,
+                    is_dir,
+                    is_deleted: false,
+                });
+            }
+        }
+
+        for (ch, old_path, is_dir) in deleted {
+            if let Some(op) = old_path {
+                changed_paths.push(op.clone());
+                rclone_hints.push(RcloneRefreshHint {
+                    path: op,
+                    is_dir,
+                    is_deleted: true,
+                });
+                if is_dir {
+                    overlay.mark_deleted_dir(ch.file_id);
+                } else {
+                    overlay.mark_deleted_file(ch.file_id);
+                }
+            } else {
+                // File vanished before full-tree paging reached it: must reconcile local disk!
+                has_unresolved_delete = true;
+                overlay.mark_deleted_file(ch.file_id);
+            }
+        }
+
+        let ordered = overlay.ordered_upserts();
+        db.commit_incremental_batch(
+            drive_id,
+            &ordered,
+            &overlay.deleted_dir_ids,
+            &overlay.deleted_file_ids,
+            token_to_commit,
+        )?;
+
+        Ok((rclone_hints, changed_paths, has_unresolved_delete))
+    }
+
+    fn select_affected_tasks_for_window_changes(
+        tasks: &[SyncTask],
+        drive_name: &str,
+        changed_paths: &[String],
+        has_unresolved_delete: bool,
+    ) -> Vec<SyncTask> {
+        if has_unresolved_delete {
+            return tasks.to_vec();
+        }
+        tasks
+            .iter()
+            .filter(|t| {
+                let mappings = t.effective_mappings();
+                mappings.iter().any(|m| {
+                    let prefix = Self::normalize_monitor_prefix(drive_name, &m.cloud_path);
+                    changed_paths
+                        .iter()
+                        .any(|cp| Self::strip_monitor_scope(cp, &prefix).is_some())
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub async fn run_drive_incremental_sync(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        dry_run: bool,
+    ) -> Result<Vec<SyncExecutionStats>> {
+        let lock = self.lock_for_drive(drive_id);
+        let _guard = lock.lock().await;
+        self.run_drive_incremental_sync_locked(drive_id, trigger_source, dry_run)
+            .await
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    async fn run_drive_incremental_sync_locked(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        dry_run: bool,
+    ) -> Result<Vec<SyncExecutionStats>> {
+
+        let drive = self
+            .db
+            .get_drive(drive_id)?
+            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let acc = self
+            .db
+            .get_account(&drive.account_id)?
+            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+        let watch_acc = if drive.effective_watch_account_id() != drive.account_id {
+            self.db
+                .get_account(drive.effective_watch_account_id())?
+                .unwrap_or_else(|| acc.clone())
+        } else {
+            acc.clone()
+        };
+
+        let cfg = self.db.load_config()?;
+        let tasks: Vec<SyncTask> = self
+            .db
+            .list_tasks()?
+            .into_iter()
+            .filter(|t| t.enabled && t.drive_id == drive_id)
+            .collect();
+
+        // Pre-flight mount health check BEFORE mutating SQLite or advancing start_page_token
+        if !dry_run {
+            let mut mount_err_reports = Vec::new();
+            for task in &tasks {
+                if let Err(e) = self.ensure_task_mount_healthy(task, &cfg).await {
+                    let mut err_rep = SyncExecutionStats {
+                        task_id: task.id.clone(),
+                        task_name: task.name.clone(),
+                        mode: trigger_source.to_string(),
+                        dry_run,
+                        ..Default::default()
+                    };
+                    err_rep.errors.push(e.to_string());
+                    mount_err_reports.push(err_rep);
+                }
+            }
+            if !mount_err_reports.is_empty() {
+                self.emit_log(
+                    "WARN",
+                    "MountGuard",
+                    format!(
+                        "网盘 '{}' 存在掉盘拦截任务，本次暂不推进游标，待挂载恢复后自动重放",
+                        drive.drive_name
+                    ),
+                );
+                return Ok(mount_err_reports);
+            }
+        }
+
+        // Only surface manual/workflow/task incremental runs in active_jobs so silent sub-second
+        // RealtimeWebhook / IntervalPoll updates do not flash the UI progress banner every few seconds.
+        let show_inc_job = matches!(
+            trigger_source,
+            "ManualIncremental" | "WorkflowIncremental" | "TaskIncremental"
+        );
+        let inc_job = if show_inc_job {
+            Some(self.begin_job(
+                "drive_inc",
+                &drive.drive_id,
+                &drive.drive_name,
+                if dry_run { "增量演练" } else { "增量同步" },
+                "正在拉取云端增量变更...",
+            ))
+        } else {
+            None
+        };
+        let inc_job_id = inc_job.as_ref().map(|g| g.id().to_string());
+
+        let (new_token, raw_changes) = self
+            .gdrive
+            .fetch_incremental_changes(
+                &watch_acc,
+                &drive.drive_id,
+                drive.is_team_drive,
+                &drive.start_page_token,
+            )
+            .await?;
+
+        if raw_changes.is_empty() {
+            if !dry_run && new_token != drive.start_page_token {
+                self.db.refresh_drive_stats_and_token(drive_id, &new_token)?;
+            }
+            self.emit_log(
+                "INFO",
+                trigger_source,
+                format!("网盘 '{}' 无新增变更 (Token={})", drive.drive_name, new_token),
+            );
+            return Ok(Vec::new());
+        }
+
+        let raw_len = raw_changes.len();
+        let filtered_raw: Vec<DriveChangeEntry> = raw_changes
+            .into_iter()
+            .filter(|ch| {
+                if let Some(ref n) = ch.node {
+                    !self.db.is_self_upload(&n.id, &n.md5_checksum).unwrap_or(false)
+                } else {
+                    true
+                }
+            })
+            .collect();
+        let coalesced = Self::coalesce_raw_changes(filtered_raw);
+        if let Some(ref jid) = inc_job_id {
+            self.update_job_progress(
+                jid,
+                format!("正在处理 {} 条归并变更...", coalesced.len()),
+                0,
+                Some(coalesced.len()),
+            );
+        }
+
+        self.emit_log(
+            "INFO",
+            trigger_source,
+            format!(
+                "网盘 '{}' 收到 {} 条变更（归并后 {} 条），开始两阶段路径解析...",
+                drive.drive_name,
+                raw_len,
+                coalesced.len()
+            ),
+        );
+
+        // Pass 1: Snapshot old_node and old_path for all coalesced IDs BEFORE any DB mutations
+        struct StagedChange {
+            entry: DriveChangeEntry,
+            is_dir: bool,
+            old_path: Option<String>,
+            old_parent_id: String,
+            old_name: String,
+            old_md5: String,
+            old_size: i64,
+        }
+        let mut staged_alive: Vec<StagedChange> = Vec::new();
+        let mut staged_deleted: Vec<StagedChange> = Vec::new();
+        for ch in coalesced {
+            let old_node = self.db.get_node(&ch.file_id)?;
+            let old_path = self.db.resolve_node_path(&ch.file_id)?;
+            let is_dir = ch
+                .node
+                .as_ref()
+                .map(|n| n.is_dir)
+                .or_else(|| old_node.as_ref().map(|o| o.is_dir))
+                .unwrap_or(false);
+            let (old_parent_id, old_name, old_md5, old_size) = old_node
+                .as_ref()
+                .map(|o| {
+                    (
+                        o.parent_id.clone(),
+                        o.name.clone(),
+                        o.md5_checksum.clone(),
+                        o.size,
+                    )
+                })
+                .unwrap_or_default();
+
+            let sc = StagedChange {
+                entry: ch,
+                is_dir,
+                old_path,
+                old_parent_id,
+                old_name,
+                old_md5,
+                old_size,
+            };
+            if sc.entry.removed_or_trashed {
+                staged_deleted.push(sc);
+            } else {
+                staged_alive.push(sc);
+            }
+        }
+
+        // Pass 2: Stage all alive nodes in memory overlay (ZERO SQLite writes before tasks finish)
+        staged_alive.sort_by_key(|sc| !sc.is_dir);
+        let mut overlay = StagedTreeOverlay::default();
+        for sc in &staged_alive {
+            if let Some(ref node) = sc.entry.node {
+                overlay.upsert(node.clone());
+            }
+        }
+
+        // Active ancestor backfill for orphan nodes whose parent directory is missing from local tree
+        const MAX_BACKFILL_CALLS_PER_BATCH: usize = 64;
+        const MAX_BACKFILL_HOPS_PER_NODE: usize = 32;
+        let mut backfill_calls = 0usize;
+        let mut backfilled_ancestors = 0usize;
+        let mut failed_parent_ids: HashSet<String> = HashSet::new();
+
+        for sc in &staged_alive {
+            let Some(ref node) = sc.entry.node else {
+                continue;
+            };
+            if overlay.resolve_node_path(&self.db, &node.id)?.is_some() {
+                continue;
+            }
+            let mut cur_pid = node.parent_id.clone();
+            let mut hops = 0usize;
+            while !cur_pid.is_empty()
+                && cur_pid != drive.drive_id
+                && hops < MAX_BACKFILL_HOPS_PER_NODE
+                && backfill_calls < MAX_BACKFILL_CALLS_PER_BATCH
+            {
+                if failed_parent_ids.contains(&cur_pid)
+                    || overlay.upserted.contains_key(&cur_pid)
+                    || self.db.get_node(&cur_pid)?.is_some()
+                {
+                    // If parent exists in overlay/DB, advance up through it in case a higher ancestor is missing
+                    if let Some(existing) = overlay.get_effective_node(&self.db, &cur_pid)? {
+                        cur_pid = existing.parent_id;
+                        hops += 1;
+                        continue;
+                    }
+                    break;
+                }
+                backfill_calls += 1;
+                match self
+                    .gdrive
+                    .fetch_file_node_by_id(&watch_acc, &drive.drive_id, drive.is_team_drive, &cur_pid)
+                    .await
+                {
+                    Ok(Some(parent_node)) => {
+                        let next_pid = parent_node.parent_id.clone();
+                        overlay.upsert(parent_node);
+                        backfilled_ancestors += 1;
+                        cur_pid = next_pid;
+                        hops += 1;
+                    }
+                    Ok(None) | Err(_) => {
+                        failed_parent_ids.insert(cur_pid);
+                        break;
+                    }
+                }
+            }
+        }
+        if backfilled_ancestors > 0 && !dry_run {
+            self.emit_log(
+                "INFO",
+                "TreeHealth",
+                format!(
+                    "网盘 '{}' 增量更新主动回查补齐了 {} 个缺失祖先目录节点",
+                    drive.drive_name, backfilled_ancestors
+                ),
+            );
+        }
+
+        let mut orphan_alive_count = 0usize;
+        let mut resolved_changes = Vec::with_capacity(staged_alive.len() + staged_deleted.len());
+        for sc in staged_alive {
+            let new_path = if let Some(ref node) = sc.entry.node {
+                overlay.resolve_node_path(&self.db, &node.id)?
+            } else {
+                None
+            };
+            if new_path.is_none() && sc.entry.node.is_some() {
+                orphan_alive_count += 1;
+            }
+            resolved_changes.push(ResolvedCloudChange {
+                file_id: sc.entry.file_id,
+                is_dir: sc.is_dir,
+                old_path: sc.old_path,
+                new_path,
+                old_parent_id: sc.old_parent_id,
+                old_name: sc.old_name,
+                old_md5: sc.old_md5,
+                old_size: sc.old_size,
+                new_node: sc.entry.node,
+                deleted_subtree_files: 0,
+            });
+        }
+        let defer_token_advance = orphan_alive_count > 0;
+        if orphan_alive_count > 0 && !dry_run {
+            self.emit_log(
+                "WARN",
+                "TreeHealth",
+                format!(
+                    "网盘 '{}' 增量更新在父链回查后仍有 {} 个无法解析的孤儿节点，已暂缓推进 start_page_token 防永久漏同步，建议执行一次「全量拉取目录树」校准",
+                    drive.drive_name, orphan_alive_count
+                ),
+            );
+        }
+
+        // Pass 3: Stage deletes parent-first in overlay (ZERO SQLite writes before tasks finish)
+        staged_deleted.sort_by(|a, b| {
+            let la = a.old_path.as_deref().map(|s| s.len()).unwrap_or(usize::MAX);
+            let lb = b.old_path.as_deref().map(|s| s.len()).unwrap_or(usize::MAX);
+            la.cmp(&lb)
+        });
+        let mut deleted_dir_ancestors: Vec<String> = Vec::new();
+        for sc in staged_deleted {
+            let Some(ref op) = sc.old_path else {
+                // Created & trashed within one debounce window (never existed in tree) -> clean no-op
+                continue;
+            };
+            if deleted_dir_ancestors
+                .iter()
+                .any(|anc| is_strict_descendant_path(op, anc))
+            {
+                continue;
+            }
+            let mut deleted_subtree_files = 0usize;
+            if sc.is_dir {
+                deleted_subtree_files = self.db.count_subtree_files(&sc.entry.file_id).unwrap_or(0);
+                overlay.mark_deleted_dir(sc.entry.file_id.clone());
+                deleted_dir_ancestors.push(op.clone());
+            } else {
+                overlay.mark_deleted_file(sc.entry.file_id.clone());
+            }
+            resolved_changes.push(ResolvedCloudChange {
+                file_id: sc.entry.file_id,
+                is_dir: sc.is_dir,
+                old_path: sc.old_path,
+                new_path: None,
+                old_parent_id: sc.old_parent_id,
+                old_name: sc.old_name,
+                old_md5: sc.old_md5,
+                old_size: sc.old_size,
+                new_node: None,
+                deleted_subtree_files,
+            });
+        }
+
+        let mut rclone_hints: Vec<RcloneRefreshHint> = Vec::new();
+        let mut alist_refresh_paths: Vec<(String, bool)> = Vec::new();
+        for rc in &resolved_changes {
+            // Skip pure permission/attribute touches (same path, unchanged MD5/size, or untouched dir)
+            // so bulk permission storms never flood Rclone/Alist or trigger root recursive refreshes.
+            if is_pure_attribute_touch(
+                rc.is_dir,
+                rc.old_path.as_deref(),
+                rc.new_path.as_deref(),
+                &rc.old_md5,
+                rc.old_size,
+                rc.new_node.as_ref(),
+            ) {
+                continue;
+            }
+            if let Some(ref op) = rc.old_path {
+                rclone_hints.push(RcloneRefreshHint {
+                    path: op.clone(),
+                    is_dir: rc.is_dir,
+                    is_deleted: true,
+                });
+                alist_refresh_paths.push((op.clone(), rc.is_dir));
+            }
+            if let Some(ref np) = rc.new_path {
+                rclone_hints.push(RcloneRefreshHint {
+                    path: np.clone(),
+                    is_dir: rc.is_dir,
+                    is_deleted: false,
+                });
+                alist_refresh_paths.push((np.clone(), rc.is_dir));
+            }
+        }
+
+        let need_sync_rclone = should_use_sync_rclone_barrier(&tasks, &cfg);
+        if !dry_run && !rclone_hints.is_empty() {
+            let rc_logs = self
+                .dispatcher
+                .notify_rclone(
+                    &cfg.rclone_shared_mappings,
+                    &cfg.rclone_targets,
+                    &rclone_hints,
+                    need_sync_rclone,
+                )
+                .await;
+            let did_rclone = !rc_logs.is_empty();
+            for msg in rc_logs {
+                self.emit_log("INFO", "Rclone", msg);
+            }
+            if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
+                tokio::time::sleep(Duration::from_secs(
+                    cfg.server.rclone_wait_seconds.min(120),
+                ))
+                .await;
+            }
+            for msg in self
+                .dispatcher
+                .notify_alist(&cfg.alist_targets, &alist_refresh_paths)
+                .await
+            {
+                self.emit_log("INFO", "Alist", msg);
+            }
+        }
+
+        let mut all_reports = Vec::new();
+        for mut task in tasks {
+            let rep = self
+                .apply_changes_to_task(
+                    &task,
+                    &acc,
+                    &drive,
+                    &resolved_changes,
+                    &overlay,
+                    &cfg,
+                    trigger_source,
+                    dry_run,
+                )
+                .await?;
+            let has_effective_activity = rep.strm_created > 0
+                || rep.strm_updated > 0
+                || rep.strm_deleted > 0
+                || rep.folders_fast_deleted > 0
+                || rep.meta_downloaded > 0
+                || rep.meta_uploaded > 0
+                || rep.meta_deleted_or_gc > 0
+                || rep.duplicate_siblings_spared > 0
+                || rep.wash_upgrades_refreshed > 0
+                || rep.circuit_breaker_triggered
+                || !rep.errors.is_empty();
+            if !dry_run && has_effective_activity {
+                task.last_run_at = Some(Utc::now());
+                task.last_status = format!(
+                    "{}: +{} / ~{} / -{} STRM",
+                    trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
+                );
+                let _ = self.db.upsert_task(&task);
+                let _ = self.db.append_history(&rep);
+            }
+            all_reports.push(rep);
+        }
+
+        // Atomic single-transaction commit: persist ALL staged node mutations AND advance
+        // `start_page_token` together ONLY AFTER every task succeeded (if any task failed or
+        // the process was killed mid-sync, SQLite remains on the pre-batch snapshot for lossless replay).
+        if !dry_run {
+            let ordered_upserts = overlay.ordered_upserts();
+            let token_opt = if defer_token_advance {
+                None
+            } else {
+                Some(new_token.as_str())
+            };
+            self.db.commit_incremental_batch(
+                drive_id,
+                &ordered_upserts,
+                &overlay.deleted_dir_ids,
+                &overlay.deleted_file_ids,
+                token_opt,
+            )?;
+            if trigger_source != "WorkflowIncremental" {
+                let total_created: usize = all_reports.iter().map(|r| r.strm_created).sum();
+                let total_deleted: usize = all_reports.iter().map(|r| r.strm_deleted).sum();
+                let any_cb = all_reports.iter().any(|r| r.circuit_breaker_triggered);
+                crate::workflow::dispatch_internal_event(
+                    self.clone(),
+                    "drive_push_completed",
+                    Some(drive_id.to_string()),
+                    None,
+                    serde_json::json!({
+                        "drive_id": drive_id,
+                        "drive_name": drive.drive_name,
+                        "trigger_source": trigger_source,
+                        "strm_created": total_created,
+                        "strm_deleted": total_deleted,
+                    }),
+                );
+                if any_cb {
+                    crate::workflow::dispatch_internal_event(
+                        self.clone(),
+                        "circuit_breaker_triggered",
+                        Some(drive_id.to_string()),
+                        None,
+                        serde_json::json!({
+                            "drive_id": drive_id,
+                            "drive_name": drive.drive_name,
+                        }),
+                    );
+                }
+            }
+        }
+
+        Ok(all_reports)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_changes_to_task(
+        &self,
+        task: &SyncTask,
+        acc: &GoogleAccount,
+        drive: &DriveRecord,
+        changes: &[ResolvedCloudChange],
+        overlay: &StagedTreeOverlay,
+        cfg: &AppConfig,
+        mode_label: &str,
+        dry_run: bool,
+    ) -> Result<SyncExecutionStats> {
+        let t0 = Instant::now();
+        let mut stats = SyncExecutionStats {
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            mode: mode_label.to_string(),
+            dry_run,
+            ..Default::default()
+        };
+
+        let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        let strm_exts = parse_ext_set(&task.strm_exts);
+        let meta_exts = parse_ext_set(&task.meta_exts);
+        let upload_exts = parse_ext_set(&task.upload_meta_whitelist);
+        let exclude_kws = parse_keywords(&task.exclude_keywords);
+        let min_bytes = (task.min_video_size_mb as i64) * 1024 * 1024;
+        let mappings = task.effective_mappings();
+
+        // (local_strm_path, rel_label, mapping_strm_root, cloud_full_path)
+        let mut pending_strm_deletes: Vec<(PathBuf, String, PathBuf, String)> = Vec::new();
+        // (local_folder_path, rel_label, est_count, mapping_strm_root, cloud_full_path)
+        let mut pending_folder_deletes: Vec<(PathBuf, String, usize, PathBuf, String)> = Vec::new();
+        // (node, full_cloud_path, rel_path, mapping_strm_root, scoped_task)
+        let mut create_candidates: Vec<(CloudNode, String, String, PathBuf, SyncTask)> = Vec::new();
+        // (local_dir_path, cloud_full_path) for folder-level downstream coalescing
+        let mut created_or_moved_dirs: Vec<(PathBuf, String)> = Vec::new();
+        let mut protected_roots: Vec<String> = Vec::new();
+        let mut downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
+        let mut total_existing_strms = 0usize;
+
+        for m in &mappings {
+            let monitor_prefix =
+                Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+            let m_strm_root = Self::resolve_mapping_strm_root(&base_strm_root, &m.strm_sub_dir);
+            protected_roots.push(norm_slash_path(&m_strm_root.to_string_lossy()));
+            protected_roots.push(norm_slash_path(&monitor_prefix));
+            total_existing_strms += count_surviving_main_strms(&m_strm_root);
+
+            let mut scoped_task = task.clone();
+            scoped_task.local_mount_root =
+                Self::resolve_mapping_mount_root(task, &drive.drive_name, m);
+
+            for ch in changes {
+                let old_rel = ch
+                    .old_path
+                    .as_deref()
+                    .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+                let new_rel = ch
+                    .new_path
+                    .as_deref()
+                    .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+
+                match (old_rel, new_rel) {
+                    (None, None) => continue,
+
+                    (None, Some(n_rel)) => {
+                        if ch.is_dir {
+                            if !n_rel.is_empty() {
+                                let new_local_dir = Self::join_rel(&m_strm_root, &n_rel);
+                                let new_cloud_dir = format!(
+                                    "{}/{}",
+                                    monitor_prefix.trim_end_matches('/'),
+                                    n_rel
+                                );
+                                created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
+                            }
+                            if let Ok(descendants) = overlay
+                                .list_subtree_files_with_rel_path(&self.db, &drive.drive_id, &ch.file_id)
+                            {
+                                for (d_node, sub_rel) in descendants {
+                                    if !d_node.is_dir {
+                                        let combined_rel = if n_rel.is_empty() {
+                                            sub_rel
+                                        } else {
+                                            format!("{}/{}", n_rel.trim_end_matches('/'), sub_rel)
+                                        };
+                                        let full_cp = format!(
+                                            "{}/{}",
+                                            monitor_prefix.trim_end_matches('/'),
+                                            combined_rel
+                                        );
+                                        create_candidates.push((
+                                            d_node,
+                                            full_cp,
+                                            combined_rel,
+                                            m_strm_root.clone(),
+                                            scoped_task.clone(),
+                                        ));
+                                    }
+                                }
+                            }
+                        } else if let Some(ref node) = ch.new_node {
+                            let full_cp = ch.new_path.clone().unwrap_or_default();
+                            create_candidates.push((
+                                node.clone(),
+                                full_cp,
+                                n_rel,
+                                m_strm_root.clone(),
+                                scoped_task.clone(),
+                            ));
+                        }
+                    }
+
+                    (Some(o_rel), None) => {
+                        if !ch.old_parent_id.is_empty() && !ch.old_name.is_empty() {
+                            if overlay
+                                .find_surviving_sibling(
+                                    &self.db,
+                                    &drive.drive_id,
+                                    &ch.old_parent_id,
+                                    &ch.old_name,
+                                    &ch.file_id,
+                                )
+                                .unwrap_or(false)
+                            {
+                                stats.duplicate_siblings_spared += 1;
+                                stats.sample_actions.push(format!(
+                                    "[同名保护] 忽略删除 '{}'",
+                                    o_rel
+                                ));
+                                continue;
+                            }
+                        }
+
+                        let cloud_fp = format!(
+                            "{}/{}",
+                            monitor_prefix.trim_end_matches('/'),
+                            o_rel
+                        );
+                        if ch.is_dir {
+                            let local_folder = Self::join_rel(&m_strm_root, &o_rel);
+                            if local_folder.exists() {
+                                let est_strms = count_surviving_main_strms(&local_folder);
+                                pending_folder_deletes.push((
+                                    local_folder,
+                                    o_rel,
+                                    est_strms,
+                                    m_strm_root.clone(),
+                                    cloud_fp,
+                                ));
+                            }
+                        } else {
+                            let ext = file_ext_lower(&ch.old_name);
+                            if strm_exts.contains(&ext) {
+                                let sp = target_strm_file_path(&m_strm_root, &o_rel);
+                                if sp.exists() {
+                                    pending_strm_deletes.push((
+                                        sp,
+                                        o_rel,
+                                        m_strm_root.clone(),
+                                        cloud_fp,
+                                    ));
+                                }
+                            } else if meta_exts.contains(&ext) {
+                                let local_meta = Self::join_rel(&m_strm_root, &o_rel);
+                                let dec = evaluate_alive_metadata(
+                                    &scoped_task,
+                                    false,
+                                    local_meta.exists(),
+                                    false,
+                                    0,
+                                    0,
+                                    true,
+                                    false,
+                                );
+                                if dec == AliveMetaDecision::DeleteLocal && local_meta.exists() {
+                                    if !dry_run {
+                                        let _ = std::fs::remove_file(&local_meta);
+                                    }
+                                    stats.meta_deleted_or_gc += 1;
+                                    stats.sample_actions.push(format!("[-元数据] {}", o_rel));
+                                    downstream_events.push(DownstreamChangeEvent {
+                                        action: "delete".into(),
+                                        media_kind: "metadata".into(),
+                                        is_dir: false,
+                                        cloud_rel_path: ch.old_path.clone().unwrap_or_default(),
+                                        local_path: local_meta.to_string_lossy().to_string(),
+                                        file_size: 0,
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    (Some(o_rel), Some(n_rel)) => {
+                        if o_rel != n_rel {
+                            let cloud_fp = format!(
+                                "{}/{}",
+                                monitor_prefix.trim_end_matches('/'),
+                                o_rel
+                            );
+                            if ch.is_dir {
+                                let old_folder = Self::join_rel(&m_strm_root, &o_rel);
+                                if old_folder.exists() {
+                                    let est = count_surviving_main_strms(&old_folder);
+                                    pending_folder_deletes.push((
+                                        old_folder,
+                                        o_rel,
+                                        est,
+                                        m_strm_root.clone(),
+                                        cloud_fp,
+                                    ));
+                                }
+                                if !n_rel.is_empty() {
+                                    let new_local_dir = Self::join_rel(&m_strm_root, &n_rel);
+                                    let new_cloud_dir = format!(
+                                        "{}/{}",
+                                        monitor_prefix.trim_end_matches('/'),
+                                        n_rel
+                                    );
+                                    created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
+                                }
+                                if let Ok(descendants) = overlay
+                                    .list_subtree_files_with_rel_path(
+                                        &self.db,
+                                        &drive.drive_id,
+                                        &ch.file_id,
+                                    )
+                                {
+                                    for (d_node, sub_rel) in descendants {
+                                        if !d_node.is_dir {
+                                            let combined_rel = if n_rel.is_empty() {
+                                                sub_rel
+                                            } else {
+                                                format!(
+                                                    "{}/{}",
+                                                    n_rel.trim_end_matches('/'),
+                                                    sub_rel
+                                                )
+                                            };
+                                            let full_cp = format!(
+                                                "{}/{}",
+                                                monitor_prefix.trim_end_matches('/'),
+                                                combined_rel
+                                            );
+                                            create_candidates.push((
+                                                d_node,
+                                                full_cp,
+                                                combined_rel,
+                                                m_strm_root.clone(),
+                                                scoped_task.clone(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Surviving-sibling protection on rename/move: do NOT delete the old local
+                                // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
+                                let has_old_sibling = !ch.old_parent_id.is_empty()
+                                    && !ch.old_name.is_empty()
+                                    && overlay
+                                        .find_surviving_sibling(
+                                            &self.db,
+                                            &drive.drive_id,
+                                            &ch.old_parent_id,
+                                            &ch.old_name,
+                                            &ch.file_id,
+                                        )
+                                        .unwrap_or(false);
+                                if has_old_sibling {
+                                    stats.duplicate_siblings_spared += 1;
+                                    stats.sample_actions.push(format!(
+                                        "[同名保护] 改名/移走保留旧位 '{}'",
+                                        o_rel
+                                    ));
+                                } else {
+                                    let old_ext = file_ext_lower(&ch.old_name);
+                                    if strm_exts.contains(&old_ext) {
+                                        pending_strm_deletes.push((
+                                            target_strm_file_path(&m_strm_root, &o_rel),
+                                            o_rel,
+                                            m_strm_root.clone(),
+                                            cloud_fp,
+                                        ));
+                                    } else if meta_exts.contains(&old_ext) {
+                                        let old_meta = Self::join_rel(&m_strm_root, &o_rel);
+                                        if old_meta.exists() {
+                                            if !dry_run {
+                                                let _ = std::fs::remove_file(&old_meta);
+                                            }
+                                            stats.meta_deleted_or_gc += 1;
+                                        }
+                                    }
+                                }
+                                if let Some(ref node) = ch.new_node {
+                                    create_candidates.push((
+                                        node.clone(),
+                                        ch.new_path.clone().unwrap_or_default(),
+                                        n_rel,
+                                        m_strm_root.clone(),
+                                        scoped_task.clone(),
+                                    ));
+                                }
+                            }
+                        } else if !ch.is_dir {
+                            if let Some(ref node) = ch.new_node {
+                                let ext = file_ext_lower(&node.name);
+                                if strm_exts.contains(&ext)
+                                    && ((node.md5_checksum != ch.old_md5
+                                        && !node.md5_checksum.is_empty())
+                                        || node.size != ch.old_size)
+                                {
+                                    let sp = target_strm_file_path(&m_strm_root, &n_rel);
+                                    if sp.exists() {
+                                        if !dry_run {
+                                            if let Ok(c) = std::fs::read(&sp) {
+                                                let _ = std::fs::write(&sp, c);
+                                            }
+                                            if let (Some(pdir), Some(stem)) =
+                                                (sp.parent(), sp.file_stem().and_then(|s| s.to_str()))
+                                            {
+                                                if let Ok(rd) = std::fs::read_dir(pdir) {
+                                                    for e in rd.flatten() {
+                                                        let fnm = e
+                                                            .file_name()
+                                                            .to_string_lossy()
+                                                            .to_string();
+                                                        if is_paired_to_stem(&fnm, stem)
+                                                            && is_stream_tech_cache(&fnm)
+                                                        {
+                                                            let _ = std::fs::remove_file(e.path());
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        stats.wash_upgrades_refreshed += 1;
+                                        stats.sample_actions.push(format!("[洗版刷新] {}", n_rel));
+                                        downstream_events.push(DownstreamChangeEvent {
+                                            action: "wash_upgrade".into(),
+                                            media_kind: "strm".into(),
+                                            is_dir: false,
+                                            cloud_rel_path: ch.new_path.clone().unwrap_or_default(),
+                                            local_path: sp.to_string_lossy().to_string(),
+                                            file_size: node.size,
+                                        });
+                                    }
+                                } else if meta_exts.contains(&ext) {
+                                    // Fast-skip pure permission/attribute touches on metadata files when
+                                    // local file already exists and cloud md5/size did not change, avoiding
+                                    // needless local disk MD5 hashing during permission storms.
+                                    let local_meta = Self::join_rel(&m_strm_root, &n_rel);
+                                    let cloud_unchanged = !node.md5_checksum.is_empty()
+                                        && node.md5_checksum == ch.old_md5
+                                        && node.size == ch.old_size;
+                                    if !(local_meta.exists() && cloud_unchanged) {
+                                        create_candidates.push((
+                                            node.clone(),
+                                            ch.new_path.clone().unwrap_or_default(),
+                                            n_rel,
+                                            m_strm_root.clone(),
+                                            scoped_task.clone(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let planned_strm_deletes: usize = pending_strm_deletes.len()
+            + pending_folder_deletes
+                .iter()
+                .map(|(_, _, c, _, _)| *c)
+                .sum::<usize>();
+        let planned_strm_creates: usize = stats.strm_created
+            + create_candidates
+                .iter()
+                .filter(|(node, _, _, _, _)| {
+                    !node.is_dir
+                        && strm_exts.contains(&file_ext_lower(&node.name))
+                        && (node.size == 0 || node.size >= min_bytes)
+                })
+                .count();
+
+        if let Some(reason) = if dry_run {
+            None
+        } else {
+            Self::should_trigger_circuit_breaker(
+                task.circuit_breaker_enabled,
+                task.max_delete_count,
+                task.max_delete_ratio,
+                planned_strm_deletes,
+                planned_strm_creates,
+                total_existing_strms,
+            )
+        } {
+            let batch = PendingApprovalBatch {
+                id: Uuid::new_v4().to_string(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                created_at: Utc::now(),
+                reason,
+                delete_strm_paths: pending_strm_deletes
+                    .iter()
+                    .map(|(p, _, _, _)| p.to_string_lossy().to_string())
+                    .collect(),
+                delete_folder_paths: pending_folder_deletes
+                    .iter()
+                    .map(|(p, _, _, _, _)| p.to_string_lossy().to_string())
+                    .collect(),
+            };
+            self.db.save_pending_approval(&batch)?;
+            stats.circuit_breaker_triggered = true;
+            stats.pending_approval_id = Some(batch.id.clone());
+            self.emit_log("WARN", "DeleteGuard", &batch.reason);
+            let _ = self
+                .dispatcher
+                .broadcast_notification(
+                    cfg,
+                    &self.gdrive.get_client(),
+                    "circuit_breaker",
+                    "StrmFlow 删除阈值拦截告警",
+                    &batch.reason,
+                )
+                .await;
+        } else {
+            let mut covered_folders: Vec<PathBuf> = Vec::new();
+            for (folder_path, o_rel, _, m_strm_root, cloud_fp) in &pending_folder_deletes {
+                if !folder_path.exists() {
+                    continue;
+                }
+                let f_res = smart_delete_local_folder_subtree(
+                    m_strm_root,
+                    folder_path,
+                    &meta_exts,
+                    task.protect_subtitles_on_delete,
+                    task.direct_folder_delete_fastpath,
+                    dry_run,
+                )?;
+                if f_res.used_direct_fastpath {
+                    stats.folders_fast_deleted += 1;
+                }
+                stats.strm_deleted += f_res.deleted_strm_count;
+                stats.meta_deleted_or_gc += f_res.deleted_meta_count;
+                covered_folders.push(folder_path.clone());
+                stats.sample_actions.push(format!(
+                    "[-目录] {} (-{} STRM)",
+                    o_rel, f_res.deleted_strm_count
+                ));
+                downstream_events.push(DownstreamChangeEvent {
+                    action: "delete".into(),
+                    media_kind: "folder".into(),
+                    is_dir: true,
+                    cloud_rel_path: cloud_fp.clone(),
+                    local_path: folder_path.to_string_lossy().to_string(),
+                    file_size: 0,
+                });
+            }
+
+            for (sp, o_rel, m_strm_root, cloud_fp) in &pending_strm_deletes {
+                if covered_folders.iter().any(|cf| sp.starts_with(cf)) {
+                    continue;
+                }
+                if sp.exists() {
+                    if !dry_run {
+                        let _ = std::fs::remove_file(sp);
+                    }
+                    stats.strm_deleted += 1;
+                    stats.sample_actions.push(format!("[-STRM] {}", o_rel));
+                    downstream_events.push(DownstreamChangeEvent {
+                        action: "delete".into(),
+                        media_kind: "strm".into(),
+                        is_dir: false,
+                        cloud_rel_path: cloud_fp.clone(),
+                        local_path: sp.to_string_lossy().to_string(),
+                        file_size: 0,
+                    });
+                    if task.enable_paired_orphan_gc {
+                        if let Ok(gc_paths) = gc_after_strm_deleted(
+                            m_strm_root,
+                            sp,
+                            task.protect_subtitles_on_delete,
+                            task.clean_empty_folders,
+                            dry_run,
+                        ) {
+                            stats.meta_deleted_or_gc += gc_paths.len();
+                        }
+                    }
+                }
+            }
+        }
+
+        for (node, full_cp, rel_path, m_strm_root, scoped_task) in create_candidates {
+            if is_excluded_by_keywords(&rel_path, &exclude_kws) {
+                continue;
+            }
+            if scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path) {
+                continue;
+            }
+            let ext = file_ext_lower(&node.name);
+            if strm_exts.contains(&ext) {
+                if node.size > 0 && node.size < min_bytes {
+                    continue;
+                }
+                let strm_path = target_strm_file_path(&m_strm_root, &rel_path);
+                let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
+                match write_strm_if_changed(
+                    &strm_path,
+                    &link,
+                    scoped_task.force_overwrite_strm,
+                    dry_run,
+                )? {
+                    StrmWriteOutcome::Created => {
+                        stats.strm_created += 1;
+                        if stats.sample_actions.len() < 40 {
+                            stats.sample_actions.push(format!("[+STRM] {}", rel_path));
+                        }
+                        downstream_events.push(DownstreamChangeEvent {
+                            action: "create".into(),
+                            media_kind: "strm".into(),
+                            is_dir: false,
+                            cloud_rel_path: full_cp,
+                            local_path: strm_path.to_string_lossy().to_string(),
+                            file_size: node.size,
+                        });
+                    }
+                    StrmWriteOutcome::Updated => {
+                        stats.strm_updated += 1;
+                        downstream_events.push(DownstreamChangeEvent {
+                            action: "create".into(),
+                            media_kind: "strm".into(),
+                            is_dir: false,
+                            cloud_rel_path: full_cp,
+                            local_path: strm_path.to_string_lossy().to_string(),
+                            file_size: node.size,
+                        });
+                    }
+                    StrmWriteOutcome::Unchanged => {}
+                }
+            } else if meta_exts.contains(&ext) {
+                self.sync_single_cloud_meta_item(
+                    &scoped_task,
+                    acc,
+                    &node,
+                    &full_cp,
+                    &rel_path,
+                    &m_strm_root,
+                    &upload_exts,
+                    dry_run,
+                    &mut stats,
+                    &mut downstream_events,
+                )
+                .await;
+            }
+        }
+
+        for (local_dir, cloud_dir) in created_or_moved_dirs {
+            if local_dir.exists() {
+                downstream_events.push(DownstreamChangeEvent {
+                    action: "create".into(),
+                    media_kind: "folder".into(),
+                    is_dir: true,
+                    cloud_rel_path: cloud_dir,
+                    local_path: local_dir.to_string_lossy().to_string(),
+                    file_size: 0,
+                });
+            }
+        }
+
+        stats.duration_ms = t0.elapsed().as_millis();
+
+        if !dry_run && !downstream_events.is_empty() {
+            self.record_downstream_media_activities(
+                task,
+                &downstream_events,
+                stats.meta_deleted_or_gc,
+            );
+            for m in self
+                .dispatcher
+                .notify_emby_changes(&cfg.emby_servers, &downstream_events, &protected_roots)
+                .await
+            {
+                self.emit_log("INFO", "Emby", m);
+            }
+            for m in self
+                .dispatcher
+                .notify_outbound_webhooks(
+                    &cfg.outbound_webhooks,
+                    &task.name,
+                    &drive.drive_id,
+                    &downstream_events,
+                    &protected_roots,
+                )
+                .await
+            {
+                self.emit_log("INFO", "Webhook", m);
+            }
+            let summary = IntegrationDispatcher::format_tree_summary(
+                "StrmFlow 增量同步通知",
+                &stats,
+                &downstream_events,
+            );
+            let _ = self
+                .dispatcher
+                .broadcast_notification(
+                    cfg,
+                    &self.gdrive.get_client(),
+                    "realtime_strm",
+                    "StrmFlow 实时同步播报",
+                    &summary,
+                )
+                .await;
+        }
+
+        Ok(stats)
+    }
+
+    pub async fn run_task_full_sync(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+    ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_with_policy(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            DuplicateStrmPolicy::Skip,
+        )
+        .await
+    }
+
+    pub async fn run_task_full_sync_with_policy(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+    ) -> Result<SyncExecutionStats> {
+        let drive_id = self
+            .db
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?
+            .drive_id;
+
+        if !drive_id.is_empty() {
+            let lock = self.lock_for_drive(&drive_id);
+            let _guard = lock.lock().await;
+            self.run_task_full_sync_locked(
+                task_id,
+                mode,
+                refresh_cloud_tree_first,
+                dry_run,
+                duplicate_policy,
+                None,
+                false,
+            )
+            .await
+        } else {
+            self.run_task_full_sync_locked(
+                task_id,
+                mode,
+                refresh_cloud_tree_first,
+                dry_run,
+                duplicate_policy,
+                None,
+                false,
+            )
+            .await
+        }
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
+    async fn run_task_full_sync_locked(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        mode_override: Option<&str>,
+        skip_empty_history: bool,
+    ) -> Result<SyncExecutionStats> {
+        let mut task = self
+            .db
+            .get_task(task_id)?
+            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+
+        let cfg = self.db.load_config()?;
+        if !dry_run {
+            self.ensure_task_mount_healthy(&task, &cfg).await?;
+        }
+
+        let mut pre_sync_tree_notice: Option<String> = None;
+
+        if mode == SyncTriggerMode::FullTree
+            && refresh_cloud_tree_first
+            && !task.drive_id.is_empty()
+        {
+            let outcome = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+            if !dry_run && outcome.window_change_count > 0 && !outcome.rclone_hints.is_empty() {
+                let need_sync_rclone = task.strm_mode == StrmMode::Local
+                    || task.meta_download_source == MetaDownloadSource::LocalMount;
+                let rc_logs = self
+                    .dispatcher
+                    .notify_rclone(
+                        &cfg.rclone_shared_mappings,
+                        &cfg.rclone_targets,
+                        &outcome.rclone_hints,
+                        need_sync_rclone,
+                    )
+                    .await;
+                let did_rclone = !rc_logs.is_empty();
+                for msg in rc_logs {
+                    self.emit_log("INFO", "Rclone", msg);
+                }
+                if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
+                    tokio::time::sleep(Duration::from_secs(
+                        cfg.server.rclone_wait_seconds.min(120),
+                    ))
+                    .await;
+                }
+            }
+        } else if mode == SyncTriggerMode::FullTree
+            && !refresh_cloud_tree_first
+            && !task.drive_id.is_empty()
+            && mode_override != Some("TreeRebuildReconcile")
+        {
+            // Ensure local SQLite tree is fresh before reconciling!
+            if let Ok(Some(drv)) = self.db.get_drive(&task.drive_id) {
+                if !dry_run {
+                    if drv.total_nodes == 0 || drv.start_page_token.trim().is_empty() {
+                        self.emit_log(
+                            "WARN",
+                            "TreeHealth",
+                            format!(
+                                "网盘 '{}' 缺少目录树或游标，树同步前自动执行全量拉取目录树...",
+                                drv.drive_name
+                            ),
+                        );
+                        let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+                    } else if let Err(e) = self
+                        .run_drive_incremental_sync_locked(
+                            &task.drive_id,
+                            "PreTreeSyncCatchup",
+                            false,
+                        )
+                        .await
+                    {
+                        let es = e.to_string();
+                        if es.contains("HTTP 400") || es.contains("HTTP 410") || es.contains("pageToken") {
+                            self.emit_log(
+                                "WARN",
+                                "TreeHealth",
+                                format!(
+                                    "网盘 '{}' 增量游标已失效 ({})，自动触发全量拉取目录树自愈...",
+                                    drv.drive_name, es
+                                ),
+                            );
+                            let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+                        } else {
+                            self.emit_log(
+                                "WARN",
+                                "TreeHealth",
+                                format!(
+                                    "网盘 '{}' 树同步前置增量追平失败，将继续基于当前本地目录树对账: {}",
+                                    drv.drive_name, es
+                                ),
+                            );
+                        }
+                    }
+                } else if !drv.start_page_token.trim().is_empty() {
+                    // Read-only staleness peek for Dry-Run without advancing cursor
+                    if let Ok(Some(acc)) = self.db.get_account(&drv.account_id) {
+                        if let Ok((_, raw_pending)) = self
+                            .gdrive
+                            .fetch_incremental_changes(
+                                &acc,
+                                &drv.drive_id,
+                                drv.is_team_drive,
+                                &drv.start_page_token,
+                            )
+                            .await
+                        {
+                            if !raw_pending.is_empty() {
+                                pre_sync_tree_notice = Some(format!(
+                                    "[目录树提示] 云端尚有 {} 条未追平变更；正式执行「树同步」前会自动先增量追平至最新",
+                                    raw_pending.len()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let t0 = Instant::now();
+        let mode_label = mode_override.unwrap_or(match mode {
+            SyncTriggerMode::FullLocal => "full_local",
+            _ => "full_tree",
+        });
+        let mut stats = SyncExecutionStats {
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            mode: mode_label.to_string(),
+            dry_run,
+            ..Default::default()
+        };
+        if let Some(notice) = pre_sync_tree_notice {
+            stats.sample_actions.push(notice);
+        }
+
+        let friendly_action = if dry_run {
+            "全量演练 (Dry-Run)"
+        } else if mode == SyncTriggerMode::FullLocal {
+            "本地挂载扫描"
+        } else if mode_override == Some("TreeRebuildReconcile") {
+            "建树并发对账"
+        } else {
+            "全量目录树同步"
+        };
+        let task_job = self.begin_job(
+            "task_sync",
+            &task.id,
+            &task.name,
+            friendly_action,
+            "正在准备扫描...",
+        );
+        let task_job_id = task_job.id().to_string();
+        let task_ctrl = task_job.control();
+        let mut was_cancelled = false;
+        if !skip_empty_history {
+            self.emit_log(
+                "INFO",
+                "TaskSync",
+                format!("任务 '{}' 开始执行「{}」...", task.name, friendly_action),
+            );
+        }
+        let mut scanned_entries_total = 0usize;
+        let mut last_progress_report = Instant::now();
+
+        let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        if !dry_run {
+            std::fs::create_dir_all(&base_strm_root)?;
+        }
+
+        let strm_exts = parse_ext_set(&task.strm_exts);
+        let meta_exts = parse_ext_set(&task.meta_exts);
+        let upload_exts = parse_ext_set(&task.upload_meta_whitelist);
+        let exclude_kws = parse_keywords(&task.exclude_keywords);
+        let min_bytes = (task.min_video_size_mb as i64) * 1024 * 1024;
+        let mappings = task.effective_mappings();
+
+        let mut expected_strm_paths: HashSet<PathBuf> = HashSet::new();
+        let mut expected_meta_paths: HashSet<PathBuf> = HashSet::new();
+        let mut downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
+        // (mapping_strm_root, cloud_monitor_path)
+        let mut scanned_roots: Vec<(PathBuf, String)> = Vec::new();
+
+        let maybe_drive = if !task.drive_id.is_empty() {
+            self.db.get_drive(&task.drive_id)?
+        } else {
+            None
+        };
+        let maybe_acc = if let Some(ref d) = maybe_drive {
+            self.db.get_account(&d.account_id)?
+        } else {
+            None
+        };
+        let drive_name_str = maybe_drive
+            .as_ref()
+            .map(|d| d.drive_name.as_str())
+            .unwrap_or("");
+
+        for m in &mappings {
+            if task_ctrl.is_cancelled() {
+                was_cancelled = true;
+                break;
+            }
+            let m_strm_root = Self::resolve_mapping_strm_root(&base_strm_root, &m.strm_sub_dir);
+            if !dry_run {
+                std::fs::create_dir_all(&m_strm_root)?;
+            }
+            if !scanned_roots.iter().any(|(r, _)| r == &m_strm_root) {
+                scanned_roots.push((m_strm_root.clone(), m.cloud_path.clone()));
+            }
+
+            let mut scoped_task = task.clone();
+            scoped_task.local_mount_root =
+                Self::resolve_mapping_mount_root(&task, drive_name_str, m);
+
+            if mode == SyncTriggerMode::FullLocal {
+                let mount_root = PathBuf::from(scoped_task.local_mount_root.trim());
+                if scoped_task.local_mount_root.trim().is_empty() || !mount_root.exists() {
+                    bail!(
+                        "本地扫描模式要求有效的挂载源目录，当前 '{}' 不存在",
+                        scoped_task.local_mount_root
+                    );
+                }
+                self.update_job_progress(
+                    &task_job_id,
+                    format!("正在扫描本地目录 {}...", mount_root.display()),
+                    scanned_entries_total,
+                    None,
+                );
+                for entry in WalkDir::new(&mount_root).into_iter().flatten() {
+                    if task_ctrl.is_cancelled() {
+                        was_cancelled = true;
+                        break;
+                    }
+                    scanned_entries_total += 1;
+                    if scanned_entries_total % 64 == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    if scanned_entries_total % 250 == 0
+                        || last_progress_report.elapsed() >= Duration::from_secs(3)
+                    {
+                        last_progress_report = Instant::now();
+                        let phase_msg = format!(
+                            "已扫描 {} 项（新建 {} STRM）",
+                            scanned_entries_total, stats.strm_created
+                        );
+                        self.update_job_progress(
+                            &task_job_id,
+                            phase_msg.clone(),
+                            scanned_entries_total,
+                            None,
+                        );
+                        if !skip_empty_history {
+                            self.emit_log(
+                                "INFO",
+                                "TaskSync",
+                                format!("任务 '{}' 本地扫描进度：{}", task.name, phase_msg),
+                            );
+                        }
+                    }
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let full_src = entry.path();
+                    let Ok(rel_os) = full_src.strip_prefix(&mount_root) else {
+                        continue;
+                    };
+                    let rel_path = rel_os.to_string_lossy().replace('\\', "/");
+                    if is_excluded_by_keywords(&rel_path, &exclude_kws)
+                        || (scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
+                    {
+                        continue;
+                    }
+                    let fname = entry.file_name().to_string_lossy();
+                    let ext = file_ext_lower(&fname);
+                    let fsize = entry.metadata().map(|md| md.len() as i64).unwrap_or(0);
+
+                    if strm_exts.contains(&ext) {
+                        if fsize > 0 && fsize < min_bytes {
+                            continue;
+                        }
+                        let sp = target_strm_file_path(&m_strm_root, &rel_path);
+                        expected_strm_paths.insert(sp.clone());
+                        let link = build_strm_content(
+                            &scoped_task,
+                            &full_src.to_string_lossy(),
+                            &rel_path,
+                        );
+                        match write_strm_if_changed(
+                            &sp,
+                            &link,
+                            scoped_task.force_overwrite_strm,
+                            dry_run,
+                        )? {
+                            StrmWriteOutcome::Created => {
+                                stats.strm_created += 1;
+                                if stats.sample_actions.len() < 40 {
+                                    stats.sample_actions.push(format!("[+STRM] {}", rel_path));
+                                }
+                                downstream_events.push(DownstreamChangeEvent {
+                                    action: "create".into(),
+                                    media_kind: "strm".into(),
+                                    is_dir: false,
+                                    cloud_rel_path: rel_path,
+                                    local_path: sp.to_string_lossy().to_string(),
+                                    file_size: fsize,
+                                });
+                            }
+                            StrmWriteOutcome::Updated => stats.strm_updated += 1,
+                            StrmWriteOutcome::Unchanged => {}
+                        }
+                    } else if meta_exts.contains(&ext) {
+                        let dst_meta = Self::join_rel(&m_strm_root, &rel_path);
+                        expected_meta_paths.insert(dst_meta.clone());
+                        let dst_exists = dst_meta.exists();
+                        let same = dst_exists
+                            && dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1) == fsize;
+                        let src_mtime = entry
+                            .metadata()
+                            .ok()
+                            .and_then(|md| md.modified().ok())
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let dst_mtime = dst_meta
+                            .metadata()
+                            .and_then(|md| md.modified())
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+
+                        let dec = evaluate_alive_metadata(
+                            &scoped_task,
+                            true,
+                            dst_exists,
+                            same,
+                            src_mtime,
+                            dst_mtime,
+                            false,
+                            false,
+                        );
+                        if matches!(
+                            dec,
+                            AliveMetaDecision::DownloadFromCloud
+                                | AliveMetaDecision::OverwriteLocalFromCloud
+                        ) {
+                            if !dry_run {
+                                if let Some(p) = dst_meta.parent() {
+                                    std::fs::create_dir_all(p)?;
+                                }
+                                std::fs::copy(full_src, &dst_meta)?;
+                            }
+                            stats.meta_downloaded += 1;
+                        }
+                    }
+                }
+            } else {
+                let drive = maybe_drive
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("该任务未绑定 Google 网盘"))?;
+                let acc = maybe_acc
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("该网盘绑定的 Google 账号不存在"))?;
+
+                if drive.total_nodes == 0 {
+                    bail!(
+                        "网盘 '{}' 本地尚未建立目录树，请先执行全量拉取目录树",
+                        drive.drive_name
+                    );
+                }
+
+                let root_folder_id = if !m.cloud_folder_id.trim().is_empty() {
+                    m.cloud_folder_id.trim().to_string()
+                } else {
+                    self.db
+                        .find_folder_id_by_path(&drive.drive_id, &m.cloud_path)?
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "在网盘 '{}' 目录树中未找到路径 '{}'",
+                                drive.drive_name,
+                                m.cloud_path
+                            )
+                        })?
+                };
+
+                let monitor_prefix =
+                    Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+                let subtree_items = self
+                    .db
+                    .list_subtree_files_with_rel_path(&drive.drive_id, &root_folder_id)?;
+                let subtree_total = subtree_items.len();
+                self.update_job_progress(
+                    &task_job_id,
+                    format!("正在对账 {} 个目录树节点...", subtree_total),
+                    0,
+                    Some(subtree_total),
+                );
+
+                // Pre-index duplicate sibling directories and duplicate sibling files inside this subtree
+                let mut parent_of: HashMap<String, String> = HashMap::with_capacity(subtree_total);
+                let mut dir_groups: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+                let mut file_groups: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+                for (n, rp) in &subtree_items {
+                    parent_of.insert(n.id.clone(), n.parent_id.clone());
+                    let key = (
+                        n.parent_id.clone(),
+                        Database::sanitize_drive_segment(&n.name),
+                    );
+                    if n.is_dir {
+                        dir_groups
+                            .entry(key)
+                            .or_default()
+                            .push((n.id.clone(), rp.clone()));
+                    } else {
+                        file_groups
+                            .entry(key)
+                            .or_default()
+                            .push((n.id.clone(), rp.clone()));
+                    }
+                }
+                let mut dup_dir_by_id: HashMap<String, (String, usize)> = HashMap::new();
+                for entries in dir_groups.values() {
+                    if entries.len() > 1 {
+                        let cnt = entries.len();
+                        for (id, rp) in entries {
+                            dup_dir_by_id.insert(id.clone(), (rp.clone(), cnt));
+                        }
+                    }
+                }
+                let mut dup_file_by_id: HashMap<String, (String, usize)> = HashMap::new();
+                for entries in file_groups.values() {
+                    if entries.len() > 1 {
+                        let cnt = entries.len();
+                        for (id, rp) in entries {
+                            dup_file_by_id.insert(id.clone(), (rp.clone(), cnt));
+                        }
+                    }
+                }
+
+                struct PendingMetaDl {
+                    node: CloudNode,
+                    full_cp: String,
+                    rel_path: String,
+                    dst: PathBuf,
+                    local_mount_root: String,
+                    use_local_mount: bool,
+                    is_overwrite: bool,
+                }
+                struct PendingMetaUp {
+                    drive_id: String,
+                    parent_id: String,
+                    existing_file_id: Option<String>,
+                    file_name: String,
+                    src: PathBuf,
+                }
+                let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
+                let mut pending_meta_ups: Vec<PendingMetaUp> = Vec::new();
+
+                for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
+                    if task_ctrl.is_cancelled() {
+                        was_cancelled = true;
+                        break;
+                    }
+                    if (idx + 1) % 300 == 0 {
+                        self.update_job_progress(
+                            &task_job_id,
+                            format!("已对账 {}/{} 个节点（新建 {} STRM）", idx + 1, subtree_total, stats.strm_created),
+                            idx + 1,
+                            Some(subtree_total),
+                        );
+                    }
+                    if node.is_dir {
+                        continue;
+                    }
+                    if is_excluded_by_keywords(&rel_path, &exclude_kws)
+                        || (scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
+                    {
+                        continue;
+                    }
+                    let full_cp = format!("{}/{}", monitor_prefix.trim_end_matches('/'), rel_path);
+                    let ext = file_ext_lower(&node.name);
+                    if strm_exts.contains(&ext) {
+                        if node.size > 0 && node.size < min_bytes {
+                            continue;
+                        }
+                        let sp = target_strm_file_path(&m_strm_root, &rel_path);
+                        let is_first_for_sp = expected_strm_paths.insert(sp.clone());
+                        if !is_first_for_sp {
+                            continue;
+                        }
+
+                        // Detect duplicate ancestor folder or duplicate sibling file
+                        let mut dup_reason: Option<(&'static str, String, usize)> = None;
+                        let mut cur_parent = node.parent_id.as_str();
+                        let mut hop_guard = 0usize;
+                        while !cur_parent.is_empty()
+                            && cur_parent != root_folder_id
+                            && hop_guard < 64
+                        {
+                            hop_guard += 1;
+                            if let Some((dir_rel, cnt)) = dup_dir_by_id.get(cur_parent) {
+                                // Keep walking up so outermost duplicate folder is reported
+                                dup_reason = Some(("duplicate_dir", dir_rel.clone(), *cnt));
+                            }
+                            match parent_of.get(cur_parent) {
+                                Some(next_p) => cur_parent = next_p.as_str(),
+                                None => break,
+                            }
+                        }
+                        if dup_reason.is_none() {
+                            if let Some((file_rel, cnt)) = dup_file_by_id.get(&node.id) {
+                                dup_reason = Some(("duplicate_file", file_rel.clone(), *cnt));
+                            }
+                        }
+
+                        if let Some((kind, target, count)) = dup_reason {
+                            if !sp.exists() {
+                                let skipped = duplicate_policy == DuplicateStrmPolicy::Skip;
+                                if stats.duplicate_conflicts.len() < 200 {
+                                    stats.duplicate_conflicts.push(DuplicateStrmConflict {
+                                        rel_path: rel_path.clone(),
+                                        conflict_kind: kind.to_string(),
+                                        conflict_target: target,
+                                        duplicate_count: count,
+                                        skipped,
+                                    });
+                                }
+                                if skipped {
+                                    stats.duplicate_conflicts_skipped += 1;
+                                    if stats.sample_actions.len() < 40 {
+                                        stats
+                                            .sample_actions
+                                            .push(format!("[跳过重名冲突] {}", rel_path));
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+
+                        let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
+                        match write_strm_if_changed(
+                            &sp,
+                            &link,
+                            scoped_task.force_overwrite_strm,
+                            dry_run,
+                        )? {
+                            StrmWriteOutcome::Created => {
+                                stats.strm_created += 1;
+                                if stats.sample_actions.len() < 40 {
+                                    stats.sample_actions.push(format!("[+STRM] {}", rel_path));
+                                }
+                                downstream_events.push(DownstreamChangeEvent {
+                                    action: "create".into(),
+                                    media_kind: "strm".into(),
+                                    is_dir: false,
+                                    cloud_rel_path: full_cp,
+                                    local_path: sp.to_string_lossy().to_string(),
+                                    file_size: node.size,
+                                });
+                            }
+                            StrmWriteOutcome::Updated => stats.strm_updated += 1,
+                            StrmWriteOutcome::Unchanged => {}
+                        }
+                    } else if meta_exts.contains(&ext) {
+                        let dst_meta = Self::join_rel(&m_strm_root, &rel_path);
+                        expected_meta_paths.insert(dst_meta.clone());
+
+                        let local_exists = dst_meta.exists();
+                        let same_content = if local_exists {
+                            if !node.md5_checksum.is_empty() {
+                                compute_file_md5(&dst_meta)
+                                    .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
+                                    .unwrap_or(false)
+                            } else {
+                                dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1)
+                                    == node.size
+                            }
+                        } else {
+                            false
+                        };
+                        let local_mtime = dst_meta
+                            .metadata()
+                            .and_then(|md| md.modified())
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let can_upload =
+                            upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+                        let dec = evaluate_alive_metadata(
+                            &scoped_task,
+                            true,
+                            local_exists,
+                            same_content,
+                            node.modified_time,
+                            local_mtime,
+                            false,
+                            can_upload,
+                        );
+                        match dec {
+                            AliveMetaDecision::DownloadFromCloud
+                            | AliveMetaDecision::OverwriteLocalFromCloud => {
+                                if dry_run {
+                                    stats.meta_downloaded += 1;
+                                    if stats.sample_actions.len() < 40 {
+                                        stats.sample_actions.push(format!("[+元数据] {}", rel_path));
+                                    }
+                                } else {
+                                    let use_local_mount = scoped_task.meta_download_source
+                                        == MetaDownloadSource::LocalMount
+                                        && !scoped_task.local_mount_root.trim().is_empty();
+                                    pending_meta_dls.push(PendingMetaDl {
+                                        node,
+                                        full_cp,
+                                        rel_path,
+                                        dst: dst_meta,
+                                        local_mount_root: scoped_task.local_mount_root.clone(),
+                                        use_local_mount,
+                                        is_overwrite: dec
+                                            == AliveMetaDecision::OverwriteLocalFromCloud,
+                                    });
+                                }
+                            }
+                            AliveMetaDecision::UploadOverwriteToCloud => {
+                                if dry_run {
+                                    stats.meta_uploaded += 1;
+                                } else {
+                                    pending_meta_ups.push(PendingMetaUp {
+                                        drive_id: node.drive_id.clone(),
+                                        parent_id: node.parent_id.clone(),
+                                        existing_file_id: Some(node.id.clone()),
+                                        file_name: node.name.clone(),
+                                        src: dst_meta,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                // Concurrent SA-pooled metadata downloads for this mapping (auto-adaptive + 429 dynamic backoff)
+                if !was_cancelled && !pending_meta_dls.is_empty() {
+                    let dl_total = pending_meta_dls.len();
+                    let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
+                    let (read_accts, read_pkey, read_strat, _pc, read_cd) =
+                        self.resolve_drive_read_pool(drive, acc);
+                    let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
+                    let is_auto_conc = scoped_task.num_threads == 0;
+                    let dl_conc = Self::resolve_meta_download_streams(
+                        scoped_task.num_threads,
+                        read_accts.len(),
+                        read_projects,
+                        scoped_task.meta_download_cap,
+                        all_local_mount,
+                        dl_total,
+                    );
+                    let mode_tag = if is_auto_conc { "自动" } else { "手动" };
+                    self.update_job_progress(
+                        &task_job_id,
+                        format!(
+                            "正在拉取元数据 0/{}（{} {} 流 · 载体 {} 号）",
+                            dl_total,
+                            mode_tag,
+                            dl_conc,
+                            read_accts.len()
+                        ),
+                        0,
+                        Some(dl_total),
+                    );
+                    let active_conc = Arc::new(AtomicUsize::new(dl_conc));
+                    let inflight = Arc::new(AtomicUsize::new(0));
+                    let rl_streak = Arc::new(AtomicUsize::new(0));
+                    let slot_notify = Arc::new(tokio::sync::Notify::new());
+                    let done_cnt = Arc::new(AtomicUsize::new(0));
+                    let read_accts = Arc::new(read_accts);
+                    let mut handles = Vec::with_capacity(dl_total);
+
+                    for item in pending_meta_dls {
+                        // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
+                        loop {
+                            if task_ctrl.wait_if_paused_or_cancelled().await {
+                                was_cancelled = true;
+                                break;
+                            }
+                            let cur_cap = active_conc.load(Ordering::Relaxed).max(1);
+                            let cur_in = inflight.load(Ordering::Acquire);
+                            if cur_in < cur_cap {
+                                if inflight
+                                    .compare_exchange(
+                                        cur_in,
+                                        cur_in + 1,
+                                        Ordering::AcqRel,
+                                        Ordering::Relaxed,
+                                    )
+                                    .is_ok()
+                                {
+                                    break;
+                                }
+                            } else {
+                                let _ = tokio::time::timeout(
+                                    Duration::from_millis(250),
+                                    slot_notify.notified(),
+                                )
+                                .await;
+                            }
+                        }
+                        if was_cancelled {
+                            break;
+                        }
+                        let hub = self.gdrive.clone();
+                        let accts = read_accts.clone();
+                        let pkey = read_pkey.clone();
+                        let did = drive.drive_id.clone();
+                        let coord = self.clone();
+                        let jid = task_job_id.clone();
+                        let dc = done_cnt.clone();
+                        let ctrl = task_ctrl.clone();
+                        let acct_n = accts.len();
+                        let ac_ref = active_conc.clone();
+                        let in_ref = inflight.clone();
+                        let rl_ref = rl_streak.clone();
+                        let nfy_ref = slot_notify.clone();
+
+                        handles.push(tokio::spawn(async move {
+                            struct SlotGuard(Arc<AtomicUsize>, Arc<tokio::sync::Notify>);
+                            impl Drop for SlotGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::Release);
+                                    self.1.notify_one();
+                                }
+                            }
+                            let _slot_guard = SlotGuard(in_ref, nfy_ref);
+                            if ctrl.is_cancelled() {
+                                return None;
+                            }
+                            let res: Result<()> = async {
+                                if let Some(p) = item.dst.parent() {
+                                    std::fs::create_dir_all(p)?;
+                                }
+                                if item.use_local_mount {
+                                    let src = Self::join_rel(
+                                        Path::new(&item.local_mount_root),
+                                        &item.rel_path,
+                                    );
+                                    std::fs::copy(src, &item.dst)?;
+                                } else {
+                                    let bytes = hub
+                                        .download_file_bytes_pooled(
+                                            &accts,
+                                            &pkey,
+                                            read_strat,
+                                            read_cd,
+                                            &did,
+                                            &item.node.id,
+                                        )
+                                        .await?;
+                                    std::fs::write(&item.dst, &bytes)?;
+                                }
+                                Ok(())
+                            }
+                            .await;
+                            match &res {
+                                Ok(()) => {
+                                    rl_ref.store(0, Ordering::Relaxed);
+                                }
+                                Err(e) => {
+                                    if !item.use_local_mount
+                                        && GoogleDriveHub::classify_error(&e.to_string())
+                                            == PoolErrorKind::RateLimited
+                                    {
+                                        let streak = rl_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                                        if streak >= 2 {
+                                            rl_ref.store(0, Ordering::Relaxed);
+                                            let prev = ac_ref.load(Ordering::Relaxed);
+                                            if prev > 2 {
+                                                let next = (prev / 2).max(2);
+                                                if ac_ref
+                                                    .compare_exchange(
+                                                        prev,
+                                                        next,
+                                                        Ordering::AcqRel,
+                                                        Ordering::Relaxed,
+                                                    )
+                                                    .is_ok()
+                                                {
+                                                    coord.emit_log(
+                                                        "WARN",
+                                                        "SyncMeta",
+                                                        format!(
+                                                            "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                                            prev, next
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
+                            if done % 10 == 0 || done == dl_total {
+                                let cur_c = ac_ref.load(Ordering::Relaxed);
+                                coord.update_job_progress(
+                                    &jid,
+                                    format!(
+                                        "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
+                                        done, dl_total, mode_tag, cur_c, acct_n
+                                    ),
+                                    done,
+                                    Some(dl_total),
+                                );
+                            }
+                            Some((item, res))
+                        }));
+                    }
+
+                    for h in handles {
+                        if let Ok(Some((item, res))) = h.await {
+                            match res {
+                                Ok(()) => {
+                                    stats.meta_downloaded += 1;
+                                    downstream_events.push(DownstreamChangeEvent {
+                                        action: if item.is_overwrite {
+                                            "update_meta".into()
+                                        } else {
+                                            "create".into()
+                                        },
+                                        media_kind: "metadata".into(),
+                                        is_dir: false,
+                                        cloud_rel_path: item.full_cp,
+                                        local_path: item.dst.to_string_lossy().to_string(),
+                                        file_size: item.node.size,
+                                    });
+                                }
+                                Err(e) => stats.errors.push(format!("{}: {}", item.rel_path, e)),
+                            }
+                        }
+                    }
+                }
+
+                // Gentle concurrent metadata overwrite uploads using writable accounts
+                if !was_cancelled && !pending_meta_ups.is_empty() {
+                    let (w_accts, w_pkey, w_strat, w_cd) =
+                        self.resolve_drive_write_pool(drive, acc, None, false);
+                    if w_accts.is_empty() {
+                        stats.errors.push(
+                            "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）"
+                                .to_string(),
+                        );
+                    } else {
+                        let up_conc = Self::resolve_meta_upload_streams(
+                            scoped_task.meta_upload_streams,
+                            w_accts.len(),
+                            scoped_task.meta_upload_cap,
+                            pending_meta_ups.len(),
+                        );
+                        let sem = Arc::new(Semaphore::new(up_conc));
+                        let w_accts = Arc::new(w_accts);
+                        let mut handles = Vec::with_capacity(pending_meta_ups.len());
+                        for up in pending_meta_ups {
+                            let permit = sem.clone().acquire_owned().await?;
+                            if task_ctrl.wait_if_paused_or_cancelled().await {
+                                was_cancelled = true;
+                                drop(permit);
+                                break;
+                            }
+                            let hub = self.gdrive.clone();
+                            let db = self.db.clone();
+                            let accts = w_accts.clone();
+                            let pkey = w_pkey.clone();
+                            handles.push(tokio::spawn(async move {
+                                let _permit = permit;
+                                let bytes = match std::fs::read(&up.src) {
+                                    Ok(b) => b,
+                                    Err(e) => return Err(e.to_string()),
+                                };
+                                match hub
+                                    .upload_metadata_file_pooled(
+                                        &accts,
+                                        &pkey,
+                                        w_strat,
+                                        w_cd,
+                                        &up.drive_id,
+                                        &up.parent_id,
+                                        up.existing_file_id.as_deref(),
+                                        &up.file_name,
+                                        &bytes,
+                                    )
+                                    .await
+                                {
+                                    Ok(up_node) => {
+                                        let _ = db.record_self_upload(
+                                            &up_node.id,
+                                            &up_node.md5_checksum,
+                                        );
+                                        let _ = db.upsert_node(&up_node);
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
+                            }));
+                        }
+                        for h in handles {
+                            if let Ok(res) = h.await {
+                                match res {
+                                    Ok(()) => stats.meta_uploaded += 1,
+                                    Err(e) => stats.errors.push(e),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Orphan STRM & local-only metadata scan ONLY inside mapped target roots.
+        // CRITICAL: Never run orphan cleanup if the user cancelled midway, otherwise un-scanned
+        // existing STRMs would be falsely treated as orphans and deleted!
+        let mut stale_strms: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut local_only_metas: Vec<(PathBuf, String, String, String)> = Vec::new();
+
+        if was_cancelled {
+            stats
+                .sample_actions
+                .push("[已手动停止] 已跳过孤儿清理阶段，本次已生成的 STRM 已保留".into());
+            self.emit_log(
+                "WARN",
+                "TaskSync",
+                format!(
+                    "任务 '{}' 已手动停止，安全跳过孤儿清理（本次已新建 {} STRM）",
+                    task.name, stats.strm_created
+                ),
+            );
+        } else {
+            for (m_strm_root, m_cloud_path) in &scanned_roots {
+                if !m_strm_root.exists() {
+                    continue;
+                }
+                for entry in WalkDir::new(m_strm_root).into_iter().flatten() {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let p = entry.path().to_path_buf();
+                    let fname = entry.file_name().to_string_lossy();
+                    let ext = file_ext_lower(&fname);
+                    if ext == ".strm" {
+                        if !expected_strm_paths.contains(&p) {
+                            stale_strms.push((p, m_strm_root.clone()));
+                        }
+                    } else if meta_exts.contains(&ext) && !expected_meta_paths.contains(&p) {
+                        if let Ok(rel_os) = p.strip_prefix(m_strm_root) {
+                            let rel_s = rel_os.to_string_lossy().replace('\\', "/");
+                            local_only_metas.push((p, rel_s, ext, m_cloud_path.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        let total_existing = expected_strm_paths.len() + stale_strms.len();
+        if let Some(reason) = if dry_run || was_cancelled {
+            None
+        } else {
+            Self::should_trigger_circuit_breaker(
+                task.circuit_breaker_enabled,
+                task.max_delete_count,
+                task.max_delete_ratio,
+                stale_strms.len(),
+                stats.strm_created,
+                total_existing,
+            )
+        } {
+            let batch = PendingApprovalBatch {
+                id: Uuid::new_v4().to_string(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                created_at: Utc::now(),
+                reason,
+                delete_strm_paths: stale_strms
+                    .iter()
+                    .map(|(p, _)| p.to_string_lossy().to_string())
+                    .collect(),
+                delete_folder_paths: Vec::new(),
+            };
+            self.db.save_pending_approval(&batch)?;
+            stats.circuit_breaker_triggered = true;
+            stats.pending_approval_id = Some(batch.id);
+            self.emit_log("WARN", "DeleteGuard", &batch.reason);
+            let _ = self
+                .dispatcher
+                .broadcast_notification(
+                    &cfg,
+                    &self.gdrive.get_client(),
+                    "circuit_breaker",
+                    "StrmFlow 全量同步删除阈值告警",
+                    &batch.reason,
+                )
+                .await;
+        } else {
+            for (sp, m_strm_root) in &stale_strms {
+                if !dry_run {
+                    let _ = std::fs::remove_file(sp);
+                }
+                stats.strm_deleted += 1;
+                if stats.sample_actions.len() < 40 {
+                    stats
+                        .sample_actions
+                        .push(format!("[-失效STRM] {}", sp.display()));
+                }
+                downstream_events.push(DownstreamChangeEvent {
+                    action: "delete".into(),
+                    media_kind: "strm".into(),
+                    is_dir: false,
+                    cloud_rel_path: String::new(),
+                    local_path: sp.to_string_lossy().to_string(),
+                    file_size: 0,
+                });
+                if task.enable_paired_orphan_gc {
+                    if let Ok(gc_list) = gc_after_strm_deleted(
+                        m_strm_root,
+                        sp,
+                        task.protect_subtitles_on_delete,
+                        task.clean_empty_folders,
+                        dry_run,
+                    ) {
+                        stats.meta_deleted_or_gc += gc_list.len();
+                    }
+                }
+            }
+        }
+
+        struct PendingLocalUpload {
+            lp: PathBuf,
+            rel_s: String,
+            parent_fid: String,
+            fname: String,
+        }
+        let mut pending_local_uploads: Vec<PendingLocalUpload> = Vec::new();
+
+        for (lp, rel_s, ext, m_cloud_path) in local_only_metas {
+            if !lp.exists() {
+                continue;
+            }
+            let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&rel_s);
+            let dec =
+                evaluate_alive_metadata(&task, false, true, false, 0, 0, false, can_upload);
+            match dec {
+                AliveMetaDecision::DeleteLocal => {
+                    if !dry_run {
+                        let _ = std::fs::remove_file(&lp);
+                    }
+                    stats.meta_deleted_or_gc += 1;
+                    if stats.sample_actions.len() < 40 {
+                        stats.sample_actions.push(format!("[-多余元数据] {}", rel_s));
+                    }
+                }
+                AliveMetaDecision::UploadNewToCloud => {
+                    if let (Some(ref drive), Some(_)) = (&maybe_drive, &maybe_acc) {
+                        let parent_rel = Path::new(&rel_s)
+                            .parent()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        let full_parent_cp = if parent_rel.is_empty() {
+                            m_cloud_path.clone()
+                        } else {
+                            format!("{}/{}", m_cloud_path.trim_end_matches('/'), parent_rel)
+                        };
+                        if let Ok(Some(parent_fid)) =
+                            self.db
+                                .find_folder_id_by_path(&drive.drive_id, &full_parent_cp)
+                        {
+                            if dry_run {
+                                stats.meta_uploaded += 1;
+                                if stats.sample_actions.len() < 40 {
+                                    stats.sample_actions.push(format!("[拟上传] {}", rel_s));
+                                }
+                            } else {
+                                let fname = lp
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+                                pending_local_uploads.push(PendingLocalUpload {
+                                    lp,
+                                    rel_s,
+                                    parent_fid,
+                                    fname,
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !was_cancelled && !pending_local_uploads.is_empty() {
+            if let (Some(ref drive), Some(ref acc)) = (&maybe_drive, &maybe_acc) {
+                let (w_accts, w_pkey, w_strat, w_cd) =
+                    self.resolve_drive_write_pool(drive, acc, None, false);
+                if w_accts.is_empty() {
+                    stats.errors.push(
+                        "本地新增元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）"
+                            .to_string(),
+                    );
+                } else {
+                    let up_conc = Self::resolve_meta_upload_streams(
+                        task.meta_upload_streams,
+                        w_accts.len(),
+                        task.meta_upload_cap,
+                        pending_local_uploads.len(),
+                    );
+                    let sem = Arc::new(Semaphore::new(up_conc));
+                    let w_accts = Arc::new(w_accts);
+                    let mut handles = Vec::with_capacity(pending_local_uploads.len());
+                    for item in pending_local_uploads {
+                        let permit = sem.clone().acquire_owned().await?;
+                        if task_ctrl.wait_if_paused_or_cancelled().await {
+                            drop(permit);
+                            break;
+                        }
+                        let hub = self.gdrive.clone();
+                        let db = self.db.clone();
+                        let accts = w_accts.clone();
+                        let pkey = w_pkey.clone();
+                        let did = drive.drive_id.clone();
+                        handles.push(tokio::spawn(async move {
+                            let _permit = permit;
+                            let bytes = match std::fs::read(&item.lp) {
+                                Ok(b) => b,
+                                Err(e) => return (item.rel_s, Err(e.to_string())),
+                            };
+                            match hub
+                                .upload_metadata_file_pooled(
+                                    &accts,
+                                    &pkey,
+                                    w_strat,
+                                    w_cd,
+                                    &did,
+                                    &item.parent_fid,
+                                    None,
+                                    &item.fname,
+                                    &bytes,
+                                )
+                                .await
+                            {
+                                Ok(uploaded_node) => {
+                                    let _ = db.record_self_upload(
+                                        &uploaded_node.id,
+                                        &uploaded_node.md5_checksum,
+                                    );
+                                    let _ = db.upsert_node(&uploaded_node);
+                                    (item.rel_s, Ok(()))
+                                }
+                                Err(e) => (item.rel_s, Err(e.to_string())),
+                            }
+                        }));
+                    }
+                    for h in handles {
+                        if let Ok((rel_s, res)) = h.await {
+                            match res {
+                                Ok(()) => {
+                                    stats.meta_uploaded += 1;
+                                    if stats.sample_actions.len() < 40 {
+                                        stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
+                                    }
+                                }
+                                Err(e) => stats.errors.push(e),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stats.duration_ms = t0.elapsed().as_millis();
+
+        if !dry_run && stats.duplicate_conflicts_skipped > 0 {
+            self.emit_log(
+                "WARN",
+                "DuplicateGuard",
+                format!(
+                    "任务 '{}' 树同步检测到 {} 个 STRM 位于云端重名目录/重名文件下，已自动跳过生成（请前往「网盘与目录树 → 重名检测与整合」合并后再同步，或按需强制生成）",
+                    task.name, stats.duplicate_conflicts_skipped
+                ),
+            );
+        }
+
+        if !dry_run {
+            let has_effective_activity = stats.strm_created > 0
+                || stats.strm_updated > 0
+                || stats.strm_deleted > 0
+                || stats.folders_fast_deleted > 0
+                || stats.meta_downloaded > 0
+                || stats.meta_uploaded > 0
+                || stats.meta_deleted_or_gc > 0
+                || stats.duplicate_conflicts_skipped > 0
+                || stats.circuit_breaker_triggered
+                || !stats.errors.is_empty();
+            if !skip_empty_history || has_effective_activity {
+                task.last_run_at = Some(Utc::now());
+                task.last_status = if was_cancelled {
+                    format!(
+                        "{} (已手动停止): +{} / -0 STRM ({}ms)",
+                        mode_label, stats.strm_created, stats.duration_ms
+                    )
+                } else if stats.duplicate_conflicts_skipped > 0 {
+                    format!(
+                        "{}: +{} / -{} STRM, 跳过重名冲突 {} ({}ms)",
+                        mode_label,
+                        stats.strm_created,
+                        stats.strm_deleted,
+                        stats.duplicate_conflicts_skipped,
+                        stats.duration_ms
+                    )
+                } else {
+                    format!(
+                        "{}: +{} / -{} STRM ({}ms)",
+                        mode_label, stats.strm_created, stats.strm_deleted, stats.duration_ms
+                    )
+                };
+                let _ = self.db.upsert_task(&task);
+                let _ = self.db.append_history(&stats);
+                self.emit_log(
+                    "SUCCESS",
+                    "TaskSync",
+                    format!(
+                        "任务 '{}' 「{}」完成：+{} / -{} STRM，元数据 +{}/-{}，耗时 {}ms",
+                        task.name,
+                        friendly_action,
+                        stats.strm_created,
+                        stats.strm_deleted,
+                        stats.meta_downloaded,
+                        stats.meta_deleted_or_gc,
+                        stats.duration_ms
+                    ),
+                );
+                crate::workflow::dispatch_internal_event(
+                    self.clone(),
+                    "task_completed",
+                    if task.drive_id.is_empty() {
+                        None
+                    } else {
+                        Some(task.drive_id.clone())
+                    },
+                    Some(task.id.clone()),
+                    serde_json::json!({
+                        "task_id": task.id,
+                        "task_name": task.name,
+                        "mode": mode_label,
+                        "strm_created": stats.strm_created,
+                        "strm_deleted": stats.strm_deleted,
+                    }),
+                );
+                if stats.circuit_breaker_triggered {
+                    crate::workflow::dispatch_internal_event(
+                        self.clone(),
+                        "circuit_breaker_triggered",
+                        if task.drive_id.is_empty() {
+                            None
+                        } else {
+                            Some(task.drive_id.clone())
+                        },
+                        Some(task.id.clone()),
+                        serde_json::json!({
+                            "task_id": task.id,
+                            "task_name": task.name,
+                        }),
+                    );
+                }
+            }
+
+            if !downstream_events.is_empty() {
+                let protected_roots: Vec<String> = scanned_roots
+                    .iter()
+                    .flat_map(|(r, cp)| {
+                        [
+                            norm_slash_path(&r.to_string_lossy()),
+                            norm_slash_path(cp),
+                        ]
+                    })
+                    .collect();
+                self.record_downstream_media_activities(
+                    &task,
+                    &downstream_events,
+                    stats.meta_deleted_or_gc,
+                );
+                for m in self
+                    .dispatcher
+                    .notify_emby_changes(&cfg.emby_servers, &downstream_events, &protected_roots)
+                    .await
+                {
+                    self.emit_log("INFO", "Emby", m);
+                }
+                for m in self
+                    .dispatcher
+                    .notify_outbound_webhooks(
+                        &cfg.outbound_webhooks,
+                        &task.name,
+                        &task.drive_id,
+                        &downstream_events,
+                        &protected_roots,
+                    )
+                    .await
+                {
+                    self.emit_log("INFO", "Webhook", m);
+                }
+                let summary = IntegrationDispatcher::format_tree_summary(
+                    "StrmFlow 全量同步报告",
+                    &stats,
+                    &downstream_events,
+                );
+                let _ = self
+                    .dispatcher
+                    .broadcast_notification(
+                        &cfg,
+                        &self.gdrive.get_client(),
+                        "sync_task",
+                        "StrmFlow 同步任务完成",
+                        &summary,
+                    )
+                    .await;
+            }
+        }
+
+        Ok(stats)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_single_cloud_meta_item(
+        &self,
+        task: &SyncTask,
+        acc: &GoogleAccount,
+        node: &CloudNode,
+        full_cp: &str,
+        rel_path: &str,
+        strm_root: &Path,
+        upload_exts: &HashSet<String>,
+        dry_run: bool,
+        stats: &mut SyncExecutionStats,
+        downstream_events: &mut Vec<DownstreamChangeEvent>,
+    ) {
+        let dst = Self::join_rel(strm_root, rel_path);
+        let local_exists = dst.exists();
+        let same_content = if local_exists {
+            if !node.md5_checksum.is_empty() {
+                compute_file_md5(&dst)
+                    .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
+                    .unwrap_or(false)
+            } else {
+                dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == node.size
+            }
+        } else {
+            false
+        };
+
+        let local_mtime = dst
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let ext = file_ext_lower(&node.name);
+        let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+
+        let dec = evaluate_alive_metadata(
+            task,
+            true,
+            local_exists,
+            same_content,
+            node.modified_time,
+            local_mtime,
+            false,
+            can_upload,
+        );
+
+        match dec {
+            AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
+                let is_overwrite = dec == AliveMetaDecision::OverwriteLocalFromCloud;
+                if dry_run {
+                    stats.meta_downloaded += 1;
+                    if stats.sample_actions.len() < 40 {
+                        stats.sample_actions.push(format!("[+元数据] {}", rel_path));
+                    }
+                    return;
+                }
+                let write_res: Result<()> = async {
+                    if let Some(p) = dst.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    if task.meta_download_source == MetaDownloadSource::LocalMount
+                        && !task.local_mount_root.trim().is_empty()
+                    {
+                        let src = Self::join_rel(Path::new(&task.local_mount_root), rel_path);
+                        std::fs::copy(src, &dst)?;
+                    } else {
+                        let bytes = if let Ok(Some(drv)) = self.db.get_drive(&node.drive_id) {
+                            self.download_cloud_file_bytes(&drv, acc, &node.id).await?
+                        } else {
+                            self.gdrive.download_file_bytes(acc, &node.id).await?
+                        };
+                        std::fs::write(&dst, &bytes)?;
+                    }
+                    Ok(())
+                }
+                .await;
+
+                match write_res {
+                    Ok(()) => {
+                        stats.meta_downloaded += 1;
+                        downstream_events.push(DownstreamChangeEvent {
+                            action: if is_overwrite {
+                                "update_meta".into()
+                            } else {
+                                "create".into()
+                            },
+                            media_kind: "metadata".into(),
+                            is_dir: false,
+                            cloud_rel_path: full_cp.to_string(),
+                            local_path: dst.to_string_lossy().to_string(),
+                            file_size: node.size,
+                        });
+                    }
+                    Err(e) => stats.errors.push(e.to_string()),
+                }
+            }
+            AliveMetaDecision::UploadOverwriteToCloud => {
+                if dry_run {
+                    stats.meta_uploaded += 1;
+                    return;
+                }
+                if let Ok(bytes) = std::fs::read(&dst) {
+                    match self
+                        .gdrive
+                        .upload_metadata_file(
+                            acc,
+                            &node.drive_id,
+                            &node.parent_id,
+                            Some(&node.id),
+                            &node.name,
+                            &bytes,
+                        )
+                        .await
+                    {
+                        Ok(up_node) => {
+                            let _ = self
+                                .db
+                                .record_self_upload(&up_node.id, &up_node.md5_checksum);
+                            let _ = self.db.upsert_node(&up_node);
+                            stats.meta_uploaded += 1;
+                        }
+                        Err(e) => stats.errors.push(e.to_string()),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
+        let batch = self
+            .db
+            .take_pending_approval(batch_id)?
+            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+        let task = self.db.get_task(&batch.task_id)?;
+        let strm_root = task
+            .as_ref()
+            .map(|t| PathBuf::from(&t.strm_output_dir))
+            .unwrap_or_default();
+        let protect_subs = task
+            .as_ref()
+            .map(|t| t.protect_subtitles_on_delete)
+            .unwrap_or(false);
+        let meta_exts = task
+            .as_ref()
+            .map(|t| parse_ext_set(&t.meta_exts))
+            .unwrap_or_default();
+
+        let mut stats = SyncExecutionStats {
+            task_id: batch.task_id.clone(),
+            task_name: batch.task_name.clone(),
+            mode: "delete_approved".into(),
+            ..Default::default()
+        };
+
+        for fp in &batch.delete_folder_paths {
+            let p = PathBuf::from(fp);
+            if p.exists() && !strm_root.as_os_str().is_empty() {
+                let r = smart_delete_local_folder_subtree(
+                    &strm_root,
+                    &p,
+                    &meta_exts,
+                    protect_subs,
+                    true,
+                    false,
+                )?;
+                stats.strm_deleted += r.deleted_strm_count;
+                stats.meta_deleted_or_gc += r.deleted_meta_count;
+                if r.used_direct_fastpath {
+                    stats.folders_fast_deleted += 1;
+                }
+            }
+        }
+        for sp_s in &batch.delete_strm_paths {
+            let sp = PathBuf::from(sp_s);
+            if sp.exists() {
+                let _ = std::fs::remove_file(&sp);
+                stats.strm_deleted += 1;
+                if !strm_root.as_os_str().is_empty() {
+                    if let Ok(gc) =
+                        gc_after_strm_deleted(&strm_root, &sp, protect_subs, true, false)
+                    {
+                        stats.meta_deleted_or_gc += gc.len();
+                    }
+                }
+            }
+        }
+        self.db.append_history(&stats)?;
+        self.emit_log(
+            "SUCCESS",
+            "DeleteGuard",
+            format!(
+                "已放行任务 '{}' 的挂起删除批次（清理 {} 个 STRM）",
+                batch.task_name, stats.strm_deleted
+            ),
+        );
+        Ok(stats)
+    }
+
+    pub fn normalize_monitor_prefix(drive_name: &str, raw_monitor_path: &str) -> String {
+        let clean = raw_monitor_path.trim().replace('\\', "/");
+        let trimmed = clean.trim_matches('/');
+        if trimmed.is_empty() {
+            return format!("/{}", drive_name);
+        }
+        if trimmed == drive_name || trimmed.starts_with(&format!("{}/", drive_name)) {
+            format!("/{}", trimmed)
+        } else {
+            format!("/{}/{}", drive_name, trimmed)
+        }
+    }
+
+    pub fn strip_monitor_scope(full_cloud_path: &str, monitor_prefix: &str) -> Option<String> {
+        let p = full_cloud_path.trim_end_matches('/');
+        let m = monitor_prefix.trim_end_matches('/');
+        if p == m {
+            return Some(String::new());
+        }
+        let with_slash = format!("{}/", m);
+        if p.starts_with(&with_slash) {
+            return Some(p[with_slash.len()..].to_string());
+        }
+        None
+    }
+
+    fn record_downstream_media_activities(
+        &self,
+        task: &SyncTask,
+        events: &[DownstreamChangeEvent],
+        total_meta_gc: usize,
+    ) {
+        let now_str = Utc::now().to_rfc3339();
+        let mut records = Vec::new();
+        let mut gc_assigned = false;
+        for ev in events {
+            if ev.media_kind != "strm" && !(ev.media_kind == "folder" && ev.action == "delete") {
+                continue;
+            }
+            let action = if ev.media_kind == "folder" && ev.action == "delete" {
+                "folder_deleted"
+            } else if ev.action == "delete" {
+                "deleted"
+            } else if ev.action == "wash_upgrade" {
+                "updated"
+            } else {
+                "added"
+            };
+            let rel_source = if !ev.cloud_rel_path.is_empty() {
+                ev.cloud_rel_path.as_str()
+            } else {
+                ev.local_path.as_str()
+            };
+            let (title, ep, fname) = parse_media_title_and_episode(rel_source);
+            let gc_for_row = if (action == "deleted" || action == "folder_deleted") && !gc_assigned {
+                gc_assigned = true;
+                total_meta_gc
+            } else {
+                0
+            };
+            records.push(MediaActivityRecord {
+                id: 0,
+                created_at: now_str.clone(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                action: action.to_string(),
+                media_title: if title.is_empty() { fname.clone() } else { title },
+                episode_label: ep,
+                file_name: fname,
+                rel_path: rel_source.to_string(),
+                file_size: ev.file_size,
+                meta_gc_count: gc_for_row,
+                poster_url: None,
+                emby_web_url: None,
+            });
+            if records.len() >= 60 {
+                break;
+            }
+        }
+        let _ = self.db.append_media_activities(&records);
+    }
+
+    pub fn coalesce_raw_changes(raw_changes: Vec<DriveChangeEntry>) -> Vec<DriveChangeEntry> {
+        let mut last_idx_by_id: HashMap<String, usize> = HashMap::with_capacity(raw_changes.len());
+        for (idx, ch) in raw_changes.iter().enumerate() {
+            last_idx_by_id.insert(ch.file_id.clone(), idx);
+        }
+        raw_changes
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, ch)| {
+                if last_idx_by_id.get(&ch.file_id).copied() == Some(idx) {
+                    Some(ch)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Smart anti-wipeout circuit breaker evaluation.
+    /// - Uses net deletes (`planned_deletes - planned_creates`) so show renames / moves never false-trigger.
+    /// - Percentage guard requires both a meaningful library (`total_existing >= 100`) and a minimum floor (`>= 50` net deletes)
+    ///   so deleting 1~2 regular shows (12~48 eps) never interrupts daily usage.
+    /// - Still catches 100% library wipeouts even on smaller tasks (`total_existing >= 20 && net_deletes >= total_existing`).
+    pub fn should_trigger_circuit_breaker(
+        enabled: bool,
+        max_delete_count: usize,
+        max_delete_ratio: f64,
+        planned_deletes: usize,
+        planned_creates: usize,
+        total_existing_strms: usize,
+    ) -> Option<String> {
+        if !enabled || planned_deletes == 0 {
+            return None;
+        }
+        let net_deletes = planned_deletes.saturating_sub(planned_creates);
+        if net_deletes == 0 {
+            return None;
+        }
+        if total_existing_strms >= 20 && net_deletes >= total_existing_strms {
+            return Some(format!(
+                "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发防炸库熔断等待确认",
+                net_deletes, total_existing_strms
+            ));
+        }
+        if net_deletes > max_delete_count {
+            return Some(format!(
+                "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
+                net_deletes, max_delete_count
+            ));
+        }
+        let ratio_floor = 50usize.min(max_delete_count.max(1));
+        if total_existing_strms >= 100 && net_deletes >= ratio_floor {
+            let ratio = net_deletes as f64 / total_existing_strms as f64;
+            if ratio > max_delete_ratio {
+                return Some(format!(
+                    "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
+                    net_deletes,
+                    ratio * 100.0,
+                    max_delete_ratio * 100.0
+                ));
+            }
+        }
+        None
+    }
+
+    fn join_rel(base: &Path, rel: &str) -> PathBuf {
+        let mut out = base.to_path_buf();
+        for seg in rel.replace('\\', "/").split('/').filter(|s| !s.is_empty()) {
+            out.push(seg);
+        }
+        out
+    }
+
+    fn format_human_bytes(bytes: i64) -> String {
+        if bytes <= 0 {
+            return "0 B".to_string();
+        }
+        let units = ["B", "KB", "MB", "GB", "TB"];
+        let mut val = bytes as f64;
+        let mut idx = 0usize;
+        while val >= 1024.0 && idx < units.len() - 1 {
+            val /= 1024.0;
+            idx += 1;
+        }
+        if idx >= 2 {
+            format!("{:.2} {}", val, units[idx])
+        } else {
+            format!("{:.0} {}", val, units[idx])
+        }
+    }
+
+    fn make_conflict_rename(orig_name: &str, existing_names: &HashSet<String>) -> String {
+        let (stem, ext) = match orig_name.rfind('.') {
+            Some(pos) if pos > 0 => (&orig_name[..pos], &orig_name[pos..]),
+            _ => (orig_name, ""),
+        };
+        for n in 2..1000usize {
+            let cand = format!("{} (conflict-{}){}", stem, n, ext);
+            if !existing_names.contains(&cand) {
+                return cand;
+            }
+        }
+        format!(
+            "{} (conflict-{}){}",
+            stem,
+            &Uuid::new_v4().simple().to_string()[..6],
+            ext
+        )
+    }
+
+    fn resolve_path_in_map(
+        nodes: &HashMap<String, CloudNode>,
+        start_id: &str,
+    ) -> (String, usize) {
+        let mut segs: Vec<String> = Vec::new();
+        let mut cur = start_id.to_string();
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..64 {
+            if cur.is_empty() || !seen.insert(cur.clone()) {
+                break;
+            }
+            if let Some(node) = nodes.get(&cur) {
+                if !node.name.is_empty() {
+                    segs.push(Database::sanitize_drive_segment(&node.name));
+                }
+                if node.parent_id.is_empty() || node.id == node.parent_id {
+                    break;
+                }
+                cur = node.parent_id.clone();
+            } else {
+                break;
+            }
+        }
+        segs.reverse();
+        let depth = segs.len();
+        let path = if segs.is_empty() {
+            format!("/_unresolved/{}", start_id)
+        } else {
+            format!("/{}", segs.join("/"))
+        };
+        (path, depth)
+    }
+
+    fn is_video_filename_for_dedupe(name: &str) -> bool {
+        let ext = file_ext_lower(name);
+        matches!(
+            ext.as_str(),
+            ".mkv"
+                | ".mp4"
+                | ".avi"
+                | ".ts"
+                | ".m2ts"
+                | ".iso"
+                | ".mov"
+                | ".wmv"
+                | ".flv"
+                | ".rmvb"
+                | ".webm"
+                | ".mpg"
+                | ".mpeg"
+                | ".m4v"
+                | ".bdmv"
+        )
+    }
+
+    fn format_unix_ts_short(ts: i64) -> String {
+        if ts <= 0 {
+            return "未知时间".to_string();
+        }
+        chrono::DateTime::from_timestamp(ts, 0)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| ts.to_string())
+    }
+
+    /// One-click Drive Duplicate Consolidation (Merge Folders + Dedupe Files + Clean 0B Files & Empty Dirs).
+    /// - `dry_run = true`: runs exact same graph simulation in memory with zero cloud/DB writes.
+    /// - `dry_run = false`: strictly enforces writable accounts (non-read-only & manager/content_manager),
+    ///   only trashes (`trashed = true`), and verifies empty folders live against Google Drive API before trashing.
+    /// Spawn a background cloud deduplication / merge job for a drive.
+    /// Returns `Ok(true)` if a new background job was started, or `Ok(false)` if a `drive_dedupe`
+    /// job is already running on this drive. Validates drive & writable accounts synchronously.
+    pub fn spawn_reconcile_drive_duplicates(
+        &self,
+        drive_id: &str,
+        mut opts: DriveDedupeOptions,
+    ) -> Result<bool> {
+        opts.dry_run = false;
+        if self.has_active_job("drive_dedupe", drive_id) {
+            return Ok(false);
+        }
+
+        let drive = self
+            .db
+            .get_drive(drive_id)?
+            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let acc = self
+            .db
+            .get_account(&drive.account_id)?
+            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+
+        let explicit_wp = if opts.write_pool_id.trim().is_empty() {
+            None
+        } else {
+            Some(opts.write_pool_id.trim())
+        };
+        let (write_accts, _, _, _) =
+            self.resolve_drive_write_pool(&drive, &acc, explicit_wp, true);
+
+        if write_accts.is_empty() {
+            if explicit_wp.is_some() {
+                bail!(
+                    "所选写入号池内没有可用的内容管理员/管理员账号（可能均已开启只读保护锁或仅为查看者），无法执行真实云端整合"
+                );
+            }
+            bail!(
+                "账号 '{}' 已开启只读保护锁或缺少写权限，且当前网盘号池内无可用内容管理员账号，无法执行真实云端整合（可先使用 Dry-Run 预览，或配置内容管理员可写号池 / 关闭主账号只读锁）",
+                acc.name
+            );
+        }
+
+        let eff_write_conc = Self::resolve_cloud_write_streams(
+            opts.concurrency,
+            write_accts.len(),
+            opts.allow_over_cap,
+        );
+        let init_phase = format!(
+            "正在合并同名目录与清理重复文件（{} 写入流 · 载体 {} 可写号）...",
+            eff_write_conc,
+            write_accts.len()
+        );
+        let job_guard = self.begin_job(
+            "drive_dedupe",
+            &drive.drive_id,
+            &drive.drive_name,
+            "一键整合去重",
+            &init_phase,
+        );
+        let coord = self.clone();
+        let did = drive.drive_id.clone();
+        let dname = drive.drive_name.clone();
+        tokio::spawn(async move {
+            let _guard = job_guard;
+            let jid = _guard.id().to_string();
+            let ctrl = _guard.control();
+            if let Err(e) = coord
+                .reconcile_drive_duplicates_with_job(&did, &opts, Some((jid, ctrl)))
+                .await
+            {
+                coord.emit_log(
+                    "ERROR",
+                    "Dedupe",
+                    format!("网盘 '{}' 一键整合失败: {}", dname, e),
+                );
+            }
+        });
+        Ok(true)
+    }
+
+    pub async fn reconcile_drive_duplicates(
+        &self,
+        drive_id: &str,
+        opts: &DriveDedupeOptions,
+    ) -> Result<DriveDedupeReport> {
+        self.reconcile_drive_duplicates_with_job(drive_id, opts, None)
+            .await
+    }
+
+    async fn reconcile_drive_duplicates_with_job(
+        &self,
+        drive_id: &str,
+        opts: &DriveDedupeOptions,
+        existing_job: Option<(String, Arc<JobControl>)>,
+    ) -> Result<DriveDedupeReport> {
+        let lock = self.lock_for_drive(drive_id);
+        let _guard = lock.lock().await;
+
+        let drive = self
+            .db
+            .get_drive(drive_id)?
+            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let acc = self
+            .db
+            .get_account(&drive.account_id)?
+            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+
+        let (read_accts, read_pkey, read_strat, _rc, read_cd) =
+            self.resolve_drive_read_pool(&drive, &acc);
+        let explicit_wp = if opts.write_pool_id.trim().is_empty() {
+            None
+        } else {
+            Some(opts.write_pool_id.trim())
+        };
+        let (write_accts, write_pkey, write_strat, write_cd) =
+            self.resolve_drive_write_pool(&drive, &acc, explicit_wp, true);
+
+        if !opts.dry_run && write_accts.is_empty() {
+            if explicit_wp.is_some() {
+                bail!(
+                    "所选写入号池内没有可用的内容管理员/管理员账号（可能均已开启只读保护锁或仅为查看者），无法执行真实云端整合"
+                );
+            }
+            bail!(
+                "账号 '{}' 已开启只读保护锁或缺少写权限，且当前网盘号池内无可用内容管理员账号，无法执行真实云端整合（可先使用 Dry-Run 预览，或配置内容管理员可写号池 / 关闭主账号只读锁）",
+                acc.name
+            );
+        }
+
+        let eff_write_conc = Self::resolve_cloud_write_streams(
+            opts.concurrency,
+            write_accts.len(),
+            opts.allow_over_cap,
+        );
+
+        let (_owned_dedupe_job, dedupe_job_id, dedupe_ctrl) = if let Some((jid, ctrl)) = existing_job
+        {
+            (None, Some(jid), Some(ctrl))
+        } else if !opts.dry_run {
+            let init_phase = format!(
+                "正在合并同名目录与清理重复文件（{} 写入流 · 载体 {} 可写号）...",
+                eff_write_conc,
+                write_accts.len()
+            );
+            let g = self.begin_job(
+                "drive_dedupe",
+                &drive.drive_id,
+                &drive.drive_name,
+                "一键整合去重",
+                &init_phase,
+            );
+            let jid = g.id().to_string();
+            let ctrl = g.control();
+            (Some(g), Some(jid), Some(ctrl))
+        } else {
+            (None, None, None)
+        };
+
+        let nodes_vec = self.db.list_all_drive_nodes(drive_id)?;
+        let (mut report, rclone_hints) = self
+            .execute_dedupe_on_nodes(
+                &drive,
+                Arc::new(read_accts),
+                read_pkey,
+                read_strat,
+                read_cd,
+                Arc::new(write_accts),
+                write_pkey,
+                write_strat,
+                write_cd,
+                eff_write_conc,
+                nodes_vec,
+                opts,
+                dedupe_ctrl.as_deref(),
+                dedupe_job_id.as_deref(),
+            )
+            .await?;
+
+        if !opts.dry_run {
+            let _ = self.db.refresh_drive_node_count(drive_id);
+            let total_ops = report.dirs_merged
+                + report.children_moved
+                + report.duplicate_dirs_trashed
+                + report.identical_files_trashed
+                + report.mismatch_files_trashed
+                + report.mismatch_files_renamed
+                + report.zero_byte_files_trashed
+                + report.empty_dirs_trashed;
+            self.emit_log(
+                if report.errors.is_empty() {
+                    "SUCCESS"
+                } else {
+                    "WARN"
+                },
+                "Dedupe",
+                format!(
+                    "网盘 '{}' 一键整合完成：合并目录 {}（移动子项 {}，回收空壳 {}），去重一致文件 {}，冲突处理(回收 {}/改名 {}/跳过 {})，回收0B文件 {}，回收空目录 {}，错误 {}，耗时 {}ms",
+                    drive.drive_name,
+                    report.dirs_merged,
+                    report.children_moved,
+                    report.duplicate_dirs_trashed,
+                    report.identical_files_trashed,
+                    report.mismatch_files_trashed,
+                    report.mismatch_files_renamed,
+                    report.mismatch_groups_skipped,
+                    report.zero_byte_files_trashed,
+                    report.empty_dirs_trashed,
+                    report.errors.len(),
+                    report.duration_ms
+                ),
+            );
+            if total_ops > 0 && !rclone_hints.is_empty() {
+                if let Ok(cfg) = self.db.load_config() {
+                    let rc_logs = self
+                        .dispatcher
+                        .notify_rclone(
+                            &cfg.rclone_shared_mappings,
+                            &cfg.rclone_targets,
+                            &rclone_hints,
+                            true,
+                        )
+                        .await;
+                    for msg in rc_logs {
+                        self.emit_log("INFO", "Rclone", msg.clone());
+                        if report.actions.len() < 320 {
+                            report.actions.push(DedupeActionItem {
+                                kind: "rclone_refresh".into(),
+                                path: drive.drive_name.clone(),
+                                node_id: String::new(),
+                                detail: msg,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(report)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_dedupe_on_nodes(
+        &self,
+        drive: &DriveRecord,
+        read_accts: Arc<Vec<GoogleAccount>>,
+        read_pkey: String,
+        read_strat: PoolScheduleStrategy,
+        read_cd: u64,
+        write_accts: Arc<Vec<GoogleAccount>>,
+        write_pkey: String,
+        write_strat: PoolScheduleStrategy,
+        write_cd: u64,
+        write_conc: usize,
+        nodes_vec: Vec<CloudNode>,
+        opts: &DriveDedupeOptions,
+        control: Option<&JobControl>,
+        job_id: Option<&str>,
+    ) -> Result<(DriveDedupeReport, Vec<RcloneRefreshHint>)> {
+        const MAX_REPORT_ACTIONS: usize = 300;
+        let is_cancelled = || control.map(|c| c.is_cancelled()).unwrap_or(false);
+        let t0 = Instant::now();
+        let mut nodes_map: HashMap<String, CloudNode> = nodes_vec
+            .into_iter()
+            .map(|n| (n.id.clone(), n))
+            .collect();
+
+        let drive_root_path = format!("/{}", drive.drive_name.trim_matches('/'));
+        let scope_prefix = if opts.path_prefix.trim().is_empty() || opts.path_prefix.trim() == "/" {
+            drive_root_path.clone()
+        } else {
+            Self::normalize_monitor_prefix(&drive.drive_name, &opts.path_prefix)
+        };
+        let scope_child_prefix = format!("{}/", scope_prefix.trim_end_matches('/'));
+
+        let in_scope = |path: &str| -> bool {
+            path == scope_prefix || path.starts_with(&scope_child_prefix)
+        };
+        let strictly_under_scope = |path: &str| -> bool { path.starts_with(&scope_child_prefix) };
+
+        let mut report = DriveDedupeReport {
+            drive_id: drive.drive_id.clone(),
+            drive_name: drive.drive_name.clone(),
+            dry_run: opts.dry_run,
+            ..Default::default()
+        };
+        let mut rclone_hints: Vec<RcloneRefreshHint> = Vec::new();
+        let mut failed_dirs: HashSet<String> = HashSet::new();
+        let eff_conc = write_conc.max(1);
+
+        let push_action =
+            |report: &mut DriveDedupeReport, kind: &str, path: String, node_id: String, detail: String| {
+                if report.actions.len() < MAX_REPORT_ACTIONS {
+                    report.actions.push(DedupeActionItem {
+                        kind: kind.to_string(),
+                        path,
+                        node_id,
+                        detail,
+                    });
+                }
+            };
+
+        // ------------------------------------------------------------------
+        // Step 1: Top-Down Iterative Recursive Duplicate Directory Merge
+        // ------------------------------------------------------------------
+        if opts.merge_duplicate_dirs {
+            for _pass in 0..20_000usize {
+                if is_cancelled() {
+                    break;
+                }
+                if let Some(ctrl) = control {
+                    if ctrl.wait_if_paused_or_cancelled().await {
+                        break;
+                    }
+                }
+                let mut dir_groups: HashMap<(String, String), Vec<String>> = HashMap::new();
+                let mut child_counts: HashMap<String, usize> = HashMap::new();
+                for n in nodes_map.values() {
+                    if n.id == drive.drive_id {
+                        continue;
+                    }
+                    *child_counts.entry(n.parent_id.clone()).or_insert(0) += 1;
+                    if n.is_dir && !failed_dirs.contains(&n.id) {
+                        dir_groups
+                            .entry((n.parent_id.clone(), n.name.clone()))
+                            .or_default()
+                            .push(n.id.clone());
+                    }
+                }
+
+                // Find all duplicate directory groups in scope, pick the shallowest one first
+                let mut candidates: Vec<(usize, String, String, String, Vec<String>)> = Vec::new();
+                for ((pid, name), ids) in dir_groups {
+                    if ids.len() <= 1 {
+                        continue;
+                    }
+                    let (ppath, pdepth) = Self::resolve_path_in_map(&nodes_map, &pid);
+                    let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
+                    if !in_scope(&group_path) {
+                        continue;
+                    }
+                    candidates.push((pdepth, ppath, name, pid, ids));
+                }
+                if candidates.is_empty() {
+                    break;
+                }
+                candidates.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                });
+
+                let (_depth, ppath, name, _pid, mut ids) = candidates.remove(0);
+                let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
+                ids.sort_by(|a, b| {
+                    let ca = child_counts.get(a).copied().unwrap_or(0);
+                    let cb = child_counts.get(b).copied().unwrap_or(0);
+                    let ma = nodes_map.get(a).map(|n| n.modified_time).unwrap_or(0);
+                    let mb = nodes_map.get(b).map(|n| n.modified_time).unwrap_or(0);
+                    cb.cmp(&ca).then_with(|| mb.cmp(&ma)).then_with(|| a.cmp(b))
+                });
+
+                let primary_id = ids[0].clone();
+                let secondary_ids: Vec<String> = ids[1..].to_vec();
+                let mut merged_any_secondary = false;
+
+                for sec_id in secondary_ids {
+                    let sec_children: Vec<CloudNode> = nodes_map
+                        .values()
+                        .filter(|n| n.parent_id == sec_id)
+                        .cloned()
+                        .collect();
+
+                    let mut all_moved_ok = true;
+                    if opts.dry_run {
+                        for child in sec_children {
+                            let child_path = format!("{}/{}", group_path, child.name);
+                            if let Some(entry) = nodes_map.get_mut(&child.id) {
+                                entry.parent_id = primary_id.clone();
+                            }
+                            report.children_moved += 1;
+                            push_action(
+                                &mut report,
+                                "move_child",
+                                child_path,
+                                child.id,
+                                format!("从重复目录 {} 移入主目录 {}", sec_id, primary_id),
+                            );
+                        }
+                    } else if !sec_children.is_empty() {
+                        let sem = Arc::new(Semaphore::new(eff_conc.min(sec_children.len())));
+                        let mut handles = Vec::with_capacity(sec_children.len());
+                        for child in sec_children {
+                            let permit = sem.clone().acquire_owned().await?;
+                            if let Some(ctrl) = control {
+                                if ctrl.wait_if_paused_or_cancelled().await {
+                                    drop(permit);
+                                    all_moved_ok = false;
+                                    break;
+                                }
+                            }
+                            let hub = self.gdrive.clone();
+                            let db = self.db.clone();
+                            let w_accts = write_accts.clone();
+                            let w_pk = write_pkey.clone();
+                            let did = drive.drive_id.clone();
+                            let s_id = sec_id.clone();
+                            let p_id = primary_id.clone();
+                            let gp = group_path.clone();
+                            handles.push(tokio::spawn(async move {
+                                let _permit = permit;
+                                let child_path = format!("{}/{}", gp, child.name);
+                                let res = hub
+                                    .move_file_parent_pooled(
+                                        &w_accts,
+                                        &w_pk,
+                                        write_strat,
+                                        write_cd,
+                                        &did,
+                                        &child.id,
+                                        &s_id,
+                                        &p_id,
+                                    )
+                                    .await;
+                                if res.is_ok() {
+                                    let _ = db.update_node_parent(&child.id, &p_id);
+                                }
+                                (child.id, child_path, res)
+                            }));
+                        }
+                        for h in handles {
+                            if let Ok((cid, child_path, res)) = h.await {
+                                match res {
+                                    Ok(()) => {
+                                        if let Some(entry) = nodes_map.get_mut(&cid) {
+                                            entry.parent_id = primary_id.clone();
+                                        }
+                                        report.children_moved += 1;
+                                        push_action(
+                                            &mut report,
+                                            "move_child",
+                                            child_path,
+                                            cid,
+                                            format!("从重复目录 {} 移入主目录 {}", sec_id, primary_id),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        all_moved_ok = false;
+                                        report.errors.push(format!(
+                                            "移动子节点 '{}' ({}) 到主目录 {} 失败: {}",
+                                            child_path, cid, primary_id, e
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !all_moved_ok {
+                        failed_dirs.insert(sec_id);
+                        continue;
+                    }
+
+                    // Before trashing secondary folder in live mode, confirm cloud folder is truly empty (read pool)
+                    if !opts.dry_run {
+                        match self
+                            .gdrive
+                            .has_any_live_child_pooled(
+                                &read_accts,
+                                &read_pkey,
+                                read_strat,
+                                read_cd,
+                                &drive.drive_id,
+                                drive.is_team_drive,
+                                &sec_id,
+                            )
+                            .await
+                        {
+                            Ok(true) => {
+                                failed_dirs.insert(sec_id.clone());
+                                report.errors.push(format!(
+                                    "跳过回收重复目录 '{}' ({})：云端实查仍有未同步子项，请先增量同步后再重试",
+                                    group_path, sec_id
+                                ));
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                failed_dirs.insert(sec_id.clone());
+                                report.errors.push(format!(
+                                    "校验重复目录 '{}' ({}) 云端内容失败: {}",
+                                    group_path, sec_id, e
+                                ));
+                                continue;
+                            }
+                        }
+
+                        if let Err(e) = self
+                            .gdrive
+                            .trash_file_pooled(
+                                &write_accts,
+                                &write_pkey,
+                                write_strat,
+                                write_cd,
+                                &drive.drive_id,
+                                &sec_id,
+                            )
+                            .await
+                        {
+                            failed_dirs.insert(sec_id.clone());
+                            report.errors.push(format!(
+                                "回收已搬空的重复目录 '{}' ({}) 失败: {}",
+                                group_path, sec_id, e
+                            ));
+                            continue;
+                        }
+                        let _ = self.db.delete_single_node(&sec_id);
+                    }
+
+                    nodes_map.remove(&sec_id);
+                    report.duplicate_dirs_trashed += 1;
+                    merged_any_secondary = true;
+                    push_action(
+                        &mut report,
+                        "trash_dup_dir",
+                        group_path.clone(),
+                        sec_id,
+                        format!("已合并进主目录 {} 并移入回收站", primary_id),
+                    );
+                }
+
+                if merged_any_secondary {
+                    report.dirs_merged += 1;
+                    rclone_hints.push(RcloneRefreshHint {
+                        path: group_path.clone(),
+                        is_dir: true,
+                        is_deleted: false,
+                    });
+                    push_action(
+                        &mut report,
+                        "merge_dir",
+                        group_path,
+                        primary_id,
+                        "同名目录已整合为主目录".to_string(),
+                    );
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Step 2 & Step 3: Plan independent file ops (0B / Identical / Mismatch / Standalone 0B)
+        // ------------------------------------------------------------------
+        #[derive(Clone, Copy)]
+        enum FileOpCounter {
+            ZeroByte,
+            Identical,
+            MismatchTrash,
+        }
+        enum PlannedFileOp {
+            Trash {
+                node_id: String,
+                fpath: String,
+                hint_path: String,
+                hint_is_dir: bool,
+                hint_is_deleted: bool,
+                action_kind: &'static str,
+                detail: String,
+                err_prefix: &'static str,
+                counter: FileOpCounter,
+            },
+            Rename {
+                node_id: String,
+                fpath: String,
+                ppath: String,
+                new_name: String,
+                detail: String,
+            },
+        }
+        let mut planned_file_ops: Vec<PlannedFileOp> = Vec::new();
+        let mut planned_removed_ids: HashSet<String> = HashSet::new();
+
+        let mut file_groups: HashMap<(String, String), Vec<CloudNode>> = HashMap::new();
+        for n in nodes_map.values() {
+            if n.id == drive.drive_id || n.is_dir {
+                continue;
+            }
+            file_groups
+                .entry((n.parent_id.clone(), n.name.clone()))
+                .or_default()
+                .push(n.clone());
+        }
+
+        let mut dup_file_groups: Vec<(String, String, String, Vec<CloudNode>)> = Vec::new();
+        for ((pid, name), list) in file_groups {
+            if list.len() <= 1 {
+                continue;
+            }
+            let (ppath, _) = Self::resolve_path_in_map(&nodes_map, &pid);
+            let fpath = format!("{}/{}", ppath.trim_end_matches('/'), name);
+            if !in_scope(&fpath) {
+                continue;
+            }
+            dup_file_groups.push((ppath, pid, name, list));
+        }
+        dup_file_groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+
+        let mut sibling_names_cache: HashMap<String, HashSet<String>> = HashMap::new();
+
+        for (ppath, pid, name, list) in dup_file_groups {
+            if is_cancelled() {
+                break;
+            }
+            let fpath = format!("{}/{}", ppath.trim_end_matches('/'), name);
+            let (zero_files, mut normal_files): (Vec<CloudNode>, Vec<CloudNode>) =
+                list.into_iter().partition(is_truly_zero_byte_file);
+
+            // 2a. Handle 0-byte files inside duplicate file groups
+            if !zero_files.is_empty() {
+                if !normal_files.is_empty() {
+                    for zf in zero_files {
+                        planned_removed_ids.insert(zf.id.clone());
+                        planned_file_ops.push(PlannedFileOp::Trash {
+                            node_id: zf.id,
+                            fpath: fpath.clone(),
+                            hint_path: fpath.clone(),
+                            hint_is_dir: false,
+                            hint_is_deleted: true,
+                            action_kind: "trash_zero_file",
+                            detail: "同目录存在正常非空文件，0B 空文件移入回收站".to_string(),
+                            err_prefix: "回收同名0B空文件",
+                            counter: FileOpCounter::ZeroByte,
+                        });
+                    }
+                } else {
+                    if opts.clean_zero_byte_files {
+                        for zf in zero_files {
+                            planned_removed_ids.insert(zf.id.clone());
+                            planned_file_ops.push(PlannedFileOp::Trash {
+                                node_id: zf.id,
+                                fpath: fpath.clone(),
+                                hint_path: ppath.clone(),
+                                hint_is_dir: true,
+                                hint_is_deleted: false,
+                                action_kind: "trash_zero_file",
+                                detail: "全组均为 0B 空文件，移入回收站".to_string(),
+                                err_prefix: "回收0B空文件",
+                                counter: FileOpCounter::ZeroByte,
+                            });
+                        }
+                    } else if opts.dedupe_identical_files {
+                        let mut zlist = zero_files;
+                        zlist.sort_by(|a, b| {
+                            b.modified_time
+                                .cmp(&a.modified_time)
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                        let kept = &zlist[0];
+                        for dup in &zlist[1..] {
+                            planned_removed_ids.insert(dup.id.clone());
+                            planned_file_ops.push(PlannedFileOp::Trash {
+                                node_id: dup.id.clone(),
+                                fpath: fpath.clone(),
+                                hint_path: ppath.clone(),
+                                hint_is_dir: true,
+                                hint_is_deleted: false,
+                                action_kind: "trash_identical_file",
+                                detail: format!("保留最新 {}，重复副本移入回收站", kept.id),
+                                err_prefix: "回收重复文件",
+                                counter: FileOpCounter::Identical,
+                            });
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            if normal_files.len() <= 1 {
+                continue;
+            }
+
+            // Default sort largest first, then newest modified_time, then id
+            normal_files.sort_by(|a, b| {
+                b.size
+                    .cmp(&a.size)
+                    .then_with(|| b.modified_time.cmp(&a.modified_time))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+
+            let first_size = normal_files[0].size;
+            let same_size = normal_files.iter().all(|n| n.size == first_size);
+            let first_md5 = normal_files
+                .iter()
+                .map(|n| n.md5_checksum.as_str())
+                .find(|m| !m.is_empty())
+                .unwrap_or("");
+            let same_md5 = first_md5.is_empty()
+                || normal_files
+                    .iter()
+                    .all(|n| n.md5_checksum.is_empty() || n.md5_checksum == first_md5);
+
+            if same_size && same_md5 {
+                if !opts.dedupe_identical_files {
+                    continue;
+                }
+                let kept = &normal_files[0];
+                for dup in &normal_files[1..] {
+                    planned_removed_ids.insert(dup.id.clone());
+                    planned_file_ops.push(PlannedFileOp::Trash {
+                        node_id: dup.id.clone(),
+                        fpath: fpath.clone(),
+                        hint_path: ppath.clone(),
+                        hint_is_dir: true,
+                        hint_is_deleted: false,
+                        action_kind: "trash_identical_file",
+                        detail: format!(
+                            "内容一致 ({})，保留 {}，副本移入回收站",
+                            Self::format_human_bytes(kept.size),
+                            kept.id
+                        ),
+                        err_prefix: "回收重复文件",
+                        counter: FileOpCounter::Identical,
+                    });
+                }
+            } else {
+                // 2c. Same filename but different size or MD5!
+                let effective_policy = match opts.size_mismatch_policy {
+                    SizeMismatchPolicy::SmartByType => {
+                        if Self::is_video_filename_for_dedupe(&name) {
+                            SizeMismatchPolicy::KeepLargest
+                        } else {
+                            SizeMismatchPolicy::KeepNewestValid
+                        }
+                    }
+                    other => other,
+                };
+
+                match effective_policy {
+                    SizeMismatchPolicy::KeepNewestValid => {
+                        // 0B placeholders were already partitioned out above -> newest modified_time wins
+                        normal_files.sort_by(|a, b| {
+                            b.modified_time
+                                .cmp(&a.modified_time)
+                                .then_with(|| b.size.cmp(&a.size))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                        let kept = &normal_files[0];
+                        let policy_tag =
+                            if opts.size_mismatch_policy == SizeMismatchPolicy::SmartByType {
+                                "智能策略(元数据留最新)"
+                            } else {
+                                "保留最新且正常"
+                            };
+                        for dup in &normal_files[1..] {
+                            planned_removed_ids.insert(dup.id.clone());
+                            planned_file_ops.push(PlannedFileOp::Trash {
+                                node_id: dup.id.clone(),
+                                fpath: fpath.clone(),
+                                hint_path: ppath.clone(),
+                                hint_is_dir: true,
+                                hint_is_deleted: false,
+                                action_kind: "trash_older_file",
+                                detail: format!(
+                                    "{}：保留最新 {} ({}, {})，旧份 ({}, {}) 移入回收站",
+                                    policy_tag,
+                                    kept.id,
+                                    Self::format_human_bytes(kept.size),
+                                    Self::format_unix_ts_short(kept.modified_time),
+                                    Self::format_human_bytes(dup.size),
+                                    Self::format_unix_ts_short(dup.modified_time)
+                                ),
+                                err_prefix: "回收较旧同名文件",
+                                counter: FileOpCounter::MismatchTrash,
+                            });
+                        }
+                    }
+                    SizeMismatchPolicy::KeepLargest | SizeMismatchPolicy::SmartByType => {
+                        let kept = &normal_files[0];
+                        let policy_tag =
+                            if opts.size_mismatch_policy == SizeMismatchPolicy::SmartByType {
+                                "智能策略(视频留最大)"
+                            } else {
+                                "大小不同"
+                            };
+                        for dup in &normal_files[1..] {
+                            planned_removed_ids.insert(dup.id.clone());
+                            planned_file_ops.push(PlannedFileOp::Trash {
+                                node_id: dup.id.clone(),
+                                fpath: fpath.clone(),
+                                hint_path: ppath.clone(),
+                                hint_is_dir: true,
+                                hint_is_deleted: false,
+                                action_kind: "trash_smaller_file",
+                                detail: format!(
+                                    "{}：保留最大份 {} ({})，本份 ({}) 移入回收站",
+                                    policy_tag,
+                                    kept.id,
+                                    Self::format_human_bytes(kept.size),
+                                    Self::format_human_bytes(dup.size)
+                                ),
+                                err_prefix: "回收较小同名文件",
+                                counter: FileOpCounter::MismatchTrash,
+                            });
+                        }
+                    }
+                    SizeMismatchPolicy::RenameKeepAll => {
+                        let kept = &normal_files[0];
+                        let existing_sibling_names = sibling_names_cache
+                            .entry(pid.clone())
+                            .or_insert_with(|| {
+                                nodes_map
+                                    .values()
+                                    .filter(|n| n.parent_id == pid)
+                                    .map(|n| n.name.clone())
+                                    .collect()
+                            });
+                        for dup in &normal_files[1..] {
+                            let new_name =
+                                Self::make_conflict_rename(&dup.name, existing_sibling_names);
+                            existing_sibling_names.insert(new_name.clone());
+                            planned_file_ops.push(PlannedFileOp::Rename {
+                                node_id: dup.id.clone(),
+                                fpath: fpath.clone(),
+                                ppath: ppath.clone(),
+                                new_name: new_name.clone(),
+                                detail: format!(
+                                    "大小不同 ({} vs {})，安全改名为 '{}' 共存",
+                                    Self::format_human_bytes(dup.size),
+                                    Self::format_human_bytes(kept.size),
+                                    new_name
+                                ),
+                            });
+                        }
+                    }
+                    SizeMismatchPolicy::Skip => {
+                        let kept = &normal_files[0];
+                        report.mismatch_groups_skipped += 1;
+                        let sizes_desc = normal_files
+                            .iter()
+                            .map(|n| {
+                                format!(
+                                    "{}({}, {})",
+                                    n.id,
+                                    Self::format_human_bytes(n.size),
+                                    Self::format_unix_ts_short(n.modified_time)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" / ");
+                        push_action(
+                            &mut report,
+                            "skip_mismatch",
+                            fpath.clone(),
+                            kept.id.clone(),
+                            format!("大小不同已跳过，留待人工核对：{}", sizes_desc),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Step 3: Standalone 0-Byte Empty File Cleanup (excludes Google Docs/Shortcuts & already-planned items)
+        if opts.clean_zero_byte_files && !is_cancelled() {
+            let mut zero_candidates: Vec<(String, String)> = Vec::new();
+            for n in nodes_map.values() {
+                if n.id == drive.drive_id
+                    || planned_removed_ids.contains(&n.id)
+                    || !is_truly_zero_byte_file(n)
+                {
+                    continue;
+                }
+                let (fpath, _) = Self::resolve_path_in_map(&nodes_map, &n.id);
+                if !in_scope(&fpath) {
+                    continue;
+                }
+                zero_candidates.push((fpath, n.id.clone()));
+            }
+            zero_candidates.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (fpath, zid) in zero_candidates {
+                planned_file_ops.push(PlannedFileOp::Trash {
+                    node_id: zid,
+                    fpath: fpath.clone(),
+                    hint_path: fpath,
+                    hint_is_dir: false,
+                    hint_is_deleted: true,
+                    action_kind: "trash_zero_file",
+                    detail: "0 字节空文件移入回收站".to_string(),
+                    err_prefix: "回收独立0B空文件",
+                    counter: FileOpCounter::ZeroByte,
+                });
+            }
+        }
+
+        // Execute planned file ops (dry-run in-memory, live mode via bounded concurrent write pool)
+        if !planned_file_ops.is_empty() && !is_cancelled() {
+            if opts.dry_run {
+                for op in planned_file_ops {
+                    match op {
+                        PlannedFileOp::Trash {
+                            node_id,
+                            fpath,
+                            hint_path,
+                            hint_is_dir,
+                            hint_is_deleted,
+                            action_kind,
+                            detail,
+                            counter,
+                            ..
+                        } => {
+                            nodes_map.remove(&node_id);
+                            match counter {
+                                FileOpCounter::ZeroByte => report.zero_byte_files_trashed += 1,
+                                FileOpCounter::Identical => report.identical_files_trashed += 1,
+                                FileOpCounter::MismatchTrash => report.mismatch_files_trashed += 1,
+                            }
+                            rclone_hints.push(RcloneRefreshHint {
+                                path: hint_path,
+                                is_dir: hint_is_dir,
+                                is_deleted: hint_is_deleted,
+                            });
+                            push_action(&mut report, action_kind, fpath, node_id, detail);
+                        }
+                        PlannedFileOp::Rename {
+                            node_id,
+                            fpath,
+                            ppath,
+                            new_name,
+                            detail,
+                        } => {
+                            if let Some(entry) = nodes_map.get_mut(&node_id) {
+                                entry.name = new_name;
+                            }
+                            report.mismatch_files_renamed += 1;
+                            rclone_hints.push(RcloneRefreshHint {
+                                path: ppath,
+                                is_dir: true,
+                                is_deleted: false,
+                            });
+                            push_action(
+                                &mut report,
+                                "rename_conflict_file",
+                                fpath,
+                                node_id,
+                                detail,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let total_ops = planned_file_ops.len();
+                let batch_conc = eff_conc.min(total_ops);
+                let w_count = write_accts.len();
+                if let Some(jid) = job_id {
+                    self.update_job_progress(
+                        jid,
+                        format!(
+                            "正在并发处理同名/空文件 0/{}（{} 并发 · {} 可写号）",
+                            total_ops, batch_conc, w_count
+                        ),
+                        0,
+                        Some(total_ops),
+                    );
+                }
+                let sem = Arc::new(Semaphore::new(batch_conc));
+                let done_cnt = Arc::new(AtomicUsize::new(0));
+                let mut handles = Vec::with_capacity(total_ops);
+
+                for op in planned_file_ops {
+                    let permit = sem.clone().acquire_owned().await?;
+                    if let Some(ctrl) = control {
+                        if ctrl.wait_if_paused_or_cancelled().await {
+                            drop(permit);
+                            break;
+                        }
+                    }
+                    let hub = self.gdrive.clone();
+                    let db = self.db.clone();
+                    let w_accts = write_accts.clone();
+                    let w_pk = write_pkey.clone();
+                    let did = drive.drive_id.clone();
+                    let coord = self.clone();
+                    let jid_owned = job_id.map(|s| s.to_string());
+                    let dc = done_cnt.clone();
+
+                    handles.push(tokio::spawn(async move {
+                        let _permit = permit;
+                        let res = match &op {
+                            PlannedFileOp::Trash { node_id, .. } => {
+                                let r = hub
+                                    .trash_file_pooled(
+                                        &w_accts,
+                                        &w_pk,
+                                        write_strat,
+                                        write_cd,
+                                        &did,
+                                        node_id,
+                                    )
+                                    .await;
+                                if r.is_ok() {
+                                    let _ = db.delete_single_node(node_id);
+                                }
+                                r
+                            }
+                            PlannedFileOp::Rename {
+                                node_id, new_name, ..
+                            } => {
+                                let r = hub
+                                    .rename_file_pooled(
+                                        &w_accts,
+                                        &w_pk,
+                                        write_strat,
+                                        write_cd,
+                                        &did,
+                                        node_id,
+                                        new_name,
+                                    )
+                                    .await;
+                                if r.is_ok() {
+                                    let _ = db.update_node_name(node_id, new_name);
+                                }
+                                r
+                            }
+                        };
+                        let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
+                        if let Some(ref jid) = jid_owned {
+                            if done % 5 == 0 || done == total_ops {
+                                coord.update_job_progress(
+                                    jid,
+                                    format!(
+                                        "正在并发处理同名/空文件 {}/{}（{} 并发 · {} 可写号）",
+                                        done, total_ops, batch_conc, w_count
+                                    ),
+                                    done,
+                                    Some(total_ops),
+                                );
+                            }
+                        }
+                        (op, res)
+                    }));
+                }
+
+                for h in handles {
+                    if let Ok((op, res)) = h.await {
+                        match op {
+                            PlannedFileOp::Trash {
+                                node_id,
+                                fpath,
+                                hint_path,
+                                hint_is_dir,
+                                hint_is_deleted,
+                                action_kind,
+                                detail,
+                                err_prefix,
+                                counter,
+                            } => match res {
+                                Ok(()) => {
+                                    nodes_map.remove(&node_id);
+                                    match counter {
+                                        FileOpCounter::ZeroByte => {
+                                            report.zero_byte_files_trashed += 1;
+                                        }
+                                        FileOpCounter::Identical => {
+                                            report.identical_files_trashed += 1;
+                                        }
+                                        FileOpCounter::MismatchTrash => {
+                                            report.mismatch_files_trashed += 1;
+                                        }
+                                    }
+                                    rclone_hints.push(RcloneRefreshHint {
+                                        path: hint_path,
+                                        is_dir: hint_is_dir,
+                                        is_deleted: hint_is_deleted,
+                                    });
+                                    push_action(&mut report, action_kind, fpath, node_id, detail);
+                                }
+                                Err(e) => {
+                                    report.errors.push(format!(
+                                        "{} '{}' ({}) 失败: {}",
+                                        err_prefix, fpath, node_id, e
+                                    ));
+                                }
+                            },
+                            PlannedFileOp::Rename {
+                                node_id,
+                                fpath,
+                                ppath,
+                                new_name,
+                                detail,
+                            } => match res {
+                                Ok(()) => {
+                                    if let Some(entry) = nodes_map.get_mut(&node_id) {
+                                        entry.name = new_name;
+                                    }
+                                    report.mismatch_files_renamed += 1;
+                                    rclone_hints.push(RcloneRefreshHint {
+                                        path: ppath,
+                                        is_dir: true,
+                                        is_deleted: false,
+                                    });
+                                    push_action(
+                                        &mut report,
+                                        "rename_conflict_file",
+                                        fpath,
+                                        node_id,
+                                        detail,
+                                    );
+                                }
+                                Err(e) => {
+                                    report.errors.push(format!(
+                                        "重命名冲突文件 '{}' ({}) 为 '{}' 失败: {}",
+                                        fpath, node_id, new_name, e
+                                    ));
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Step 4: Bottom-Up Empty Directory Cleanup (live cloud check via read pool, trash via write pool)
+        // ------------------------------------------------------------------
+        if opts.clean_empty_dirs {
+            for _pass in 0..20_000usize {
+                if is_cancelled() {
+                    break;
+                }
+                let mut has_child: HashSet<String> = HashSet::new();
+                for n in nodes_map.values() {
+                    if n.id != drive.drive_id {
+                        has_child.insert(n.parent_id.clone());
+                    }
+                }
+
+                let mut empty_candidates: Vec<(usize, String, String, String)> = Vec::new();
+                for n in nodes_map.values() {
+                    if !n.is_dir
+                        || n.id == drive.drive_id
+                        || failed_dirs.contains(&n.id)
+                        || has_child.contains(&n.id)
+                    {
+                        continue;
+                    }
+                    let (dpath, depth) = Self::resolve_path_in_map(&nodes_map, &n.id);
+                    if !strictly_under_scope(&dpath) {
+                        continue;
+                    }
+                    let (ppath, _) = Self::resolve_path_in_map(&nodes_map, &n.parent_id);
+                    empty_candidates.push((depth, dpath, ppath, n.id.clone()));
+                }
+                if empty_candidates.is_empty() {
+                    break;
+                }
+                empty_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                let max_depth = empty_candidates[0].0;
+                let layer: Vec<(usize, String, String, String)> = empty_candidates
+                    .into_iter()
+                    .take_while(|x| x.0 == max_depth)
+                    .collect();
+
+                let mut progressed = false;
+                if opts.dry_run {
+                    for (_depth, dpath, _ppath, did) in layer {
+                        nodes_map.remove(&did);
+                        report.empty_dirs_trashed += 1;
+                        progressed = true;
+                        rclone_hints.push(RcloneRefreshHint {
+                            path: dpath.clone(),
+                            is_dir: true,
+                            is_deleted: true,
+                        });
+                        push_action(
+                            &mut report,
+                            "trash_empty_dir",
+                            dpath,
+                            did,
+                            "空目录移入回收站".to_string(),
+                        );
+                    }
+                } else {
+                    let sem = Arc::new(Semaphore::new(eff_conc.min(layer.len())));
+                    let mut handles = Vec::with_capacity(layer.len());
+                    for (_depth, dpath, _ppath, did) in layer {
+                        let permit = sem.clone().acquire_owned().await?;
+                        if let Some(ctrl) = control {
+                            if ctrl.wait_if_paused_or_cancelled().await {
+                                drop(permit);
+                                break;
+                            }
+                        }
+                        let hub = self.gdrive.clone();
+                        let db = self.db.clone();
+                        let r_accts = read_accts.clone();
+                        let r_pk = read_pkey.clone();
+                        let w_accts = write_accts.clone();
+                        let w_pk = write_pkey.clone();
+                        let drv_id = drive.drive_id.clone();
+                        let is_td = drive.is_team_drive;
+                        handles.push(tokio::spawn(async move {
+                            let _permit = permit;
+                            match hub
+                                .has_any_live_child_pooled(
+                                    &r_accts, &r_pk, read_strat, read_cd, &drv_id, is_td, &did,
+                                )
+                                .await
+                            {
+                                Ok(true) => (
+                                    did,
+                                    dpath,
+                                    Err("云端实查存在未同步子项".to_string()),
+                                ),
+                                Ok(false) => {
+                                    match hub
+                                        .trash_file_pooled(
+                                            &w_accts,
+                                            &w_pk,
+                                            write_strat,
+                                            write_cd,
+                                            &drv_id,
+                                            &did,
+                                        )
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            let _ = db.delete_single_node(&did);
+                                            (did, dpath, Ok(()))
+                                        }
+                                        Err(e) => (did, dpath, Err(format!("回收失败: {}", e))),
+                                    }
+                                }
+                                Err(e) => (did, dpath, Err(format!("校验云端内容失败: {}", e))),
+                            }
+                        }));
+                    }
+                    for h in handles {
+                        if let Ok((did, dpath, res)) = h.await {
+                            match res {
+                                Ok(()) => {
+                                    nodes_map.remove(&did);
+                                    report.empty_dirs_trashed += 1;
+                                    progressed = true;
+                                    rclone_hints.push(RcloneRefreshHint {
+                                        path: dpath.clone(),
+                                        is_dir: true,
+                                        is_deleted: true,
+                                    });
+                                    push_action(
+                                        &mut report,
+                                        "trash_empty_dir",
+                                        dpath,
+                                        did,
+                                        "空目录移入回收站".to_string(),
+                                    );
+                                }
+                                Err(reason) => {
+                                    failed_dirs.insert(did.clone());
+                                    report.errors.push(format!(
+                                        "跳过回收空目录 '{}' ({})：{}",
+                                        dpath, did, reason
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+        }
+
+        if is_cancelled() {
+            push_action(
+                &mut report,
+                "cancelled",
+                drive.drive_name.clone(),
+                String::new(),
+                "整合任务已手动停止，已完成的操作已保留并同步刷新 Rclone".to_string(),
+            );
+        }
+
+        // Count remaining duplicate groups inside scope after consolidation
+        let mut rem_groups: HashMap<(String, String, bool), usize> = HashMap::new();
+        for n in nodes_map.values() {
+            if n.id == drive.drive_id {
+                continue;
+            }
+            let (npath, _) = Self::resolve_path_in_map(&nodes_map, &n.id);
+            if !in_scope(&npath) {
+                continue;
+            }
+            *rem_groups
+                .entry((n.parent_id.clone(), n.name.clone(), n.is_dir))
+                .or_insert(0) += 1;
+        }
+        report.remaining_duplicate_groups = rem_groups.values().filter(|&&c| c > 1).count();
+        report.duration_ms = t0.elapsed().as_millis();
+        Ok((report, rclone_hints))
+    }
+
+    /// Computes metadata download streams using the empirically calibrated Stream x Carrier model:
+    /// - Local mount copy (`use_local_mount`): Auto caps gently at 4 streams so Rclone VFS stays responsive.
+    /// - Drive API (`!use_local_mount`):
+    ///   - Effective cap = `cap_override` (clamped to hard cap 48 single / 320 pool) or `recommended_meta_download_stream_cap(N, P)`.
+    ///   - Auto (`configured == 0`): 1 account -> 16, 2..=10 -> min(N*6, 48), 11+ -> min(N*4, 96), bounded by effective cap.
+    ///   - Manual (`configured > 0`): clamped to `[1, effective_cap]`.
+    pub fn resolve_meta_download_streams(
+        configured: usize,
+        healthy_accounts: usize,
+        distinct_projects: usize,
+        cap_override: usize,
+        use_local_mount: bool,
+        pending_items: usize,
+    ) -> usize {
+        let base = if use_local_mount {
+            if configured > 0 {
+                configured.clamp(1, 16)
+            } else {
+                4
+            }
+        } else if configured > 0 {
+            let hard = crate::gdrive::hard_meta_download_stream_cap(healthy_accounts);
+            let cap = if cap_override > 0 {
+                cap_override.clamp(1, hard)
+            } else {
+                crate::gdrive::recommended_meta_download_stream_cap(
+                    healthy_accounts,
+                    distinct_projects,
+                )
+            };
+            configured.clamp(1, cap)
+        } else {
+            crate::gdrive::auto_meta_download_streams(
+                healthy_accounts,
+                distinct_projects,
+                cap_override,
+            )
+        };
+        base.max(1).min(pending_items.max(1))
+    }
+
+    /// Backwards-compatible wrapper assuming 1 project and recommended cap.
+    pub fn resolve_meta_download_concurrency(
+        configured: usize,
+        healthy_accounts: usize,
+        use_local_mount: bool,
+        pending_items: usize,
+    ) -> usize {
+        Self::resolve_meta_download_streams(
+            configured,
+            healthy_accounts,
+            1,
+            0,
+            use_local_mount,
+            pending_items,
+        )
+    }
+
+    /// Computes metadata upload streams (independent from download streams).
+    /// Single writable account: auto 4 (recommended cap 6, hard cap 8).
+    /// Multi-writable pool: auto 6-8 (recommended cap up to 12, hard cap 16).
+    pub fn resolve_meta_upload_streams(
+        configured: usize,
+        writable_accounts: usize,
+        cap_override: usize,
+        pending_items: usize,
+    ) -> usize {
+        let base = if configured == 0 {
+            crate::gdrive::auto_cloud_write_streams(writable_accounts, cap_override)
+        } else {
+            let hard = crate::gdrive::hard_cloud_write_stream_cap(writable_accounts);
+            let cap = if cap_override > 0 {
+                cap_override.clamp(1, hard)
+            } else {
+                crate::gdrive::recommended_cloud_write_stream_cap(writable_accounts)
+            };
+            configured.clamp(1, cap)
+        };
+        base.max(1).min(pending_items.max(1))
+    }
+
+    /// Backwards-compatible wrapper for upload streams using recommended cap.
+    pub fn resolve_meta_upload_concurrency(
+        configured: usize,
+        writable_accounts: usize,
+        pending_items: usize,
+    ) -> usize {
+        Self::resolve_meta_upload_streams(configured, writable_accounts, 0, pending_items)
+    }
+
+    /// Computes cloud write/mutation streams for dedupe & file-manager batch write operations.
+    pub fn resolve_cloud_write_streams(
+        configured: usize,
+        writable_accounts: usize,
+        allow_over_cap: bool,
+    ) -> usize {
+        let cap = if allow_over_cap {
+            crate::gdrive::hard_cloud_write_stream_cap(writable_accounts)
+        } else {
+            crate::gdrive::recommended_cloud_write_stream_cap(writable_accounts)
+        };
+        if configured == 0 {
+            crate::gdrive::auto_cloud_write_streams(writable_accounts, 0).min(cap)
+        } else {
+            configured.clamp(1, cap)
+        }
+    }
+
+    // ========================================================================
+    // Auto SA Provisioning & Shared Drive Permission Management (3-Mode Engine)
+    // ========================================================================
+
+    fn normalize_drive_perm_role(raw: &str) -> &'static str {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fileorganizer" | "content_manager" => "fileOrganizer",
+            "writer" | "contributor" => "writer",
+            "commenter" => "commenter",
+            _ => "reader",
+        }
+    }
+
+    async fn gentle_throttle_sleep(base_ms: u64, jitter_ms: u64) {
+        let jitter = if jitter_ms > 0 {
+            (Utc::now().timestamp_subsec_nanos() as u64) % jitter_ms
+        } else {
+            0
+        };
+        tokio::time::sleep(Duration::from_millis(base_ms + jitter)).await;
+    }
+
+    /// Lists active GCP projects for `gcp_account_id`. If `inspect_project_id` is given (or if there is <= 3 projects),
+    /// enriches with `existing_sa_count` and `drive_api_enabled` so the UI can render anti-abuse warnings upfront.
+    pub async fn list_gcp_projects_with_stats(
+        &self,
+        gcp_account_id: &str,
+        inspect_project_id: Option<&str>,
+    ) -> Result<Vec<GcpProjectBrief>> {
+        let acc = self
+            .db
+            .get_account(gcp_account_id.trim())?
+            .ok_or_else(|| anyhow!("GCP 建号账号不存在"))?;
+        if acc.is_service_account() {
+            bail!("GCP 建号账号必须为人类 OAuth 账号（授权模式需含 GCP SA 自动签发权限）");
+        }
+        let mut projects = self.gdrive.list_gcp_projects(&acc).await?;
+        let target_pid = inspect_project_id
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let auto_inspect_all = projects.len() <= 3;
+
+        for p in &mut projects {
+            let should_inspect = match target_pid {
+                Some(pid) => p.project_id == pid,
+                None => auto_inspect_all,
+            };
+            if should_inspect {
+                if let Ok(sas) = self
+                    .gdrive
+                    .list_project_service_accounts(&acc, &p.project_id)
+                    .await
+                {
+                    p.existing_sa_count = Some(sas.len());
+                }
+                if let Ok(enabled) = self
+                    .gdrive
+                    .is_gcp_service_enabled(&acc, &p.project_id, "drive.googleapis.com")
+                    .await
+                {
+                    p.drive_api_enabled = Some(enabled);
+                }
+            }
+        }
+        Ok(projects)
+    }
+
+    /// Pre-checks Shared Drives with `admin_account_id`: verifies `canManageMembers`, `domainUsersOnly`,
+    /// current member count (vs Google 600 cap), group count, direct SA count, and overlap with `candidate_emails`.
+    pub async fn check_drives_for_sa_provision(
+        &self,
+        admin_account_id: &str,
+        drive_ids: &[String],
+        candidate_emails: &[String],
+    ) -> Result<Vec<DriveAdminCheckItem>> {
+        let acc = self
+            .db
+            .get_account(admin_account_id.trim())?
+            .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
+        let all_drives = self.db.list_drives()?;
+        let targets: Vec<DriveRecord> = if drive_ids.is_empty() {
+            all_drives
+                .into_iter()
+                .filter(|d| d.is_team_drive && d.drive_id != "root")
+                .collect()
+        } else {
+            let wanted: HashSet<&str> = drive_ids.iter().map(|s| s.trim()).collect();
+            all_drives
+                .into_iter()
+                .filter(|d| wanted.contains(d.drive_id.as_str()))
+                .collect()
+        };
+
+        let cand_lower: HashSet<String> = candidate_emails
+            .iter()
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+
+        let mut results = Vec::with_capacity(targets.len());
+        for drv in targets {
+            let mut item = DriveAdminCheckItem {
+                drive_id: drv.drive_id.clone(),
+                drive_name: drv.drive_name.clone(),
+                can_manage_members: false,
+                domain_users_only: false,
+                total_members: 0,
+                group_members: 0,
+                direct_sa_members: 0,
+                remaining_slots: 600,
+                already_present_count: 0,
+                error: String::new(),
+            };
+            match self.gdrive.get_drive_admin_meta(&acc, &drv.drive_id).await {
+                Ok((can_manage, domain_only)) => {
+                    item.can_manage_members = can_manage;
+                    item.domain_users_only = domain_only;
+                }
+                Err(e) => {
+                    item.error = format!("检测管理权限失败: {}", e);
+                    results.push(item);
+                    continue;
+                }
+            }
+            match self.gdrive.list_drive_permissions(&acc, &drv.drive_id).await {
+                Ok(perms) => {
+                    item.total_members = perms.len();
+                    item.group_members = perms
+                        .iter()
+                        .filter(|p| p.perm_type.eq_ignore_ascii_case("group"))
+                        .count();
+                    item.direct_sa_members = perms
+                        .iter()
+                        .filter(|p| {
+                            p.email_address
+                                .to_ascii_lowercase()
+                                .ends_with(".iam.gserviceaccount.com")
+                        })
+                        .count();
+                    item.remaining_slots = 600usize.saturating_sub(perms.len());
+                    if !cand_lower.is_empty() {
+                        item.already_present_count = perms
+                            .iter()
+                            .filter(|p| cand_lower.contains(&p.email_address.trim().to_lowercase()))
+                            .count();
+                    }
+                }
+                Err(e) => {
+                    item.error = format!("拉取成员列表失败: {}", e);
+                }
+            }
+            results.push(item);
+        }
+        Ok(results)
+    }
+
+    async fn grant_or_update_drive_entity(
+        &self,
+        admin_acc: &GoogleAccount,
+        drive_id: &str,
+        drive_name: &str,
+        perm_type: &str,
+        email: &str,
+        target_role: &str,
+        report: &mut SaProvisionRunReport,
+    ) -> Result<()> {
+        let perms = self.gdrive.list_drive_permissions(admin_acc, drive_id).await?;
+        let email_low = email.trim().to_lowercase();
+        if let Some(existing) = perms
+            .iter()
+            .find(|p| p.email_address.trim().to_lowercase() == email_low)
+        {
+            if existing.role.eq_ignore_ascii_case(target_role) {
+                report.drive_perms_skipped += 1;
+                report.steps.push(SaProvisionStepLog {
+                    stage: "drive_grant".into(),
+                    ok: true,
+                    message: format!(
+                        "网盘「{}」已存在 {} ({})，跳过",
+                        drive_name, email, existing.role
+                    ),
+                });
+            } else {
+                self.gdrive
+                    .update_drive_permission(admin_acc, drive_id, &existing.id, target_role)
+                    .await?;
+                report.drive_perms_updated += 1;
+                report.steps.push(SaProvisionStepLog {
+                    stage: "drive_grant".into(),
+                    ok: true,
+                    message: format!(
+                        "网盘「{}」已将 {} 角色从 {} 更新为 {}",
+                        drive_name, email, existing.role, target_role
+                    ),
+                });
+                Self::gentle_throttle_sleep(900, 250).await;
+            }
+        } else {
+            self.gdrive
+                .create_drive_permission(admin_acc, drive_id, perm_type, email, target_role)
+                .await?;
+            report.drive_perms_created += 1;
+            report.steps.push(SaProvisionStepLog {
+                stage: "drive_grant".into(),
+                ok: true,
+                message: format!(
+                    "网盘「{}」已授权 {} ({} / {})",
+                    drive_name, email, perm_type, target_role
+                ),
+            });
+            Self::gentle_throttle_sleep(1000, 300).await;
+        }
+        Ok(())
+    }
+
+    /// Executes the 3-mode Auto SA Provisioner pipeline with gentle anti-abuse throttling,
+    /// ActiveJob pause/cancel controls, 600-member Shared Drive safety guard, and automatic post-grant role probe.
+    pub async fn run_sa_provision(&self, req: &SaProvisionRunReq) -> Result<SaProvisionRunReport> {
+        let t0 = Instant::now();
+        let auth_mode = match req.auth_mode.trim().to_ascii_lowercase().as_str() {
+            "generate_only" | "org_group" | "free_group" | "direct_sa" => {
+                req.auth_mode.trim().to_ascii_lowercase()
+            }
+            "" => {
+                if !req.drive_ids.is_empty() {
+                    "direct_sa".to_string()
+                } else {
+                    "generate_only".to_string()
+                }
+            }
+            other => bail!("不支持的授权模式: {}", other),
+        };
+        let norm_role = Self::normalize_drive_perm_role(&req.drive_role);
+        if GoogleDriveHub::is_free_google_group_email(req.group_email.trim()) {
+            let _ = self.record_free_group_history(req.group_email.trim());
+        }
+
+        if self.has_active_job("sa_provision", "global") {
+            bail!("当前已有 SA 自动签发/授权任务正在运行，请等待其完成或先停止后再试");
+        }
+
+        let action_label = match auth_mode.as_str() {
+            "org_group" => "SA 签发 + 域名群组全自动授权",
+            "free_group" => "SA 签发 + 免费群组授权",
+            "direct_sa" => "SA 签发 + 共享盘直加授权",
+            _ => "GCP SA 自动批量签发",
+        };
+        let job_guard = self.begin_job(
+            "sa_provision",
+            "global",
+            "全自动 SA 签发器",
+            action_label,
+            "初始化任务参数...",
+        );
+        let job_id = job_guard.id().to_string();
+        let ctrl = job_guard.control();
+
+        let mut report = SaProvisionRunReport {
+            project_id: req.project_id.trim().to_string(),
+            pool_id: req.pool_id.trim().to_string(),
+            auth_mode: auth_mode.clone(),
+            group_email: req.group_email.trim().to_string(),
+            ..Default::default()
+        };
+
+        let mut created_ids: Vec<String> = Vec::new();
+        let mut target_account_ids: Vec<String> = Vec::new();
+
+        // ---------------- Phase A: Optional GCP SA Generation ----------------
+        if req.generate_sas {
+            let gcp_acc = self
+                .db
+                .get_account(req.gcp_account_id.trim())?
+                .ok_or_else(|| anyhow!("请选择用于创建 SA 的 GCP OAuth 账号"))?;
+            if gcp_acc.is_service_account() {
+                bail!("GCP 建号账号必须是人类 OAuth 账号");
+            }
+            let sa_count = req.sa_count.clamp(1, 100);
+
+            // Resolve or create GCP project
+            let project_id = if req.create_new_project {
+                let raw_name = if req.new_project_name.trim().is_empty() {
+                    "StrmFlow SA Pool".to_string()
+                } else {
+                    req.new_project_name.trim().to_string()
+                };
+                let pid = if !req.project_id.trim().is_empty() {
+                    req.project_id.trim().to_lowercase()
+                } else {
+                    let prefix = GoogleDriveHub::sanitize_sa_prefix(&raw_name);
+                    let suffix = &Uuid::new_v4().simple().to_string()[..6];
+                    let mut cand = format!("{}-{}", prefix, suffix);
+                    if cand.len() > 30 {
+                        cand.truncate(30);
+                        cand = cand.trim_end_matches('-').to_string();
+                    }
+                    cand
+                };
+                self.update_job_progress(
+                    &job_id,
+                    format!("正在创建 GCP 项目 {}...", pid),
+                    0,
+                    Some(sa_count),
+                );
+                self.gdrive
+                    .create_gcp_project(&gcp_acc, &pid, &raw_name)
+                    .await?;
+                report.steps.push(SaProvisionStepLog {
+                    stage: "gcp_project".into(),
+                    ok: true,
+                    message: format!("已创建并激活 GCP 项目 {}", pid),
+                });
+                pid
+            } else {
+                let pid = req.project_id.trim().to_string();
+                if pid.is_empty() {
+                    bail!("请选择已有 GCP 项目或勾选「新建 GCP 项目」");
+                }
+                pid
+            };
+            report.project_id = project_id.clone();
+
+            // Ensure IAM & Drive APIs are enabled
+            for (svc, label) in [
+                ("iam.googleapis.com", "IAM API"),
+                ("drive.googleapis.com", "Google Drive API"),
+            ] {
+                if ctrl.wait_if_paused_or_cancelled().await {
+                    report.cancelled = true;
+                    break;
+                }
+                self.update_job_progress(
+                    &job_id,
+                    format!("检查并启用 {}...", label),
+                    0,
+                    Some(sa_count),
+                );
+                let enabled = self
+                    .gdrive
+                    .is_gcp_service_enabled(&gcp_acc, &project_id, svc)
+                    .await
+                    .unwrap_or(false);
+                if !enabled {
+                    match self
+                        .gdrive
+                        .enable_gcp_service(&gcp_acc, &project_id, svc)
+                        .await
+                    {
+                        Ok(()) => report.steps.push(SaProvisionStepLog {
+                            stage: "gcp_api".into(),
+                            ok: true,
+                            message: format!("已在项目 {} 启用 {}", project_id, label),
+                        }),
+                        Err(e) => {
+                            report.errors.push(format!("启用 {} 失败: {}", label, e));
+                            report.steps.push(SaProvisionStepLog {
+                                stage: "gcp_api".into(),
+                                ok: false,
+                                message: format!("启用 {} 失败: {}", label, e),
+                            });
+                        }
+                    }
+                }
+            }
+
+            if !report.cancelled {
+                self.update_job_progress(
+                    &job_id,
+                    format!("扫描项目 {} 现有 SA 避免重名...", project_id),
+                    0,
+                    Some(sa_count),
+                );
+                let existing_sas = self
+                    .gdrive
+                    .list_project_service_accounts(&gcp_acc, &project_id)
+                    .await
+                    .unwrap_or_default();
+                let existing_set: HashSet<String> = existing_sas.into_iter().collect();
+                let prefix = if req.sa_name_prefix.trim().is_empty() {
+                    "sf-sa"
+                } else {
+                    req.sa_name_prefix.trim()
+                };
+                let planned_ids =
+                    GoogleDriveHub::plan_next_sa_ids(prefix, sa_count, &existing_set);
+
+                const SA_PIPELINE_BATCH_SIZE: usize = 8;
+                const SA_KEY_RETRY_DELAYS_MS: &[u64] = &[1500, 2500, 4000, 6000, 8000];
+
+                self.emit_log(
+                    "INFO",
+                    "AutoSA",
+                    format!(
+                        "开始在项目 {} 分批两阶段签发 {} 个 Service Account（每批 {} 个，当前项目已有 {} 个）",
+                        project_id,
+                        planned_ids.len(),
+                        SA_PIPELINE_BATCH_SIZE,
+                        existing_set.len()
+                    ),
+                );
+
+                let mut sa_created_cursor = 0usize;
+                let mut key_cursor = 0usize;
+                for chunk in planned_ids.chunks(SA_PIPELINE_BATCH_SIZE) {
+                    if ctrl.wait_if_paused_or_cancelled().await {
+                        report.cancelled = true;
+                        break;
+                    }
+
+                    // Stage 1: Create all Service Accounts in this chunk first so Google IAM
+                    // eventual-consistency propagation completes naturally before key issuance.
+                    let mut pending_keys: Vec<(String, String)> = Vec::with_capacity(chunk.len());
+                    for sa_id in chunk {
+                        if ctrl.wait_if_paused_or_cancelled().await {
+                            report.cancelled = true;
+                            break;
+                        }
+                        sa_created_cursor += 1;
+                        self.update_job_progress(
+                            &job_id,
+                            format!(
+                                "阶段 1/2 创建 SA ({}/{})：{}",
+                                sa_created_cursor,
+                                planned_ids.len(),
+                                sa_id
+                            ),
+                            report.created_sa_count,
+                            Some(planned_ids.len()),
+                        );
+
+                        match self
+                            .gdrive
+                            .create_service_account(&gcp_acc, &project_id, sa_id, sa_id)
+                            .await
+                        {
+                            Ok(em) => {
+                                pending_keys.push((sa_id.clone(), em));
+                                Self::gentle_throttle_sleep(450, 200).await;
+                            }
+                            Err(e) => {
+                                let msg = format!("创建 SA '{}' 失败: {}", sa_id, e);
+                                self.emit_log("WARN", "AutoSA", msg.clone());
+                                report.errors.push(msg.clone());
+                                report.steps.push(SaProvisionStepLog {
+                                    stage: "sa_create".into(),
+                                    ok: false,
+                                    message: msg,
+                                });
+                                Self::gentle_throttle_sleep(1200, 300).await;
+                            }
+                        }
+                    }
+
+                    if report.cancelled {
+                        break;
+                    }
+                    if pending_keys.is_empty() {
+                        continue;
+                    }
+
+                    // Ensure minimum IAM propagation headroom even for small tail batches.
+                    if pending_keys.len() <= 3 {
+                        Self::gentle_throttle_sleep(1800, 300).await;
+                    } else {
+                        Self::gentle_throttle_sleep(750, 250).await;
+                    }
+
+                    // Stage 2: Issue keys for the chunk with up to 5 exponential-backoff retries
+                    // on transient IAM 404 propagation / 429 / 5xx errors (~22s coverage).
+                    for (sa_id, sa_email) in pending_keys {
+                        if ctrl.wait_if_paused_or_cancelled().await {
+                            report.cancelled = true;
+                            break;
+                        }
+                        key_cursor += 1;
+                        self.update_job_progress(
+                            &job_id,
+                            format!(
+                                "阶段 2/2 签发私钥 ({}/{})：{}",
+                                key_cursor,
+                                planned_ids.len(),
+                                sa_id
+                            ),
+                            report.created_sa_count,
+                            Some(planned_ids.len()),
+                        );
+
+                        let mut key_res = self
+                            .gdrive
+                            .create_service_account_key(&gcp_acc, &project_id, &sa_email)
+                            .await;
+                        if let Err(ref first_err) = key_res {
+                            if is_retryable_sa_key_error(&first_err.to_string()) {
+                                for (retry_idx, &delay_ms) in
+                                    SA_KEY_RETRY_DELAYS_MS.iter().enumerate()
+                                {
+                                    if ctrl.wait_if_paused_or_cancelled().await {
+                                        report.cancelled = true;
+                                        break;
+                                    }
+                                    self.emit_log(
+                                        "INFO",
+                                        "AutoSA",
+                                        format!(
+                                            "SA '{}' IAM 尚未全局同步或遇临时错误，{}ms 后执行第 {}/{} 次重试签发私钥...",
+                                            sa_id,
+                                            delay_ms,
+                                            retry_idx + 1,
+                                            SA_KEY_RETRY_DELAYS_MS.len()
+                                        ),
+                                    );
+                                    Self::gentle_throttle_sleep(delay_ms, 300).await;
+                                    if ctrl.wait_if_paused_or_cancelled().await {
+                                        report.cancelled = true;
+                                        break;
+                                    }
+                                    match self
+                                        .gdrive
+                                        .create_service_account_key(&gcp_acc, &project_id, &sa_email)
+                                        .await
+                                    {
+                                        Ok(k) => {
+                                            key_res = Ok(k);
+                                            break;
+                                        }
+                                        Err(next_err) => {
+                                            let retryable =
+                                                is_retryable_sa_key_error(&next_err.to_string());
+                                            key_res = Err(next_err);
+                                            if !retryable {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if report.cancelled {
+                            break;
+                        }
+
+                        let parsed = match key_res {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let msg = format!("签发 SA 私钥 '{}' 失败: {}", sa_email, e);
+                                self.emit_log("WARN", "AutoSA", msg.clone());
+                                report.errors.push(msg.clone());
+                                report.steps.push(SaProvisionStepLog {
+                                    stage: "sa_key".into(),
+                                    ok: false,
+                                    message: msg,
+                                });
+                                continue;
+                            }
+                        };
+
+                        let acc = GoogleAccount {
+                            id: format!("sa-{}", Uuid::new_v4().simple()),
+                            name: format!("SA · {} ({})", sa_id, project_id),
+                            email: parsed.client_email.trim().to_string(),
+                            auth_type: GoogleAuthType::ServiceAccount,
+                            client_id: parsed.client_id.trim().to_string(),
+                            client_secret: String::new(),
+                            refresh_token: String::new(),
+                            sa_private_key: parsed.private_key.trim().to_string(),
+                            sa_project_id: if parsed.project_id.trim().is_empty() {
+                                project_id.clone()
+                            } else {
+                                parsed.project_id.trim().to_string()
+                            },
+                            sa_token_uri: parsed.token_uri.trim().to_string(),
+                            oauth_scopes: String::new(),
+                            qps_limit: req.qps_limit.filter(|q| *q > 0.0),
+                            enabled: true,
+                            read_only_lock: req.read_only_lock,
+                            created_at: Utc::now(),
+                        };
+
+                        if let Err(e) =
+                            GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp())
+                        {
+                            let msg = format!("验证 SA '{}' JWT 私钥失败: {}", sa_email, e);
+                            self.emit_log("WARN", "AutoSA", msg.clone());
+                            report.errors.push(msg);
+                            continue;
+                        }
+                        self.db.upsert_account(&acc)?;
+                        self.gdrive.invalidate_account_cache(&acc.id);
+                        created_ids.push(acc.id.clone());
+                        report.created_sa_emails.push(acc.email.clone());
+                        report.created_sa_count += 1;
+                        self.update_job_progress(
+                            &job_id,
+                            format!(
+                                "已签发并落库 SA ({}/{})",
+                                report.created_sa_count,
+                                planned_ids.len()
+                            ),
+                            report.created_sa_count,
+                            Some(planned_ids.len()),
+                        );
+                        Self::gentle_throttle_sleep(350, 150).await;
+                    }
+                    if report.cancelled {
+                        break;
+                    }
+                }
+
+                // Attach created SAs to existing or new AccountPool
+                if !created_ids.is_empty() {
+                    if !req.pool_id.trim().is_empty() {
+                        if let Some(mut pool) = self.db.get_pool(req.pool_id.trim())? {
+                            for cid in &created_ids {
+                                if !pool.account_ids.contains(cid) {
+                                    pool.account_ids.push(cid.clone());
+                                }
+                            }
+                            self.db.upsert_pool(&pool)?;
+                            report.pool_id = pool.id.clone();
+                            report.steps.push(SaProvisionStepLog {
+                                stage: "pool".into(),
+                                ok: true,
+                                message: format!(
+                                    "已将 {} 个新 SA 并入号池「{}」",
+                                    created_ids.len(),
+                                    pool.name
+                                ),
+                            });
+                        }
+                    } else {
+                        let pool_name = if req.new_pool_name.trim().is_empty() {
+                            format!("自动SA池 · {}", project_id)
+                        } else {
+                            req.new_pool_name.trim().to_string()
+                        };
+                        let pool = AccountPool {
+                            id: format!("pool-{}", Uuid::new_v4().simple()),
+                            name: pool_name.clone(),
+                            description: format!(
+                                "由全自动 SA 向导在项目 {} 创建（{} 个 SA）",
+                                project_id,
+                                created_ids.len()
+                            ),
+                            account_ids: created_ids.clone(),
+                            strategy: PoolScheduleStrategy::LeastInflight,
+                            max_concurrency: 0,
+                            cooldown_base_secs: 15,
+                            created_at: Utc::now(),
+                        };
+                        self.db.upsert_pool(&pool)?;
+                        report.pool_id = pool.id.clone();
+                        report.steps.push(SaProvisionStepLog {
+                            stage: "pool".into(),
+                            ok: true,
+                            message: format!(
+                                "已新建号池「{}」并纳入 {} 个 SA",
+                                pool_name,
+                                created_ids.len()
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        // ---------------- Resolve Target SAs for Authorization ----------------
+        if !created_ids.is_empty() {
+            target_account_ids.extend(created_ids.iter().cloned());
+        } else {
+            if !req.pool_id.trim().is_empty() {
+                if let Some(pool) = self.db.get_pool(req.pool_id.trim())? {
+                    report.pool_id = pool.id.clone();
+                    target_account_ids.extend(pool.account_ids);
+                }
+            }
+            for aid in &req.account_ids {
+                let t = aid.trim();
+                if !t.is_empty() && !target_account_ids.iter().any(|x| x == t) {
+                    target_account_ids.push(t.to_string());
+                }
+            }
+        }
+
+        let mut target_accounts: Vec<GoogleAccount> = Vec::new();
+        let mut seen_emails = HashSet::new();
+        for aid in &target_account_ids {
+            if let Some(acc) = self.db.get_account(aid)? {
+                if acc.is_service_account() && !acc.email.trim().is_empty() {
+                    let low = acc.email.trim().to_lowercase();
+                    if seen_emails.insert(low) {
+                        report.target_sa_emails.push(acc.email.trim().to_string());
+                        target_accounts.push(acc);
+                    }
+                }
+            }
+        }
+
+        // Resolve target drives from DB
+        let all_drives = self.db.list_drives()?;
+        let target_drives: Vec<DriveRecord> = req
+            .drive_ids
+            .iter()
+            .filter_map(|did| all_drives.iter().find(|d| d.drive_id == did.trim()).cloned())
+            .collect();
+
+        // ---------------- Phase B: 3-Mode Shared Drive Authorization ----------------
+        let mut granted_any_drive = false;
+        if !report.cancelled {
+            match auth_mode.as_str() {
+                "generate_only" => {
+                    report.steps.push(SaProvisionStepLog {
+                        stage: "auth".into(),
+                        ok: true,
+                        message: format!(
+                            "仅建号模式完成：当前共就绪 {} 个 SA 邮箱",
+                            report.target_sa_emails.len()
+                        ),
+                    });
+                }
+                "free_group" => {
+                    let ge = req.group_email.trim();
+                    report.steps.push(SaProvisionStepLog {
+                        stage: "free_group_copy".into(),
+                        ok: true,
+                        message: format!(
+                            "已整理 {} 个 SA 邮箱（每批 10 个可一键复制粘贴至 Google 免费群组 {}）",
+                            report.target_sa_emails.len(),
+                            if ge.is_empty() { "groups.google.com" } else { ge }
+                        ),
+                    });
+                    if req.grant_group_to_drives
+                        && !ge.is_empty()
+                        && !target_drives.is_empty()
+                        && !req.drive_admin_account_id.trim().is_empty()
+                    {
+                        let admin_acc = self
+                            .db
+                            .get_account(req.drive_admin_account_id.trim())?
+                            .ok_or_else(|| anyhow!("所选共享盘管理员账号不存在"))?;
+                        for (idx, drv) in target_drives.iter().enumerate() {
+                            if ctrl.wait_if_paused_or_cancelled().await {
+                                report.cancelled = true;
+                                break;
+                            }
+                            self.update_job_progress(
+                                &job_id,
+                                format!("正在将免费群组 {} 加入网盘「{}」...", ge, drv.drive_name),
+                                idx,
+                                Some(target_drives.len()),
+                            );
+                            match self
+                                .grant_or_update_drive_entity(
+                                    &admin_acc,
+                                    &drv.drive_id,
+                                    &drv.drive_name,
+                                    "group",
+                                    ge,
+                                    norm_role,
+                                    &mut report,
+                                )
+                                .await
+                            {
+                                Ok(()) => granted_any_drive = true,
+                                Err(e) => {
+                                    let msg = format!(
+                                        "授权免费群组到网盘「{}」失败: {}",
+                                        drv.drive_name, e
+                                    );
+                                    report.errors.push(msg.clone());
+                                    report.steps.push(SaProvisionStepLog {
+                                        stage: "drive_grant".into(),
+                                        ok: false,
+                                        message: msg,
+                                    });
+                                }
+                            }
+                        }
+                    } else if req.drive_admin_account_id.trim().is_empty() {
+                        report.steps.push(SaProvisionStepLog {
+                            stage: "drive_grant_manual".into(),
+                            ok: true,
+                            message: format!(
+                                "未填写共享盘管理员账号：已跳过自动加群到网盘，请稍后手动将群组 {} 添加到目标共享盘",
+                                if ge.is_empty() { "（你的免费群组邮箱）" } else { ge }
+                            ),
+                        });
+                    }
+                }
+                "org_group" => {
+                    let ge = req.group_email.trim();
+                    if ge.is_empty() {
+                        bail!("域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）");
+                    }
+                    let org_acc = self
+                        .db
+                        .get_account(req.org_group_account_id.trim())?
+                        .ok_or_else(|| anyhow!("请选择域名群组管理员 OAuth 账号"))?;
+
+                    self.update_job_progress(
+                        &job_id,
+                        format!("检查/创建域名组织群组 {}...", ge),
+                        0,
+                        Some(report.target_sa_emails.len()),
+                    );
+                    let group_handle = self
+                        .gdrive
+                        .org_ensure_group(
+                            &org_acc,
+                            ge,
+                            &req.group_name,
+                            req.create_group_if_missing,
+                        )
+                        .await?;
+                    let ci_res = if group_handle.starts_with("groups/") {
+                        Some(group_handle.as_str())
+                    } else {
+                        None
+                    };
+                    report.steps.push(SaProvisionStepLog {
+                        stage: "org_group".into(),
+                        ok: true,
+                        message: format!("域名群组 {} 已就绪 ({})", ge, group_handle),
+                    });
+
+                    for (idx, email) in report.target_sa_emails.iter().enumerate() {
+                        if ctrl.wait_if_paused_or_cancelled().await {
+                            report.cancelled = true;
+                            break;
+                        }
+                        self.update_job_progress(
+                            &job_id,
+                            format!(
+                                "拉 SA 入组织群组 ({}/{})：{}",
+                                idx + 1,
+                                report.target_sa_emails.len(),
+                                email
+                            ),
+                            idx,
+                            Some(report.target_sa_emails.len()),
+                        );
+                        match self
+                            .gdrive
+                            .org_add_group_member(&org_acc, ge, ci_res, email)
+                            .await
+                        {
+                            Ok(true) => {
+                                report.group_members_added += 1;
+                                Self::gentle_throttle_sleep(550, 200).await;
+                            }
+                            Ok(false) => {
+                                report.group_members_skipped += 1;
+                            }
+                            Err(e) => {
+                                report
+                                    .errors
+                                    .push(format!("拉入组织群组失败 ({}): {}", email, e));
+                            }
+                        }
+                    }
+                    report.steps.push(SaProvisionStepLog {
+                        stage: "org_group_members".into(),
+                        ok: true,
+                        message: format!(
+                            "域名群组 {} 成员同步完成：新增 {}，已存在跳过 {}",
+                            ge, report.group_members_added, report.group_members_skipped
+                        ),
+                    });
+
+                    if !report.cancelled
+                        && !target_drives.is_empty()
+                        && !req.drive_admin_account_id.trim().is_empty()
+                    {
+                        let admin_acc = self
+                            .db
+                            .get_account(req.drive_admin_account_id.trim())?
+                            .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
+                        for (idx, drv) in target_drives.iter().enumerate() {
+                            if ctrl.wait_if_paused_or_cancelled().await {
+                                report.cancelled = true;
+                                break;
+                            }
+                            self.update_job_progress(
+                                &job_id,
+                                format!("正在将域名群组 {} 授权到网盘「{}」...", ge, drv.drive_name),
+                                idx,
+                                Some(target_drives.len()),
+                            );
+                            match self
+                                .grant_or_update_drive_entity(
+                                    &admin_acc,
+                                    &drv.drive_id,
+                                    &drv.drive_name,
+                                    "group",
+                                    ge,
+                                    norm_role,
+                                    &mut report,
+                                )
+                                .await
+                            {
+                                Ok(()) => granted_any_drive = true,
+                                Err(e) => {
+                                    let msg = format!(
+                                        "授权域名群组到网盘「{}」失败: {}",
+                                        drv.drive_name, e
+                                    );
+                                    report.errors.push(msg.clone());
+                                    report.steps.push(SaProvisionStepLog {
+                                        stage: "drive_grant".into(),
+                                        ok: false,
+                                        message: msg,
+                                    });
+                                }
+                            }
+                        }
+                    } else if !report.cancelled && req.drive_admin_account_id.trim().is_empty() {
+                        report.steps.push(SaProvisionStepLog {
+                            stage: "drive_grant_manual".into(),
+                            ok: true,
+                            message: format!(
+                                "未填写共享盘管理员账号：SA 已全部自动加入群组 {}，请稍后手动将该群组添加到目标共享盘",
+                                ge
+                            ),
+                        });
+                    }
+                }
+                "direct_sa" => {
+                    if target_drives.is_empty() {
+                        bail!("管理员直加 SA 模式请至少勾选 1 个目标共享盘");
+                    }
+                    if report.target_sa_emails.is_empty() {
+                        bail!("没有可供授权的 Service Account 邮箱");
+                    }
+                    let admin_acc = self
+                        .db
+                        .get_account(req.drive_admin_account_id.trim())?
+                        .ok_or_else(|| anyhow!("请选择共享盘管理员 OAuth 账号"))?;
+
+                    let total_ops = target_drives.len() * report.target_sa_emails.len();
+                    let mut done_ops = 0usize;
+
+                    for drv in &target_drives {
+                        if ctrl.wait_if_paused_or_cancelled().await {
+                            report.cancelled = true;
+                            break;
+                        }
+                        self.update_job_progress(
+                            &job_id,
+                            format!("校验网盘「{}」管理员权限与 600 成员水位...", drv.drive_name),
+                            done_ops,
+                            Some(total_ops),
+                        );
+                        match self
+                            .gdrive
+                            .get_drive_admin_meta(&admin_acc, &drv.drive_id)
+                            .await
+                        {
+                            Ok((true, _)) => {}
+                            Ok((false, _)) => {
+                                let msg = format!(
+                                    "跳过网盘「{}」：当前账号不是该共享盘管理员（canManageMembers=false）",
+                                    drv.drive_name
+                                );
+                                report.errors.push(msg.clone());
+                                report.steps.push(SaProvisionStepLog {
+                                    stage: "drive_check".into(),
+                                    ok: false,
+                                    message: msg,
+                                });
+                                done_ops += report.target_sa_emails.len();
+                                continue;
+                            }
+                            Err(e) => {
+                                let msg =
+                                    format!("检查网盘「{}」管理权限失败: {}", drv.drive_name, e);
+                                report.errors.push(msg.clone());
+                                done_ops += report.target_sa_emails.len();
+                                continue;
+                            }
+                        }
+
+                        let existing_perms = match self
+                            .gdrive
+                            .list_drive_permissions(&admin_acc, &drv.drive_id)
+                            .await
+                        {
+                            Ok(p) => p,
+                            Err(e) => {
+                                report.errors.push(format!(
+                                    "获取网盘「{}」成员列表失败: {}",
+                                    drv.drive_name, e
+                                ));
+                                done_ops += report.target_sa_emails.len();
+                                continue;
+                            }
+                        };
+                        let existing_by_email: HashMap<String, &DrivePermissionBrief> =
+                            existing_perms
+                                .iter()
+                                .map(|p| (p.email_address.trim().to_lowercase(), p))
+                                .collect();
+
+                        let new_unique = report
+                            .target_sa_emails
+                            .iter()
+                            .filter(|em| !existing_by_email.contains_key(&em.to_lowercase()))
+                            .count();
+                        if let Err(e) = GoogleDriveHub::check_drive_member_headroom(
+                            existing_perms.len(),
+                            new_unique,
+                            595,
+                        ) {
+                            let msg = format!("网盘「{}」：{}", drv.drive_name, e);
+                            report.errors.push(msg.clone());
+                            report.steps.push(SaProvisionStepLog {
+                                stage: "headroom".into(),
+                                ok: false,
+                                message: msg,
+                            });
+                            done_ops += report.target_sa_emails.len();
+                            continue;
+                        }
+
+                        let mut drv_created = 0usize;
+                        let mut drv_updated = 0usize;
+                        let mut drv_skipped = 0usize;
+                        for email in &report.target_sa_emails {
+                            if ctrl.wait_if_paused_or_cancelled().await {
+                                report.cancelled = true;
+                                break;
+                            }
+                            done_ops += 1;
+                            self.update_job_progress(
+                                &job_id,
+                                format!(
+                                    "直加 SA 到「{}」({}/{})：{}",
+                                    drv.drive_name, done_ops, total_ops, email
+                                ),
+                                done_ops,
+                                Some(total_ops),
+                            );
+                            let low = email.to_lowercase();
+                            if let Some(ex) = existing_by_email.get(&low) {
+                                if ex.role.eq_ignore_ascii_case(norm_role) {
+                                    drv_skipped += 1;
+                                    report.drive_perms_skipped += 1;
+                                } else {
+                                    match self
+                                        .gdrive
+                                        .update_drive_permission(
+                                            &admin_acc,
+                                            &drv.drive_id,
+                                            &ex.id,
+                                            norm_role,
+                                        )
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            drv_updated += 1;
+                                            report.drive_perms_updated += 1;
+                                            granted_any_drive = true;
+                                        }
+                                        Err(e) => report.errors.push(format!(
+                                            "更新 {} 在「{}」的角色失败: {}",
+                                            email, drv.drive_name, e
+                                        )),
+                                    }
+                                    Self::gentle_throttle_sleep(950, 250).await;
+                                }
+                            } else {
+                                match self
+                                    .gdrive
+                                    .create_drive_permission(
+                                        &admin_acc,
+                                        &drv.drive_id,
+                                        "user",
+                                        email,
+                                        norm_role,
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        drv_created += 1;
+                                        report.drive_perms_created += 1;
+                                        granted_any_drive = true;
+                                    }
+                                    Err(e) => report.errors.push(format!(
+                                        "直加 {} 到「{}」失败: {}",
+                                        email, drv.drive_name, e
+                                    )),
+                                }
+                                Self::gentle_throttle_sleep(1050, 300).await;
+                            }
+                        }
+                        report.steps.push(SaProvisionStepLog {
+                            stage: "direct_sa".into(),
+                            ok: true,
+                            message: format!(
+                                "网盘「{}」直加完成：新增 {}，更新 {}，已存在跳过 {}",
+                                drv.drive_name, drv_created, drv_updated, drv_skipped
+                            ),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // ---------------- Phase C: Auto-Refresh Real Drive Role Cache ----------------
+        if granted_any_drive
+            && !report.cancelled
+            && !target_accounts.is_empty()
+            && !target_drives.is_empty()
+        {
+            self.update_job_progress(
+                &job_id,
+                "等待权限生效并自动复检共享盘真实角色...",
+                0,
+                Some(target_accounts.len() * target_drives.len()),
+            );
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let sem = Arc::new(Semaphore::new(12));
+            let mut handles = Vec::new();
+            for drv in &target_drives {
+                for acc in &target_accounts {
+                    let permit = sem.clone().acquire_owned().await?;
+                    let hub = self.gdrive.clone();
+                    let db = self.db.clone();
+                    let acc_c = acc.clone();
+                    let did = drv.drive_id.clone();
+                    let is_td = drv.is_team_drive;
+                    handles.push(tokio::spawn(async move {
+                        let _p = permit;
+                        let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
+                        let _ = db.upsert_account_drive_role(&role);
+                    }));
+                }
+            }
+            for h in handles {
+                let _ = h.await;
+            }
+            report.steps.push(SaProvisionStepLog {
+                stage: "role_probe".into(),
+                ok: true,
+                message: format!(
+                    "已自动刷新 {} 个 SA × {} 个网盘的真实云端角色缓存",
+                    target_accounts.len(),
+                    target_drives.len()
+                ),
+            });
+        }
+
+        report.duration_ms = t0.elapsed().as_millis();
+        self.emit_log(
+            if report.errors.is_empty() {
+                "SUCCESS"
+            } else {
+                "WARN"
+            },
+            "AutoSA",
+            format!(
+                "全自动 SA 任务结束 ({})：新签发 {} SA，群组 +{}，网盘授权 +{} / 更新 {} / 跳过 {}，错误 {} 条，耗时 {:.1}s",
+                report.auth_mode,
+                report.created_sa_count,
+                report.group_members_added,
+                report.drive_perms_created,
+                report.drive_perms_updated,
+                report.drive_perms_skipped,
+                report.errors.len(),
+                report.duration_ms as f64 / 1000.0
+            ),
+        );
+        Ok(report)
+    }
+
+    /// Preview (`dry_run: true`) or execute (`dry_run: false`) revocation of ONLY the target pool SAs
+    /// and/or explicit `group_email` from the selected Shared Drives. Never touches personal Gmail managers.
+    pub async fn revoke_sa_drive_permissions(
+        &self,
+        req: &SaProvisionRevokeReq,
+    ) -> Result<SaProvisionRevokeReport> {
+        let admin_acc = self
+            .db
+            .get_account(req.drive_admin_account_id.trim())?
+            .ok_or_else(|| anyhow!("请选择共享盘管理员账号"))?;
+        if req.drive_ids.is_empty() {
+            bail!("请至少选择 1 个目标共享盘");
+        }
+
+        let mut target_emails: HashSet<String> = HashSet::new();
+        let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
+        if !req.group_email.trim().is_empty() {
+            target_emails.insert(req.group_email.trim().to_lowercase());
+        }
+
+        let mut acc_ids: Vec<String> = req.account_ids.clone();
+        if !req.pool_id.trim().is_empty() {
+            if let Some(pool) = self.db.get_pool(req.pool_id.trim())? {
+                for aid in pool.account_ids {
+                    if !acc_ids.contains(&aid) {
+                        acc_ids.push(aid);
+                    }
+                }
+            }
+        }
+        for aid in &acc_ids {
+            if let Some(acc) = self.db.get_account(aid.trim())? {
+                // Safety guard: strictly match Service Accounts from pools/ids, never personal Gmail owners
+                if acc.is_service_account() && !acc.email.trim().is_empty() {
+                    target_emails.insert(acc.email.trim().to_lowercase());
+                    target_sa_accounts.push(acc);
+                }
+            }
+        }
+        if target_emails.is_empty() {
+            bail!("未找到任何待收回的 SA 邮箱或群组邮箱");
+        }
+
+        let all_drives = self.db.list_drives()?;
+        let target_drives: Vec<DriveRecord> = req
+            .drive_ids
+            .iter()
+            .filter_map(|did| all_drives.iter().find(|d| d.drive_id == did.trim()).cloned())
+            .collect();
+
+        let mut report = SaProvisionRevokeReport {
+            dry_run: req.dry_run,
+            ..Default::default()
+        };
+
+        for drv in &target_drives {
+            let perms = match self
+                .gdrive
+                .list_drive_permissions(&admin_acc, &drv.drive_id)
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    report
+                        .errors
+                        .push(format!("获取网盘「{}」成员列表失败: {}", drv.drive_name, e));
+                    continue;
+                }
+            };
+            let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, &target_emails);
+            for p in matched {
+                report.matched += 1;
+                if req.dry_run {
+                    report.items.push(SaRevokeItem {
+                        drive_id: drv.drive_id.clone(),
+                        drive_name: drv.drive_name.clone(),
+                        permission_id: p.id,
+                        perm_type: p.perm_type,
+                        email: p.email_address,
+                        role: p.role,
+                        revoked: false,
+                        error: String::new(),
+                    });
+                } else {
+                    match self
+                        .gdrive
+                        .delete_drive_permission(&admin_acc, &drv.drive_id, &p.id)
+                        .await
+                    {
+                        Ok(()) => {
+                            report.revoked += 1;
+                            report.items.push(SaRevokeItem {
+                                drive_id: drv.drive_id.clone(),
+                                drive_name: drv.drive_name.clone(),
+                                permission_id: p.id,
+                                perm_type: p.perm_type,
+                                email: p.email_address,
+                                role: p.role,
+                                revoked: true,
+                                error: String::new(),
+                            });
+                        }
+                        Err(e) => {
+                            let emsg = e.to_string();
+                            report.errors.push(format!(
+                                "从「{}」收回 {} 失败: {}",
+                                drv.drive_name, p.email_address, emsg
+                            ));
+                            report.items.push(SaRevokeItem {
+                                drive_id: drv.drive_id.clone(),
+                                drive_name: drv.drive_name.clone(),
+                                permission_id: p.id,
+                                perm_type: p.perm_type,
+                                email: p.email_address,
+                                role: p.role,
+                                revoked: false,
+                                error: emsg,
+                            });
+                        }
+                    }
+                    Self::gentle_throttle_sleep(750, 200).await;
+                }
+            }
+        }
+
+        // Refresh cached drive roles after live revocation
+        if !req.dry_run && report.revoked > 0 && !target_sa_accounts.is_empty() {
+            let sem = Arc::new(Semaphore::new(12));
+            let mut handles = Vec::new();
+            for drv in &target_drives {
+                for acc in &target_sa_accounts {
+                    let permit = sem.clone().acquire_owned().await?;
+                    let hub = self.gdrive.clone();
+                    let db = self.db.clone();
+                    let acc_c = acc.clone();
+                    let did = drv.drive_id.clone();
+                    let is_td = drv.is_team_drive;
+                    handles.push(tokio::spawn(async move {
+                        let _p = permit;
+                        let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
+                        let _ = db.upsert_account_drive_role(&role);
+                    }));
+                }
+            }
+            for h in handles {
+                let _ = h.await;
+            }
+        }
+
+        if !req.dry_run {
+            self.emit_log(
+                if report.errors.is_empty() {
+                    "SUCCESS"
+                } else {
+                    "WARN"
+                },
+                "AutoSA",
+                format!(
+                    "已从共享盘收回 {} 条匹配权限（总匹配 {} 条，错误 {} 条）",
+                    report.revoked,
+                    report.matched,
+                    report.errors.len()
+                ),
+            );
+        }
+
+        Ok(report)
+    }
+
+    /// Lists Cloud Identity / Google Workspace groups under the admin account's custom domain.
+    pub async fn list_org_groups_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<OrgGroupBrief>> {
+        let acc = self
+            .db
+            .get_account(account_id.trim())?
+            .ok_or_else(|| anyhow!("请选择域名群组管理员账号"))?;
+        let domain = acc
+            .email
+            .trim()
+            .split_once('@')
+            .map(|(_, d)| d.trim().to_lowercase())
+            .filter(|d| !d.is_empty() && d != "gmail.com" && d != "googlemail.com")
+            .unwrap_or_default();
+        self.gdrive.org_list_groups(&acc, &domain).await
+    }
+
+    /// Saves a free `@googlegroups.com` email into local KV history (most-recent-first, max 30).
+    pub fn record_free_group_history(&self, email: &str) -> Result<()> {
+        let norm = email.trim().to_ascii_lowercase();
+        if !GoogleDriveHub::is_free_google_group_email(&norm) {
+            return Ok(());
+        }
+        let mut items = self.list_free_group_history()?;
+        items.retain(|x| !x.eq_ignore_ascii_case(&norm));
+        items.insert(0, norm);
+        items.truncate(30);
+        let raw = serde_json::to_string(&items)?;
+        self.db.set_kv("free_group_history", &raw)
+    }
+
+    pub fn list_free_group_history(&self) -> Result<Vec<String>> {
+        let Some(raw) = self.db.get_kv("free_group_history")? else {
+            return Ok(Vec::new());
+        };
+        let list: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        Ok(list
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| GoogleDriveHub::is_free_google_group_email(s))
+            .collect())
+    }
+
+    /// Discovers existing free `@googlegroups.com` groups by combining local KV history with
+    /// optional Shared Drive `permissions.list` reverse-lookup (when `drive_admin_account_id` is provided).
+    pub async fn list_free_groups_for_account(
+        &self,
+        drive_admin_account_id: Option<&str>,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut by_email: std::collections::BTreeMap<String, (Vec<String>, bool)> =
+            std::collections::BTreeMap::new();
+        for email in self.list_free_group_history()? {
+            by_email.entry(email).or_insert_with(|| (Vec::new(), true));
+        }
+
+        if let Some(admin_id) = drive_admin_account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(admin_acc) = self.db.get_account(admin_id)? {
+                let drives = self.db.list_drives()?;
+                for drv in drives.into_iter().filter(|d| d.is_team_drive) {
+                    if let Ok(perms) = self
+                        .gdrive
+                        .list_drive_permissions(&admin_acc, &drv.drive_id)
+                        .await
+                    {
+                        for p in perms {
+                            let em = p.email_address.trim().to_ascii_lowercase();
+                            if p.perm_type.eq_ignore_ascii_case("group")
+                                && GoogleDriveHub::is_free_google_group_email(&em)
+                            {
+                                let entry = by_email
+                                    .entry(em.clone())
+                                    .or_insert_with(|| (Vec::new(), false));
+                                if !entry.0.contains(&drv.drive_name) {
+                                    entry.0.push(drv.drive_name.clone());
+                                }
+                                let _ = self.record_free_group_history(&em);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut out: Vec<serde_json::Value> = by_email
+            .into_iter()
+            .map(|(email, (drive_names, from_history))| {
+                let manage_url = GoogleDriveHub::free_google_group_manage_url(&email);
+                let source = if !drive_names.is_empty() {
+                    "drive_permissions"
+                } else if from_history {
+                    "local_history"
+                } else {
+                    "unknown"
+                };
+                serde_json::json!({
+                    "email": email,
+                    "drive_names": drive_names,
+                    "source": source,
+                    "manage_url": manage_url,
+                })
+            })
+            .collect();
+        // Sort drive-discovered groups first (most drives first), then alphabetically
+        out.sort_by(|a, b| {
+            let la = a["drive_names"].as_array().map(|v| v.len()).unwrap_or(0);
+            let lb = b["drive_names"].as_array().map(|v| v.len()).unwrap_or(0);
+            lb.cmp(&la).then_with(|| {
+                a["email"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["email"].as_str().unwrap_or(""))
+            })
+        });
+        Ok(out)
+    }
+
+    /// Deletes a pool locally, optionally also deleting its exclusively-owned local SA accounts
+    /// (never deletes OAuth accounts, SAs shared with other pools, or primary drive accounts).
+    pub fn delete_pool_with_options(
+        &self,
+        pool_id: &str,
+        delete_sa_members: bool,
+    ) -> Result<(usize, Vec<String>)> {
+        let pid = pool_id.trim();
+        let pool = self
+            .db
+            .get_pool(pid)?
+            .ok_or_else(|| anyhow!("号池 '{}' 不存在", pid))?;
+        let all_pools = self.db.list_pools()?;
+        let all_drives = self.db.list_drives()?;
+
+        let unbound_drives: Vec<String> = all_drives
+            .iter()
+            .filter(|d| d.pool_id == pid)
+            .map(|d| d.drive_name.clone())
+            .collect();
+
+        let mut deleted_sas = 0usize;
+        if delete_sa_members {
+            let other_pool_members: HashSet<String> = all_pools
+                .iter()
+                .filter(|p| p.id != pid)
+                .flat_map(|p| p.account_ids.iter().cloned())
+                .collect();
+            let primary_drive_accounts: HashSet<String> = all_drives
+                .iter()
+                .flat_map(|d| {
+                    let mut ids = vec![d.account_id.clone()];
+                    if !d.watch_account_id.trim().is_empty() {
+                        ids.push(d.watch_account_id.clone());
+                    }
+                    ids
+                })
+                .collect();
+
+            for aid in &pool.account_ids {
+                if other_pool_members.contains(aid) || primary_drive_accounts.contains(aid) {
+                    continue;
+                }
+                if let Some(acc) = self.db.get_account(aid)? {
+                    if acc.is_service_account() {
+                        self.db.delete_account(aid)?;
+                        self.gdrive.invalidate_account_cache(aid);
+                        deleted_sas += 1;
+                    }
+                }
+            }
+        }
+
+        self.db.delete_pool(pid)?;
+        self.emit_log(
+            "INFO",
+            "AccountPool",
+            format!(
+                "已删除号池 '{}'（同步清理本地 SA {} 个，解绑网盘 {} 个）",
+                pool.name,
+                deleted_sas,
+                unbound_drives.len()
+            ),
+        );
+        Ok((deleted_sas, unbound_drives))
+    }
+
+    /// Unified 4-stage cleanup pipeline with mandatory Dry-Run preview support:
+    /// 1. Revoke Shared Drive permissions (direct SAs and/or group email — works for free `@googlegroups.com` too!)
+    /// 2. Remove SAs from Cloud Identity / Workspace org group (and optionally delete the org group itself)
+    /// 3. Delete user-managed Service Accounts in GCP IAM (NEVER deletes GCP projects or default system SAs)
+    /// 4. Delete StrmFlow local SA records and/or the pool itself (safely skipping SAs shared elsewhere)
+    pub async fn run_sa_cleanup(&self, req: &SaCleanupReq) -> Result<SaCleanupReport> {
+        let t0 = Instant::now();
+        if !req.revoke_drive_permissions
+            && !req.remove_from_org_group
+            && !req.delete_org_group
+            && !req.delete_gcp_sas
+            && !req.delete_local_sas
+            && !req.delete_pool
+        {
+            bail!("请至少勾选一项要清理的目标（共享盘权限、域名群组、GCP 云端 SA 或本地记录）");
+        }
+
+        let ge_trimmed = req.group_email.trim().to_string();
+        let is_free_group = !ge_trimmed.is_empty()
+            && GoogleDriveHub::is_free_google_group_email(&ge_trimmed);
+        if is_free_group {
+            let _ = self.record_free_group_history(&ge_trimmed);
+        }
+
+        let mut report = SaCleanupReport {
+            dry_run: req.dry_run,
+            is_free_google_group: is_free_group,
+            free_group_manage_url: if is_free_group {
+                GoogleDriveHub::free_google_group_manage_url(&ge_trimmed)
+            } else {
+                String::new()
+            },
+            org_group_email: ge_trimmed.clone(),
+            ..Default::default()
+        };
+
+        // Resolve target pool & SA accounts strictly (never personal OAuth accounts)
+        let is_individual_sa_mode = req.pool_id.trim().is_empty() && !req.account_ids.is_empty();
+        let pool_opt = if !req.pool_id.trim().is_empty() {
+            self.db.get_pool(req.pool_id.trim())?
+        } else {
+            None
+        };
+        let mut acc_ids: Vec<String> = req.account_ids.clone();
+        if let Some(ref p) = pool_opt {
+            for aid in &p.account_ids {
+                if !acc_ids.contains(aid) {
+                    acc_ids.push(aid.clone());
+                }
+            }
+        }
+        let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
+        let mut target_sa_emails_lower: HashSet<String> = HashSet::new();
+        for aid in &acc_ids {
+            if let Some(acc) = self.db.get_account(aid.trim())? {
+                if acc.is_service_account() && !acc.email.trim().is_empty() {
+                    target_sa_emails_lower.insert(acc.email.trim().to_lowercase());
+                    target_sa_accounts.push(acc);
+                }
+            }
+        }
+
+        let job_guard = if !req.dry_run {
+            let target_label = pool_opt
+                .as_ref()
+                .map(|p| p.name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "SA 清理任务".to_string());
+            Some(self.begin_job(
+                "sa_cleanup",
+                if req.pool_id.trim().is_empty() {
+                    "sa-cleanup"
+                } else {
+                    req.pool_id.trim()
+                },
+                &target_label,
+                "全链路清理 SA / 授权 / 群组",
+                "正在按序安全清理选中目标...",
+            ))
+        } else {
+            None
+        };
+        let job_id = job_guard
+            .as_ref()
+            .map(|g| g.id().to_string())
+            .unwrap_or_default();
+        let ctrl = job_guard.as_ref().map(|g| g.control());
+
+        // ---------------- Stage 1: Shared Drive Permission Revoke ----------------
+        if req.revoke_drive_permissions {
+            let admin_acc = self
+                .db
+                .get_account(req.drive_admin_account_id.trim())?
+                .ok_or_else(|| anyhow!("阶段 1（共享盘收回）请选择共享盘管理员账号"))?;
+            if req.drive_ids.is_empty() {
+                bail!("阶段 1（共享盘收回）请至少勾选 1 个目标共享盘");
+            }
+            let mut drive_targets: HashSet<String> = target_sa_emails_lower.clone();
+            // In individual SA cleanup mode (account_ids without pool_id), NEVER kick the entire
+            // shared group off Shared Drives — only revoke direct permissions of the selected SAs.
+            if !ge_trimmed.is_empty() && !is_individual_sa_mode {
+                drive_targets.insert(ge_trimmed.to_lowercase());
+            }
+            if drive_targets.is_empty() {
+                bail!("未找到任何待从共享盘收回的 SA 邮箱或群组邮箱");
+            }
+
+            let all_drives = self.db.list_drives()?;
+            let target_drives: Vec<DriveRecord> = req
+                .drive_ids
+                .iter()
+                .filter_map(|did| all_drives.iter().find(|d| d.drive_id == did.trim()).cloned())
+                .collect();
+
+            for (d_idx, drv) in target_drives.iter().enumerate() {
+                if let Some(ref c) = ctrl {
+                    if c.wait_if_paused_or_cancelled().await {
+                        report.cancelled = true;
+                        break;
+                    }
+                }
+                if !job_id.is_empty() {
+                    self.update_job_progress(
+                        &job_id,
+                        format!("阶段 1 · 收回网盘「{}」匹配权限...", drv.drive_name),
+                        d_idx,
+                        Some(target_drives.len()),
+                    );
+                }
+                let perms = match self
+                    .gdrive
+                    .list_drive_permissions(&admin_acc, &drv.drive_id)
+                    .await
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        report.errors.push(format!(
+                            "获取网盘「{}」成员列表失败: {}",
+                            drv.drive_name, e
+                        ));
+                        continue;
+                    }
+                };
+                let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, &drive_targets);
+                for p in matched {
+                    report.drive_matched += 1;
+                    if req.dry_run {
+                        report.drive_items.push(SaRevokeItem {
+                            drive_id: drv.drive_id.clone(),
+                            drive_name: drv.drive_name.clone(),
+                            permission_id: p.id,
+                            perm_type: p.perm_type,
+                            email: p.email_address,
+                            role: p.role,
+                            revoked: false,
+                            error: String::new(),
+                        });
+                    } else {
+                        if let Some(ref c) = ctrl {
+                            if c.wait_if_paused_or_cancelled().await {
+                                report.cancelled = true;
+                                break;
+                            }
+                        }
+                        match self
+                            .gdrive
+                            .delete_drive_permission(&admin_acc, &drv.drive_id, &p.id)
+                            .await
+                        {
+                            Ok(()) => {
+                                report.drive_revoked += 1;
+                                report.drive_items.push(SaRevokeItem {
+                                    drive_id: drv.drive_id.clone(),
+                                    drive_name: drv.drive_name.clone(),
+                                    permission_id: p.id,
+                                    perm_type: p.perm_type,
+                                    email: p.email_address,
+                                    role: p.role,
+                                    revoked: true,
+                                    error: String::new(),
+                                });
+                            }
+                            Err(e) => {
+                                let emsg = e.to_string();
+                                report.errors.push(format!(
+                                    "从「{}」收回 {} 失败: {}",
+                                    drv.drive_name, p.email_address, emsg
+                                ));
+                                report.drive_items.push(SaRevokeItem {
+                                    drive_id: drv.drive_id.clone(),
+                                    drive_name: drv.drive_name.clone(),
+                                    permission_id: p.id,
+                                    perm_type: p.perm_type,
+                                    email: p.email_address,
+                                    role: p.role,
+                                    revoked: false,
+                                    error: emsg,
+                                });
+                            }
+                        }
+                        Self::gentle_throttle_sleep(450, 150).await;
+                    }
+                }
+            }
+            report.steps.push(SaProvisionStepLog {
+                stage: "drive_revoke".into(),
+                ok: true,
+                message: if req.dry_run {
+                    format!("共享盘权限预览：共匹配 {} 条待收回权限", report.drive_matched)
+                } else {
+                    format!(
+                        "共享盘权限收回完成：已移除 {} / {} 条权限",
+                        report.drive_revoked, report.drive_matched
+                    )
+                },
+            });
+
+            // Refresh drive role cache only if we are keeping the local SAs
+            if !req.dry_run
+                && !report.cancelled
+                && report.drive_revoked > 0
+                && !req.delete_local_sas
+                && !target_sa_accounts.is_empty()
+            {
+                let sem = Arc::new(Semaphore::new(12));
+                let mut handles = Vec::new();
+                for drv in &target_drives {
+                    for acc in &target_sa_accounts {
+                        let permit = sem.clone().acquire_owned().await?;
+                        let hub = self.gdrive.clone();
+                        let db = self.db.clone();
+                        let acc_c = acc.clone();
+                        let did = drv.drive_id.clone();
+                        let is_td = drv.is_team_drive;
+                        handles.push(tokio::spawn(async move {
+                            let _p = permit;
+                            let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
+                            let _ = db.upsert_account_drive_role(&role);
+                        }));
+                    }
+                }
+                for h in handles {
+                    let _ = h.await;
+                }
+            }
+        }
+
+        // ---------------- Stage 2: Org Group Cleanup (Mode 1) ----------------
+        let effective_delete_org_group = req.delete_org_group && !is_individual_sa_mode;
+        if !report.cancelled && (req.remove_from_org_group || effective_delete_org_group) {
+            if ge_trimmed.is_empty() {
+                bail!("阶段 2（域名群组清理）请填写或选择目标域名群组邮箱");
+            }
+            if is_free_group {
+                report.steps.push(SaProvisionStepLog {
+                    stage: "org_group_free_notice".into(),
+                    ok: true,
+                    message: if is_individual_sa_mode {
+                        format!(
+                            "检测到 {} 为免费 @googlegroups.com 群组：Google 不开放成员删除 API，单/多选 SA 模式不会将整个群组踢出共享盘（保护群内其他成员）；请点下方快捷入口手动从该群移除所选 {} 个 SA",
+                            ge_trimmed,
+                            target_sa_accounts.len()
+                        )
+                    } else {
+                        format!(
+                            "检测到 {} 为免费 @googlegroups.com 群组：Google 不开放成员删除 API，无法自动清理群内成员；但已在阶段 1 直接从共享盘移出使其立即失效（如需手动清空群成员请使用快捷入口）",
+                            ge_trimmed
+                        )
+                    },
+                });
+            } else {
+                let org_acc = self
+                    .db
+                    .get_account(req.org_group_account_id.trim())?
+                    .ok_or_else(|| anyhow!("阶段 2（域名群组清理）请选择域名群组管理员账号（角色 C）"))?;
+
+                if req.remove_from_org_group && !target_sa_emails_lower.is_empty() {
+                    if !job_id.is_empty() {
+                        self.update_job_progress(
+                            &job_id,
+                            format!("阶段 2 · 查询域名群组 {} 成员列表...", ge_trimmed),
+                            0,
+                            None,
+                        );
+                    }
+                    match self
+                        .gdrive
+                        .org_list_group_members(&org_acc, &ge_trimmed)
+                        .await
+                    {
+                        Ok(members) => {
+                            let matched_members: Vec<String> = members
+                                .into_iter()
+                                .filter(|m| target_sa_emails_lower.contains(&m.trim().to_lowercase()))
+                                .collect();
+                            report.org_group_members_matched = matched_members.len();
+                            for (m_idx, mem) in matched_members.iter().enumerate() {
+                                if req.dry_run {
+                                    report.org_group_members.push(OrgGroupCleanupMemberItem {
+                                        group_email: ge_trimmed.clone(),
+                                        member_email: mem.clone(),
+                                        removed: false,
+                                        error: String::new(),
+                                    });
+                                } else {
+                                    if let Some(ref c) = ctrl {
+                                        if c.wait_if_paused_or_cancelled().await {
+                                            report.cancelled = true;
+                                            break;
+                                        }
+                                    }
+                                    if !job_id.is_empty() {
+                                        self.update_job_progress(
+                                            &job_id,
+                                            format!(
+                                                "阶段 2 · 从群组移出 SA ({}/{})...",
+                                                m_idx + 1,
+                                                matched_members.len()
+                                            ),
+                                            m_idx + 1,
+                                            Some(matched_members.len()),
+                                        );
+                                    }
+                                    match self
+                                        .gdrive
+                                        .org_remove_group_member(&org_acc, &ge_trimmed, mem)
+                                        .await
+                                    {
+                                        Ok(()) => {
+                                            report.org_group_members_removed += 1;
+                                            report.org_group_members.push(OrgGroupCleanupMemberItem {
+                                                group_email: ge_trimmed.clone(),
+                                                member_email: mem.clone(),
+                                                removed: true,
+                                                error: String::new(),
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let emsg = e.to_string();
+                                            report.errors.push(format!(
+                                                "从群组 {} 移出 {} 失败: {}",
+                                                ge_trimmed, mem, emsg
+                                            ));
+                                            report.org_group_members.push(OrgGroupCleanupMemberItem {
+                                                group_email: ge_trimmed.clone(),
+                                                member_email: mem.clone(),
+                                                removed: false,
+                                                error: emsg,
+                                            });
+                                        }
+                                    }
+                                    Self::gentle_throttle_sleep(400, 150).await;
+                                }
+                            }
+                            report.steps.push(SaProvisionStepLog {
+                                stage: "org_group_members".into(),
+                                ok: true,
+                                message: if req.dry_run {
+                                    format!(
+                                        "域名群组 {} 成员预览：匹配到 {} 个池内 SA 待移出",
+                                        ge_trimmed, report.org_group_members_matched
+                                    )
+                                } else {
+                                    format!(
+                                        "域名群组 {} 移出完成：已移出 {} / {} 个 SA",
+                                        ge_trimmed,
+                                        report.org_group_members_removed,
+                                        report.org_group_members_matched
+                                    )
+                                },
+                            });
+                        }
+                        Err(e) => {
+                            let msg = format!("查询域名群组 {} 成员失败: {}", ge_trimmed, e);
+                            report.errors.push(msg.clone());
+                            report.steps.push(SaProvisionStepLog {
+                                stage: "org_group_members".into(),
+                                ok: false,
+                                message: msg,
+                            });
+                        }
+                    }
+                }
+
+                if !report.cancelled && req.delete_org_group && !is_individual_sa_mode {
+                    report.org_group_will_delete = true;
+                    if req.dry_run {
+                        report.steps.push(SaProvisionStepLog {
+                            stage: "org_group_delete".into(),
+                            ok: true,
+                            message: format!(
+                                "域名群组删除预览：确认后将永久删除域名群组 {}",
+                                ge_trimmed
+                            ),
+                        });
+                    } else {
+                        if !job_id.is_empty() {
+                            self.update_job_progress(
+                                &job_id,
+                                format!("阶段 2 · 正在删除域名群组 {}...", ge_trimmed),
+                                0,
+                                Some(1),
+                            );
+                        }
+                        match self.gdrive.org_delete_group(&org_acc, &ge_trimmed).await {
+                            Ok(()) => {
+                                report.org_group_deleted = true;
+                                report.steps.push(SaProvisionStepLog {
+                                    stage: "org_group_delete".into(),
+                                    ok: true,
+                                    message: format!("已永久删除域名群组 {}", ge_trimmed),
+                                });
+                            }
+                            Err(e) => {
+                                let msg = format!("删除域名群组 {} 失败: {}", ge_trimmed, e);
+                                report.errors.push(msg.clone());
+                                report.steps.push(SaProvisionStepLog {
+                                    stage: "org_group_delete".into(),
+                                    ok: false,
+                                    message: msg,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------- Stage 3: GCP Cloud SA Deletion (keeps GCP Project) ----------------
+        if !report.cancelled && req.delete_gcp_sas {
+            let gcp_acc = self
+                .db
+                .get_account(req.gcp_account_id.trim())?
+                .ok_or_else(|| anyhow!("阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号（角色 A）"))?;
+            if target_sa_accounts.is_empty() {
+                bail!("阶段 3（GCP 云端 SA 清理）未找到任何目标 Service Account");
+            }
+
+            // Group SAs by GCP project_id and query live cloud existence
+            let mut by_project: HashMap<String, Vec<String>> = HashMap::new();
+            for acc in &target_sa_accounts {
+                let em = acc.email.trim().to_string();
+                if !GoogleDriveHub::is_user_managed_sa_email(&em) {
+                    report.errors.push(format!(
+                        "安全跳过非用户自建 SA（{}），避免误删 Google 系统账号",
+                        em
+                    ));
+                    continue;
+                }
+                let pid = if !acc.sa_project_id.trim().is_empty() {
+                    acc.sa_project_id.trim().to_string()
+                } else if let Some(inferred) = GoogleDriveHub::extract_gcp_project_from_sa_email(&em)
+                {
+                    inferred
+                } else {
+                    report
+                        .errors
+                        .push(format!("无法推断 SA {} 所属的 GCP 项目 ID，已跳过", em));
+                    continue;
+                };
+                by_project.entry(pid).or_default().push(em);
+            }
+
+            let mut existing_by_project: HashMap<String, HashSet<String>> = HashMap::new();
+            for pid in by_project.keys() {
+                match self
+                    .gdrive
+                    .list_project_service_accounts(&gcp_acc, pid)
+                    .await
+                {
+                    Ok(list) => {
+                        existing_by_project.insert(
+                            pid.clone(),
+                            list.into_iter().map(|s| s.trim().to_lowercase()).collect(),
+                        );
+                    }
+                    Err(e) => {
+                        report.errors.push(format!(
+                            "查询 GCP 项目 {} 内 SA 列表失败: {}",
+                            pid, e
+                        ));
+                    }
+                }
+            }
+
+            let total_gcp_targets: usize = by_project.values().map(|v| v.len()).sum();
+            let mut done_gcp = 0usize;
+            for (pid, emails) in by_project {
+                let cloud_set = existing_by_project.get(&pid);
+                for em in emails {
+                    let exists = cloud_set
+                        .map(|s| s.contains(&em.to_lowercase()))
+                        .unwrap_or(false);
+                    if exists {
+                        report.gcp_sas_matched += 1;
+                    }
+                    if req.dry_run || !exists {
+                        report.gcp_sas.push(GcpSaCleanupItem {
+                            project_id: pid.clone(),
+                            sa_email: em,
+                            exists_in_gcp: exists,
+                            deleted: false,
+                            error: if exists {
+                                String::new()
+                            } else {
+                                "云端已不存在（跳过）".into()
+                            },
+                        });
+                    } else {
+                        if let Some(ref c) = ctrl {
+                            if c.wait_if_paused_or_cancelled().await {
+                                report.cancelled = true;
+                                break;
+                            }
+                        }
+                        done_gcp += 1;
+                        if !job_id.is_empty() {
+                            self.update_job_progress(
+                                &job_id,
+                                format!(
+                                    "阶段 3 · 删除 GCP 云端 SA ({}/{})：{}",
+                                    done_gcp, total_gcp_targets, em
+                                ),
+                                done_gcp,
+                                Some(total_gcp_targets),
+                            );
+                        }
+                        match self
+                            .gdrive
+                            .delete_service_account(&gcp_acc, &pid, &em)
+                            .await
+                        {
+                            Ok(()) => {
+                                report.gcp_sas_deleted += 1;
+                                report.gcp_sas.push(GcpSaCleanupItem {
+                                    project_id: pid.clone(),
+                                    sa_email: em,
+                                    exists_in_gcp: true,
+                                    deleted: true,
+                                    error: String::new(),
+                                });
+                            }
+                            Err(e) => {
+                                let emsg = e.to_string();
+                                report
+                                    .errors
+                                    .push(format!("删除 GCP SA {} 失败: {}", em, emsg));
+                                report.gcp_sas.push(GcpSaCleanupItem {
+                                    project_id: pid.clone(),
+                                    sa_email: em,
+                                    exists_in_gcp: true,
+                                    deleted: false,
+                                    error: emsg,
+                                });
+                            }
+                        }
+                        Self::gentle_throttle_sleep(450, 150).await;
+                    }
+                }
+                if report.cancelled {
+                    break;
+                }
+            }
+            report.steps.push(SaProvisionStepLog {
+                stage: "gcp_sa_delete".into(),
+                ok: true,
+                message: if req.dry_run {
+                    format!(
+                        "GCP 云端 SA 预览：确认云端存在 {} 个待删除 SA（保留 GCP 项目本身不动）",
+                        report.gcp_sas_matched
+                    )
+                } else {
+                    format!(
+                        "GCP 云端 SA 删除完成：已删除 {} / {} 个（GCP 项目本身已保留）",
+                        report.gcp_sas_deleted, report.gcp_sas_matched
+                    )
+                },
+            });
+        }
+
+        // ---------------- Stage 4: Local StrmFlow Record Cleanup ----------------
+        if !report.cancelled && (req.delete_local_sas || req.delete_pool) {
+            let all_pools = self.db.list_pools()?;
+            let all_drives = self.db.list_drives()?;
+            let target_pid = req.pool_id.trim();
+
+            if req.delete_pool && pool_opt.is_some() && !is_individual_sa_mode {
+                report.pool_will_delete = true;
+                report.unbound_drives = all_drives
+                    .iter()
+                    .filter(|d| d.pool_id == target_pid)
+                    .map(|d| d.drive_name.clone())
+                    .collect();
+            }
+
+            if req.delete_local_sas {
+                let other_pool_members: HashSet<String> = all_pools
+                    .iter()
+                    .filter(|p| p.id != target_pid)
+                    .flat_map(|p| p.account_ids.iter().cloned())
+                    .collect();
+                let primary_drive_accounts: HashSet<String> = all_drives
+                    .iter()
+                    .flat_map(|d| {
+                        let mut ids = vec![d.account_id.clone()];
+                        if !d.watch_account_id.trim().is_empty() {
+                            ids.push(d.watch_account_id.clone());
+                        }
+                        ids
+                    })
+                    .collect();
+
+                for acc in &target_sa_accounts {
+                    // When cleaning a whole pool, skip SAs shared with OTHER pools.
+                    // When the user explicitly selected individual SA account_ids (no pool_id),
+                    // delete them and cascade-unlink from all pools via db.delete_account().
+                    let shared = !is_individual_sa_mode && other_pool_members.contains(&acc.id);
+                    let is_primary = primary_drive_accounts.contains(&acc.id);
+                    let will_delete = !shared && !is_primary;
+                    if will_delete {
+                        report.local_sas_matched += 1;
+                    }
+                    let mut deleted = false;
+                    if !req.dry_run && will_delete {
+                        match self.db.delete_account(&acc.id) {
+                            Ok(()) => {
+                                self.gdrive.invalidate_account_cache(&acc.id);
+                                report.local_sas_deleted += 1;
+                                deleted = true;
+                            }
+                            Err(e) => {
+                                report
+                                    .errors
+                                    .push(format!("删除本地 SA {} 失败: {}", acc.email, e));
+                            }
+                        }
+                    }
+                    report.local_sas.push(LocalSaCleanupItem {
+                        account_id: acc.id.clone(),
+                        name: acc.name.clone(),
+                        email: acc.email.clone(),
+                        shared_with_other_pools: shared,
+                        used_as_drive_primary: is_primary,
+                        will_delete,
+                        deleted,
+                    });
+                }
+            }
+
+            if !req.dry_run && report.pool_will_delete {
+                match self.db.delete_pool(target_pid) {
+                    Ok(()) => report.pool_deleted = true,
+                    Err(e) => report.errors.push(format!("删除本地号池失败: {}", e)),
+                }
+            }
+
+            report.steps.push(SaProvisionStepLog {
+                stage: "local_cleanup".into(),
+                ok: true,
+                message: if req.dry_run {
+                    format!(
+                        "本地清理预览：待删本地 SA {} 个{}（已自动跳过被其他号池或网盘主账号引用的记录）",
+                        report.local_sas_matched,
+                        if report.pool_will_delete {
+                            " + 删除该号池"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    format!(
+                        "本地清理完成：已删本地 SA {} 个{}",
+                        report.local_sas_deleted,
+                        if report.pool_deleted {
+                            " + 已删除该号池"
+                        } else {
+                            ""
+                        }
+                    )
+                },
+            });
+        }
+
+        report.total_matched = report.drive_matched
+            + report.org_group_members_matched
+            + usize::from(report.org_group_will_delete)
+            + report.gcp_sas_matched
+            + report.local_sas_matched
+            + usize::from(report.pool_will_delete);
+        report.total_executed = report.drive_revoked
+            + report.org_group_members_removed
+            + usize::from(report.org_group_deleted)
+            + report.gcp_sas_deleted
+            + report.local_sas_deleted
+            + usize::from(report.pool_deleted);
+        report.duration_ms = t0.elapsed().as_millis();
+
+        if !req.dry_run {
+            self.emit_log(
+                if report.errors.is_empty() {
+                    "SUCCESS"
+                } else {
+                    "WARN"
+                },
+                "AutoSA",
+                format!(
+                    "全链路清理结束：网盘收回 {}/{}，群组移出 {}/{}{}，GCP SA 删除 {}/{}，本地 SA 删除 {}/{}{}，错误 {} 条，耗时 {:.1}s",
+                    report.drive_revoked,
+                    report.drive_matched,
+                    report.org_group_members_removed,
+                    report.org_group_members_matched,
+                    if report.org_group_deleted { " +删群" } else { "" },
+                    report.gcp_sas_deleted,
+                    report.gcp_sas_matched,
+                    report.local_sas_deleted,
+                    report.local_sas_matched,
+                    if report.pool_deleted { " +删池" } else { "" },
+                    report.errors.len(),
+                    report.duration_ms as f64 / 1000.0
+                ),
+            );
+        }
+
+        Ok(report)
+    }
+}
+
+/// Determines whether a `create_service_account_key` error is transient (such as Google IAM
+/// eventual-consistency 404 propagation delay, 429 rate-limit, 5xx, or network timeout) and
+/// therefore worth retrying with exponential backoff.
+pub(crate) fn is_retryable_sa_key_error(err_msg: &str) -> bool {
+    let low = err_msg.to_ascii_lowercase();
+    // Never retry hard configuration, org-policy, scope, or permission failures
+    if low.contains("尚未启用")
+        || low.contains("缺少 gcp")
+        || low.contains("只读保护")
+        || low.contains("service_disabled")
+        || low.contains("accessnotconfigured")
+        || low.contains("permission_denied")
+        || low.contains("key_creation_disabled")
+        || low.contains("disableserviceaccountkeycreation")
+        || low.contains("maximum number of keys")
+        || low.contains("invalid_argument")
+        || low.contains("failed_precondition")
+        || low.contains("http 403")
+        || low.contains("403 forbidden")
+        || low.contains("\"code\": 403")
+        || low.contains("\"code\":403")
+        || low.contains("http 400")
+        || low.contains("400 bad request")
+        || low.contains("\"code\": 400")
+        || low.contains("\"code\":400")
+    {
+        return false;
+    }
+
+    low.contains("http 404")
+        || low.contains("404 not found")
+        || low.contains("\"code\": 404")
+        || low.contains("\"code\":404")
+        || low.contains("not_found")
+        || low.contains("not found")
+        || low.contains("does not exist")
+        || low.contains("unknown service account")
+        || low.contains("http 409")
+        || low.contains("aborted")
+        || low.contains("concurrent")
+        || low.contains("http 429")
+        || low.contains("too many requests")
+        || low.contains("rate_limit")
+        || low.contains("ratelimitexceeded")
+        || low.contains("resource_exhausted")
+        || low.contains("http 500")
+        || low.contains("http 502")
+        || low.contains("http 503")
+        || low.contains("http 504")
+        || low.contains("unavailable")
+        || low.contains("internal")
+        || low.contains("deadline_exceeded")
+        || low.contains("timeout")
+        || low.contains("timed out")
+        || low.contains("max retries exceeded")
+        || low.contains("connection")
+        || low.contains("reset")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_four_quadrant_monitor_scope_stripping() {
+        let prefix = SyncCoordinator::normalize_monitor_prefix("pilipili", "/pilipili/连载动漫");
+        assert_eq!(prefix, "/pilipili/连载动漫");
+        assert_eq!(
+            SyncCoordinator::strip_monitor_scope("/pilipili/连载动漫/凡人/S01E01.mkv", &prefix),
+            Some("凡人/S01E01.mkv".to_string())
+        );
+        assert_eq!(
+            SyncCoordinator::strip_monitor_scope("/pilipili/连载动漫2/S01E01.mkv", &prefix),
+            None
+        );
+        assert_eq!(
+            SyncCoordinator::strip_monitor_scope("/pilipili/剧场版/铃芽之旅.mkv", &prefix),
+            None
+        );
+    }
+
+    #[test]
+    fn test_multi_folder_mapping_roots_and_mount_derivation() {
+        let base = Path::new("/Media/strm/Anime");
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root(base, "2026新番"),
+            PathBuf::from("/Media/strm/Anime").join("2026新番")
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_strm_root(base, ""),
+            PathBuf::from("/Media/strm/Anime")
+        );
+
+        let m = TaskFolderMapping {
+            cloud_path: "/pilipili2/2026新番".into(),
+            cloud_folder_id: "f1".into(),
+            strm_sub_dir: "2026新番".into(),
+            local_mount_path: String::new(),
+        };
+        let task = SyncTask {
+            id: "t1".into(),
+            name: "Anime".into(),
+            enabled: true,
+            drive_id: "d1".into(),
+            cloud_monitor_path: "/".into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: "/mnt/rclone/pilipili2".into(),
+            strm_output_dir: "/Media/strm/Anime".into(),
+            folder_mappings: vec![m.clone()],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 10,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        assert_eq!(
+            SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &m),
+            "/mnt/rclone/pilipili2/2026新番"
+        );
+    }
+
+    #[test]
+    fn test_parse_media_title_and_episode() {
+        let (title, ep, fname) = parse_media_title_and_episode(
+            "BanG.Dream!.YUME∞MITA (2026)/Season 1/BanG.Dream!.YUME∞MITA S01E13 1080p.WEB-DL.mkv",
+        );
+        assert_eq!(title, "BanG.Dream!.YUME∞MITA");
+        assert_eq!(ep, "S01E13 · 1080p");
+        assert_eq!(fname, "BanG.Dream!.YUME∞MITA S01E13 1080p.WEB-DL.mkv");
+
+        let (t2, ep2, _) = parse_media_title_and_episode(
+            "测试番剧 (2026)/Season 1/TestAnime S01E01 2160p.BDRip.mkv",
+        );
+        assert_eq!(t2, "测试番剧");
+        assert_eq!(ep2, "S01E01 · 2160p");
+    }
+
+    #[test]
+    fn test_coalesce_raw_changes_keeps_latest_state() {
+        let mk_node = |id: &str, name: &str| CloudNode {
+            id: id.into(),
+            drive_id: "d1".into(),
+            parent_id: "p1".into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 100,
+            md5_checksum: "abc".into(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let raw = vec![
+            // Uploaded then renamed -> keep renamed only
+            DriveChangeEntry {
+                file_id: "f1".into(),
+                removed_or_trashed: false,
+                node: Some(mk_node("f1", "ep1_tmp.mkv")),
+            },
+            // Uploaded then trashed -> keep removed_or_trashed=true only
+            DriveChangeEntry {
+                file_id: "f2".into(),
+                removed_or_trashed: false,
+                node: Some(mk_node("f2", "ep2_tmp.mkv")),
+            },
+            DriveChangeEntry {
+                file_id: "f1".into(),
+                removed_or_trashed: false,
+                node: Some(mk_node("f1", "ep1_final.mkv")),
+            },
+            DriveChangeEntry {
+                file_id: "f2".into(),
+                removed_or_trashed: true,
+                node: None,
+            },
+        ];
+        let out = SyncCoordinator::coalesce_raw_changes(raw);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].file_id, "f1");
+        assert!(!out[0].removed_or_trashed);
+        assert_eq!(out[0].node.as_ref().unwrap().name, "ep1_final.mkv");
+        assert_eq!(out[1].file_id, "f2");
+        assert!(out[1].removed_or_trashed);
+    }
+
+    #[test]
+    fn test_apply_window_changes_to_db_handles_create_rename_and_unresolved_delete() {
+        let tmp_dir = std::env::temp_dir().join(format!("sf_win_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "pilipili2".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+        let initial_nodes = vec![
+            CloudNode {
+                id: "sb".into(),
+                drive_id: "drv1".into(),
+                parent_id: "drv1".into(),
+                name: "_strmflow_e2e_test".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "ep_old".into(),
+                drive_id: "drv1".into(),
+                parent_id: "sb".into(),
+                name: "E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 100,
+                md5_checksum: "m1".into(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+
+        // Simulate window changes: child before new parent folder + rename + delete of already-vanished node
+        let window_changes = vec![
+            DriveChangeEntry {
+                file_id: "new_ep".into(),
+                removed_or_trashed: false,
+                node: Some(CloudNode {
+                    id: "new_ep".into(),
+                    drive_id: "drv1".into(),
+                    parent_id: "new_dir".into(),
+                    name: "E13.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 200,
+                    md5_checksum: "m2".into(),
+                    modified_time: 2,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+            },
+            DriveChangeEntry {
+                file_id: "new_dir".into(),
+                removed_or_trashed: false,
+                node: Some(CloudNode {
+                    id: "new_dir".into(),
+                    drive_id: "drv1".into(),
+                    parent_id: "sb".into(),
+                    name: "NewShow".into(),
+                    mime_type: "application/vnd.google-apps.folder".into(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    modified_time: 2,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+            },
+            DriveChangeEntry {
+                file_id: "ep_old".into(),
+                removed_or_trashed: false,
+                node: Some(CloudNode {
+                    id: "ep_old".into(),
+                    drive_id: "drv1".into(),
+                    parent_id: "sb".into(),
+                    name: "E01_2160p.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 100,
+                    md5_checksum: "m1".into(),
+                    modified_time: 3,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+            },
+            DriveChangeEntry {
+                file_id: "vanished_before_list".into(),
+                removed_or_trashed: true,
+                node: None,
+            },
+        ];
+
+        let (hints, paths, unresolved_del) = SyncCoordinator::apply_window_changes_to_db(
+            &db,
+            "drv1",
+            window_changes,
+            Some("tok_after_window"),
+        )
+        .unwrap();
+        assert!(unresolved_del);
+        assert_eq!(
+            db.resolve_node_path("new_ep").unwrap().as_deref(),
+            Some("/pilipili2/_strmflow_e2e_test/NewShow/E13.mkv")
+        );
+        assert_eq!(
+            db.resolve_node_path("ep_old").unwrap().as_deref(),
+            Some("/pilipili2/_strmflow_e2e_test/E01_2160p.mkv")
+        );
+        assert!(paths.iter().any(|p| p == "/pilipili2/_strmflow_e2e_test/E01.mkv"));
+        assert!(hints
+            .iter()
+            .any(|h| h.path == "/pilipili2/_strmflow_e2e_test/NewShow" && h.is_dir && !h.is_deleted));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_select_affected_tasks_for_window_changes_scopes_precisely() {
+        let mk_task = |id: &str, cloud_path: &str| SyncTask {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            drive_id: "drv1".into(),
+            cloud_monitor_path: cloud_path.into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: "/mnt".into(),
+            strm_output_dir: "/strm".into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 10,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        let tasks = vec![
+            mk_task("anime", "/pilipili2/pilipili/动漫"),
+            mk_task("sandbox", "/pilipili2/_strmflow_e2e_test"),
+        ];
+
+        let affected = SyncCoordinator::select_affected_tasks_for_window_changes(
+            &tasks,
+            "pilipili2",
+            &["/pilipili2/_strmflow_e2e_test/Show/E01.mkv".to_string()],
+            false,
+        );
+        assert_eq!(affected.len(), 1);
+        assert_eq!(affected[0].id, "sandbox");
+
+        let affected_all = SyncCoordinator::select_affected_tasks_for_window_changes(
+            &tasks,
+            "pilipili2",
+            &[],
+            true,
+        );
+        assert_eq!(affected_all.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_dedupe_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let acc = GoogleAccount {
+            id: "acc_ro".into(),
+            name: "ReadOnlyTest".into(),
+            email: "ro@test.local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "acc_ro".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "pilipili2".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+
+        let mk_dir = |id: &str, pid: &str, name: &str, mt: i64| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: mt,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let mk_file = |id: &str, pid: &str, name: &str, size: i64, md5: &str, mt: i64| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size,
+            md5_checksum: md5.into(),
+            modified_time: mt,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let gdoc = CloudNode {
+            id: "gdoc1".into(),
+            drive_id: "drv1".into(),
+            parent_id: "scope".into(),
+            name: "Notes".into(),
+            mime_type: "application/vnd.google-apps.document".into(),
+            is_dir: false,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        let nodes = vec![
+            mk_dir("scope", "drv1", "_dedupe_test", 10),
+            // Nested duplicate Show -> duplicate Season 1
+            mk_dir("show_a", "scope", "TestShow", 10),
+            mk_dir("show_b", "scope", "TestShow", 20),
+            mk_dir("s1_a", "show_a", "Season 1", 10),
+            mk_dir("s1_b", "show_b", "Season 1", 20),
+            // Identical file split across two Season 1 folders
+            mk_file("e01_a", "s1_a", "E01.mkv", 1000, "md5_e01", 10),
+            mk_file("e01_b", "s1_b", "E01.mkv", 1000, "md5_e01", 20),
+            // Same filename, DIFFERENT size (1000 vs 400)
+            mk_file("e02_big", "s1_a", "E02.mkv", 1000, "md5_big", 10),
+            mk_file("e02_small", "s1_b", "E02.mkv", 400, "md5_small", 25),
+            // Same filename, one normal + one 0-byte placeholder
+            mk_file("e03_ok", "s1_a", "E03.mkv", 500, "md5_e03", 10),
+            mk_file("e03_zero", "s1_b", "E03.mkv", 0, "", 30),
+            // Standalone 0-byte file
+            mk_file("zero_alone", "scope", "broken.tmp", 0, "", 10),
+            // Google Doc (0-byte virtual file — MUST be spared!)
+            gdoc,
+            // Nested empty dirs (must be cleaned bottom-up)
+            mk_dir("empty_outer", "scope", "EmptyOuter", 10),
+            mk_dir("empty_inner", "empty_outer", "EmptyInner", 10),
+            // Outside scope duplicate (must NOT be touched when scoped to /_dedupe_test)
+            mk_dir("outside_a", "drv1", "OtherShow", 10),
+            mk_dir("outside_b", "drv1", "OtherShow", 20),
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // 1. Live mode MUST fail loudly when account has read_only_lock = true
+        let live_err = coord
+            .reconcile_drive_duplicates(
+                "drv1",
+                &DriveDedupeOptions {
+                    dry_run: false,
+                    path_prefix: "/_dedupe_test".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(live_err.is_err());
+
+        // 2. Dry-Run with KeepLargest
+        let rep_keep = coord
+            .reconcile_drive_duplicates(
+                "drv1",
+                &DriveDedupeOptions {
+                    dry_run: true,
+                    path_prefix: "/_dedupe_test".into(),
+                    size_mismatch_policy: SizeMismatchPolicy::KeepLargest,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_keep.dirs_merged, 2); // TestShow + cascaded Season 1
+        assert_eq!(rep_keep.duplicate_dirs_trashed, 2);
+        assert_eq!(rep_keep.identical_files_trashed, 1); // E01 duplicate
+        assert_eq!(rep_keep.mismatch_files_trashed, 1); // E02 small
+        assert_eq!(rep_keep.zero_byte_files_trashed, 2); // E03_zero + zero_alone (NOT gdoc1!)
+        assert_eq!(rep_keep.empty_dirs_trashed, 2); // EmptyInner + EmptyOuter (NOT scope!)
+        assert_eq!(rep_keep.remaining_duplicate_groups, 0);
+
+        // 3. Dry-Run with RenameKeepAll
+        let rep_ren = coord
+            .reconcile_drive_duplicates(
+                "drv1",
+                &DriveDedupeOptions {
+                    dry_run: true,
+                    path_prefix: "/_dedupe_test".into(),
+                    size_mismatch_policy: SizeMismatchPolicy::RenameKeepAll,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_ren.mismatch_files_trashed, 0);
+        assert_eq!(rep_ren.mismatch_files_renamed, 1);
+        assert_eq!(rep_ren.remaining_duplicate_groups, 0);
+
+        // 4. Dry-Run with Skip
+        let rep_skip = coord
+            .reconcile_drive_duplicates(
+                "drv1",
+                &DriveDedupeOptions {
+                    dry_run: true,
+                    path_prefix: "/_dedupe_test".into(),
+                    size_mismatch_policy: SizeMismatchPolicy::Skip,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_skip.mismatch_files_trashed, 0);
+        assert_eq!(rep_skip.mismatch_groups_skipped, 1);
+        assert_eq!(rep_skip.remaining_duplicate_groups, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
+        // 1. Deleting 9 or 12 episodes in a 40-file sandbox must NOT trigger
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 9, 0, 40).is_none());
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 12, 0, 40).is_none());
+
+        // 2. Deleting a 24-episode anime in a 150-file library must NOT trigger (< 50 ratio floor)
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 24, 0, 150).is_none());
+
+        // 3. Moving/renaming a 300-episode show (+300 / -300, net=0) must NOT trigger
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 300, 300, 500).is_none());
+
+        // 4. Genuine large wipeout: net 80 / 300 = 26.7% (> 15% and >= 50 floor and >= 100 base) MUST trigger
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 80, 0, 300).is_some());
+
+        // 5. Exceeding absolute max_delete_count (201 > 200) MUST trigger
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 201, 0, 5000).is_some());
+
+        // 6. 100% library wipeout on a 40-file library (40/40) MUST trigger
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 40, 0, 40).is_some());
+
+        // 7. Disabled circuit breaker never triggers
+        assert!(SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500).is_none());
+    }
+
+    #[test]
+    fn test_slash_in_drive_node_name_sanitized_like_rclone() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_slash_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "pilipili2".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "10".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+        let nodes = vec![
+            CloudNode {
+                id: "show1".into(),
+                drive_id: "drv1".into(),
+                parent_id: "drv1".into(),
+                name: "《星球大战：愿景》/第九位绝地武士 (2026)".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "ep1".into(),
+                drive_id: "drv1".into(),
+                parent_id: "show1".into(),
+                name: "《星球大战：愿景》/第九位绝地武士 S01E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1000,
+                md5_checksum: "m1".into(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        let p = db.resolve_node_path("ep1").unwrap().unwrap();
+        assert_eq!(
+            p,
+            "/pilipili2/《星球大战：愿景》／第九位绝地武士 (2026)/《星球大战：愿景》／第九位绝地武士 S01E01.mkv"
+        );
+
+        let sub = db.list_subtree_files_with_rel_path("drv1", "drv1").unwrap();
+        let (_, rel) = sub.iter().find(|(n, _)| n.id == "ep1").unwrap();
+        assert_eq!(
+            rel,
+            "《星球大战：愿景》／第九位绝地武士 (2026)/《星球大战：愿景》／第九位绝地武士 S01E01.mkv"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_dup_guard_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_dir = tmp_dir.join("strm");
+        let mount_dir = tmp_dir.join("mount");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        std::fs::create_dir_all(&mount_dir).unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let acc = GoogleAccount {
+            id: "acc1".into(),
+            name: "TestAcc".into(),
+            email: "test@local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "pilipili2".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+
+        let mk_dir = |id: &str, pid: &str, name: &str| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let mk_vid = |id: &str, pid: &str, name: &str| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 20 * 1024 * 1024,
+            md5_checksum: format!("md5_{}", id),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        let nodes = vec![
+            mk_dir("anime", "drv1", "动漫"),
+            // Case A: Duplicate Season 1 folders (3 siblings, one has ep01 & ep02)
+            mk_dir("show_dup", "anime", "魔剑谭"),
+            mk_dir("s1_a", "show_dup", "Season 1"),
+            mk_dir("s1_b", "show_dup", "Season 1"),
+            mk_dir("s1_c", "show_dup", "Season 1"),
+            mk_vid("ep_existing", "s1_a", "E01.mkv"), // already exists locally -> must NOT be deleted or skipped as new conflict
+            mk_vid("ep_new_dupdir", "s1_a", "E02.mkv"), // missing locally -> duplicate_dir conflict (count 3)
+            // Case B: Normal folder with duplicate sibling file + normal file
+            mk_dir("show_ok", "anime", "正常番剧"),
+            mk_vid("dup_file_1", "show_ok", "E05.mkv"),
+            mk_vid("dup_file_2", "show_ok", "E05.mkv"),
+            mk_vid("normal_ep", "show_ok", "E06.mkv"),
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Pre-create E01.strm locally to prove existing STRM is preserved & not orphan-deleted
+        let existing_strm = strm_dir.join("魔剑谭").join("Season 1").join("E01.strm");
+        std::fs::create_dir_all(existing_strm.parent().unwrap()).unwrap();
+        std::fs::write(&existing_strm, "/mnt/魔剑谭/Season 1/E01.mkv").unwrap();
+
+        let task = SyncTask {
+            id: "task1".into(),
+            name: "DupGuardTask".into(),
+            enabled: true,
+            drive_id: "drv1".into(),
+            cloud_monitor_path: "/pilipili2/动漫".into(),
+            cloud_monitor_folder_id: "anime".into(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 10,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).unwrap();
+
+        // 1. Default Skip policy: E06 created, E02 (duplicate_dir=3) & E05 (duplicate_file=2) skipped, E01 kept
+        let rep_skip = coord
+            .run_task_full_sync_locked(
+                "task1",
+                SyncTriggerMode::FullTree,
+                false,
+                false,
+                DuplicateStrmPolicy::Skip,
+                Some("TreeRebuildReconcile"),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_skip.strm_created, 1);
+        assert_eq!(rep_skip.strm_deleted, 0);
+        assert_eq!(rep_skip.duplicate_conflicts_skipped, 2);
+        assert_eq!(rep_skip.duplicate_conflicts.len(), 2);
+        assert!(rep_skip.duplicate_conflicts.iter().any(|c| {
+            c.rel_path == "魔剑谭/Season 1/E02.mkv"
+                && c.conflict_kind == "duplicate_dir"
+                && c.conflict_target == "魔剑谭/Season 1"
+                && c.duplicate_count == 3
+                && c.skipped
+        }));
+        assert!(rep_skip.duplicate_conflicts.iter().any(|c| {
+            c.rel_path == "正常番剧/E05.mkv"
+                && c.conflict_kind == "duplicate_file"
+                && c.conflict_target == "正常番剧/E05.mkv"
+                && c.duplicate_count == 2
+                && c.skipped
+        }));
+        assert!(existing_strm.exists());
+        assert!(strm_dir.join("正常番剧").join("E06.strm").exists());
+        assert!(!strm_dir.join("魔剑谭").join("Season 1").join("E02.strm").exists());
+        assert!(!strm_dir.join("正常番剧").join("E05.strm").exists());
+
+        // 2. ForceGenerate policy: E02 & E05 are now generated and recorded with skipped=false
+        let rep_force = coord
+            .run_task_full_sync_locked(
+                "task1",
+                SyncTriggerMode::FullTree,
+                false,
+                false,
+                DuplicateStrmPolicy::ForceGenerate,
+                Some("TreeRebuildReconcile"),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_force.strm_created, 2);
+        assert_eq!(rep_force.strm_deleted, 0);
+        assert_eq!(rep_force.duplicate_conflicts_skipped, 0);
+        assert_eq!(rep_force.duplicate_conflicts.len(), 2);
+        assert!(rep_force.duplicate_conflicts.iter().all(|c| !c.skipped));
+        assert!(strm_dir.join("魔剑谭").join("Season 1").join("E02.strm").exists());
+        assert!(strm_dir.join("正常番剧").join("E05.strm").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_job_control_pause_resume_and_cancel_wakes_immediately() {
+        let ctrl = Arc::new(JobControl::new());
+        assert!(!ctrl.is_paused());
+        assert!(!ctrl.is_cancelled());
+        assert!(!ctrl.wait_if_paused_or_cancelled().await);
+
+        // 1. Pause parks waiter until resume() wakes it with false
+        ctrl.pause();
+        assert!(ctrl.is_paused());
+        let c1 = ctrl.clone();
+        let waiter = tokio::spawn(async move { c1.wait_if_paused_or_cancelled().await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished());
+        ctrl.resume();
+        let res = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!res);
+
+        // 2. Cancel wakes a paused waiter immediately with true
+        ctrl.pause();
+        let c2 = ctrl.clone();
+        let waiter2 = tokio::spawn(async move { c2.wait_if_paused_or_cancelled().await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter2.is_finished());
+        ctrl.cancel();
+        let res2 = tokio::time::timeout(Duration::from_secs(1), waiter2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(res2);
+        assert!(ctrl.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_newest_policy_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let mk_acc = |id: &str, ro: bool| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@test.local", id),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: ro,
+            created_at: Utc::now(),
+        };
+        let acc_viewer = mk_acc("sa_viewer", false);
+        let acc_contrib = mk_acc("sa_contrib", false);
+        let acc_cm_locked = mk_acc("sa_cm_locked", true);
+        let acc_cm_ok = mk_acc("sa_cm_ok", false);
+        for a in [&acc_viewer, &acc_contrib, &acc_cm_locked, &acc_cm_ok] {
+            db.upsert_account(a).unwrap();
+        }
+        let pool = AccountPool {
+            id: "pool_mix".into(),
+            name: "MixPool".into(),
+            description: String::new(),
+            account_ids: vec![
+                "sa_viewer".into(),
+                "sa_contrib".into(),
+                "sa_cm_locked".into(),
+                "sa_cm_ok".into(),
+            ],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 0,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        };
+        db.upsert_pool(&pool).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv_smart".into(),
+            account_id: "sa_viewer".into(),
+            watch_account_id: String::new(),
+            pool_id: "pool_mix".into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "pilipili".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "10".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+
+        let mk_role = |aid: &str, role: &str, can_up: bool, can_tm: bool| AccountDriveRole {
+            account_id: aid.into(),
+            drive_id: "drv_smart".into(),
+            role: role.into(),
+            can_read: true,
+            can_upload: can_up,
+            can_trash_move: can_tm,
+            error: String::new(),
+            checked_at: Utc::now(),
+        };
+        db.upsert_account_drive_role(&mk_role("sa_viewer", "viewer", false, false)).unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_contrib", "contributor", true, false)).unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_cm_locked", "content_manager", true, true)).unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_cm_ok", "content_manager", true, true)).unwrap();
+
+        // 1. Write pool role filtering: trash/move allows ONLY unlocked content_manager; upload allows contributor + unlocked CM
+        let (trash_accts, _, _, _) =
+            coord.resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), true);
+        assert_eq!(trash_accts.len(), 1);
+        assert_eq!(trash_accts[0].id, "sa_cm_ok");
+
+        let (upload_accts, _, _, _) =
+            coord.resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), false);
+        assert_eq!(upload_accts.len(), 2);
+        assert!(upload_accts.iter().any(|a| a.id == "sa_contrib"));
+        assert!(upload_accts.iter().any(|a| a.id == "sa_cm_ok"));
+
+        // 2. Dedupe KeepNewestValid & SmartByType
+        let mk_file = |id: &str, name: &str, size: i64, mt: i64| CloudNode {
+            id: id.into(),
+            drive_id: "drv_smart".into(),
+            parent_id: "drv_smart".into(),
+            name: name.into(),
+            mime_type: "application/octet-stream".into(),
+            is_dir: false,
+            size,
+            md5_checksum: format!("md5_{}", id),
+            modified_time: mt,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let nodes = vec![
+            // NFO group: 0B newest (must trash!), 1KB newer (valid newest), 5KB older
+            mk_file("nfo_zero", "tvshow.nfo", 0, 3000),
+            mk_file("nfo_new_small", "tvshow.nfo", 1024, 2000),
+            mk_file("nfo_old_big", "tvshow.nfo", 5120, 1000),
+            // MKV group: 300MB newer vs 800MB older
+            mk_file("vid_new_small", "E01.mkv", 300_000_000, 2000),
+            mk_file("vid_old_big", "E01.mkv", 800_000_000, 1000),
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // KeepNewestValid: trashes nfo_zero + nfo_old_big + vid_old_big (keeps nfo_new_small & vid_new_small)
+        let rep_newest = coord
+            .reconcile_drive_duplicates(
+                "drv_smart",
+                &DriveDedupeOptions {
+                    dry_run: true,
+                    size_mismatch_policy: SizeMismatchPolicy::KeepNewestValid,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_newest.zero_byte_files_trashed, 1);
+        assert_eq!(rep_newest.mismatch_files_trashed, 2);
+        assert!(rep_newest
+            .actions
+            .iter()
+            .any(|a| a.kind == "trash_older_file" && a.node_id == "nfo_old_big"));
+        assert!(rep_newest
+            .actions
+            .iter()
+            .any(|a| a.kind == "trash_older_file" && a.node_id == "vid_old_big"));
+
+        // SmartByType: NFO keeps newer (trashes nfo_old_big), MKV keeps largest (trashes vid_new_small)!
+        let rep_smart = coord
+            .reconcile_drive_duplicates(
+                "drv_smart",
+                &DriveDedupeOptions {
+                    dry_run: true,
+                    size_mismatch_policy: SizeMismatchPolicy::SmartByType,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_smart.zero_byte_files_trashed, 1);
+        assert_eq!(rep_smart.mismatch_files_trashed, 2);
+        assert!(rep_smart
+            .actions
+            .iter()
+            .any(|a| a.kind == "trash_older_file" && a.node_id == "nfo_old_big"));
+        assert!(rep_smart
+            .actions
+            .iter()
+            .any(|a| a.kind == "trash_smaller_file" && a.node_id == "vid_new_small"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_auto_meta_download_and_upload_concurrency_sizing() {
+        // Drive API auto mode follows empirically calibrated Stream x Carrier sizing
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 1, false, 200), 16);
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 3, false, 200), 18);
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 5, false, 200), 30);
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 10, false, 200), 48);
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 200), 80);
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 40, false, 200), 96);
+        // Never exceeds pending item count
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 3), 3);
+        // Local mount auto mode stays gentle at 4 to avoid saturating Rclone VFS
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 20, true, 100), 4);
+        // Explicit manual override honored up to recommended cap, and overridable via cap_override
+        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(12, 20, false, 100), 12);
+        assert_eq!(SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 0, false, 200), 24);
+        assert_eq!(SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 48, false, 200), 40);
+        assert_eq!(SyncCoordinator::resolve_meta_download_streams(200, 50, 2, 0, false, 300), 200);
+        // Upload / cloud-write streams: single auto=4 (cap 6), 2..3 auto=6, 4+ auto=8 (cap 12), override cap 16
+        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 1, 50), 4);
+        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 2, 50), 6);
+        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 20, 50), 8);
+        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(16, 20, 50), 12);
+        assert_eq!(SyncCoordinator::resolve_meta_upload_streams(16, 20, 16, 50), 16);
+        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(0, 1, false), 4);
+        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(10, 1, false), 6);
+        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(10, 1, true), 8);
+        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(16, 10, false), 12);
+        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(16, 10, true), 16);
+    }
+
+    #[tokio::test]
+    async fn test_delete_pool_and_local_cleanup_safety_isolation() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_cleanup_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let mk_sa = |id: &str| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@proj-demo.iam.gserviceaccount.com", id),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj-demo".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        };
+        let oauth_mgr = GoogleAccount {
+            id: "oauth_mgr".into(),
+            name: "Manager".into(),
+            email: "owner@gmail.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "c".into(),
+            client_secret: "s".into(),
+            refresh_token: "r".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let sa_exclusive = mk_sa("sa_excl");
+        let sa_shared = mk_sa("sa_shared");
+        let sa_primary = mk_sa("sa_primary");
+        for a in [&oauth_mgr, &sa_exclusive, &sa_shared, &sa_primary] {
+            db.upsert_account(a).unwrap();
+        }
+
+        let pool_target = AccountPool {
+            id: "pool_target".into(),
+            name: "TargetPool".into(),
+            description: String::new(),
+            account_ids: vec![
+                "oauth_mgr".into(),
+                "sa_excl".into(),
+                "sa_shared".into(),
+                "sa_primary".into(),
+            ],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 0,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        };
+        let pool_other = AccountPool {
+            id: "pool_other".into(),
+            name: "OtherPool".into(),
+            description: String::new(),
+            account_ids: vec!["sa_shared".into()],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 0,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        };
+        db.upsert_pool(&pool_target).unwrap();
+        db.upsert_pool(&pool_other).unwrap();
+
+        let drv = DriveRecord {
+            drive_id: "drv_1".into(),
+            account_id: "sa_primary".into(),
+            watch_account_id: String::new(),
+            pool_id: "pool_target".into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "DemoDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drv).unwrap();
+
+        // Dry-run cleanup flags ONLY sa_excl for deletion (protects oauth_mgr, sa_shared, sa_primary)
+        let preview = coord
+            .run_sa_cleanup(&SaCleanupReq {
+                dry_run: true,
+                pool_id: "pool_target".into(),
+                account_ids: vec![],
+                revoke_drive_permissions: false,
+                drive_admin_account_id: String::new(),
+                drive_ids: vec![],
+                group_email: "my-free@googlegroups.com".into(),
+                remove_from_org_group: true,
+                delete_org_group: false,
+                org_group_account_id: String::new(),
+                delete_gcp_sas: false,
+                gcp_account_id: String::new(),
+                delete_local_sas: true,
+                delete_pool: true,
+            })
+            .await
+            .unwrap();
+        assert!(preview.dry_run);
+        assert!(preview.is_free_google_group);
+        assert_eq!(preview.local_sas_matched, 1);
+        assert!(preview.pool_will_delete);
+        assert_eq!(preview.unbound_drives, vec!["DemoDrive".to_string()]);
+        assert!(db.get_pool("pool_target").unwrap().is_some());
+        assert!(db.get_account("sa_excl").unwrap().is_some());
+
+        // Live delete_pool_with_options deletes ONLY sa_excl and unbinds DemoDrive
+        let (deleted_sas, unbound) = coord.delete_pool_with_options("pool_target", true).unwrap();
+        assert_eq!(deleted_sas, 1);
+        assert_eq!(unbound, vec!["DemoDrive".to_string()]);
+        assert!(db.get_pool("pool_target").unwrap().is_none());
+        assert!(db.get_account("sa_excl").unwrap().is_none());
+        assert!(db.get_account("oauth_mgr").unwrap().is_some());
+        assert!(db.get_account("sa_shared").unwrap().is_some());
+        assert!(db.get_account("sa_primary").unwrap().is_some());
+        assert_eq!(db.get_drive("drv_1").unwrap().unwrap().pool_id, "");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_staged_overlay_atomic_commit_and_rename_sibling_protection() {
+        let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_test_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("ov.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "a1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "gdshare".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_old".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+        let initial_nodes = vec![
+            CloudNode {
+                id: "dir_anime".into(),
+                drive_id: "drv1".into(),
+                parent_id: "drv1".into(),
+                name: "Anime".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dup_a".into(),
+                drive_id: "drv1".into(),
+                parent_id: "dir_anime".into(),
+                name: "E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1000,
+                md5_checksum: "md5a".into(),
+                modified_time: 2,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dup_b".into(),
+                drive_id: "drv1".into(),
+                parent_id: "dir_anime".into(),
+                name: "E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1000,
+                md5_checksum: "md5b".into(),
+                modified_time: 3,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "del_me".into(),
+                drive_id: "drv1".into(),
+                parent_id: "dir_anime".into(),
+                name: "E02.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 900,
+                md5_checksum: "md5c".into(),
+                modified_time: 4,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+
+        // Stage rename of dup_a -> E01_alt.mkv and delete of del_me in overlay ONLY (DB untouched yet!)
+        let mut overlay = StagedTreeOverlay::default();
+        let mut renamed_a = initial_nodes[1].clone();
+        renamed_a.name = "E01_alt.mkv".into();
+        overlay.upsert(renamed_a);
+        overlay.mark_deleted_file("del_me".into());
+
+        // Before commit, SQLite still holds pre-batch state & old token (crash-safe!)
+        assert_eq!(
+            db.resolve_node_path("dup_a").unwrap().as_deref(),
+            Some("/gdshare/Anime/E01.mkv")
+        );
+        assert!(db.get_node("del_me").unwrap().is_some());
+        assert_eq!(db.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_old");
+
+        // Overlay sees post-mutation paths AND detects surviving sibling dup_b for dup_a's old name
+        assert_eq!(
+            overlay.resolve_node_path(&db, "dup_a").unwrap().as_deref(),
+            Some("/gdshare/Anime/E01_alt.mkv")
+        );
+        assert!(overlay
+            .find_surviving_sibling(&db, "drv1", "dir_anime", "E01.mkv", "dup_a")
+            .unwrap());
+        assert!(!overlay
+            .find_surviving_sibling(&db, "drv1", "dir_anime", "E02.mkv", "del_me")
+            .unwrap());
+
+        // Atomic single-transaction commit advances tree AND token together
+        let ordered = overlay.ordered_upserts();
+        db.commit_incremental_batch(
+            "drv1",
+            &ordered,
+            &overlay.deleted_dir_ids,
+            &overlay.deleted_file_ids,
+            Some("tok_new"),
+        )
+        .unwrap();
+        assert_eq!(
+            db.resolve_node_path("dup_a").unwrap().as_deref(),
+            Some("/gdshare/Anime/E01_alt.mkv")
+        );
+        assert!(db.get_node("del_me").unwrap().is_none());
+        assert_eq!(db.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_new");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_pure_attribute_touch_and_sync_rclone_barrier_rules() {
+        let mk_node = |md5: &str, size: i64| CloudNode {
+            id: "f1".into(),
+            drive_id: "d1".into(),
+            parent_id: "p1".into(),
+            name: "Ep01.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size,
+            md5_checksum: md5.into(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        // Same path + same md5 + same size => pure permission/attribute touch
+        let n_same = mk_node("abc", 1024);
+        assert!(is_pure_attribute_touch(
+            false,
+            Some("/d/Anime/Ep01.mkv"),
+            Some("/d/Anime/Ep01.mkv"),
+            "abc",
+            1024,
+            Some(&n_same)
+        ));
+        // Same path + changed md5 => wash upgrade, NOT pure attribute touch
+        let n_wash = mk_node("xyz", 2048);
+        assert!(!is_pure_attribute_touch(
+            false,
+            Some("/d/Anime/Ep01.mkv"),
+            Some("/d/Anime/Ep01.mkv"),
+            "abc",
+            1024,
+            Some(&n_wash)
+        ));
+        // Same path directory touch => skip recursive refresh
+        assert!(is_pure_attribute_touch(
+            true,
+            Some("/d/Anime"),
+            Some("/d/Anime"),
+            "",
+            0,
+            None
+        ));
+        // Moved directory => NOT pure touch
+        assert!(!is_pure_attribute_touch(
+            true,
+            Some("/d/Aniup/Show"),
+            Some("/d/Anime/Show"),
+            "",
+            0,
+            None
+        ));
+
+        // Outbound webhook + Rclone target should enable sync Rclone barrier even in DirectUrl mode
+        let mut cfg = AppConfig::default();
+        cfg.rclone_targets.push(RcloneTarget {
+            id: "r1".into(),
+            name: "r1".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5572".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout_seconds: 30,
+            wait_sync: false,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+        assert!(!should_use_sync_rclone_barrier(&[], &cfg));
+        cfg.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "w1".into(),
+            name: "symedia".into(),
+            enabled: true,
+            url: "http://127.0.0.1:8095/webhook".into(),
+            format: WebhookFormat::Clouddrive2Compat,
+            secret: String::new(),
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            headers: HashMap::new(),
+            custom_body_template: String::new(),
+            timeout_seconds: 60,
+            path_mappings: vec![],
+            regex_mappings: vec![],
+        });
+        assert!(should_use_sync_rclone_barrier(&[], &cfg));
+    }
+
+    #[tokio::test]
+    async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() {
+        let tmp_dir = std::env::temp_dir().join(format!("strmflow_watch_acc_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("watch_acc.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let mk_acc = |id: &str, is_sa: bool| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@demo-proj.iam.gserviceaccount.com", id),
+            auth_type: if is_sa {
+                GoogleAuthType::ServiceAccount
+            } else {
+                GoogleAuthType::OAuth
+            },
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "demo-proj".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: is_sa,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&mk_acc("oauth_primary", false)).unwrap();
+        db.upsert_account(&mk_acc("sa_watch_bound", true)).unwrap();
+        db.upsert_account(&mk_acc("sa_unused", true)).unwrap();
+        db.upsert_pool(&AccountPool {
+            id: "pool_w".into(),
+            name: "SA Pool".into(),
+            description: String::new(),
+            account_ids: vec!["sa_watch_bound".into(), "sa_unused".into()],
+            strategy: PoolScheduleStrategy::RoundRobin,
+            max_concurrency: 0,
+            cooldown_base_secs: 60,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+
+        let mut drive = DriveRecord {
+            drive_id: "drv_w".into(),
+            account_id: "oauth_primary".into(),
+            watch_account_id: String::new(),
+            pool_id: "pool_w".into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "DemoDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 10,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        // Empty watch_account_id falls back to account_id
+        assert_eq!(drive.effective_watch_account_id(), "oauth_primary");
+
+        // Explicit watch_account_id persists to SQLite and overrides effective_watch_account_id
+        drive.watch_account_id = "sa_watch_bound".into();
+        db.upsert_drive(&drive).unwrap();
+        let loaded = db.get_drive("drv_w").unwrap().unwrap();
+        assert_eq!(loaded.watch_account_id, "sa_watch_bound");
+        assert_eq!(loaded.effective_watch_account_id(), "sa_watch_bound");
+
+        // Pool deletion with delete_sa_members=true must PROTECT sa_watch_bound while deleting sa_unused
+        let (deleted_sas, _unbound) = coord.delete_pool_with_options("pool_w", true).unwrap();
+        assert_eq!(deleted_sas, 1);
+        assert!(db.get_account("sa_watch_bound").unwrap().is_some());
+        assert!(db.get_account("sa_unused").unwrap().is_none());
+
+        // Deleting an account directly clears dangling watch_account_id on drives
+        db.delete_account("sa_watch_bound").unwrap();
+        let after_del = db.get_drive("drv_w").unwrap().unwrap();
+        assert_eq!(after_del.watch_account_id, "");
+        assert_eq!(after_del.effective_watch_account_id(), "oauth_primary");
+
+        // Free @googlegroups.com history dedup, domain filtering & local listing
+        coord.record_free_group_history("not-free@example.com").unwrap();
+        coord.record_free_group_history("My-Pool@GoogleGroups.com").unwrap();
+        coord.record_free_group_history("second-pool@googlegroups.com").unwrap();
+        coord.record_free_group_history("my-pool@googlegroups.com").unwrap();
+        let hist = coord.list_free_group_history().unwrap();
+        assert_eq!(
+            hist,
+            vec![
+                "my-pool@googlegroups.com".to_string(),
+                "second-pool@googlegroups.com".to_string()
+            ]
+        );
+        let listed = coord.list_free_groups_for_account(None).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0]["email"], "my-pool@googlegroups.com");
+        assert_eq!(
+            listed[0]["manage_url"],
+            "https://groups.google.com/g/my-pool/members"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_is_retryable_sa_key_error_classification() {
+        // Retryable: Google IAM eventual-consistency 404 & transient errors
+        assert!(is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 404: {\"error\":{\"code\":404,\"message\":\"Service account sf-sa-02@demo-project.iam.gserviceaccount.com does not exist.\",\"status\":\"NOT_FOUND\"}}"
+        ));
+        assert!(is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 404: Unknown service account"
+        ));
+        assert!(is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 429: RESOURCE_EXHAUSTED"
+        ));
+        assert!(is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 503: Service Unavailable"
+        ));
+        assert!(is_retryable_sa_key_error(
+            "error sending request: operation timed out"
+        ));
+
+        // Non-retryable: hard 403/400/org-policy/API-disabled errors (even if SA name contains 404)
+        assert!(!is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 403: PERMISSION_DENIED on sf-sa-404@demo.iam.gserviceaccount.com"
+        ));
+        assert!(!is_retryable_sa_key_error(
+            "OAuth 客户端所属 GCP 项目尚未启用该 Google Cloud API，请先打开控制台启用后等待 1 分钟重试：https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=123"
+        ));
+        assert!(!is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 400: INVALID_ARGUMENT: Service account key creation is disabled by constraints/iam.disableServiceAccountKeyCreation"
+        ));
+        assert!(!is_retryable_sa_key_error(
+            "Google Cloud API hard error HTTP 400: Maximum number of keys reached for sf-sa-404"
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_individual_sa_cleanup_unlinks_from_pool_and_protects_watch_bound() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_ind_sa_clean_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("clean.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let mk_sa = |id: &str| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@demo.iam.gserviceaccount.com", id),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "demo".into(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&mk_sa("sa_del")).unwrap();
+        db.upsert_account(&mk_sa("sa_keep")).unwrap();
+        db.upsert_account(&mk_sa("sa_watch")).unwrap();
+        db.upsert_pool(&AccountPool {
+            id: "pool_main".into(),
+            name: "Main SA Pool".into(),
+            description: String::new(),
+            account_ids: vec!["sa_del".into(), "sa_keep".into(), "sa_watch".into()],
+            strategy: PoolScheduleStrategy::RoundRobin,
+            max_concurrency: 0,
+            cooldown_base_secs: 60,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "oauth_1".into(),
+            watch_account_id: "sa_watch".into(),
+            pool_id: "pool_main".into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Demo".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .unwrap();
+
+        let req = SaCleanupReq {
+            dry_run: false,
+            pool_id: String::new(),
+            account_ids: vec!["sa_del".into(), "sa_watch".into()],
+            revoke_drive_permissions: false,
+            drive_admin_account_id: String::new(),
+            drive_ids: vec![],
+            group_email: String::new(),
+            remove_from_org_group: false,
+            delete_org_group: true, // must be ignored in individual mode
+            org_group_account_id: String::new(),
+            delete_gcp_sas: false,
+            gcp_account_id: String::new(),
+            delete_local_sas: true,
+            delete_pool: true, // must be ignored in individual mode
+        };
+        let rep = coord.run_sa_cleanup(&req).await.unwrap();
+        assert_eq!(rep.local_sas_deleted, 1);
+        assert!(!rep.pool_deleted);
+        assert!(db.get_account("sa_del").unwrap().is_none());
+        assert!(db.get_account("sa_keep").unwrap().is_some());
+        assert!(db.get_account("sa_watch").unwrap().is_some());
+
+        // Pool must still exist with sa_del automatically removed (no dangling ref)
+        let pool_after = db.get_pool("pool_main").unwrap().unwrap();
+        assert_eq!(
+            pool_after.account_ids,
+            vec!["sa_keep".to_string(), "sa_watch".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

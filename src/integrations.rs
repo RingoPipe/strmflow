@@ -1,0 +1,2134 @@
+use crate::models::*;
+use anyhow::{anyhow, bail, Result};
+use futures::stream::{self, StreamExt};
+use hmac::{Hmac, Mac};
+use regex::Regex;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::Sha256;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbyLibraryBrief {
+    pub name: String,
+    pub item_id: String,
+    pub locations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbyTestResult {
+    pub server_name: String,
+    pub version: String,
+    pub operating_system: String,
+    pub libraries: Vec<EmbyLibraryBrief>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RcloneRefreshHint {
+    pub path: String,
+    pub is_dir: bool,
+    pub is_deleted: bool,
+}
+
+const BULK_CREATE_COLLAPSE_THRESHOLD: usize = 3;
+
+pub fn norm_slash_path(p: &str) -> String {
+    let raw = p.trim().replace('\\', "/");
+    if raw.is_empty() {
+        return String::new();
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn parent_slash_path(p: &str) -> String {
+    let norm = norm_slash_path(p);
+    if norm.is_empty() || norm == "/" {
+        return "/".to_string();
+    }
+    match norm.rfind('/') {
+        Some(0) => "/".to_string(),
+        Some(idx) => norm[..idx].to_string(),
+        None => String::new(),
+    }
+}
+
+pub fn is_strict_descendant_path(child: &str, ancestor: &str) -> bool {
+    let c = norm_slash_path(child);
+    let a = norm_slash_path(ancestor);
+    if c.is_empty() || a.is_empty() || c == a {
+        return false;
+    }
+    if a == "/" {
+        return c.starts_with('/') && c.len() > 1;
+    }
+    c.starts_with(&format!("{}/", a))
+}
+
+pub fn optimize_downstream_events(
+    events: &[DownstreamChangeEvent],
+    protected_roots: &[String],
+) -> Vec<DownstreamChangeEvent> {
+    let mut protected_set: HashSet<String> = HashSet::new();
+    protected_set.insert(String::new());
+    protected_set.insert("/".to_string());
+    for r in protected_roots {
+        let n = norm_slash_path(r);
+        if !n.is_empty() {
+            protected_set.insert(n);
+        }
+    }
+
+    // Step 1: exact dedup by (action, norm_local_path)
+    let mut deduped: Vec<DownstreamChangeEvent> = Vec::with_capacity(events.len());
+    let mut idx_by_key: HashMap<(String, String), usize> = HashMap::new();
+    for ev in events {
+        let norm_lp = norm_slash_path(&ev.local_path);
+        let key = (ev.action.clone(), norm_lp.clone());
+        if let Some(&idx) = idx_by_key.get(&key) {
+            if ev.is_dir {
+                deduped[idx].is_dir = true;
+                deduped[idx].media_kind = "folder".to_string();
+            }
+            if deduped[idx].cloud_rel_path.is_empty() && !ev.cloud_rel_path.is_empty() {
+                deduped[idx].cloud_rel_path = ev.cloud_rel_path.clone();
+            }
+            continue;
+        }
+        let mut cloned = ev.clone();
+        cloned.local_path = norm_lp;
+        if !cloned.cloud_rel_path.is_empty() {
+            cloned.cloud_rel_path = norm_slash_path(&cloned.cloud_rel_path);
+        }
+        idx_by_key.insert(key, deduped.len());
+        deduped.push(cloned);
+    }
+
+    // Step 2: partition deletes first, then creates, then upgrades/others
+    let mut deletes = Vec::new();
+    let mut creates = Vec::new();
+    let mut others = Vec::new();
+    for ev in deduped {
+        match ev.action.as_str() {
+            "delete" => deletes.push(ev),
+            "create" => creates.push(ev),
+            _ => others.push(ev),
+        }
+    }
+
+    let prune_ancestors = |list: Vec<DownstreamChangeEvent>| -> Vec<DownstreamChangeEvent> {
+        let dir_ancestors: Vec<String> = list
+            .iter()
+            .filter(|e| e.is_dir && !e.local_path.is_empty())
+            .map(|e| e.local_path.clone())
+            .collect();
+        if dir_ancestors.is_empty() {
+            return list;
+        }
+        list.into_iter()
+            .filter(|e| {
+                !dir_ancestors
+                    .iter()
+                    .any(|anc| is_strict_descendant_path(&e.local_path, anc))
+            })
+            .collect()
+    };
+
+    // Step 3: prune child events already covered by an ancestor folder event
+    deletes = prune_ancestors(deletes);
+    creates = prune_ancestors(creates);
+
+    // Step 4: suppress redundant sibling metadata (.jpg/.nfo) creates when same parent already has strm/folder activity
+    let mut active_media_dirs: HashSet<String> = HashSet::new();
+    for ev in creates.iter().chain(others.iter()) {
+        if ev.media_kind == "folder" || ev.is_dir {
+            active_media_dirs.insert(ev.local_path.clone());
+        } else if ev.media_kind == "strm" {
+            active_media_dirs.insert(parent_slash_path(&ev.local_path));
+        }
+    }
+    if !active_media_dirs.is_empty() {
+        creates.retain(|ev| {
+            if ev.media_kind != "metadata" || ev.is_dir {
+                return true;
+            }
+            let p = parent_slash_path(&ev.local_path);
+            !active_media_dirs.contains(&p)
+        });
+    }
+
+    // Step 5: collapse >= 3 file creates in the same non-protected parent dir into 1 folder create
+    // (NEVER collapse individual file deletes into a parent folder delete!)
+    let mut parent_counts: HashMap<String, usize> = HashMap::new();
+    for ev in &creates {
+        if ev.is_dir {
+            continue;
+        }
+        let p = parent_slash_path(&ev.local_path);
+        if !protected_set.contains(&p) {
+            *parent_counts.entry(p).or_insert(0) += 1;
+        }
+    }
+
+    let mut collapse_parents: HashSet<String> = HashSet::new();
+    for (p, cnt) in parent_counts {
+        if cnt >= BULK_CREATE_COLLAPSE_THRESHOLD {
+            collapse_parents.insert(p);
+        }
+    }
+
+    if !collapse_parents.is_empty() {
+        let mut emitted: HashSet<String> = HashSet::new();
+        let mut collapsed = Vec::with_capacity(creates.len());
+        for ev in creates {
+            if !ev.is_dir {
+                let lp_parent = parent_slash_path(&ev.local_path);
+                if collapse_parents.contains(&lp_parent) {
+                    let cp_parent = if ev.cloud_rel_path.is_empty() {
+                        String::new()
+                    } else {
+                        parent_slash_path(&ev.cloud_rel_path)
+                    };
+                    if !cp_parent.is_empty() && protected_set.contains(&cp_parent) {
+                        collapsed.push(ev);
+                        continue;
+                    }
+                    if emitted.insert(lp_parent.clone()) {
+                        collapsed.push(DownstreamChangeEvent {
+                            action: "create".to_string(),
+                            media_kind: "folder".to_string(),
+                            is_dir: true,
+                            cloud_rel_path: cp_parent,
+                            local_path: lp_parent,
+                            file_size: 0,
+                        });
+                    }
+                    continue;
+                }
+            }
+            collapsed.push(ev);
+        }
+        // Dedup & re-prune in case both Show and Show/Season 1 collapsed
+        let mut final_creates = Vec::with_capacity(collapsed.len());
+        let mut seen_create: HashSet<String> = HashSet::new();
+        for ev in collapsed {
+            if seen_create.insert(ev.local_path.clone()) {
+                final_creates.push(ev);
+            }
+        }
+        creates = prune_ancestors(final_creates);
+    }
+
+    let mut out = Vec::with_capacity(deletes.len() + creates.len() + others.len());
+    out.extend(deletes);
+    out.extend(creates);
+    out.extend(others);
+    out
+}
+
+pub fn optimize_deep_refresh_paths(
+    paths: &HashSet<String>,
+    protected_roots: &[String],
+) -> Vec<String> {
+    let mut protected_set: HashSet<String> = HashSet::new();
+    protected_set.insert(String::new());
+    protected_set.insert("/".to_string());
+    for r in protected_roots {
+        let n = norm_slash_path(r);
+        if !n.is_empty() {
+            protected_set.insert(n);
+        }
+    }
+
+    let mut norm_paths: Vec<String> = paths
+        .iter()
+        .map(|p| norm_slash_path(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    norm_paths.sort();
+    norm_paths.dedup();
+
+    let mut parent_counts: HashMap<String, usize> = HashMap::new();
+    for p in &norm_paths {
+        let parent = parent_slash_path(p);
+        if !protected_set.contains(&parent) {
+            *parent_counts.entry(parent).or_insert(0) += 1;
+        }
+    }
+
+    let mut collapsed: Vec<String> = Vec::new();
+    for p in norm_paths {
+        let parent = parent_slash_path(&p);
+        if parent_counts.get(&parent).copied().unwrap_or(0) >= BULK_CREATE_COLLAPSE_THRESHOLD {
+            collapsed.push(parent);
+        } else {
+            collapsed.push(p);
+        }
+    }
+    collapsed.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    collapsed.dedup();
+
+    let mut kept: Vec<String> = Vec::new();
+    for cand in collapsed {
+        if !kept.iter().any(|anc| is_strict_descendant_path(&cand, anc)) {
+            kept.push(cand);
+        }
+    }
+    kept
+}
+
+#[derive(Clone)]
+pub struct IntegrationDispatcher {
+    pub lan_client: Client,
+}
+
+impl IntegrationDispatcher {
+    pub fn new() -> Result<Self> {
+        let lan_client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(60))
+            .user_agent("StrmFlow-Dispatcher/0.2.0")
+            .build()?;
+        Ok(Self { lan_client })
+    }
+
+    pub fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
+        let norm = input.replace('\\', "/");
+        for r in rules {
+            let from = r.from_prefix.trim().replace('\\', "/");
+            if !from.is_empty() && norm.starts_with(&from) {
+                let to = r.to_prefix.trim().replace('\\', "/");
+                return format!("{}{}", to.trim_end_matches('/'), &norm[from.len()..]);
+            }
+        }
+        norm
+    }
+
+    pub fn apply_regex_rules(input: &str, rules: &[RegexMappingRule]) -> (String, bool) {
+        let mut cur = input.replace('\\', "/");
+        let mut matched = false;
+        for r in rules {
+            let pat = r.regex.trim();
+            if pat.is_empty() {
+                continue;
+            }
+            if let Ok(re) = Regex::new(pat) {
+                if re.is_match(&cur) {
+                    cur = re.replace_all(&cur, r.replacement.as_str()).to_string();
+                    matched = true;
+                }
+            }
+        }
+        (cur, matched)
+    }
+
+    pub fn apply_combined_mappings(
+        input: &str,
+        shared_regex: &[RegexMappingRule],
+        own_regex: &[RegexMappingRule],
+        prefix_rules: &[PathRule],
+    ) -> (String, bool) {
+        let (s1, m1) = Self::apply_regex_rules(input, shared_regex);
+        let (s2, m2) = Self::apply_regex_rules(&s1, own_regex);
+        let s3 = Self::apply_prefix_rules(&s2, prefix_rules);
+        let m3 = s3 != s2;
+        (s3, m1 || m2 || m3)
+    }
+
+    fn parent_dir_str(path_or_dir: &str) -> String {
+        let norm = path_or_dir.replace('\\', "/");
+        Path::new(&norm)
+            .parent()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| "/".to_string())
+    }
+
+    // ---------------- Cloud Mount Health Probe (`掉盘检测`) ----------------
+    pub async fn check_mount_rule(&self, rule: &CloudStatusRule) -> Result<String> {
+        let mut checks = Vec::new();
+        if !rule.sign_file.trim().is_empty() {
+            let p = Path::new(rule.sign_file.trim());
+            if !p.exists() {
+                bail!("本地标志文件不存在（疑似掉盘）: {}", rule.sign_file);
+            }
+            checks.push(format!("本地标志文件正常 ({})", rule.sign_file));
+        }
+        if !rule.sign_file_url.trim().is_empty() {
+            let resp = self
+                .lan_client
+                .get(rule.sign_file_url.trim())
+                .timeout(Duration::from_secs(12))
+                .send()
+                .await?;
+            if !resp.status().is_success() && !resp.status().is_redirection() {
+                bail!(
+                    "远程标志 URL 探活失败 HTTP {} ({})",
+                    resp.status(),
+                    rule.sign_file_url
+                );
+            }
+            checks.push(format!("远程标志 URL 正常 (HTTP {})", resp.status()));
+        }
+        if checks.is_empty() {
+            bail!("掉盘检测规则 '{}' 未填写标志文件路径或 URL", rule.name);
+        }
+        Ok(checks.join("；"))
+    }
+
+    // ---------------- Rclone VFS Pipeline ----------------
+    pub const MAX_RCLONE_REFRESH_DIRS: usize = 40;
+    pub const MAX_ALIST_REFRESH_DIRS: usize = 40;
+    pub const CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE: usize = 20;
+
+    pub fn plan_rclone_refreshes(
+        shared_regex: &[RegexMappingRule],
+        target: &RcloneTarget,
+        hints: &[RcloneRefreshHint],
+    ) -> Vec<(String, bool)> {
+        let has_mapping_rules = !shared_regex.is_empty()
+            || !target.regex_mappings.is_empty()
+            || !target.mappings.is_empty();
+        let mut by_dir: HashMap<String, bool> = HashMap::new();
+        for h in hints {
+            let (mapped, matched) = Self::apply_combined_mappings(
+                &h.path,
+                shared_regex,
+                &target.regex_mappings,
+                &target.mappings,
+            );
+            // Multi-drive safety: when mapping rules are configured on this Rclone target/shared set,
+            // skip paths that did not match any mapping rule so foreign-drive paths are never refreshed.
+            if has_mapping_rules && !matched {
+                continue;
+            }
+            let parent = Self::parent_dir_str(&mapped).trim_matches('/').to_string();
+            // Refresh parent directory non-recursively so large library roots never trigger full recursive walks
+            by_dir.entry(parent).or_insert(false);
+
+            // For alive/moved-in directories, recursively refresh only nested show/season subtrees
+            // (depth >= 2, i.e., contains '/'). Shallow top-level library roots (e.g. "Anime", "Movie")
+            // stay non-recursive to prevent accidental whole-library VFS scans.
+            if h.is_dir && !h.is_deleted {
+                let self_dir = mapped.trim_matches('/').to_string();
+                if !self_dir.is_empty() {
+                    if self_dir.contains('/') {
+                        by_dir.insert(self_dir, true);
+                    } else {
+                        by_dir.entry(self_dir).or_insert(false);
+                    }
+                }
+            }
+        }
+
+        let mut recursive_dirs: Vec<String> = by_dir
+            .iter()
+            .filter_map(|(d, &rec)| if rec { Some(d.clone()) } else { None })
+            .collect();
+        recursive_dirs.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+
+        let mut kept_recursive: Vec<String> = Vec::new();
+        for d in recursive_dirs {
+            let covered = kept_recursive.iter().any(|anc| {
+                if anc.is_empty() {
+                    !d.is_empty()
+                } else {
+                    d.starts_with(&format!("{}/", anc))
+                }
+            });
+            if !covered {
+                kept_recursive.push(d);
+            }
+        }
+
+        let mut non_rec: Vec<String> = by_dir
+            .into_iter()
+            .filter_map(|(d, rec)| if !rec { Some(d) } else { None })
+            .filter(|d| {
+                !kept_recursive.iter().any(|anc| {
+                    if anc.is_empty() {
+                        !d.is_empty()
+                    } else {
+                        d == anc || d.starts_with(&format!("{}/", anc))
+                    }
+                })
+            })
+            .collect();
+
+        // If a massive cross-directory storm produces too many non-recursive directories,
+        // fold >= 3 sibling directories under the same non-empty parent into that parent.
+        if kept_recursive.len() + non_rec.len() > Self::MAX_RCLONE_REFRESH_DIRS {
+            let mut by_parent: HashMap<String, Vec<String>> = HashMap::new();
+            for d in non_rec {
+                let p = Self::parent_dir_str(&d).trim_matches('/').to_string();
+                by_parent.entry(p).or_default().push(d);
+            }
+            let mut folded = HashSet::new();
+            for (p, children) in by_parent {
+                if !p.is_empty() && children.len() >= 3 {
+                    folded.insert(p);
+                } else {
+                    for c in children {
+                        folded.insert(c);
+                    }
+                }
+            }
+            non_rec = folded.into_iter().collect();
+        }
+
+        let mut out: Vec<(String, bool)> = kept_recursive.iter().map(|d| (d.clone(), true)).collect();
+        non_rec.sort();
+        for d in non_rec {
+            out.push((d, false));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // Hard cap to prevent unbounded Rclone RC flooding while holding drive_lock
+        if out.len() > Self::MAX_RCLONE_REFRESH_DIRS {
+            out.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.0.matches('/').count().cmp(&b.0.matches('/').count()))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            out.truncate(Self::MAX_RCLONE_REFRESH_DIRS);
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        out
+    }
+
+    pub async fn notify_rclone(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+    ) -> Vec<String> {
+        let mut logs = Vec::new();
+        if hints.is_empty() {
+            return logs;
+        }
+        for target in targets.iter().filter(|t| t.enabled && !t.host.trim().is_empty()) {
+            let planned = Self::plan_rclone_refreshes(shared_regex, target, hints);
+            if planned.is_empty() {
+                continue;
+            }
+            let sync_mode = force_sync_wait || target.wait_sync;
+            let ep = if target.endpoint.trim().is_empty() {
+                "/vfs/refresh"
+            } else {
+                target.endpoint.trim()
+            };
+            let base_ep = format!(
+                "{}/{}",
+                target.host.trim_end_matches('/'),
+                ep.trim_start_matches('/')
+            );
+            let url = if sync_mode || base_ep.contains("_async=") {
+                base_ep
+            } else if base_ep.contains('?') {
+                format!("{}&_async=true", base_ep)
+            } else {
+                format!("{}?_async=true", base_ep)
+            };
+
+            let timeout = Duration::from_secs(target.timeout_seconds.clamp(5, 180));
+            let client = self.lan_client.clone();
+            let t_name = target.name.clone();
+            let t_user = target.username.clone();
+            let t_pass = target.password.clone();
+            let target_logs: Vec<String> = stream::iter(planned)
+                .map(|(dir, recursive)| {
+                    let client = client.clone();
+                    let url = url.clone();
+                    let t_name = t_name.clone();
+                    let t_user = t_user.clone();
+                    let t_pass = t_pass.clone();
+                    async move {
+                        let mut req = client
+                            .post(&url)
+                            .timeout(timeout)
+                            .json(&json!({
+                                "dir": dir,
+                                "recursive": if recursive { "true" } else { "false" }
+                            }));
+                        if !t_user.is_empty() {
+                            req = req.basic_auth(&t_user, Some(&t_pass));
+                        }
+                        match req.send().await {
+                            Ok(r) if r.status().is_success() => format!(
+                                "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
+                                t_name, dir, recursive, sync_mode
+                            ),
+                            Ok(r) => format!(
+                                "Rclone [{}] HTTP {} dir='{}'",
+                                t_name,
+                                r.status(),
+                                dir
+                            ),
+                            Err(e) => format!("Rclone [{}] 请求异常: {}", t_name, e),
+                        }
+                    }
+                })
+                .buffer_unordered(4)
+                .collect()
+                .await;
+            logs.extend(target_logs);
+        }
+        logs
+    }
+
+    pub async fn test_or_full_refresh_rclone(
+        &self,
+        target: &RcloneTarget,
+        full_refresh: bool,
+    ) -> Result<String> {
+        let ep = if full_refresh {
+            if target.endpoint.trim().is_empty() {
+                "/vfs/refresh"
+            } else {
+                target.endpoint.trim()
+            }
+        } else {
+            "/rc/noop"
+        };
+        let url = format!(
+            "{}/{}",
+            target.host.trim_end_matches('/'),
+            ep.trim_start_matches('/')
+        );
+        let payload = if full_refresh {
+            json!({ "dir": "", "recursive": "true", "_async": true })
+        } else {
+            json!({ "ping": "strmflow" })
+        };
+        let mut req = self
+            .lan_client
+            .post(&url)
+            .timeout(Duration::from_secs(target.timeout_seconds.clamp(5, 120)))
+            .json(&payload);
+        if !target.username.is_empty() {
+            req = req.basic_auth(&target.username, Some(&target.password));
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!("Rclone [{}] 返回 HTTP {}: {}", target.name, status, txt);
+        }
+        Ok(if full_refresh {
+            format!("Rclone [{}] 已触发全盘强制刷新", target.name)
+        } else {
+            format!("Rclone [{}] RC 连通正常 ({})", target.name, status)
+        })
+    }
+
+    // ---------------- Alist 302 Cache Refresh Pipeline ----------------
+    pub fn plan_alist_refreshes(
+        target: &AlistTarget,
+        cloud_full_paths: &[(String, bool)],
+    ) -> Vec<String> {
+        let has_mapping_rules = !target.regex_mappings.is_empty() || !target.mappings.is_empty();
+        let mut dirs = HashSet::new();
+        for (cp, is_dir) in cloud_full_paths {
+            let (mapped, matched) = Self::apply_combined_mappings(
+                cp,
+                &[],
+                &target.regex_mappings,
+                &target.mappings,
+            );
+            if has_mapping_rules && !matched {
+                continue;
+            }
+            let mut parent = Self::parent_dir_str(&mapped);
+            if !parent.starts_with('/') {
+                parent = format!("/{}", parent);
+            }
+            dirs.insert(parent);
+            if *is_dir {
+                let mut self_dir = mapped.trim_end_matches('/').to_string();
+                if !self_dir.starts_with('/') {
+                    self_dir = format!("/{}", self_dir);
+                }
+                if self_dir != "/" {
+                    dirs.insert(self_dir);
+                }
+            }
+        }
+        let mut out: Vec<String> = dirs.into_iter().collect();
+        out.sort_by(|a, b| {
+            a.matches('/')
+                .count()
+                .cmp(&b.matches('/').count())
+                .then_with(|| a.cmp(b))
+        });
+        if out.len() > Self::MAX_ALIST_REFRESH_DIRS {
+            out.truncate(Self::MAX_ALIST_REFRESH_DIRS);
+        }
+        out.sort();
+        out
+    }
+
+    pub async fn notify_alist(
+        &self,
+        targets: &[AlistTarget],
+        cloud_full_paths: &[(String, bool)],
+    ) -> Vec<String> {
+        let mut logs = Vec::new();
+        if cloud_full_paths.is_empty() {
+            return logs;
+        }
+        for target in targets.iter().filter(|t| t.enabled && !t.host.trim().is_empty()) {
+            let dirs = Self::plan_alist_refreshes(target, cloud_full_paths);
+            if dirs.is_empty() {
+                continue;
+            }
+            let url = format!("{}/api/fs/list", target.host.trim_end_matches('/'));
+            let timeout = Duration::from_secs(target.timeout_seconds.clamp(5, 120));
+            let client = self.lan_client.clone();
+            let t_name = target.name.clone();
+            let t_token = target.token.trim().to_string();
+            let target_logs: Vec<String> = stream::iter(dirs)
+                .map(|dir| {
+                    let client = client.clone();
+                    let url = url.clone();
+                    let t_name = t_name.clone();
+                    let t_token = t_token.clone();
+                    async move {
+                        let mut req = client
+                            .post(&url)
+                            .timeout(timeout)
+                            .json(&json!({
+                                "path": dir,
+                                "password": "",
+                                "page": 1,
+                                "per_page": 1,
+                                "refresh": true
+                            }));
+                        if !t_token.is_empty() {
+                            req = req.header("Authorization", &t_token);
+                        }
+                        match req.send().await {
+                            Ok(r) if r.status().is_success() => {
+                                format!("Alist [{}] 刷新目录缓存 '{}'", t_name, dir)
+                            }
+                            Ok(r) => {
+                                format!("Alist [{}] HTTP {} on '{}'", t_name, r.status(), dir)
+                            }
+                            Err(e) => format!("Alist [{}] 异常: {}", t_name, e),
+                        }
+                    }
+                })
+                .buffer_unordered(4)
+                .collect()
+                .await;
+            logs.extend(target_logs);
+        }
+        logs
+    }
+
+    pub async fn test_alist(&self, target: &AlistTarget) -> Result<String> {
+        let url = format!("{}/api/public/settings", target.host.trim_end_matches('/'));
+        let resp = self
+            .lan_client
+            .get(&url)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            bail!("Alist HTTP {}", resp.status());
+        }
+        let val: serde_json::Value = resp.json().await.unwrap_or_default();
+        let ver = val
+            .pointer("/data/version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        Ok(format!("Alist [{}] 连接成功（版本: {}）", target.name, ver))
+    }
+
+    // ---------------- Symedia Full Emby Plugin Engine ----------------
+    pub async fn test_emby_server(&self, srv: &EmbyServerConfig) -> Result<EmbyTestResult> {
+        let base = srv.host.trim().trim_end_matches('/');
+        let key = srv.api_key.trim();
+        if base.is_empty() || key.is_empty() {
+            bail!("请先填写 Emby 地址与 API Key");
+        }
+        let info_resp = self
+            .lan_client
+            .get(format!("{}/emby/System/Info", base))
+            .query(&[("api_key", key)])
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await?;
+        if !info_resp.status().is_success() {
+            bail!("连接 Emby 失败: HTTP {}", info_resp.status());
+        }
+        let info: serde_json::Value = info_resp.json().await?;
+        let server_name = info
+            .get("ServerName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Emby")
+            .to_string();
+        let version = info
+            .get("Version")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let os_name = info
+            .get("OperatingSystemDisplayName")
+            .or_else(|| info.get("OperatingSystem"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let mut libraries = Vec::new();
+        if let Ok(vf_resp) = self
+            .lan_client
+            .get(format!("{}/emby/Library/VirtualFolders", base))
+            .query(&[("api_key", key)])
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+        {
+            if let Ok(arr) = vf_resp.json::<Vec<serde_json::Value>>().await {
+                for item in arr {
+                    let name = item
+                        .get("Name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let item_id = item
+                        .get("ItemId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let locations = item
+                        .get("Locations")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    libraries.push(EmbyLibraryBrief {
+                        name,
+                        item_id,
+                        locations,
+                    });
+                }
+            }
+        }
+
+        Ok(EmbyTestResult {
+            server_name,
+            version,
+            operating_system: os_name,
+            libraries,
+        })
+    }
+
+    pub async fn notify_emby_changes(
+        &self,
+        servers: &[EmbyServerConfig],
+        events: &[DownstreamChangeEvent],
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        let mut logs = Vec::new();
+        if events.is_empty() {
+            return logs;
+        }
+        let optimized = optimize_downstream_events(events, protected_roots);
+        if optimized.is_empty() {
+            return logs;
+        }
+
+        for srv in servers
+            .iter()
+            .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        {
+            let mut updates = Vec::new();
+            let mut deep_refresh_paths = HashSet::new();
+            let mapped_protected: Vec<String> = protected_roots
+                .iter()
+                .map(|r| Self::apply_prefix_rules(r, &srv.path_mappings))
+                .collect();
+
+            for ev in &optimized {
+                let allow = match ev.media_kind.as_str() {
+                    "strm" | "folder" => {
+                        if ev.action == "wash_upgrade" {
+                            srv.refresh_on_wash
+                        } else {
+                            srv.refresh_on_strm
+                        }
+                    }
+                    "metadata" => srv.refresh_on_metadata,
+                    _ => true,
+                };
+                if !allow {
+                    continue;
+                }
+                let mapped_path = Self::apply_prefix_rules(&ev.local_path, &srv.path_mappings);
+                let update_type = match ev.action.as_str() {
+                    "delete" => "Deleted",
+                    "create" => "Created",
+                    _ => "Modified",
+                };
+                updates.push(json!({
+                    "Path": mapped_path,
+                    "UpdateType": update_type,
+                }));
+
+                if ev.action == "update_meta" || ev.action == "wash_upgrade" {
+                    let target_for_item = if ev.media_kind == "metadata" {
+                        parent_slash_path(&mapped_path)
+                    } else {
+                        mapped_path
+                    };
+                    deep_refresh_paths.insert(target_for_item);
+                }
+            }
+
+            let optimized_deep = optimize_deep_refresh_paths(&deep_refresh_paths, &mapped_protected);
+            if updates.is_empty() && optimized_deep.is_empty() {
+                continue;
+            }
+
+            // Honor Symedia's `time_delay` (通知延迟秒数)
+            if srv.time_delay > 0 {
+                tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
+            }
+
+            if !updates.is_empty() {
+                let url = format!(
+                    "{}/emby/Library/Media/Updated?api_key={}",
+                    srv.host.trim_end_matches('/'),
+                    srv.api_key.trim()
+                );
+                match self
+                    .lan_client
+                    .post(&url)
+                    .json(&json!({ "Updates": updates }))
+                    .send()
+                    .await
+                {
+                    Ok(r) if r.status().is_success() => {
+                        logs.push(format!(
+                            "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                            srv.name,
+                            updates.len(),
+                            events.len(),
+                            srv.time_delay
+                        ));
+                    }
+                    Ok(r) => logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
+                    Err(e) => logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
+                }
+            }
+
+            for p in optimized_deep {
+                if let Ok(msg) = self.force_refresh_single_server(srv, &p, true, false).await {
+                    logs.push(msg);
+                }
+            }
+        }
+        logs
+    }
+
+    pub async fn manual_force_refresh_emby(
+        &self,
+        servers: &[EmbyServerConfig],
+        server_id: Option<&str>,
+        target_path: &str,
+        replace_all_metadata: bool,
+        replace_all_images: bool,
+    ) -> Result<Vec<String>> {
+        let mut results = Vec::new();
+        let active: Vec<&EmbyServerConfig> = servers
+            .iter()
+            .filter(|s| {
+                s.enabled
+                    && !s.host.trim().is_empty()
+                    && server_id.map(|id| id == s.id).unwrap_or(true)
+            })
+            .collect();
+        if active.is_empty() {
+            bail!("未找到已启用的 Emby 服务器配置，请先在「Emby 媒体库插件」页启用并保存");
+        }
+        for srv in active {
+            let mapped = Self::apply_prefix_rules(target_path, &srv.path_mappings);
+            let msg = self
+                .force_refresh_single_server(srv, &mapped, replace_all_images, replace_all_metadata)
+                .await?;
+            results.push(msg);
+        }
+        Ok(results)
+    }
+
+    async fn force_refresh_single_server(
+        &self,
+        srv: &EmbyServerConfig,
+        emby_path: &str,
+        replace_images: bool,
+        replace_metadata: bool,
+    ) -> Result<String> {
+        let base = srv.host.trim_end_matches('/');
+        let key = srv.api_key.trim();
+
+        let lookup_url = format!("{}/emby/Items", base);
+        let resp = self
+            .lan_client
+            .get(&lookup_url)
+            .query(&[
+                ("api_key", key),
+                ("Recursive", "true"),
+                ("Path", emby_path),
+                ("Fields", "Path"),
+            ])
+            .send()
+            .await?;
+
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(items) = val.get("Items").and_then(|v| v.as_array()) {
+                    if !items.is_empty() {
+                        let mut refreshed_ids = Vec::new();
+                        for it in items {
+                            if let Some(id) = it.get("Id").and_then(|v| v.as_str()) {
+                                let refresh_url = format!("{}/emby/Items/{}/Refresh", base, id);
+                                let r = self
+                                    .lan_client
+                                    .post(&refresh_url)
+                                    .query(&[
+                                        ("api_key", key),
+                                        ("Recursive", "true"),
+                                        ("MetadataRefreshMode", "FullRefresh"),
+                                        ("ImageRefreshMode", "FullRefresh"),
+                                        (
+                                            "ReplaceAllMetadata",
+                                            if replace_metadata { "true" } else { "false" },
+                                        ),
+                                        (
+                                            "ReplaceAllImages",
+                                            if replace_images { "true" } else { "false" },
+                                        ),
+                                    ])
+                                    .send()
+                                    .await?;
+                                if r.status().is_success() {
+                                    refreshed_ids.push(id.to_string());
+                                }
+                            }
+                        }
+                        if !refreshed_ids.is_empty() {
+                            return Ok(format!(
+                                "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
+                                srv.name,
+                                refreshed_ids.join(","),
+                                emby_path
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let upd_url = format!("{}/emby/Library/Media/Updated?api_key={}", base, key);
+        let r = self
+            .lan_client
+            .post(&upd_url)
+            .json(&json!({
+                "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }]
+            }))
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            bail!("Emby [{}] 刷新失败 HTTP {}", srv.name, r.status());
+        }
+        Ok(format!(
+            "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
+            srv.name, emby_path
+        ))
+    }
+
+    /// Fetches Emby library counts, latest poster-bearing items, and a normalized title -> poster map
+    /// so the StrmFlow Dashboard can display both the live Emby Poster Wall and poster thumbnails on activity events.
+    pub async fn fetch_emby_dashboard_snapshot(
+        &self,
+        servers: &[EmbyServerConfig],
+        limit_per_server: usize,
+    ) -> (
+        Vec<EmbyLibrarySummary>,
+        Vec<EmbyPosterItem>,
+        HashMap<String, (String, Option<String>)>,
+    ) {
+        let mut summaries = Vec::new();
+        let mut latest_items = Vec::new();
+        let mut title_poster_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+
+        for srv in servers
+            .iter()
+            .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        {
+            let base = srv.host.trim().trim_end_matches('/');
+            let key = srv.api_key.trim();
+            let web_base = if !srv.public_host.trim().is_empty() {
+                srv.public_host.trim().trim_end_matches('/')
+            } else {
+                base
+            };
+
+            let info_v = match self
+                .lan_client
+                .get(format!("{}/emby/System/Info", base))
+                .query(&[("api_key", key)])
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
+                _ => None,
+            };
+            let Some(info) = info_v else {
+                continue;
+            };
+            let emby_uid = info
+                .get("Id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let server_name = info
+                .get("ServerName")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&srv.name)
+                .to_string();
+
+            let counts_v = self
+                .lan_client
+                .get(format!("{}/emby/Items/Counts", base))
+                .query(&[("api_key", key)])
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+                .ok()
+                .and_then(|r| if r.status().is_success() { Some(r) } else { None });
+            let counts = match counts_v {
+                Some(r) => r.json::<serde_json::Value>().await.unwrap_or_default(),
+                None => serde_json::Value::Null,
+            };
+
+            let mut libraries = Vec::new();
+            let mut lib_loc_pairs: Vec<(String, String, String)> = Vec::new();
+            if let Ok(r) = self
+                .lan_client
+                .get(format!("{}/emby/Library/VirtualFolders", base))
+                .query(&[("api_key", key)])
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                if r.status().is_success() {
+                    if let Ok(arr) = r.json::<Vec<serde_json::Value>>().await {
+                        for item in arr {
+                            let lname = item
+                                .get("Name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            let lid = item
+                                .get("ItemId")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            let locs: Vec<String> = item
+                                .get("Locations")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            for loc in &locs {
+                                lib_loc_pairs.push((
+                                    loc.trim_end_matches('/').to_string(),
+                                    lid.clone(),
+                                    lname.clone(),
+                                ));
+                            }
+                            libraries.push(EmbyLibraryBrief {
+                                name: lname,
+                                item_id: lid,
+                                locations: locs,
+                            });
+                        }
+                    }
+                }
+            }
+
+            summaries.push(EmbyLibrarySummary {
+                server_id: srv.id.clone(),
+                server_name: if !srv.name.trim().is_empty() {
+                    srv.name.clone()
+                } else {
+                    server_name.clone()
+                },
+                public_host: web_base.to_string(),
+                emby_server_uid: emby_uid.clone(),
+                movie_count: counts
+                    .get("MovieCount")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+                series_count: counts
+                    .get("SeriesCount")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+                episode_count: counts
+                    .get("EpisodeCount")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+                libraries,
+            });
+
+            // Fetch Series & Movies sorted by latest episode/media added desc (DateLastContentAdded),
+            // falling back to DateCreated for Movies / newly added Series.
+            if let Ok(r) = self
+                .lan_client
+                .get(format!("{}/emby/Items", base))
+                .query(&[
+                    ("api_key", key),
+                    ("IncludeItemTypes", "Series,Movie"),
+                    ("Recursive", "true"),
+                    ("SortBy", "DateLastContentAdded,DateCreated,SortName"),
+                    ("SortOrder", "Descending"),
+                    ("Limit", "300"),
+                    (
+                        "Fields",
+                        "DateCreated,DateLastContentAdded,ProductionYear,CommunityRating,RecursiveItemCount,ChildCount,ImageTags,Path",
+                    ),
+                ])
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+            {
+                if r.status().is_success() {
+                    if let Ok(v) = r.json::<serde_json::Value>().await {
+                        let mut server_wall: Vec<EmbyPosterItem> = Vec::new();
+                        if let Some(arr) = v.get("Items").and_then(|x| x.as_array()) {
+                            for it in arr {
+                                let iid = it
+                                    .get("Id")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let name = it
+                                    .get("Name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                if iid.is_empty() || name.is_empty() {
+                                    continue;
+                                }
+                                let has_primary = it
+                                    .get("ImageTags")
+                                    .and_then(|x| x.get("Primary"))
+                                    .and_then(|x| x.as_str())
+                                    .map(|s| !s.is_empty())
+                                    .unwrap_or(false);
+                                let poster_url = if has_primary {
+                                    Some(format!("/api/emby/poster/{}/{}", srv.id, iid))
+                                } else {
+                                    None
+                                };
+                                let emby_web_url = Some(format!(
+                                    "{}/web/index.html#!/item?id={}&serverId={}",
+                                    web_base, iid, emby_uid
+                                ));
+
+                                if let Some(ref pu) = poster_url {
+                                    let norm_k = Self::normalize_media_title_key(&name);
+                                    if !norm_k.is_empty() {
+                                        title_poster_map
+                                            .entry(norm_k)
+                                            .or_insert_with(|| (pu.clone(), emby_web_url.clone()));
+                                    }
+                                    if let Some(p_str) = it.get("Path").and_then(|x| x.as_str()) {
+                                        if let Some(folder_seg) =
+                                            Path::new(p_str).file_name().and_then(|s| s.to_str())
+                                        {
+                                            let folder_key =
+                                                Self::normalize_media_title_key(folder_seg);
+                                            if !folder_key.is_empty() {
+                                                title_poster_map.entry(folder_key).or_insert_with(
+                                                    || (pu.clone(), emby_web_url.clone()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let path_str = it
+                                    .get("Path")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or_default();
+                                let (lib_id, lib_name) = lib_loc_pairs
+                                    .iter()
+                                    .find(|(loc, _, _)| !loc.is_empty() && path_str.starts_with(loc))
+                                    .map(|(_, lid, ln)| (lid.clone(), ln.clone()))
+                                    .unwrap_or_else(|| (String::new(), String::new()));
+
+                                server_wall.push(EmbyPosterItem {
+                                    server_id: srv.id.clone(),
+                                    server_name: srv.name.clone(),
+                                    emby_server_uid: emby_uid.clone(),
+                                    item_id: iid,
+                                    name,
+                                    item_type: it
+                                        .get("Type")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("Series")
+                                        .to_string(),
+                                    year: it.get("ProductionYear").and_then(|x| x.as_i64()),
+                                    rating: it.get("CommunityRating").and_then(|x| x.as_f64()),
+                                    child_count: it
+                                        .get("RecursiveItemCount")
+                                        .or_else(|| it.get("ChildCount"))
+                                        .and_then(|x| x.as_i64()),
+                                    library_id: lib_id,
+                                    library_name: lib_name,
+                                    date_created: it
+                                        .get("DateCreated")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    has_primary_image: has_primary,
+                                    poster_url,
+                                    emby_web_url,
+                                });
+                            }
+                        }
+                        // Prioritize items with primary posters using stable sort so Emby's DateLastContentAdded order is preserved
+                        server_wall.sort_by(|a, b| b.has_primary_image.cmp(&a.has_primary_image));
+                        server_wall.truncate(limit_per_server);
+                        latest_items.extend(server_wall);
+                    }
+                }
+            }
+        }
+
+        (summaries, latest_items, title_poster_map)
+    }
+
+    pub async fn proxy_emby_poster(
+        &self,
+        srv: &EmbyServerConfig,
+        item_id: &str,
+    ) -> Result<(Vec<u8>, String)> {
+        if item_id.is_empty()
+            || !item_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            bail!("非法 Emby ItemId");
+        }
+        let base = srv.host.trim().trim_end_matches('/');
+        let key = srv.api_key.trim();
+        let url = format!("{}/emby/Items/{}/Images/Primary", base, item_id);
+        let resp = self
+            .lan_client
+            .get(&url)
+            .query(&[
+                ("maxWidth", "340"),
+                ("quality", "85"),
+                ("api_key", key),
+            ])
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            bail!("Emby 海报拉取失败 HTTP {}", resp.status());
+        }
+        let ctype = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = resp.bytes().await?.to_vec();
+        Ok((bytes, ctype))
+    }
+
+    pub fn normalize_media_title_key(raw: &str) -> String {
+        let mut s = raw.trim().to_string();
+        if s.ends_with(')') && s.len() > 7 {
+            if let Some(pos) = s.rfind('(') {
+                let inside = &s[pos + 1..s.len() - 1];
+                if inside.len() == 4 && inside.chars().all(|c| c.is_ascii_digit()) {
+                    s = s[..pos].trim().to_string();
+                }
+            }
+        }
+        s.chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '_' | '-' | '!' | '！' | '【' | '】' | '「' | '」' | '『' | '』' | ':' | '：' | '～' | '~' | '·'))
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    }
+
+    // ---------------- Generic Outbound Webhook Pipeline (`gdwatcher` + Custom Headers/Template) ----------------
+    pub fn build_clouddrive2_compat_payload(events: &[DownstreamChangeEvent]) -> Option<serde_json::Value> {
+        let data: Vec<_> = events
+            .iter()
+            .filter(|e| e.action == "create" || e.action == "delete")
+            .map(|e| {
+                json!({
+                    "action": e.action,
+                    "is_dir": e.is_dir,
+                    "source_file": e.cloud_rel_path,
+                    "destination_file": "",
+                })
+            })
+            .collect();
+        if data.is_empty() {
+            return None;
+        }
+        let ts = chrono::Utc::now().timestamp().to_string();
+        Some(json!({
+            "device_name": "StrmFlow",
+            "user_name": "admin",
+            "version": "0.9.8",
+            "event_category": "file",
+            "event_name": "notify",
+            "event_time": ts,
+            "send_time": ts,
+            "type": "notify",
+            "data": data,
+        }))
+    }
+
+    pub async fn notify_outbound_webhooks(
+        &self,
+        hooks: &[OutboundWebhookConfig],
+        task_name: &str,
+        drive_id: &str,
+        events: &[DownstreamChangeEvent],
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        let mut logs = Vec::new();
+        if events.is_empty() {
+            return logs;
+        }
+        let optimized = optimize_downstream_events(events, protected_roots);
+        if optimized.is_empty() {
+            return logs;
+        }
+
+        for hook in hooks.iter().filter(|h| h.enabled && !h.url.trim().is_empty()) {
+            let mut filtered_events = Vec::new();
+            for ev in &optimized {
+                let (mapped_cp, matched) = Self::apply_combined_mappings(
+                    &ev.cloud_rel_path,
+                    &[],
+                    &hook.regex_mappings,
+                    &hook.path_mappings,
+                );
+                let has_rules = !hook.regex_mappings.is_empty() || !hook.path_mappings.is_empty();
+                if has_rules && !matched && !hook.notify_unmatched {
+                    continue;
+                }
+                let mut cloned = ev.clone();
+                cloned.cloud_rel_path = mapped_cp;
+                filtered_events.push(cloned);
+            }
+            if filtered_events.is_empty() {
+                continue;
+            }
+
+            let payloads: Vec<Vec<u8>> = match hook.format {
+                WebhookFormat::NativeJson => {
+                    let changes_json: Vec<_> = filtered_events
+                        .iter()
+                        .map(|e| {
+                            json!({
+                                "action": e.action,
+                                "media_kind": e.media_kind,
+                                "is_dir": e.is_dir,
+                                "cloud_path": e.cloud_rel_path,
+                                "local_path": e.local_path,
+                                "file_size": e.file_size,
+                            })
+                        })
+                        .collect();
+                    vec![serde_json::to_vec(&json!({
+                        "event": "strmflow.file_changes",
+                        "timestamp": chrono::Utc::now().to_rfc3339(),
+                        "task_name": task_name,
+                        "drive_id": drive_id,
+                        "changes": changes_json,
+                    }))
+                    .unwrap_or_default()]
+                }
+                WebhookFormat::Clouddrive2Compat => {
+                    let mut chunk_payloads = Vec::new();
+                    for chunk in filtered_events.chunks(Self::CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE) {
+                        if let Some(val) = Self::build_clouddrive2_compat_payload(chunk) {
+                            chunk_payloads.push(serde_json::to_vec(&val).unwrap_or_default());
+                        }
+                    }
+                    if chunk_payloads.is_empty() {
+                        continue;
+                    }
+                    chunk_payloads
+                }
+                WebhookFormat::CustomTemplate => {
+                    let tpl = if hook.custom_body_template.trim().is_empty() {
+                        r#"{"action":"{{ACTION}}","path":"{{FILE_PATH}}","is_dir":{{IS_DIR}},"task":"{{TASK_NAME}}"}"#
+                    } else {
+                        hook.custom_body_template.as_str()
+                    };
+                    filtered_events
+                        .iter()
+                        .map(|e| {
+                            tpl.replace("{{ACTION}}", &e.action)
+                                .replace("{{action}}", &e.action)
+                                .replace("{{FILE_PATH}}", &e.cloud_rel_path)
+                                .replace("{{path}}", &e.cloud_rel_path)
+                                .replace("{{LOCAL_PATH}}", &e.local_path)
+                                .replace("{{IS_DIR}}", if e.is_dir { "true" } else { "false" })
+                                .replace("{{FILE_SIZE}}", &e.file_size.to_string())
+                                .replace("{{TASK_NAME}}", task_name)
+                                .into_bytes()
+                        })
+                        .collect()
+                }
+            };
+
+            let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
+            let total_batches = payloads.len();
+            for (batch_idx, body_bytes) in payloads.into_iter().enumerate() {
+                let mut req = self
+                    .lan_client
+                    .post(hook.url.trim())
+                    .timeout(timeout)
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
+
+                for (hk, hv) in &hook.headers {
+                    if !hk.trim().is_empty() {
+                        req = req.header(hk.trim(), hv.trim());
+                    }
+                }
+                if !hook.secret.trim().is_empty() {
+                    if let Ok(mut mac) = HmacSha256::new_from_slice(hook.secret.as_bytes()) {
+                        mac.update(&body_bytes);
+                        let sig = mac
+                            .finalize()
+                            .into_bytes()
+                            .iter()
+                            .map(|b| format!("{:02x}", b))
+                            .collect::<String>();
+                        req = req.header("X-StrmFlow-Signature", format!("sha256={}", sig));
+                    }
+                }
+
+                let batch_suffix = if total_batches > 1 {
+                    format!(" (批次 {}/{})", batch_idx + 1, total_batches)
+                } else {
+                    String::new()
+                };
+                match req.body(body_bytes).send().await {
+                    Ok(r) if r.status().is_success() => {
+                        logs.push(format!("下游管道 [{}] 投递成功{}", hook.name, batch_suffix));
+                    }
+                    Ok(r) => logs.push(format!(
+                        "下游管道 [{}] HTTP {}{}",
+                        hook.name,
+                        r.status(),
+                        batch_suffix
+                    )),
+                    Err(e) => logs.push(format!(
+                        "下游管道 [{}] 异常{}: {}",
+                        hook.name, batch_suffix, e
+                    )),
+                }
+            }
+        }
+        logs
+    }
+
+    // ---------------- Message Push Channels (Telegram / WeChat / Custom) ----------------
+    /// Builds a Symedia-style grouped tree summary message for realtime/batch STRM updates
+    pub fn format_tree_summary(
+        title: &str,
+        stats: &SyncExecutionStats,
+        events: &[DownstreamChangeEvent],
+    ) -> String {
+        let mut lines = vec![
+            format!("🎬 {}", title),
+            format!(
+                "任务：{}（模式：{}，耗时：{}ms）",
+                stats.task_name, stats.mode, stats.duration_ms
+            ),
+            format!(
+                "统计：+{} STRM | -{} STRM | 整目录直删 {} | 元数据 +{} / -{}",
+                stats.strm_created,
+                stats.strm_deleted,
+                stats.folders_fast_deleted,
+                stats.meta_downloaded,
+                stats.meta_deleted_or_gc
+            ),
+        ];
+
+        let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for ev in events.iter().take(30) {
+            let p = Path::new(&ev.local_path);
+            let dir_label = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "根目录".to_string());
+            let item_name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| ev.local_path.clone());
+            let tag = match ev.action.as_str() {
+                "create" => "➕",
+                "delete" => "🗑️",
+                "wash_upgrade" => "♻️",
+                _ => "🔄",
+            };
+            grouped
+                .entry(dir_label)
+                .or_default()
+                .push(format!("  {} {}", tag, item_name));
+        }
+
+        if !grouped.is_empty() {
+            lines.push("变更明细：".to_string());
+            for (folder, items) in grouped.into_iter().take(8) {
+                lines.push(format!("📂 {}", folder));
+                for it in items.into_iter().take(6) {
+                    lines.push(it);
+                }
+            }
+        }
+        lines.join("\n")
+    }
+
+    fn hit_filter_words(text: &str, filter_words: &str) -> bool {
+        for line in filter_words.lines().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Ok(re) = Regex::new(line) {
+                if re.is_match(text) {
+                    return true;
+                }
+            } else if text.contains(line) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub async fn broadcast_notification(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str, // "realtime_strm" | "sync_task" | "circuit_breaker" | "emby_event" | "test"
+        title: &str,
+        content: &str,
+    ) -> Vec<String> {
+        let mut results = Vec::new();
+        let full_text = format!("{}\n{}", title, content);
+
+        // 1. Telegram
+        let tg = &cfg.telegram;
+        let tg_want = category == "test"
+            || (tg.enabled
+                && match category {
+                    "realtime_strm" => tg.notify_realtime_strm,
+                    "sync_task" => tg.notify_sync_task,
+                    "circuit_breaker" => tg.notify_circuit_breaker,
+                    "emby_event" => tg.notify_emby_event,
+                    _ => true,
+                });
+        if tg_want && !tg.bot_token.trim().is_empty() && !tg.chat_id.trim().is_empty() {
+            if category == "test" || !Self::hit_filter_words(&full_text, &tg.filter_words) {
+                let cli = if tg.use_google_proxy {
+                    proxy_client
+                } else {
+                    &self.lan_client
+                };
+                match self.send_telegram(cli, tg, &full_text).await {
+                    Ok(m) => results.push(m),
+                    Err(e) => results.push(format!("Telegram 发送失败: {}", e)),
+                }
+            }
+        }
+
+        // 2. WeChat (企业微信)
+        let wc = &cfg.wechat;
+        let wc_want = category == "test"
+            || (wc.enabled
+                && match category {
+                    "realtime_strm" => wc.notify_realtime_strm,
+                    "sync_task" => wc.notify_sync_task,
+                    "circuit_breaker" => wc.notify_circuit_breaker,
+                    "emby_event" => wc.notify_emby_event,
+                    _ => true,
+                });
+        if wc_want {
+            if category == "test" || !Self::hit_filter_words(&full_text, &wc.filter_words) {
+                match self.send_wechat(wc, &full_text).await {
+                    Ok(m) => results.push(m),
+                    Err(e) => results.push(format!("企业微信发送失败: {}", e)),
+                }
+            }
+        }
+
+        // 3. Custom Message Webhook
+        let cm = &cfg.custom_notify;
+        if (category == "test" || cm.enabled) && !cm.url.trim().is_empty() {
+            match self.send_custom_notify(cm, title, content).await {
+                Ok(m) => results.push(m),
+                Err(e) => results.push(format!("自定义通知发送失败: {}", e)),
+            }
+        }
+
+        results
+    }
+
+    pub async fn send_telegram(
+        &self,
+        client: &Client,
+        tg: &TelegramChannelConfig,
+        text: &str,
+    ) -> Result<String> {
+        let url = format!(
+            "https://api.telegram.org/bot{}/sendMessage",
+            tg.bot_token.trim()
+        );
+        let resp = client
+            .post(&url)
+            .timeout(Duration::from_secs(20))
+            .json(&json!({
+                "chat_id": tg.chat_id.trim(),
+                "text": text,
+                "disable_web_page_preview": true
+            }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!("HTTP {}: {}", status, body);
+        }
+        Ok("Telegram 消息推送成功".to_string())
+    }
+
+    pub async fn send_wechat(&self, wc: &WeChatChannelConfig, text: &str) -> Result<String> {
+        let proxy = if wc.proxy_url.trim().is_empty() {
+            "https://qyapi.weixin.qq.com"
+        } else {
+            wc.proxy_url.trim().trim_end_matches('/')
+        };
+        if wc.mode == "webhook_bot" {
+            if wc.bot_webhook_key.trim().is_empty() {
+                bail!("未填写企业微信群机器人 Webhook Key");
+            }
+            let url = format!(
+                "{}/cgi-bin/webhook/send?key={}",
+                proxy,
+                wc.bot_webhook_key.trim()
+            );
+            let r = self
+                .lan_client
+                .post(&url)
+                .json(&json!({
+                    "msgtype": "text",
+                    "text": { "content": text }
+                }))
+                .send()
+                .await?;
+            let val: serde_json::Value = r.json().await?;
+            if val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+                bail!("企微机器人返回错误: {}", val);
+            }
+            return Ok("企业微信群机器人推送成功".to_string());
+        }
+
+        if wc.corpid.trim().is_empty() || wc.appsecret.trim().is_empty() {
+            bail!("未完整填写企业微信 CorpID 与 AppSecret");
+        }
+        let tok_resp = self
+            .lan_client
+            .get(format!("{}/cgi-bin/gettoken", proxy))
+            .query(&[
+                ("corpid", wc.corpid.trim()),
+                ("corpsecret", wc.appsecret.trim()),
+            ])
+            .send()
+            .await?;
+        let tok_val: serde_json::Value = tok_resp.json().await?;
+        let access_token = tok_val
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("获取企微 access_token 失败: {}", tok_val))?;
+
+        let agent_id: i64 = wc.agentid.trim().parse().unwrap_or(1000002);
+        let send_resp = self
+            .lan_client
+            .post(format!(
+                "{}/cgi-bin/message/send?access_token={}",
+                proxy, access_token
+            ))
+            .json(&json!({
+                "touser": if wc.touser.trim().is_empty() { "@all" } else { wc.touser.trim() },
+                "msgtype": "text",
+                "agentid": agent_id,
+                "text": { "content": text }
+            }))
+            .send()
+            .await?;
+        let send_val: serde_json::Value = send_resp.json().await?;
+        if send_val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+            bail!("企微发送失败: {}", send_val);
+        }
+        Ok("企业微信应用消息推送成功".to_string())
+    }
+
+    pub async fn send_custom_notify(
+        &self,
+        cm: &CustomMessageNotifyConfig,
+        title: &str,
+        content: &str,
+    ) -> Result<String> {
+        if cm.url.trim().is_empty() {
+            bail!("未填写自定义通知 URL");
+        }
+        let escaped_url = cm
+            .url
+            .trim()
+            .replace("{{title}}", &url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>())
+            .replace("{{content}}", &url::form_urlencoded::byte_serialize(content.as_bytes()).collect::<String>());
+
+        let mut req = if cm.method.eq_ignore_ascii_case("GET") {
+            self.lan_client.get(&escaped_url)
+        } else {
+            let body = cm
+                .body_template
+                .replace("{{title}}", &title.replace('"', "\\\""))
+                .replace("{{content}}", &content.replace('\n', "\\n").replace('"', "\\\""));
+            self.lan_client
+                .post(&escaped_url)
+                .header("Content-Type", "application/json")
+                .body(body)
+        };
+        for (k, v) in &cm.headers {
+            if !k.trim().is_empty() {
+                req = req.header(k.trim(), v.trim());
+            }
+        }
+        let r = req.timeout(Duration::from_secs(15)).send().await?;
+        if !r.status().is_success() {
+            bail!("HTTP {}", r.status());
+        }
+        Ok(format!("{} 推送成功", cm.name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_plan_rclone_refreshes_folder_move_does_not_recurse_library_root() {
+        let shared = vec![RegexMappingRule {
+            regex: "^/pilipili2/(.*)$".into(),
+            replacement: "/$1".into(),
+        }];
+        let target = RcloneTarget {
+            id: "rc1".into(),
+            name: "r1".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5572".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout_seconds: 30,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        };
+        let hints = vec![
+            RcloneRefreshHint {
+                path: "/pilipili2/Aniup/Show (2026)".into(),
+                is_dir: true,
+                is_deleted: true,
+            },
+            RcloneRefreshHint {
+                path: "/pilipili2/Anime/Show (2026)".into(),
+                is_dir: true,
+                is_deleted: false,
+            },
+            RcloneRefreshHint {
+                path: "/pilipili2/Anime/Show (2026)/Season 1/E01.mkv".into(),
+                is_dir: false,
+                is_deleted: false,
+            },
+        ];
+
+        let plan = IntegrationDispatcher::plan_rclone_refreshes(&shared, &target, &hints);
+        assert_eq!(
+            plan,
+            vec![
+                ("Anime".to_string(), false),
+                ("Anime/Show (2026)".to_string(), true),
+                ("Aniup".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_optimize_downstream_events_folder_move_prunes_children_and_metadata() {
+        let protected = vec![
+            "/Media/strm/Aniup".to_string(),
+            "/Media/strm/Anime".to_string(),
+        ];
+        let mut events = vec![
+            DownstreamChangeEvent {
+                action: "delete".into(),
+                media_kind: "folder".into(),
+                is_dir: true,
+                cloud_rel_path: "/pilipili2/Aniup/Show (2026)".into(),
+                local_path: "/Media/strm/Aniup/Show (2026)".into(),
+                file_size: 0,
+            },
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "folder".into(),
+                is_dir: true,
+                cloud_rel_path: "/pilipili2/Anime/Show (2026)".into(),
+                local_path: "/Media/strm/Anime/Show (2026)".into(),
+                file_size: 0,
+            },
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "metadata".into(),
+                is_dir: false,
+                cloud_rel_path: "/pilipili2/Anime/Show (2026)/poster.jpg".into(),
+                local_path: "/Media/strm/Anime/Show (2026)/poster.jpg".into(),
+                file_size: 1024,
+            },
+        ];
+        for i in 1..=84 {
+            events.push(DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/pilipili2/Anime/Show (2026)/Season 1/E{:02}.mkv", i),
+                local_path: format!("/Media/strm/Anime/Show (2026)/Season 1/E{:02}.strm", i),
+                file_size: 1000,
+            });
+        }
+
+        let opt = optimize_downstream_events(&events, &protected);
+        assert_eq!(opt.len(), 2);
+        assert_eq!(opt[0].action, "delete");
+        assert!(opt[0].is_dir);
+        assert_eq!(opt[0].local_path, "/Media/strm/Aniup/Show (2026)");
+        assert_eq!(opt[1].action, "create");
+        assert!(opt[1].is_dir);
+        assert_eq!(opt[1].local_path, "/Media/strm/Anime/Show (2026)");
+    }
+
+    #[test]
+    fn test_optimize_downstream_events_bulk_rename_collapses_creates_never_deletes() {
+        let protected = vec![
+            "/Media/strm/Anime".to_string(),
+            "/pilipili2/Anime".to_string(),
+        ];
+        let mut events = Vec::new();
+        for i in 1..=12 {
+            events.push(DownstreamChangeEvent {
+                action: "delete".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/pilipili2/Anime/Show/Season 1/E{:02}_old.mkv", i),
+                local_path: format!("/Media/strm/Anime/Show/Season 1/E{:02}_old.strm", i),
+                file_size: 0,
+            });
+            events.push(DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/pilipili2/Anime/Show/Season 1/E{:02}_new.mkv", i),
+                local_path: format!("/Media/strm/Anime/Show/Season 1/E{:02}_new.strm", i),
+                file_size: 1000,
+            });
+        }
+        // Sibling metadata in same dir should be suppressed; standalone metadata in another dir kept
+        events.push(DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "metadata".into(),
+            is_dir: false,
+            cloud_rel_path: "/pilipili2/Anime/Show/Season 1/season.nfo".into(),
+            local_path: "/Media/strm/Anime/Show/Season 1/season.nfo".into(),
+            file_size: 200,
+        });
+        events.push(DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "metadata".into(),
+            is_dir: false,
+            cloud_rel_path: "/pilipili2/Anime/OtherShow/poster.jpg".into(),
+            local_path: "/Media/strm/Anime/OtherShow/poster.jpg".into(),
+            file_size: 500,
+        });
+
+        let opt = optimize_downstream_events(&events, &protected);
+        // 12 individual deletes + 1 collapsed Season 1 create + 1 standalone OtherShow poster.jpg = 14
+        assert_eq!(opt.len(), 14);
+        assert_eq!(opt.iter().filter(|e| e.action == "delete" && !e.is_dir).count(), 12);
+        assert!(opt
+            .iter()
+            .any(|e| e.action == "create" && e.is_dir && e.local_path == "/Media/strm/Anime/Show/Season 1"));
+        assert!(opt
+            .iter()
+            .any(|e| e.media_kind == "metadata" && e.local_path == "/Media/strm/Anime/OtherShow/poster.jpg"));
+    }
+
+    #[test]
+    fn test_optimize_downstream_events_never_collapses_protected_library_root() {
+        let protected = vec![
+            "/Media/strm/Movies".to_string(),
+            "/pilipili2/Movies".to_string(),
+        ];
+        let events: Vec<_> = (1..=4)
+            .map(|i| DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/pilipili2/Movies/Movie{}.mkv", i),
+                local_path: format!("/Media/strm/Movies/Movie{}.strm", i),
+                file_size: 1000,
+            })
+            .collect();
+
+        let opt = optimize_downstream_events(&events, &protected);
+        assert_eq!(opt.len(), 4);
+        assert!(opt.iter().all(|e| !e.is_dir));
+    }
+
+    #[test]
+    fn test_optimize_deep_refresh_paths_and_cd2_compat_payload() {
+        let protected = vec!["/Media/strm/Anime".to_string()];
+        let paths: HashSet<String> = (1..=4)
+            .map(|i| format!("/Media/strm/Anime/Show/Season 1/E{:02}.strm", i))
+            .collect();
+        let deep = optimize_deep_refresh_paths(&paths, &protected);
+        assert_eq!(deep, vec!["/Media/strm/Anime/Show/Season 1".to_string()]);
+
+        let evs = vec![DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "folder".into(),
+            is_dir: true,
+            cloud_rel_path: "/Anime/Show (2026)".into(),
+            local_path: "/Media/strm/Anime/Show (2026)".into(),
+            file_size: 0,
+        }];
+        let payload = IntegrationDispatcher::build_clouddrive2_compat_payload(&evs).unwrap();
+        assert_eq!(payload["data"][0]["is_dir"], serde_json::json!(true));
+        assert!(payload["event_time"].as_str().unwrap_or("").len() >= 10);
+        assert!(payload["send_time"].as_str().unwrap_or("").len() >= 10);
+    }
+
+    #[test]
+    fn test_rclone_and_alist_mapping_match_shallow_root_guard_and_cap() {
+        let shared = vec![RegexMappingRule {
+            regex: "^/gdshare0301/EMBY/(.*)$".into(),
+            replacement: "/$1".into(),
+        }];
+        let rc = RcloneTarget {
+            id: "rc1".into(),
+            name: "r1".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5572".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout_seconds: 30,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        };
+        let hints = vec![
+            // Foreign drive path should be ignored because mapping did not match
+            RcloneRefreshHint {
+                path: "/other_drive/Movie/Ignored.mkv".into(),
+                is_dir: false,
+                is_deleted: false,
+            },
+            // Shallow top-level library root directory must stay non-recursive
+            RcloneRefreshHint {
+                path: "/gdshare0301/EMBY/Anime".into(),
+                is_dir: true,
+                is_deleted: false,
+            },
+            // Deep show directory still refreshes recursively
+            RcloneRefreshHint {
+                path: "/gdshare0301/EMBY/Movie/Demo (2026)".into(),
+                is_dir: true,
+                is_deleted: false,
+            },
+        ];
+        let plan = IntegrationDispatcher::plan_rclone_refreshes(&shared, &rc, &hints);
+        assert!(!plan.iter().any(|(d, _)| d.contains("other_drive")));
+        assert!(plan.contains(&("Anime".to_string(), false)));
+        assert!(plan.contains(&("Movie/Demo (2026)".to_string(), true)));
+
+        // Cap check: 80 scattered dirs must be capped to <= MAX_RCLONE_REFRESH_DIRS
+        let storm_hints: Vec<_> = (0..80)
+            .map(|i| RcloneRefreshHint {
+                path: format!("/gdshare0301/EMBY/Group{}/Show{}/E01.mkv", i / 2, i),
+                is_dir: false,
+                is_deleted: false,
+            })
+            .collect();
+        let storm_plan = IntegrationDispatcher::plan_rclone_refreshes(&shared, &rc, &storm_hints);
+        assert!(storm_plan.len() <= IntegrationDispatcher::MAX_RCLONE_REFRESH_DIRS);
+
+        // Alist skips unmatched paths and refreshes both parent + self for directory changes
+        let alist = AlistTarget {
+            id: "a1".into(),
+            name: "alist".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5244".into(),
+            token: String::new(),
+            timeout_seconds: 30,
+            regex_mappings: vec![RegexMappingRule {
+                regex: "^/gdshare0301/EMBY/(.*)$".into(),
+                replacement: "/gd/$1".into(),
+            }],
+            mappings: vec![],
+        };
+        let alist_dirs = IntegrationDispatcher::plan_alist_refreshes(
+            &alist,
+            &[
+                ("/other_drive/Anime/Skip.mkv".into(), false),
+                ("/gdshare0301/EMBY/Anime/Show (2026)".into(), true),
+            ],
+        );
+        assert_eq!(
+            alist_dirs,
+            vec![
+                "/gd/Anime".to_string(),
+                "/gd/Anime/Show (2026)".to_string()
+            ]
+        );
+    }
+}

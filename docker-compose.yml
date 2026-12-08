@@ -1,0 +1,20 @@
+services:
+  strmflow:
+    build: .
+    image: strmflow:latest
+    container_name: strmflow
+    restart: unless-stopped
+    ports:
+      - "8686:8686"
+    environment:
+      - TZ=Asia/Shanghai
+      - STRMFLOW_LISTEN=0.0.0.0:8686
+      - STRMFLOW_DATA_DIR=/app/data
+      - STRMFLOW_LOG_LEVEL=info
+    volumes:
+      # SQLite 目录树与配置文件持久化目录
+      - ./data:/app/data
+      # 本地生成的 STRM 与元数据媒体库目录
+      - /path/to/local/Media:/Media
+      # （可选）仅在使用本地目录扫描或本地路径 STRM 模式时挂载 Rclone/CD2 目录
+      # - /mnt/rclone:/mnt/rclone:rslave

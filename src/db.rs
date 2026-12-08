@@ -1,0 +1,1950 @@
+use crate::models::*;
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("Failed to open SQLite DB at {}", path.display()))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -32000;",
+        )?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_kv (
+                key TEXT PRIMARY KEY,
+                val TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS gd_accounts (
+                id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS gd_account_pools (
+                id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS gd_drives (
+                drive_id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                watch_account_id TEXT NOT NULL DEFAULT '',
+                drive_name TEXT NOT NULL,
+                is_team_drive INTEGER NOT NULL DEFAULT 1,
+                start_page_token TEXT NOT NULL DEFAULT '',
+                watch_channel_id TEXT NOT NULL DEFAULT '',
+                watch_resource_id TEXT NOT NULL DEFAULT '',
+                watch_expiration INTEGER,
+                total_nodes INTEGER NOT NULL DEFAULT 0,
+                last_full_sync_at TEXT,
+                last_inc_sync_at TEXT,
+                remark TEXT NOT NULL DEFAULT '',
+                pool_id TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS gd_nodes (
+                id TEXT PRIMARY KEY,
+                drive_id TEXT NOT NULL,
+                parent_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                is_dir INTEGER NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                md5_checksum TEXT NOT NULL DEFAULT '',
+                modified_time INTEGER NOT NULL DEFAULT 0,
+                shortcut_target_id TEXT NOT NULL DEFAULT '',
+                shortcut_target_mime TEXT NOT NULL DEFAULT '',
+                trashed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_nodes_drive_parent_name
+                ON gd_nodes(drive_id, parent_id, name);
+            CREATE INDEX IF NOT EXISTS idx_nodes_parent
+                ON gd_nodes(parent_id);
+
+            CREATE TABLE IF NOT EXISTS sync_tasks (
+                id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS self_uploads (
+                file_id TEXT PRIMARY KEY,
+                md5_checksum TEXT NOT NULL,
+                uploaded_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_approvals (
+                id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS media_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                task_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                media_title TEXT NOT NULL,
+                episode_label TEXT NOT NULL DEFAULT '',
+                file_name TEXT NOT NULL DEFAULT '',
+                rel_path TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                meta_gc_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_activity_action_id
+                ON media_activity(action, id DESC);
+
+            CREATE TABLE IF NOT EXISTS workflows (
+                id TEXT PRIMARY KEY,
+                json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workflow_runs (
+                id TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf_created
+                ON workflow_runs(workflow_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_media_activity_created
+                ON media_activity(created_at);
+
+            CREATE TABLE IF NOT EXISTS gd_account_drive_roles (
+                account_id TEXT NOT NULL,
+                drive_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                can_read INTEGER NOT NULL DEFAULT 0,
+                can_upload INTEGER NOT NULL DEFAULT 0,
+                can_trash_move INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                checked_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, drive_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_account_drive_roles_drive
+                ON gd_account_drive_roles(drive_id);",
+        )?;
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN remark TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN pool_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN pull_concurrency_mode TEXT NOT NULL DEFAULT 'auto'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN pull_concurrency INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN pull_calibrated_at TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN watch_account_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE gd_drives ADD COLUMN pull_stream_cap INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        // One-time lightweight backfill from existing sync_history if media_activity is empty
+        let ma_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
+            .unwrap_or(0);
+        if ma_cnt == 0 {
+            let mut stmt = conn.prepare(
+                "SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200",
+            )?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect();
+            drop(stmt);
+            for (ts, js) in rows {
+                if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+                    if st.dry_run {
+                        continue;
+                    }
+                    for act in &st.sample_actions {
+                        let (kind, raw_path) = if let Some(rest) = act.strip_prefix("[+STRM] ") {
+                            ("added", rest)
+                        } else if let Some(rest) = act.strip_prefix("[-STRM] ") {
+                            ("deleted", rest)
+                        } else if let Some(rest) = act.strip_prefix("[-目录] ") {
+                            ("folder_deleted", rest.split(" (-").next().unwrap_or(rest))
+                        } else if let Some(rest) = act.strip_prefix("[整目录删除] ") {
+                            ("folder_deleted", rest)
+                        } else if let Some(rest) = act.strip_prefix("[同名保护] ") {
+                            ("spared", rest)
+                        } else {
+                            continue;
+                        };
+                        let (title, ep, fname) = parse_media_title_and_episode(raw_path);
+                        let _ = conn.execute(
+                            "INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, episode_label, file_name, rel_path, file_size, meta_gc_count)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                            params![
+                                ts,
+                                st.task_id,
+                                st.task_name,
+                                kind,
+                                title,
+                                ep,
+                                fname,
+                                raw_path,
+                                if kind == "deleted" { st.meta_deleted_or_gc as i64 } else { 0 }
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load_config(&self) -> Result<AppConfig> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
+            .optional()?;
+        match raw {
+            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            None => {
+                let cfg = AppConfig::default();
+                let s = serde_json::to_string(&cfg)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+                    params![s],
+                )?;
+                Ok(cfg)
+            }
+        }
+    }
+
+    pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
+        let s = serde_json::to_string(cfg)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+            params![s],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock();
+        conn.query_row("SELECT val FROM app_kv WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_kv(&self, key: &str, val: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, ?2)",
+            params![key, val],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&r?) {
+                out.push(acc);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_account(&self, id: &str) -> Result<Option<GoogleAccount>> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row("SELECT json FROM gd_accounts WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn upsert_account(&self, acc: &GoogleAccount) -> Result<()> {
+        let s = serde_json::to_string(acc)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_accounts (id, json) VALUES (?1, ?2)",
+            params![acc.id, s],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_account(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
+        conn.execute("DELETE FROM gd_account_drive_roles WHERE account_id = ?1", params![id])?;
+        conn.execute(
+            "UPDATE gd_drives SET watch_account_id = '' WHERE watch_account_id = ?1",
+            params![id],
+        )?;
+        // Remove deleted account from any pool referencing it
+        let mut stmt = conn.prepare("SELECT id, json FROM gd_account_pools")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        for (pid, raw) in rows {
+            if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
+                let before = pool.account_ids.len();
+                pool.account_ids.retain(|a| a != id);
+                if pool.account_ids.len() != before {
+                    if let Ok(s) = serde_json::to_string(&pool) {
+                        let _ = conn.execute(
+                            "UPDATE gd_account_pools SET json = ?2 WHERE id = ?1",
+                            params![pid, s],
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_pools(&self) -> Result<Vec<AccountPool>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json FROM gd_account_pools ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(p) = serde_json::from_str::<AccountPool>(&r?) {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_pool(&self, id: &str) -> Result<Option<AccountPool>> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM gd_account_pools WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn upsert_pool(&self, pool: &AccountPool) -> Result<()> {
+        let s = serde_json::to_string(pool)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_account_pools (id, json) VALUES (?1, ?2)",
+            params![pool.id, s],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_pool(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM gd_account_pools WHERE id = ?1", params![id])?;
+        conn.execute(
+            "UPDATE gd_drives SET pool_id = '' WHERE pool_id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_account_drive_role(&self, r: &AccountDriveRole) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_account_drive_roles (
+                account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                r.account_id,
+                r.drive_id,
+                r.role,
+                if r.can_read { 1 } else { 0 },
+                if r.can_upload { 1 } else { 0 },
+                if r.can_trash_move { 1 } else { 0 },
+                r.error,
+                r.checked_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_account_drive_roles(&self) -> Result<Vec<AccountDriveRole>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
+             FROM gd_account_drive_roles ORDER BY drive_id ASC, account_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let checked_s: String = r.get(7)?;
+            Ok(AccountDriveRole {
+                account_id: r.get(0)?,
+                drive_id: r.get(1)?,
+                role: r.get(2)?,
+                can_read: r.get::<_, i64>(3)? != 0,
+                can_upload: r.get::<_, i64>(4)? != 0,
+                can_trash_move: r.get::<_, i64>(5)? != 0,
+                error: r.get(6)?,
+                checked_at: DateTime::parse_from_rfc3339(&checked_s)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_account_drive_roles_for_drive(
+        &self,
+        drive_id: &str,
+    ) -> Result<HashMap<String, AccountDriveRole>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
+             FROM gd_account_drive_roles WHERE drive_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![drive_id], |r| {
+            let checked_s: String = r.get(7)?;
+            Ok(AccountDriveRole {
+                account_id: r.get(0)?,
+                drive_id: r.get(1)?,
+                role: r.get(2)?,
+                can_read: r.get::<_, i64>(3)? != 0,
+                can_upload: r.get::<_, i64>(4)? != 0,
+                can_trash_move: r.get::<_, i64>(5)? != 0,
+                error: r.get(6)?,
+                checked_at: DateTime::parse_from_rfc3339(&checked_s)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+            })
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let item = row?;
+            out.insert(item.account_id.clone(), item);
+        }
+        Ok(out)
+    }
+
+    pub fn list_drives(&self) -> Result<Vec<DriveRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT drive_id, account_id, drive_name, is_team_drive, start_page_token,
+                    watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
+                    last_full_sync_at, last_inc_sync_at, remark, pool_id,
+                    pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
+                    pull_stream_cap
+             FROM gd_drives ORDER BY drive_name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let full_s: Option<String> = r.get(9)?;
+            let inc_s: Option<String> = r.get(10)?;
+            let mode_s: String = r
+                .get::<_, Option<String>>(13)?
+                .unwrap_or_else(|| "auto".to_string());
+            let conc_i: i64 = r.get::<_, Option<i64>>(14)?.unwrap_or(0);
+            let cal_s: Option<String> = r.get(15)?;
+            let cap_i: i64 = r.get::<_, Option<i64>>(17)?.unwrap_or(0);
+            Ok(DriveRecord {
+                drive_id: r.get(0)?,
+                account_id: r.get(1)?,
+                watch_account_id: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
+                pool_id: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                pull_concurrency_mode: if mode_s == "manual" {
+                    "manual".to_string()
+                } else {
+                    "auto".to_string()
+                },
+                pull_concurrency: conc_i.max(0) as usize,
+                pull_stream_cap: cap_i.max(0) as usize,
+                pull_calibrated_at: cal_s
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|d| d.with_timezone(&Utc)),
+                drive_name: r.get(2)?,
+                remark: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                is_team_drive: r.get::<_, i64>(3)? != 0,
+                start_page_token: r.get(4)?,
+                watch_channel_id: r.get(5)?,
+                watch_resource_id: r.get(6)?,
+                watch_expiration: r.get(7)?,
+                total_nodes: r.get(8)?,
+                last_full_sync_at: full_s
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|d| d.with_timezone(&Utc)),
+                last_inc_sync_at: inc_s
+                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|d| d.with_timezone(&Utc)),
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_drive(&self, drive_id: &str) -> Result<Option<DriveRecord>> {
+        Ok(self
+            .list_drives()?
+            .into_iter()
+            .find(|d| d.drive_id == drive_id))
+    }
+
+    pub fn find_drive_by_channel(&self, channel_id: &str) -> Result<Option<DriveRecord>> {
+        Ok(self
+            .list_drives()?
+            .into_iter()
+            .find(|d| !d.watch_channel_id.is_empty() && d.watch_channel_id == channel_id))
+    }
+
+    pub fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
+        let conn = self.conn.lock();
+        let mode = if d.pull_concurrency_mode == "manual" {
+            "manual"
+        } else {
+            "auto"
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_drives (
+                drive_id, account_id, drive_name, is_team_drive, start_page_token,
+                watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
+                last_full_sync_at, last_inc_sync_at, remark, pool_id,
+                pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
+                pull_stream_cap
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                d.drive_id,
+                d.account_id,
+                d.drive_name,
+                if d.is_team_drive { 1 } else { 0 },
+                d.start_page_token,
+                d.watch_channel_id,
+                d.watch_resource_id,
+                d.watch_expiration,
+                d.total_nodes,
+                d.last_full_sync_at.map(|t| t.to_rfc3339()),
+                d.last_inc_sync_at.map(|t| t.to_rfc3339()),
+                d.remark,
+                d.pool_id,
+                mode,
+                d.pull_concurrency as i64,
+                d.pull_calibrated_at.map(|t| t.to_rfc3339()),
+                d.watch_account_id,
+                d.pull_stream_cap as i64,
+            ],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_nodes (
+                id, drive_id, parent_id, name, mime_type, is_dir, size,
+                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+            ) VALUES (?1, ?1, '', ?2, 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0)",
+            params![d.drive_id, d.drive_name],
+        )?;
+        Ok(())
+    }
+
+    /// Saves the auto-calibrated stream count for a drive ONLY when its mode is `"auto"`.
+    /// When `finalized == true`, stamps `pull_calibrated_at` (locked); when `false`, leaves
+    /// `pull_calibrated_at` NULL so normal pulls use the baseline while UI offers "Continue probing".
+    pub fn save_drive_calibrated_concurrency(
+        &self,
+        drive_id: &str,
+        concurrency: usize,
+        finalized: bool,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        let cal_ts: Option<String> = if finalized {
+            Some(Utc::now().to_rfc3339())
+        } else {
+            None
+        };
+        conn.execute(
+            "UPDATE gd_drives
+             SET pull_concurrency = ?2, pull_calibrated_at = ?3
+             WHERE drive_id = ?1 AND pull_concurrency_mode != 'manual'",
+            params![drive_id, concurrency.max(1) as i64, cal_ts],
+        )?;
+        Ok(())
+    }
+
+    /// Clears a drive's locked calibration so the next full-tree pull runs ramp-up calibration again.
+    pub fn reset_drive_calibration(&self, drive_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE gd_drives
+             SET pull_concurrency_mode = 'auto', pull_concurrency = 0, pull_calibrated_at = NULL
+             WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM gd_nodes WHERE drive_id = ?1", params![drive_id])?;
+        tx.execute("DELETE FROM gd_account_drive_roles WHERE drive_id = ?1", params![drive_id])?;
+        tx.execute("DELETE FROM gd_drives WHERE drive_id = ?1", params![drive_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM gd_nodes WHERE drive_id = ?1",
+            params![drive.drive_id],
+        )?;
+        tx.execute(
+            "INSERT INTO gd_nodes (
+                id, drive_id, parent_id, name, mime_type, is_dir, size,
+                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+            ) VALUES (?1, ?1, '', ?2, 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0)",
+            params![drive.drive_id, drive.drive_name],
+        )?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO gd_nodes (
+                    id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for n in nodes {
+                stmt.execute(params![
+                    n.id,
+                    n.drive_id,
+                    n.parent_id,
+                    n.name,
+                    n.mime_type,
+                    if n.is_dir { 1 } else { 0 },
+                    n.size,
+                    n.md5_checksum,
+                    n.modified_time,
+                    n.shortcut_target_id,
+                    n.shortcut_target_mime,
+                    if n.trashed { 1 } else { 0 },
+                ])?;
+            }
+        }
+        let alive_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive.drive_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_full_sync_at = ?4
+             WHERE drive_id = ?1",
+            params![
+                drive.drive_id,
+                drive.start_page_token,
+                alive_count,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_node(&self, id: &str) -> Result<Option<CloudNode>> {
+        let conn = self.conn.lock();
+        Self::get_node_on_conn(&conn, id)
+    }
+
+    fn get_node_on_conn(conn: &Connection, id: &str) -> Result<Option<CloudNode>> {
+        conn.query_row(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(CloudNode {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    name: r.get(3)?,
+                    mime_type: r.get(4)?,
+                    is_dir: r.get::<_, i64>(5)? != 0,
+                    size: r.get(6)?,
+                    md5_checksum: r.get(7)?,
+                    modified_time: r.get(8)?,
+                    shortcut_target_id: r.get(9)?,
+                    shortcut_target_mime: r.get(10)?,
+                    trashed: r.get::<_, i64>(11)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Maps literal half-width `/` inside a single Google Drive folder/file name to full-width `／`
+    /// (U+FF0F), matching Rclone's standard filesystem encoding so Linux/Rclone paths and tree paths align 1:1.
+    pub fn sanitize_drive_segment(name: &str) -> String {
+        name.replace('/', "\u{FF0F}")
+    }
+
+    pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock();
+        Self::resolve_node_path_on_conn(&conn, id)
+    }
+
+    fn resolve_node_path_on_conn(conn: &Connection, id: &str) -> Result<Option<String>> {
+        let mut parts = Vec::new();
+        let mut cur = id.to_string();
+        let mut visited = HashSet::new();
+        while !cur.is_empty() {
+            if !visited.insert(cur.clone()) {
+                return Ok(None);
+            }
+            let Some(node) = Self::get_node_on_conn(conn, &cur)? else {
+                return Ok(None);
+            };
+            if node.trashed {
+                return Ok(None);
+            }
+            parts.push(Self::sanitize_drive_segment(&node.name));
+            if node.parent_id.is_empty() || node.id == node.drive_id {
+                parts.reverse();
+                return Ok(Some(format!("/{}", parts.join("/"))));
+            }
+            cur = node.parent_id;
+        }
+        Ok(None)
+    }
+
+    pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_nodes (
+                id, drive_id, parent_id, name, mime_type, is_dir, size,
+                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                n.id,
+                n.drive_id,
+                n.parent_id,
+                n.name,
+                n.mime_type,
+                if n.is_dir { 1 } else { 0 },
+                n.size,
+                n.md5_checksum,
+                n.modified_time,
+                n.shortcut_target_id,
+                n.shortcut_target_mime,
+                if n.trashed { 1 } else { 0 },
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
+        let conn = self.conn.lock();
+        let file_count: i64 = conn.query_row(
+            "WITH RECURSIVE sub(id, is_dir) AS (
+                SELECT id, is_dir FROM gd_nodes WHERE id = ?1
+                UNION ALL
+                SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+             )
+             SELECT COUNT(*) FROM sub WHERE is_dir = 0",
+            params![folder_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "WITH RECURSIVE sub(id) AS (
+                SELECT id FROM gd_nodes WHERE id = ?1
+                UNION ALL
+                SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+             )
+             DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
+            params![folder_id],
+        )?;
+        Ok(file_count as usize)
+    }
+
+    pub fn delete_single_node(&self, file_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM gd_nodes WHERE id = ?1", params![file_id])?;
+        Ok(())
+    }
+
+    pub fn update_node_parent(&self, file_id: &str, new_parent_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1",
+            params![file_id, new_parent_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_node_name(&self, file_id: &str, new_name: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE gd_nodes SET name = ?2 WHERE id = ?1",
+            params![file_id, new_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn refresh_drive_node_count(&self, drive_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let alive_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "UPDATE gd_drives SET total_nodes = ?2 WHERE drive_id = ?1",
+            params![drive_id, alive_count],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND trashed = 0",
+        )?;
+        let rows = stmt.query_map(params![drive_id], |r| {
+            Ok(CloudNode {
+                id: r.get(0)?,
+                drive_id: r.get(1)?,
+                parent_id: r.get(2)?,
+                name: r.get(3)?,
+                mime_type: r.get(4)?,
+                is_dir: r.get::<_, i64>(5)? != 0,
+                size: r.get(6)?,
+                md5_checksum: r.get(7)?,
+                modified_time: r.get(8)?,
+                shortcut_target_id: r.get(9)?,
+                shortcut_target_mime: r.get(10)?,
+                trashed: r.get::<_, i64>(11)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn refresh_drive_stats_and_token(&self, drive_id: &str, new_token: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let alive_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_inc_sync_at = ?4
+             WHERE drive_id = ?1",
+            params![drive_id, new_token, alive_count, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically applies all staged incremental node mutations (upserts, subtree deletes,
+    /// single-node deletes) and optionally advances `start_page_token` inside ONE SQLite
+    /// transaction. Eliminates both per-row implicit commit IO amplification and half-applied
+    /// state on crash/task failure.
+    pub fn commit_incremental_batch(
+        &self,
+        drive_id: &str,
+        upserts: &[CloudNode],
+        deleted_dir_ids: &[String],
+        deleted_file_ids: &[String],
+        new_token: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        if !upserts.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO gd_nodes (
+                    id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for n in upserts {
+                stmt.execute(params![
+                    n.id,
+                    n.drive_id,
+                    n.parent_id,
+                    n.name,
+                    n.mime_type,
+                    if n.is_dir { 1 } else { 0 },
+                    n.size,
+                    n.md5_checksum,
+                    n.modified_time,
+                    n.shortcut_target_id,
+                    n.shortcut_target_mime,
+                    if n.trashed { 1 } else { 0 },
+                ])?;
+            }
+        }
+
+        for folder_id in deleted_dir_ids {
+            tx.execute(
+                "WITH RECURSIVE sub(id) AS (
+                    SELECT id FROM gd_nodes WHERE id = ?1
+                    UNION ALL
+                    SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+                 )
+                 DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
+                params![folder_id],
+            )?;
+        }
+
+        if !deleted_file_ids.is_empty() {
+            let mut del_stmt = tx.prepare_cached("DELETE FROM gd_nodes WHERE id = ?1")?;
+            for fid in deleted_file_ids {
+                del_stmt.execute(params![fid])?;
+            }
+        }
+
+        let alive_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive_id],
+            |r| r.get(0),
+        )?;
+        if let Some(tok) = new_token {
+            tx.execute(
+                "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_inc_sync_at = ?4
+                 WHERE drive_id = ?1",
+                params![drive_id, tok, alive_count, Utc::now().to_rfc3339()],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE gd_drives SET total_nodes = ?2 WHERE drive_id = ?1",
+                params![drive_id, alive_count],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
+        let conn = self.conn.lock();
+        let file_count: i64 = conn.query_row(
+            "WITH RECURSIVE sub(id, is_dir) AS (
+                SELECT id, is_dir FROM gd_nodes WHERE id = ?1
+                UNION ALL
+                SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+             )
+             SELECT COUNT(*) FROM sub WHERE is_dir = 0",
+            params![folder_id],
+            |r| r.get(0),
+        )?;
+        Ok(file_count as usize)
+    }
+
+    pub fn list_siblings_by_name(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+    ) -> Result<Vec<CloudNode>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND parent_id = ?2 AND name = ?3 AND trashed = 0",
+        )?;
+        let rows = stmt.query_map(params![drive_id, parent_id, name], |r| {
+            Ok(CloudNode {
+                id: r.get(0)?,
+                drive_id: r.get(1)?,
+                parent_id: r.get(2)?,
+                name: r.get(3)?,
+                mime_type: r.get(4)?,
+                is_dir: r.get::<_, i64>(5)? != 0,
+                size: r.get(6)?,
+                md5_checksum: r.get(7)?,
+                modified_time: r.get(8)?,
+                shortcut_target_id: r.get(9)?,
+                shortcut_target_mime: r.get(10)?,
+                trashed: r.get::<_, i64>(11)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_direct_children_alive(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+    ) -> Result<Vec<CloudNode>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND parent_id = ?2 AND trashed = 0",
+        )?;
+        let rows = stmt.query_map(params![drive_id, parent_id], |r| {
+            Ok(CloudNode {
+                id: r.get(0)?,
+                drive_id: r.get(1)?,
+                parent_id: r.get(2)?,
+                name: r.get(3)?,
+                mime_type: r.get(4)?,
+                is_dir: r.get::<_, i64>(5)? != 0,
+                size: r.get(6)?,
+                md5_checksum: r.get(7)?,
+                modified_time: r.get(8)?,
+                shortcut_target_id: r.get(9)?,
+                shortcut_target_mime: r.get(10)?,
+                trashed: r.get::<_, i64>(11)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    #[allow(dead_code)]
+    pub fn find_surviving_sibling(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+        excluded_id: &str,
+    ) -> Result<Option<CloudNode>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND parent_id = ?2 AND name = ?3 AND id != ?4 AND trashed = 0
+             LIMIT 1",
+            params![drive_id, parent_id, name, excluded_id],
+            |r| {
+                Ok(CloudNode {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    name: r.get(3)?,
+                    mime_type: r.get(4)?,
+                    is_dir: r.get::<_, i64>(5)? != 0,
+                    size: r.get(6)?,
+                    md5_checksum: r.get(7)?,
+                    modified_time: r.get(8)?,
+                    shortcut_target_id: r.get(9)?,
+                    shortcut_target_mime: r.get(10)?,
+                    trashed: r.get::<_, i64>(11)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_subtree_files_with_rel_path(
+        &self,
+        drive_id: &str,
+        root_folder_id: &str,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
+                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path) AS (
+                SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed,
+                       REPLACE(g.name, '/', '／')
+                FROM gd_nodes g
+                WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
+                UNION ALL
+                SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
+                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed,
+                       s.rel_path || '/' || REPLACE(c.name, '/', '／')
+                FROM gd_nodes c
+                JOIN sub s ON c.parent_id = s.id
+                WHERE c.trashed = 0
+            )
+            SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path
+            FROM sub",
+        )?;
+        let rows = stmt.query_map(params![drive_id, root_folder_id], |r| {
+            let node = CloudNode {
+                id: r.get(0)?,
+                drive_id: r.get(1)?,
+                parent_id: r.get(2)?,
+                name: r.get(3)?,
+                mime_type: r.get(4)?,
+                is_dir: r.get::<_, i64>(5)? != 0,
+                size: r.get(6)?,
+                md5_checksum: r.get(7)?,
+                modified_time: r.get(8)?,
+                shortcut_target_id: r.get(9)?,
+                shortcut_target_mime: r.get(10)?,
+                trashed: r.get::<_, i64>(11)? != 0,
+            };
+            let rel: String = r.get(12)?;
+            Ok((node, rel))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn find_folder_id_by_path(&self, drive_id: &str, cloud_path: &str) -> Result<Option<String>> {
+        let trimmed = cloud_path.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            return Ok(Some(drive_id.to_string()));
+        }
+        let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+        let conn = self.conn.lock();
+        let Some(root_node) = Self::get_node_on_conn(&conn, drive_id)? else {
+            return Ok(None);
+        };
+        let mut idx = 0;
+        if !segments.is_empty() && segments[0] == root_node.name {
+            idx = 1;
+        }
+        let mut cur_id = drive_id.to_string();
+        for seg in &segments[idx..] {
+            let next: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM gd_nodes
+                     WHERE drive_id = ?1 AND parent_id = ?2
+                       AND (name = ?3 OR REPLACE(name, '/', '／') = ?3)
+                       AND is_dir = 1 AND trashed = 0
+                     LIMIT 1",
+                    params![drive_id, cur_id, seg],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match next {
+                Some(nid) => cur_id = nid,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(cur_id))
+    }
+
+    pub fn browse_children(&self, drive_id: &str, parent_id: &str) -> Result<Vec<CloudNode>> {
+        let pid = if parent_id.is_empty() {
+            drive_id
+        } else {
+            parent_id
+        };
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0
+             ORDER BY is_dir DESC, name ASC
+             LIMIT 1000",
+        )?;
+        let rows = stmt.query_map(params![drive_id, pid], |r| {
+            Ok(CloudNode {
+                id: r.get(0)?,
+                drive_id: r.get(1)?,
+                parent_id: r.get(2)?,
+                name: r.get(3)?,
+                mime_type: r.get(4)?,
+                is_dir: r.get::<_, i64>(5)? != 0,
+                size: r.get(6)?,
+                md5_checksum: r.get(7)?,
+                modified_time: r.get(8)?,
+                shortcut_target_id: r.get(9)?,
+                shortcut_target_mime: r.get(10)?,
+                trashed: r.get::<_, i64>(11)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Reconciles live API direct children of a single folder into SQLite `gd_nodes`.
+    /// Upserts all returned children and removes direct children that no longer exist in this folder.
+    pub fn replace_folder_direct_children(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+        live_children: &[CloudNode],
+    ) -> Result<()> {
+        let pid = if parent_id.is_empty() {
+            drive_id
+        } else {
+            parent_id
+        };
+        let live_ids: HashSet<&str> = live_children.iter().map(|n| n.id.as_str()).collect();
+        let existing = self.browse_children(drive_id, pid)?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        for old in &existing {
+            if !live_ids.contains(old.id.as_str()) {
+                tx.execute(
+                    "DELETE FROM gd_nodes WHERE drive_id = ?1 AND id = ?2 AND parent_id = ?3",
+                    params![drive_id, old.id, pid],
+                )?;
+            }
+        }
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO gd_nodes
+                 (id, drive_id, parent_id, name, mime_type, is_dir, size, md5_checksum,
+                  modified_time, shortcut_target_id, shortcut_target_mime, trashed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                   drive_id=excluded.drive_id,
+                   parent_id=excluded.parent_id,
+                   name=excluded.name,
+                   mime_type=excluded.mime_type,
+                   is_dir=excluded.is_dir,
+                   size=excluded.size,
+                   md5_checksum=excluded.md5_checksum,
+                   modified_time=excluded.modified_time,
+                   shortcut_target_id=excluded.shortcut_target_id,
+                   shortcut_target_mime=excluded.shortcut_target_mime,
+                   trashed=excluded.trashed",
+            )?;
+            for n in live_children {
+                stmt.execute(params![
+                    n.id,
+                    drive_id,
+                    pid,
+                    n.name,
+                    n.mime_type,
+                    if n.is_dir { 1i64 } else { 0i64 },
+                    n.size,
+                    n.md5_checksum,
+                    n.modified_time,
+                    n.shortcut_target_id,
+                    n.shortcut_target_mime,
+                    if n.trashed { 1i64 } else { 0i64 },
+                ])?;
+            }
+        }
+        tx.commit()?;
+        drop(conn);
+        let _ = self.refresh_drive_node_count(drive_id);
+        Ok(())
+    }
+
+    /// Fast indexed search across `gd_nodes` inside a drive.
+    /// `kind_filter`: "all" | "dir" | "video" | "subtitle" | "meta" | "image"
+    pub fn search_drive_nodes(
+        &self,
+        drive_id: &str,
+        keyword: &str,
+        kind_filter: &str,
+        limit: usize,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let kw = keyword.trim();
+        if kw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", kw.replace('%', "\\%").replace('_', "\\_"));
+        let cap = limit.clamp(1, 500) as i64;
+        let nodes: Vec<CloudNode> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
+                   AND name LIKE ?2 ESCAPE '\\'
+                 ORDER BY is_dir DESC, name ASC
+                 LIMIT ?3",
+            )?;
+            let fetch_cap = if kind_filter == "all" || kind_filter.is_empty() {
+                cap
+            } else {
+                (cap * 4).min(2000)
+            };
+            let rows = stmt.query_map(params![drive_id, pattern, fetch_cap], |r| {
+                Ok(CloudNode {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    name: r.get(3)?,
+                    mime_type: r.get(4)?,
+                    is_dir: r.get::<_, i64>(5)? != 0,
+                    size: r.get(6)?,
+                    md5_checksum: r.get(7)?,
+                    modified_time: r.get(8)?,
+                    shortcut_target_id: r.get(9)?,
+                    shortcut_target_mime: r.get(10)?,
+                    trashed: r.get::<_, i64>(11)? != 0,
+                })
+            })?;
+            let mut v = Vec::new();
+            for r in rows {
+                v.push(r?);
+            }
+            v
+        };
+
+        let video_exts = [".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm"];
+        let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
+        let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
+        let meta_exts = [".nfo", ".xml", ".json", ".txt"];
+
+        let mut out = Vec::new();
+        for n in nodes {
+            let lower = n.name.to_lowercase();
+            let keep = match kind_filter {
+                "dir" => n.is_dir,
+                "video" => !n.is_dir && video_exts.iter().any(|e| lower.ends_with(e)),
+                "subtitle" => !n.is_dir && sub_exts.iter().any(|e| lower.ends_with(e)),
+                "image" => !n.is_dir && img_exts.iter().any(|e| lower.ends_with(e)),
+                "meta" => !n.is_dir && meta_exts.iter().any(|e| lower.ends_with(e)),
+                _ => true,
+            };
+            if !keep {
+                continue;
+            }
+            let full_path = self
+                .resolve_node_path(&n.id)?
+                .unwrap_or_else(|| format!("/{}", n.name));
+            out.push((n, full_path));
+            if out.len() >= limit.clamp(1, 500) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn inspect_duplicate_siblings_summary(
+        &self,
+        drive_id: &str,
+        account_read_only: bool,
+    ) -> Result<DriveDuplicatesSummary> {
+        let nodes = self.list_all_drive_nodes(drive_id)?;
+        let node_map: HashMap<String, &CloudNode> =
+            nodes.iter().map(|n| (n.id.clone(), n)).collect();
+
+        let mut direct_child_count: HashMap<String, usize> = HashMap::new();
+        let mut children_by_parent: HashMap<String, Vec<&CloudNode>> = HashMap::new();
+        let mut grouped: HashMap<(String, String, bool), Vec<&CloudNode>> = HashMap::new();
+        let mut standalone_zero_byte_files = 0usize;
+
+        for n in &nodes {
+            if n.id == drive_id {
+                continue;
+            }
+            *direct_child_count.entry(n.parent_id.clone()).or_insert(0) += 1;
+            children_by_parent
+                .entry(n.parent_id.clone())
+                .or_default()
+                .push(n);
+            grouped
+                .entry((n.parent_id.clone(), n.name.clone(), n.is_dir))
+                .or_default()
+                .push(n);
+            if is_truly_zero_byte_file(n) {
+                standalone_zero_byte_files += 1;
+            }
+        }
+
+        // Compute empty directories (directories whose entire subtree has zero files)
+        let mut dir_has_file: HashMap<String, bool> = HashMap::new();
+        fn check_has_file(
+            id: &str,
+            children_by_parent: &HashMap<String, Vec<&CloudNode>>,
+            memo: &mut HashMap<String, bool>,
+            visiting: &mut std::collections::HashSet<String>,
+        ) -> bool {
+            if let Some(&v) = memo.get(id) {
+                return v;
+            }
+            if !visiting.insert(id.to_string()) {
+                return false;
+            }
+            let mut has = false;
+            if let Some(kids) = children_by_parent.get(id) {
+                for k in kids {
+                    if !k.is_dir {
+                        has = true;
+                        break;
+                    } else if check_has_file(&k.id, children_by_parent, memo, visiting) {
+                        has = true;
+                        break;
+                    }
+                }
+            }
+            visiting.remove(id);
+            memo.insert(id.to_string(), has);
+            has
+        }
+        let mut visiting = std::collections::HashSet::new();
+        let mut empty_dirs = 0usize;
+        for n in &nodes {
+            if n.is_dir && n.id != drive_id {
+                if !check_has_file(&n.id, &children_by_parent, &mut dir_has_file, &mut visiting) {
+                    empty_dirs += 1;
+                }
+            }
+        }
+
+        // Helper to resolve full path in memory
+        let mut path_cache: HashMap<String, String> = HashMap::new();
+        let resolve_path = |start_id: &str, cache: &mut HashMap<String, String>| -> String {
+            if let Some(p) = cache.get(start_id) {
+                return p.clone();
+            }
+            let mut segs: Vec<String> = Vec::new();
+            let mut cur = start_id.to_string();
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..64 {
+                if cur.is_empty() || !seen.insert(cur.clone()) {
+                    break;
+                }
+                if let Some(node) = node_map.get(&cur) {
+                    if !node.name.is_empty() {
+                        segs.push(Self::sanitize_drive_segment(&node.name));
+                    }
+                    if node.parent_id.is_empty() || node.id == node.parent_id {
+                        break;
+                    }
+                    cur = node.parent_id.clone();
+                } else {
+                    break;
+                }
+            }
+            segs.reverse();
+            let p = if segs.is_empty() {
+                format!("/_unresolved/{}", start_id)
+            } else {
+                format!("/{}", segs.join("/"))
+            };
+            cache.insert(start_id.to_string(), p.clone());
+            p
+        };
+
+        let mut summary = DriveDuplicatesSummary {
+            account_read_only,
+            standalone_zero_byte_files,
+            empty_dirs,
+            ..Default::default()
+        };
+
+        let mut all_groups: Vec<DuplicateSiblingGroup> = Vec::new();
+        for ((pid, name, is_dir), mut list) in grouped {
+            if list.len() <= 1 {
+                continue;
+            }
+            if is_dir {
+                list.sort_by(|a, b| {
+                    let ca = direct_child_count.get(&a.id).copied().unwrap_or(0);
+                    let cb = direct_child_count.get(&b.id).copied().unwrap_or(0);
+                    cb.cmp(&ca)
+                        .then_with(|| b.modified_time.cmp(&a.modified_time))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+            } else {
+                list.sort_by(|a, b| {
+                    b.size
+                        .cmp(&a.size)
+                        .then_with(|| b.modified_time.cmp(&a.modified_time))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+            }
+
+            let conflict_kind = if is_dir {
+                summary.duplicate_dir_groups += 1;
+                "dir_duplicate".to_string()
+            } else {
+                let has_zero = list.iter().any(|n| is_truly_zero_byte_file(n));
+                if has_zero {
+                    summary.duplicate_file_zero_groups += 1;
+                    "file_has_zero_byte".to_string()
+                } else {
+                    let first_size = list[0].size;
+                    let same_size = list.iter().all(|n| n.size == first_size);
+                    let first_md5 = list
+                        .iter()
+                        .map(|n| n.md5_checksum.as_str())
+                        .find(|m| !m.is_empty())
+                        .unwrap_or("");
+                    let same_md5 = first_md5.is_empty()
+                        || list
+                            .iter()
+                            .all(|n| n.md5_checksum.is_empty() || n.md5_checksum == first_md5);
+                    if same_size && same_md5 {
+                        summary.duplicate_file_identical_groups += 1;
+                        "file_identical".to_string()
+                    } else {
+                        summary.duplicate_file_mismatch_groups += 1;
+                        "file_size_mismatch".to_string()
+                    }
+                }
+            };
+
+            let ppath = resolve_path(&pid, &mut path_cache);
+            let node_ids: Vec<String> = list.iter().map(|n| n.id.clone()).collect();
+            let briefs: Vec<DuplicateNodeBrief> = list
+                .iter()
+                .map(|n| DuplicateNodeBrief {
+                    id: n.id.clone(),
+                    size: n.size,
+                    md5_checksum: n.md5_checksum.clone(),
+                    modified_time: n.modified_time,
+                    mime_type: n.mime_type.clone(),
+                    child_count: if n.is_dir {
+                        direct_child_count.get(&n.id).copied().unwrap_or(0)
+                    } else {
+                        0
+                    },
+                })
+                .collect();
+
+            all_groups.push(DuplicateSiblingGroup {
+                drive_id: drive_id.to_string(),
+                parent_id: pid,
+                parent_path: ppath,
+                name,
+                is_dir,
+                count: briefs.len(),
+                node_ids,
+                conflict_kind,
+                nodes: briefs,
+            });
+        }
+
+        summary.total_duplicate_groups = all_groups.len();
+        all_groups.sort_by(|a, b| {
+            let prio = |k: &str| match k {
+                "dir_duplicate" => 0,
+                "file_size_mismatch" => 1,
+                "file_has_zero_byte" => 2,
+                _ => 3,
+            };
+            prio(&a.conflict_kind)
+                .cmp(&prio(&b.conflict_kind))
+                .then_with(|| b.count.cmp(&a.count))
+                .then_with(|| a.parent_path.cmp(&b.parent_path))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        if all_groups.len() > 500 {
+            all_groups.truncate(500);
+        }
+        summary.groups = all_groups;
+        Ok(summary)
+    }
+
+    pub fn record_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO self_uploads (file_id, md5_checksum, uploaded_at)
+             VALUES (?1, ?2, ?3)",
+            params![file_id, md5_checksum, Utc::now().timestamp()],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<bool> {
+        let conn = self.conn.lock();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT md5_checksum FROM self_uploads WHERE file_id = ?1",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(stored
+            .map(|m| m == md5_checksum || md5_checksum.is_empty())
+            .unwrap_or(false))
+    }
+
+    pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(t) = serde_json::from_str::<SyncTask>(&r?) {
+                out.push(t);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row("SELECT json FROM sync_tasks WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn upsert_task(&self, task: &SyncTask) -> Result<()> {
+        let s = serde_json::to_string(task)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_tasks (id, json) VALUES (?1, ?2)",
+            params![task.id, s],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
+        let mut norm_strms = batch.delete_strm_paths.clone();
+        norm_strms.sort();
+        let mut norm_dirs = batch.delete_folder_paths.clone();
+        norm_dirs.sort();
+
+        let conn = self.conn.lock();
+        // Deduplicate identical pending batches for the same task and paths
+        let mut duplicate_ids: Vec<String> = Vec::new();
+        {
+            let mut stmt = conn.prepare("SELECT id, json FROM pending_approvals")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows.flatten() {
+                if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
+                    if existing.task_id == batch.task_id {
+                        let mut ex_strms = existing.delete_strm_paths;
+                        ex_strms.sort();
+                        let mut ex_dirs = existing.delete_folder_paths;
+                        ex_dirs.sort();
+                        if ex_strms == norm_strms && ex_dirs == norm_dirs {
+                            duplicate_ids.push(row.0);
+                        }
+                    }
+                }
+            }
+        }
+        for old_id in duplicate_ids {
+            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![old_id])?;
+        }
+        let s = serde_json::to_string(batch)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params![batch.id, s],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json FROM pending_approvals ORDER BY rowid DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(b) = serde_json::from_str::<PendingApprovalBatch>(&r?) {
+                out.push(b);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM pending_approvals WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if raw.is_some() {
+            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
+        }
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
+        let s = serde_json::to_string(stats)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            params![Utc::now().to_rfc3339(), stats.task_id, s],
+        )?;
+        conn.execute(
+            "DELETE FROM sync_history WHERE id NOT IN (
+                SELECT id FROM sync_history ORDER BY id DESC LIMIT 500
+            )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
+        let conn = self.conn.lock();
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
+        let today_prefix = Utc::now().format("%Y-%m-%d").to_string();
+        let today: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sync_history WHERE created_at LIKE ?1",
+            params![format!("{}%", today_prefix)],
+            |r| r.get(0),
+        )?;
+        Ok((today as usize, total as usize))
+    }
+
+    pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (ts, js) = r?;
+            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+                out.push((ts, st));
+            }
+        }
+        Ok(out)
+    }
+
+    // ---------------- Workflows & Runs ----------------
+    pub fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT json FROM workflows ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(wf) = serde_json::from_str::<WorkflowDefinition>(&r?) {
+                out.push(wf);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row("SELECT json FROM workflows WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn upsert_workflow(&self, wf: &WorkflowDefinition) -> Result<()> {
+        let s = serde_json::to_string(wf)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO workflows (id, json) VALUES (?1, ?2)",
+            params![wf.id, s],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_workflow(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM workflow_runs WHERE workflow_id = ?1", params![id])?;
+        conn.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn append_workflow_run(&self, run: &WorkflowRunRecord) -> Result<()> {
+        let s = serde_json::to_string(run)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO workflow_runs (id, workflow_id, created_at, json) VALUES (?1, ?2, ?3, ?4)",
+            params![run.id, run.workflow_id, run.started_at.to_rfc3339(), s],
+        )?;
+        conn.execute(
+            "DELETE FROM workflow_runs WHERE id NOT IN (
+                SELECT id FROM workflow_runs ORDER BY created_at DESC LIMIT 300
+            )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_workflow_runs(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowRunRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(rec) = serde_json::from_str::<WorkflowRunRecord>(&r?) {
+                out.push(rec);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn append_media_activities(&self, records: &[MediaActivityRecord]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO media_activity (
+                    created_at, task_id, task_name, action,
+                    media_title, episode_label, file_name, rel_path,
+                    file_size, meta_gc_count
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for rec in records {
+                stmt.execute(params![
+                    rec.created_at,
+                    rec.task_id,
+                    rec.task_name,
+                    rec.action,
+                    rec.media_title,
+                    rec.episode_label,
+                    rec.file_name,
+                    rec.rel_path,
+                    rec.file_size,
+                    rec.meta_gc_count as i64,
+                ])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM media_activity WHERE id NOT IN (
+                SELECT id FROM media_activity ORDER BY id DESC LIMIT 600
+            )",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_media_activities(
+        &self,
+        actions: &[&str],
+        limit: usize,
+    ) -> Result<Vec<MediaActivityRecord>> {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = actions.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT id, created_at, task_id, task_name, action,
+                    media_title, episode_label, file_name, rel_path,
+                    file_size, meta_gc_count
+             FROM media_activity
+             WHERE action IN ({})
+             ORDER BY id DESC LIMIT ?",
+            placeholders
+        );
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut param_vals: Vec<rusqlite::types::Value> = actions
+            .iter()
+            .map(|a| rusqlite::types::Value::Text((*a).to_string()))
+            .collect();
+        param_vals.push(rusqlite::types::Value::Integer(limit as i64));
+        let rows = stmt.query_map(rusqlite::params_from_iter(param_vals), |r| {
+            Ok(MediaActivityRecord {
+                id: r.get(0)?,
+                created_at: r.get(1)?,
+                task_id: r.get(2)?,
+                task_name: r.get(3)?,
+                action: r.get(4)?,
+                media_title: r.get(5)?,
+                episode_label: r.get(6)?,
+                file_name: r.get(7)?,
+                rel_path: r.get(8)?,
+                file_size: r.get(9)?,
+                meta_gc_count: r.get::<_, i64>(10)?.max(0) as usize,
+                poster_url: None,
+                emby_web_url: None,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn count_today_media_activities(&self) -> Result<(usize, usize)> {
+        let conn = self.conn.lock();
+        let today_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
+        let added: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('added', 'updated')",
+            params![today_prefix],
+            |r| r.get(0),
+        )?;
+        let deleted: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('deleted', 'folder_deleted')",
+            params![today_prefix],
+            |r| r.get(0),
+        )?;
+        Ok((added as usize, deleted as usize))
+    }
+}

@@ -1,0 +1,4006 @@
+use crate::db::Database;
+use crate::engine::SyncCoordinator;
+use crate::integrations::RcloneRefreshHint;
+use crate::metadata::{
+    compute_file_md5, evaluate_alive_metadata, is_stream_tech_cache, AliveMetaDecision,
+};
+use crate::models::*;
+use crate::strm::*;
+use anyhow::{anyhow, bail, Result};
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+use tokio::sync::Semaphore;
+use walkdir::WalkDir;
+
+const VIDEO_EXTS: &[&str] = &[
+    ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm",
+];
+const SUB_EXTS: &[&str] = &[".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
+const IMG_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
+const TEXT_EXTS: &[&str] = &[
+    ".strm", ".nfo", ".xml", ".json", ".txt", ".ass", ".srt", ".ssa", ".vtt", ".log", ".ini",
+    ".conf", ".yaml", ".yml", ".md",
+];
+const META_ORGANIZE_EXTS: &[&str] = &[
+    ".nfo", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".ass", ".srt", ".ssa", ".sup",
+];
+const SHOW_ROOT_META_NAMES: &[&str] = &[
+    "tvshow.nfo",
+    "poster.jpg",
+    "poster.png",
+    "fanart.jpg",
+    "fanart.png",
+    "banner.jpg",
+    "clearlogo.png",
+    "clearart.png",
+    "landscape.jpg",
+    "thumb.jpg",
+    "folder.jpg",
+];
+
+// ============================================================================
+// Request / Response DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmStorageMedium {
+    pub id: String,
+    /// "local" | "gdrive"
+    pub medium: String,
+    /// "local" | "mount" | "gdrive"
+    pub group: String,
+    pub label: String,
+    pub subtitle: String,
+    pub root_path: String,
+    pub drive_id: String,
+    pub read_only: bool,
+    pub removable: bool,
+    #[serde(default)]
+    pub account_name: String,
+    #[serde(default)]
+    pub account_email: String,
+    #[serde(default)]
+    pub pool_name: String,
+    #[serde(default)]
+    pub pool_size: usize,
+    #[serde(default)]
+    pub pool_projects: usize,
+    #[serde(default)]
+    pub read_stream_summary: String,
+    #[serde(default)]
+    pub write_stream_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmBreadcrumb {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub parent_id: String,
+    pub is_dir: bool,
+    pub size: i64,
+    pub modified_time: i64,
+    pub ext: String,
+    /// "dir" | "video" | "strm" | "subtitle" | "image" | "text" | "other"
+    pub media_kind: String,
+    #[serde(default)]
+    pub strm_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmListResp {
+    pub medium: String,
+    pub drive_id: String,
+    pub current_id: String,
+    pub current_path: String,
+    /// "local" | "tree" | "live_api"
+    pub source: String,
+    pub read_only: bool,
+    #[serde(default)]
+    pub account_name: String,
+    #[serde(default)]
+    pub account_email: String,
+    #[serde(default)]
+    pub pool_name: String,
+    #[serde(default)]
+    pub pool_size: usize,
+    #[serde(default)]
+    pub pool_projects: usize,
+    #[serde(default)]
+    pub read_stream_summary: String,
+    #[serde(default)]
+    pub write_stream_summary: String,
+    pub breadcrumbs: Vec<FmBreadcrumb>,
+    pub entries: Vec<FmEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmSearchResp {
+    pub medium: String,
+    pub query: String,
+    pub truncated: bool,
+    pub entries: Vec<FmEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmListQuery {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub folder_id: String,
+    #[serde(default)]
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmSearchQuery {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    #[serde(default)]
+    pub root_path: String,
+    pub q: String,
+    #[serde(default = "default_all_str")]
+    pub kind: String,
+    #[serde(default = "default_search_limit")]
+    pub limit: usize,
+}
+
+fn default_all_str() -> String {
+    "all".to_string()
+}
+fn default_search_limit() -> usize {
+    200
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmMkdirReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    #[serde(default)]
+    pub parent_path: String,
+    #[serde(default)]
+    pub parent_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmRenameReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub item_id: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmDeleteReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub item_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmTransferReq {
+    pub src_medium: String,
+    #[serde(default)]
+    pub src_drive_id: String,
+    pub item_ids: Vec<String>,
+    pub dst_medium: String,
+    #[serde(default)]
+    pub dst_drive_id: String,
+    #[serde(default)]
+    pub dst_path: String,
+    #[serde(default)]
+    pub dst_folder_id: String,
+    /// Only used by copy/move: if true, delete source after successful cross-medium transfer
+    #[serde(default)]
+    pub delete_source: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmOpResult {
+    pub succeeded: usize,
+    pub failed: usize,
+    pub messages: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmBatchRenameRule {
+    /// "replace" | "affix" | "episode" | "sequence"
+    pub mode: String,
+    #[serde(default)]
+    pub find: String,
+    #[serde(default)]
+    pub replace: String,
+    #[serde(default)]
+    pub use_regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub include_ext: bool,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
+    #[serde(default)]
+    pub trim_start: usize,
+    #[serde(default)]
+    pub trim_end: usize,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub season: Option<u32>,
+    #[serde(default)]
+    pub ep_offset: i32,
+    #[serde(default = "default_ep_pad")]
+    pub ep_pad: usize,
+    #[serde(default)]
+    pub keep_tags: bool,
+    #[serde(default = "default_seq_start")]
+    pub start_num: usize,
+    #[serde(default = "default_seq_step")]
+    pub step: usize,
+    #[serde(default = "default_seq_template")]
+    pub template: String,
+}
+
+fn default_ep_pad() -> usize {
+    2
+}
+fn default_seq_start() -> usize {
+    1
+}
+fn default_seq_step() -> usize {
+    1
+}
+fn default_seq_template() -> String {
+    "{title} {num}{ext}".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmBatchRenameItemInput {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(default)]
+    pub parent_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmBatchRenamePreviewReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub items: Vec<FmBatchRenameItemInput>,
+    pub rule: FmBatchRenameRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmBatchRenamePreviewRow {
+    pub id: String,
+    pub old_name: String,
+    pub new_name: String,
+    pub changed: bool,
+    pub conflict: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmBatchRenameExecuteReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub items: Vec<FmBatchRenamePreviewRow>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmPreviewQuery {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmPreviewResp {
+    pub name: String,
+    pub path: String,
+    /// "text" | "image" | "binary"
+    pub preview_kind: String,
+    pub ext: String,
+    pub size: i64,
+    pub editable: bool,
+    pub content: String,
+    pub strm_target_exists: Option<bool>,
+    pub strm_target_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmSaveContentReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub item_id: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmSyncSelectedReq {
+    pub drive_id: String,
+    pub item_ids: Vec<String>,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub output_dir: String,
+    #[serde(default)]
+    pub local_mount_root: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub strm_mode: Option<StrmMode>,
+    #[serde(default)]
+    pub cloud_link_type: Option<CloudLinkType>,
+    #[serde(default)]
+    pub cloud_base_url: Option<String>,
+    #[serde(default)]
+    pub cloud_url_suffix: Option<String>,
+    #[serde(default)]
+    pub strm_strip_prefix: Option<String>,
+    #[serde(default)]
+    pub strm_exts: Option<String>,
+    #[serde(default)]
+    pub min_video_size_mb: Option<u64>,
+    #[serde(default)]
+    pub exclude_keywords: Option<String>,
+    #[serde(default)]
+    pub skip_bdmv_fragments: Option<bool>,
+    #[serde(default, alias = "force_overwrite")]
+    pub force_overwrite_strm: Option<bool>,
+    #[serde(default)]
+    pub download_missing_meta: Option<bool>,
+    #[serde(default)]
+    pub meta_download_source: Option<MetaDownloadSource>,
+    #[serde(default)]
+    pub meta_exts: Option<String>,
+    #[serde(default)]
+    pub conflict_policy: Option<MetaConflictPolicy>,
+    #[serde(default)]
+    pub upload_meta_whitelist: Option<String>,
+    #[serde(default)]
+    pub notify_emby: bool,
+    #[serde(default)]
+    pub notify_rclone: bool,
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmSyncSelectedResp {
+    pub dry_run: bool,
+    pub output_dir: String,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub strm_created: usize,
+    pub strm_updated: usize,
+    pub meta_downloaded: usize,
+    pub meta_uploaded: usize,
+    pub skipped: usize,
+    pub messages: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmCompareStrmReq {
+    pub drive_id: String,
+    #[serde(default)]
+    pub folder_id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub local_strm_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmCompareMissingItem {
+    pub node_id: String,
+    pub rel_path: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmCompareOrphanItem {
+    pub local_path: String,
+    pub rel_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmCompareStrmResp {
+    pub cloud_path: String,
+    pub local_strm_dir: String,
+    pub matched_count: usize,
+    pub missing_local: Vec<FmCompareMissingItem>,
+    pub orphan_local: Vec<FmCompareOrphanItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmNotifyRefreshReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub refresh_rclone: bool,
+    #[serde(default)]
+    pub refresh_emby: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmLocalOrganizeReq {
+    pub root_path: String,
+    #[serde(default = "default_true_b")]
+    pub dry_run: bool,
+    #[serde(default = "default_true_b")]
+    pub clean_empty_dirs: bool,
+    #[serde(default = "default_true_b")]
+    pub clean_orphan_metas: bool,
+    #[serde(default = "default_true_b")]
+    pub clean_zero_files: bool,
+}
+
+fn default_true_b() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmLocalOrganizeItem {
+    /// "empty_dir" | "orphan_meta" | "zero_file"
+    pub kind: String,
+    pub path: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmLocalOrganizeResp {
+    pub root_path: String,
+    pub dry_run: bool,
+    pub empty_dirs: usize,
+    pub orphan_metas: usize,
+    pub zero_files: usize,
+    pub deleted_total: usize,
+    pub items: Vec<FmLocalOrganizeItem>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmAddRootReq {
+    pub name: String,
+    pub path: String,
+}
+
+// ============================================================================
+// Pure Helpers (Path Guard, Media Kind, Smart Batch Rename)
+// ============================================================================
+
+pub fn classify_media_kind(name: &str, is_dir: bool) -> (String, String) {
+    if is_dir {
+        return (String::new(), "dir".to_string());
+    }
+    let ext = file_ext_lower(name);
+    let kind = if ext == ".strm" {
+        "strm"
+    } else if VIDEO_EXTS.contains(&ext.as_str()) {
+        "video"
+    } else if SUB_EXTS.contains(&ext.as_str()) {
+        "subtitle"
+    } else if IMG_EXTS.contains(&ext.as_str()) {
+        "image"
+    } else if TEXT_EXTS.contains(&ext.as_str()) {
+        "text"
+    } else {
+        "other"
+    };
+    (ext, kind.to_string())
+}
+
+pub fn validate_single_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        bail!("文件名 '{}' 不合法（不能包含路径分隔符或为空）", name);
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn is_protected_system_path(p: &Path) -> bool {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let norm = s.trim_end_matches('/');
+    if norm.is_empty() || norm == "/" {
+        return true;
+    }
+    // Windows drive root like "C:" or "E:"
+    if norm.len() == 2 && norm.as_bytes()[1] == b':' {
+        return true;
+    }
+    matches!(
+        norm,
+        "/bin"
+            | "/boot"
+            | "/dev"
+            | "/etc"
+            | "/lib"
+            | "/lib64"
+            | "/proc"
+            | "/root"
+            | "/run"
+            | "/sbin"
+            | "/sys"
+            | "/usr"
+            | "/var"
+    )
+}
+
+fn split_stem_ext(name: &str, is_dir: bool) -> (String, String) {
+    if is_dir {
+        return (name.to_string(), String::new());
+    }
+    if let Some(dot) = name.rfind('.') {
+        if dot > 0 && dot + 1 < name.len() {
+            return (name[..dot].to_string(), name[dot..].to_string());
+        }
+    }
+    (name.to_string(), String::new())
+}
+
+fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String) {
+    // 1. Standard S01E05 or S1E05
+    if let Ok(re) = Regex::new(r"(?i)^(.*?)[.\s_-]*S(\d{1,2})E(\d{1,4})(.*)$") {
+        if let Some(c) = re.captures(stem) {
+            let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
+            let s = c[2].parse::<u32>().ok();
+            let e = c[3].parse::<i32>().ok();
+            let tail = c[4].trim().to_string();
+            return (title, s, e, tail);
+        }
+    }
+    // 2. Chinese 第01集 / 第01话 / 第01話
+    if let Ok(re) = Regex::new(r"^(.*?)[.\s_-]*第\s*(\d{1,4})\s*[集话話回](.*)$") {
+        if let Some(c) = re.captures(stem) {
+            let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
+            let e = c[2].parse::<i32>().ok();
+            let tail = c[3].trim().to_string();
+            return (title, None, e, tail);
+        }
+    }
+    // 3. E05 / EP05 / [05] / - 05
+    if let Ok(re) = Regex::new(r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$") {
+        if let Some(c) = re.captures(stem) {
+            let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
+            let ep_s = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)).map(|m| m.as_str());
+            let e = ep_s.and_then(|v| v.parse::<i32>().ok());
+            let tail = c[5].trim().to_string();
+            return (title, None, e, tail);
+        }
+    }
+    (stem.to_string(), None, None, String::new())
+}
+
+pub fn compute_batch_rename_preview(
+    items: &[FmBatchRenameItemInput],
+    rule: &FmBatchRenameRule,
+    existing_sibling_names: &HashMap<String, HashSet<String>>,
+) -> Result<Vec<FmBatchRenamePreviewRow>> {
+    let compiled_re = if rule.mode == "replace" && rule.use_regex && !rule.find.is_empty() {
+        Some(
+            RegexBuilder::new(&rule.find)
+                .case_insensitive(!rule.case_sensitive)
+                .build()
+                .map_err(|e| anyhow!("正则表达式语法错误: {}", e))?,
+        )
+    } else {
+        None
+    };
+
+    let mut rows: Vec<FmBatchRenamePreviewRow> = Vec::with_capacity(items.len());
+    let mut target_counts: HashMap<(String, String), usize> = HashMap::new();
+    let batch_old_names_by_parent: HashMap<String, HashSet<String>> = {
+        let mut m: HashMap<String, HashSet<String>> = HashMap::new();
+        for it in items {
+            m.entry(it.parent_id.clone())
+                .or_default()
+                .insert(it.name.clone());
+        }
+        m
+    };
+
+    for (idx, item) in items.iter().enumerate() {
+        let (stem, ext) = split_stem_ext(&item.name, item.is_dir);
+        let new_name = match rule.mode.as_str() {
+            "replace" => {
+                let subject = if rule.include_ext || item.is_dir {
+                    item.name.clone()
+                } else {
+                    stem.clone()
+                };
+                let replaced = if rule.find.is_empty() {
+                    subject
+                } else if let Some(ref re) = compiled_re {
+                    re.replace_all(&subject, rule.replace.as_str()).to_string()
+                } else if rule.case_sensitive {
+                    subject.replace(&rule.find, &rule.replace)
+                } else {
+                    let esc = regex::escape(&rule.find);
+                    RegexBuilder::new(&esc)
+                        .case_insensitive(true)
+                        .build()
+                        .map(|re| re.replace_all(&subject, rule.replace.as_str()).to_string())
+                        .unwrap_or(subject)
+                };
+                if rule.include_ext || item.is_dir {
+                    replaced
+                } else {
+                    format!("{}{}", replaced, ext)
+                }
+            }
+            "affix" => {
+                let chars: Vec<char> = stem.chars().collect();
+                let start = rule.trim_start.min(chars.len());
+                let end = chars.len().saturating_sub(rule.trim_end).max(start);
+                let core: String = chars[start..end].iter().collect();
+                format!("{}{}{}{}", rule.prefix, core, rule.suffix, ext)
+            }
+            "episode" => {
+                let (det_title, det_season, det_ep, tail) = parse_episode_parts(&stem);
+                let season = rule.season.or(det_season).unwrap_or(1);
+                let ep_raw = det_ep.unwrap_or((idx as i32) + 1) + rule.ep_offset;
+                let ep = ep_raw.max(0) as usize;
+                let pad = rule.ep_pad.clamp(1, 6);
+                let title = if !rule.title.trim().is_empty() {
+                    rule.title.trim().to_string()
+                } else if !det_title.is_empty() {
+                    det_title
+                } else {
+                    stem.clone()
+                };
+                let tags = if rule.keep_tags && !tail.is_empty() {
+                    if tail.starts_with('.') || tail.starts_with(' ') {
+                        tail
+                    } else {
+                        format!(" {}", tail)
+                    }
+                } else {
+                    String::new()
+                };
+                let season_s = format!("{:02}", season);
+                let ep_s = format!("{:0width$}", ep, width = pad);
+                let tpl = if rule.template.trim().is_empty() {
+                    "{title} S{season}E{ep}{tags}{ext}"
+                } else {
+                    rule.template.as_str()
+                };
+                tpl.replace("{title}", &title)
+                    .replace("{season}", &season_s)
+                    .replace("{ep}", &ep_s)
+                    .replace("{tags}", &tags)
+                    .replace("{ext}", &ext)
+            }
+            "sequence" => {
+                let num = rule.start_num + idx * rule.step.max(1);
+                let pad = rule.ep_pad.clamp(1, 6);
+                let num_s = format!("{:0width$}", num, width = pad);
+                let title = if !rule.title.trim().is_empty() {
+                    rule.title.trim().to_string()
+                } else {
+                    stem.clone()
+                };
+                let tpl = if rule.template.trim().is_empty() {
+                    "{title} {num}{ext}"
+                } else {
+                    rule.template.as_str()
+                };
+                tpl.replace("{title}", &title)
+                    .replace("{num}", &num_s)
+                    .replace("{ext}", &ext)
+            }
+            _ => item.name.clone(),
+        };
+
+        let new_name = new_name.trim().to_string();
+        let changed = new_name != item.name;
+        *target_counts
+            .entry((item.parent_id.clone(), new_name.clone()))
+            .or_insert(0) += 1;
+
+        rows.push(FmBatchRenamePreviewRow {
+            id: item.id.clone(),
+            old_name: item.name.clone(),
+            new_name,
+            changed,
+            conflict: None,
+        });
+    }
+
+    // Conflict detection pass
+    for (idx, row) in rows.iter_mut().enumerate() {
+        let parent_id = &items[idx].parent_id;
+        if validate_single_name(&row.new_name).is_err() {
+            row.conflict = Some("目标文件名不合法".into());
+            continue;
+        }
+        if target_counts
+            .get(&(parent_id.clone(), row.new_name.clone()))
+            .copied()
+            .unwrap_or(0)
+            > 1
+        {
+            row.conflict = Some("批量重命名结果存在重名冲突".into());
+            continue;
+        }
+        if row.changed {
+            let exists_on_parent = existing_sibling_names
+                .get(parent_id)
+                .map(|set| set.contains(&row.new_name))
+                .unwrap_or(false);
+            let is_part_of_batch = batch_old_names_by_parent
+                .get(parent_id)
+                .map(|set| set.contains(&row.new_name))
+                .unwrap_or(false);
+            if exists_on_parent && !is_part_of_batch {
+                row.conflict = Some("同目录已存在同名文件".into());
+            }
+        }
+    }
+
+    Ok(rows)
+}
+
+// ============================================================================
+// Core File Manager Service Functions
+// ============================================================================
+
+struct FmDriveCarrierMeta {
+    account_name: String,
+    account_email: String,
+    pool_name: String,
+    pool_size: usize,
+    pool_projects: usize,
+    read_only: bool,
+    read_stream_summary: String,
+    write_stream_summary: String,
+}
+
+fn describe_drive_carrier(
+    coord: &SyncCoordinator,
+    drive: &DriveRecord,
+    primary_acc: Option<&GoogleAccount>,
+) -> FmDriveCarrierMeta {
+    let account_name = primary_acc
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| "未绑定账号".into());
+    let account_email = primary_acc
+        .map(|a| a.email.clone())
+        .unwrap_or_default();
+
+    let Some(acc) = primary_acc else {
+        return FmDriveCarrierMeta {
+            account_name,
+            account_email,
+            pool_name: String::new(),
+            pool_size: 0,
+            pool_projects: 0,
+            read_only: true,
+            read_stream_summary: "未绑定账号".into(),
+            write_stream_summary: "只读（无主账号）".into(),
+        };
+    };
+
+    let (read_accts, _, _, _, _) = coord.resolve_drive_read_pool(drive, acc);
+    let pool_size = read_accts.len().max(1);
+    let pool_projects = crate::gdrive::count_distinct_projects(&read_accts);
+    let pool_name = if !drive.pool_id.trim().is_empty() {
+        coord
+            .db
+            .get_pool(drive.pool_id.trim())
+            .ok()
+            .flatten()
+            .map(|p| p.name)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let dl_rec_cap = crate::gdrive::recommended_meta_download_stream_cap(pool_size, pool_projects);
+    let dl_auto = crate::gdrive::auto_meta_download_streams(pool_size, pool_projects, 0);
+    let read_stream_summary = if !pool_name.is_empty() && pool_size > 1 {
+        format!(
+            "号池「{}」({}号·{}项目) · 下载自动 {} 流 (上限 {} 流)",
+            pool_name, pool_size, pool_projects, dl_auto, dl_rec_cap
+        )
+    } else {
+        format!(
+            "单账号「{}」· 下载自动 {} 流 (上限 {} 流)",
+            account_name, dl_auto, dl_rec_cap
+        )
+    };
+
+    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(drive, acc, None, true);
+    let write_n = write_accts.len();
+    let effective_ro = acc.read_only_lock && write_n == 0;
+    let write_stream_summary = if effective_ro {
+        "只读锁定（仅可浏览与下载）".into()
+    } else {
+        let w_cap = crate::gdrive::recommended_cloud_write_stream_cap(write_n.max(1));
+        let w_auto = crate::gdrive::auto_cloud_write_streams(write_n.max(1), 0);
+        if write_n > 1 {
+            format!("可写载体 {} 号 · 写流自动 {} 流 (上限 {} 流)", write_n, w_auto, w_cap)
+        } else {
+            format!("单可写号 · 写流自动 {} 流 (上限 {} 流)", w_auto, w_cap)
+        }
+    };
+
+    FmDriveCarrierMeta {
+        account_name,
+        account_email,
+        pool_name,
+        pool_size,
+        pool_projects,
+        read_only: effective_ro,
+        read_stream_summary,
+        write_stream_summary,
+    }
+}
+
+pub fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium>> {
+    let cfg = coord.db.load_config()?;
+    let drives = coord.db.list_drives()?;
+    let accounts = coord.db.list_accounts()?;
+    let tasks = coord.db.list_tasks()?;
+
+    let mut media: Vec<FmStorageMedium> = Vec::new();
+    let mut seen_local: HashSet<String> = HashSet::new();
+
+    let mut push_local = |id: String, group: &str, label: String, path_s: String, removable: bool| {
+        let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
+        let norm = if norm.is_empty() && path_s.trim().starts_with('/') {
+            "/".to_string()
+        } else {
+            norm
+        };
+        if norm.is_empty() || !seen_local.insert(norm.clone()) {
+            return;
+        }
+        let exists = Path::new(&norm).exists();
+        media.push(FmStorageMedium {
+            id,
+            medium: "local".into(),
+            group: group.into(),
+            label,
+            subtitle: if exists {
+                norm.clone()
+            } else {
+                format!("{} (目录暂不存在)", norm)
+            },
+            root_path: norm,
+            drive_id: String::new(),
+            read_only: false,
+            removable,
+            account_name: String::new(),
+            account_email: String::new(),
+            pool_name: String::new(),
+            pool_size: 0,
+            pool_projects: 0,
+            read_stream_summary: String::new(),
+            write_stream_summary: String::new(),
+        });
+    };
+
+    // 1. User custom local roots first
+    for r in &cfg.file_manager_roots {
+        push_local(r.id.clone(), "local", r.name.clone(), r.path.clone(), true);
+    }
+
+    // 2. Common container media root if present
+    if Path::new("/Media").exists() {
+        push_local(
+            "auto-media".into(),
+            "local",
+            "媒体根目录 (/Media)".into(),
+            "/Media".into(),
+            false,
+        );
+    }
+
+    // 3. Task STRM output dirs & local mount roots
+    for t in &tasks {
+        if !t.strm_output_dir.trim().is_empty() {
+            push_local(
+                format!("task-strm-{}", t.id),
+                "local",
+                format!("STRM · {}", t.name),
+                t.strm_output_dir.clone(),
+                false,
+            );
+        }
+        if !t.local_mount_root.trim().is_empty() {
+            push_local(
+                format!("task-mnt-{}", t.id),
+                "mount",
+                format!("挂载 · {}", t.name),
+                t.local_mount_root.clone(),
+                false,
+            );
+        }
+    }
+
+    // 4. Default STRM output root
+    if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
+        push_local(
+            "default-strm".into(),
+            "local",
+            "默认 STRM 输出目录".into(),
+            cfg.strm_defaults.default_strm_output_root.clone(),
+            false,
+        );
+    }
+
+    // 5. All Google Drive instances
+    for d in drives {
+        let acc = accounts.iter().find(|a| a.id == d.account_id);
+        let meta = describe_drive_carrier(coord, &d, acc);
+        let carrier_tag = if !meta.pool_name.is_empty() && meta.pool_size > 1 {
+            format!("{} ({}号)", meta.pool_name, meta.pool_size)
+        } else {
+            meta.account_name.clone()
+        };
+        media.push(FmStorageMedium {
+            id: format!("gd-{}", d.drive_id),
+            medium: "gdrive".into(),
+            group: "gdrive".into(),
+            label: d.drive_name.clone(),
+            subtitle: format!(
+                "{} 节点 · {}{}",
+                d.total_nodes,
+                carrier_tag,
+                if meta.read_only { " · 只读" } else { "" }
+            ),
+            root_path: format!("/{}", d.drive_name),
+            drive_id: d.drive_id,
+            read_only: meta.read_only,
+            removable: false,
+            account_name: meta.account_name,
+            account_email: meta.account_email,
+            pool_name: meta.pool_name,
+            pool_size: meta.pool_size,
+            pool_projects: meta.pool_projects,
+            read_stream_summary: meta.read_stream_summary,
+            write_stream_summary: meta.write_stream_summary,
+        });
+    }
+
+    Ok(media)
+}
+
+fn build_local_breadcrumbs(dir: &Path) -> Vec<FmBreadcrumb> {
+    let mut crumbs = Vec::new();
+    let s = dir.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        crumbs.push(FmBreadcrumb {
+            id: "/".into(),
+            name: "/".into(),
+            path: "/".into(),
+        });
+        let mut acc = String::new();
+        for seg in s.split('/').filter(|x| !x.is_empty()) {
+            acc.push('/');
+            acc.push_str(seg);
+            crumbs.push(FmBreadcrumb {
+                id: acc.clone(),
+                name: seg.to_string(),
+                path: acc.clone(),
+            });
+        }
+    } else {
+        // Windows path like E:/symedia/...
+        let mut acc = String::new();
+        for (i, seg) in s.split('/').filter(|x| !x.is_empty()).enumerate() {
+            if i == 0 {
+                acc = format!("{}/", seg);
+            } else {
+                acc = format!("{}/{}", acc.trim_end_matches('/'), seg);
+            }
+            crumbs.push(FmBreadcrumb {
+                id: acc.clone(),
+                name: seg.to_string(),
+                path: acc.clone(),
+            });
+        }
+    }
+    crumbs
+}
+
+fn read_strm_first_line(p: &Path) -> Option<String> {
+    let txt = std::fs::read_to_string(p).ok()?;
+    let line = txt.lines().next()?.trim().to_string();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line)
+    }
+}
+
+pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<FmListResp> {
+    if q.medium == "local" {
+        let target_str = if q.path.trim().is_empty() {
+            if Path::new("/Media").exists() {
+                "/Media".to_string()
+            } else {
+                ".".to_string()
+            }
+        } else {
+            q.path.trim().to_string()
+        };
+        let target = PathBuf::from(&target_str);
+        if !target.exists() {
+            bail!("本地目录 '{}' 不存在", target_str);
+        }
+        if !target.is_dir() {
+            bail!("'{}' 不是目录", target_str);
+        }
+        let cur_norm = target.to_string_lossy().replace('\\', "/");
+        let mut entries = Vec::new();
+        for rd in std::fs::read_dir(&target)? {
+            let Ok(ent) = rd else { continue };
+            let p = ent.path();
+            let name = ent.file_name().to_string_lossy().to_string();
+            let meta = ent.metadata().ok();
+            let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let size = if is_dir {
+                0
+            } else {
+                meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
+            };
+            let modified_time = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let (ext, media_kind) = classify_media_kind(&name, is_dir);
+            let strm_target = if media_kind == "strm" {
+                read_strm_first_line(&p)
+            } else {
+                None
+            };
+            let full_s = p.to_string_lossy().replace('\\', "/");
+            entries.push(FmEntry {
+                id: full_s.clone(),
+                name,
+                path: full_s,
+                parent_id: cur_norm.clone(),
+                is_dir,
+                size,
+                modified_time,
+                ext,
+                media_kind,
+                strm_target,
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        return Ok(FmListResp {
+            medium: "local".into(),
+            drive_id: String::new(),
+            current_id: cur_norm.clone(),
+            current_path: cur_norm,
+            source: "local".into(),
+            read_only: false,
+            account_name: String::new(),
+            account_email: String::new(),
+            pool_name: String::new(),
+            pool_size: 0,
+            pool_projects: 0,
+            read_stream_summary: String::new(),
+            write_stream_summary: String::new(),
+            breadcrumbs: build_local_breadcrumbs(&target),
+            entries,
+        });
+    }
+
+    // Google Drive medium (tree-first + live API option)
+    let drive = coord
+        .db
+        .get_drive(q.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘 '{}' 不存在", q.drive_id))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let fid = if q.folder_id.trim().is_empty() {
+        drive.drive_id.clone()
+    } else {
+        q.folder_id.trim().to_string()
+    };
+
+    let (nodes, source) = if q.live || drive.total_nodes == 0 {
+        let live_nodes = coord
+            .list_live_folder_children_for_drive(&drive, &acc, &fid)
+            .await?;
+        let _ = coord
+            .db
+            .replace_folder_direct_children(&drive.drive_id, &fid, &live_nodes);
+        (live_nodes, "live_api")
+    } else {
+        let cached = coord.db.browse_children(&drive.drive_id, &fid)?;
+        (cached, "tree")
+    };
+
+    // Build breadcrumbs by walking up parent_id in SQLite
+    let mut crumbs = Vec::new();
+    let mut walk_id = fid.clone();
+    let mut guard = 0usize;
+    while !walk_id.is_empty() && walk_id != drive.drive_id && guard < 64 {
+        guard += 1;
+        if let Some(node) = coord.db.get_node(&walk_id)? {
+            crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
+            walk_id = node.parent_id;
+        } else {
+            break;
+        }
+    }
+    crumbs.reverse();
+    let mut breadcrumbs = vec![FmBreadcrumb {
+        id: drive.drive_id.clone(),
+        name: drive.drive_name.clone(),
+        path: format!("/{}", drive.drive_name),
+    }];
+    let mut acc_path = format!("/{}", drive.drive_name);
+    for (nid, seg) in crumbs {
+        acc_path = format!("{}/{}", acc_path, seg);
+        breadcrumbs.push(FmBreadcrumb {
+            id: nid,
+            name: seg,
+            path: acc_path.clone(),
+        });
+    }
+    let current_path = acc_path;
+
+    let mut entries = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let safe_name = Database::sanitize_drive_segment(&n.name);
+        let (ext, media_kind) = classify_media_kind(&n.name, n.is_dir);
+        let full_p = format!("{}/{}", current_path.trim_end_matches('/'), safe_name);
+        entries.push(FmEntry {
+            id: n.id,
+            name: n.name,
+            path: full_p,
+            parent_id: fid.clone(),
+            is_dir: n.is_dir,
+            size: n.size,
+            modified_time: n.modified_time,
+            ext,
+            media_kind,
+            strm_target: None,
+        });
+    }
+
+    let carrier = describe_drive_carrier(coord, &drive, Some(&acc));
+    Ok(FmListResp {
+        medium: "gdrive".into(),
+        drive_id: drive.drive_id,
+        current_id: fid,
+        current_path,
+        source: source.into(),
+        read_only: carrier.read_only,
+        account_name: carrier.account_name,
+        account_email: carrier.account_email,
+        pool_name: carrier.pool_name,
+        pool_size: carrier.pool_size,
+        pool_projects: carrier.pool_projects,
+        read_stream_summary: carrier.read_stream_summary,
+        write_stream_summary: carrier.write_stream_summary,
+        breadcrumbs,
+        entries,
+    })
+}
+
+pub fn search_files(coord: &SyncCoordinator, q: &FmSearchQuery) -> Result<FmSearchResp> {
+    let kw = q.q.trim();
+    if kw.is_empty() {
+        return Ok(FmSearchResp {
+            medium: q.medium.clone(),
+            query: String::new(),
+            truncated: false,
+            entries: Vec::new(),
+        });
+    }
+    let limit = q.limit.clamp(1, 300);
+
+    if q.medium == "local" {
+        let root = PathBuf::from(q.root_path.trim());
+        if !root.exists() || !root.is_dir() {
+            bail!("搜索根目录 '{}' 不存在", q.root_path);
+        }
+        let kw_low = kw.to_lowercase();
+        let mut entries = Vec::new();
+        let mut scanned = 0usize;
+        let mut truncated = false;
+        for entry in WalkDir::new(&root).max_depth(12).into_iter().flatten() {
+            if entry.depth() == 0 {
+                continue;
+            }
+            scanned += 1;
+            if scanned > 40_000 {
+                truncated = true;
+                break;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.to_lowercase().contains(&kw_low) {
+                continue;
+            }
+            let is_dir = entry.file_type().is_dir();
+            let (ext, media_kind) = classify_media_kind(&name, is_dir);
+            let keep = match q.kind.as_str() {
+                "dir" => is_dir,
+                "video" => media_kind == "video",
+                "strm" => media_kind == "strm",
+                "subtitle" => media_kind == "subtitle",
+                "image" => media_kind == "image",
+                "meta" => matches!(ext.as_str(), ".nfo" | ".xml" | ".json" | ".txt"),
+                _ => true,
+            };
+            if !keep {
+                continue;
+            }
+            let p = entry.path();
+            let meta = entry.metadata().ok();
+            let size = if is_dir {
+                0
+            } else {
+                meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
+            };
+            let modified_time = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let full_s = p.to_string_lossy().replace('\\', "/");
+            let parent_s = p
+                .parent()
+                .map(|x| x.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let strm_target = if media_kind == "strm" {
+                read_strm_first_line(p)
+            } else {
+                None
+            };
+            entries.push(FmEntry {
+                id: full_s.clone(),
+                name,
+                path: full_s,
+                parent_id: parent_s,
+                is_dir,
+                size,
+                modified_time,
+                ext,
+                media_kind,
+                strm_target,
+            });
+            if entries.len() >= limit {
+                truncated = true;
+                break;
+            }
+        }
+        return Ok(FmSearchResp {
+            medium: "local".into(),
+            query: kw.to_string(),
+            truncated,
+            entries,
+        });
+    }
+
+    // GDrive indexed SQLite search
+    let rows = coord
+        .db
+        .search_drive_nodes(q.drive_id.trim(), kw, q.kind.as_str(), limit + 1)?;
+    let truncated = rows.len() > limit;
+    let entries = rows
+        .into_iter()
+        .take(limit)
+        .map(|(n, full_path)| {
+            let (ext, media_kind) = classify_media_kind(&n.name, n.is_dir);
+            FmEntry {
+                id: n.id,
+                name: n.name,
+                path: full_path,
+                parent_id: n.parent_id,
+                is_dir: n.is_dir,
+                size: n.size,
+                modified_time: n.modified_time,
+                ext,
+                media_kind,
+                strm_target: None,
+            }
+        })
+        .collect();
+    Ok(FmSearchResp {
+        medium: "gdrive".into(),
+        query: kw.to_string(),
+        truncated,
+        entries,
+    })
+}
+
+async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHint>) {
+    if hints.is_empty() {
+        return;
+    }
+    if let Ok(cfg) = coord.db.load_config() {
+        let logs = coord
+            .dispatcher
+            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &hints, true)
+            .await;
+        for msg in logs {
+            coord.emit_log("INFO", "Rclone", msg);
+        }
+    }
+}
+
+pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry> {
+    let name = validate_single_name(&req.name)?;
+    if req.medium == "local" {
+        let parent = PathBuf::from(req.parent_path.trim());
+        if !parent.exists() || !parent.is_dir() {
+            bail!("父目录 '{}' 不存在", req.parent_path);
+        }
+        let target = parent.join(&name);
+        if target.exists() {
+            bail!("目标文件夹 '{}' 已存在", name);
+        }
+        std::fs::create_dir(&target)?;
+        let full_s = target.to_string_lossy().replace('\\', "/");
+        return Ok(FmEntry {
+            id: full_s.clone(),
+            name,
+            path: full_s,
+            parent_id: req.parent_path.trim().replace('\\', "/"),
+            is_dir: true,
+            size: 0,
+            modified_time: chrono::Utc::now().timestamp(),
+            ext: String::new(),
+            media_kind: "dir".into(),
+            strm_target: None,
+        });
+    }
+
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let pid = if req.parent_id.trim().is_empty() {
+        drive.drive_id.clone()
+    } else {
+        req.parent_id.trim().to_string()
+    };
+    let node = coord
+        .gdrive
+        .create_folder(&acc, &drive.drive_id, &pid, &name)
+        .await?;
+    coord.db.upsert_node(&node)?;
+    let _ = coord.db.refresh_drive_node_count(&drive.drive_id);
+    if let Ok(Some(full_p)) = coord.db.resolve_node_path(&node.id) {
+        notify_rclone_paths(
+            coord,
+            vec![RcloneRefreshHint {
+                path: full_p.clone(),
+                is_dir: true,
+                is_deleted: false,
+            }],
+        )
+        .await;
+        return Ok(FmEntry {
+            id: node.id,
+            name: node.name,
+            path: full_p,
+            parent_id: pid,
+            is_dir: true,
+            size: 0,
+            modified_time: node.modified_time,
+            ext: String::new(),
+            media_kind: "dir".into(),
+            strm_target: None,
+        });
+    }
+    Ok(FmEntry {
+        id: node.id,
+        name: node.name,
+        path: format!("/{}/{}", drive.drive_name, name),
+        parent_id: pid,
+        is_dir: true,
+        size: 0,
+        modified_time: node.modified_time,
+        ext: String::new(),
+        media_kind: "dir".into(),
+        strm_target: None,
+    })
+}
+
+pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<()> {
+    let new_name = validate_single_name(&req.new_name)?;
+    if req.medium == "local" {
+        let src = PathBuf::from(req.item_id.trim());
+        if is_protected_system_path(&src) {
+            bail!("禁止重命名受保护的系统根目录");
+        }
+        if !src.exists() {
+            bail!("文件或目录不存在: {}", req.item_id);
+        }
+        let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
+        let dst = parent.join(&new_name);
+        if dst == src {
+            return Ok(());
+        }
+        if dst.exists() {
+            bail!("目标名称 '{}' 已存在", new_name);
+        }
+        std::fs::rename(&src, &dst)?;
+        return Ok(());
+    }
+
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let node = coord.db.get_node(req.item_id.trim())?;
+    let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
+    let old_path = coord.db.resolve_node_path(req.item_id.trim()).ok().flatten();
+
+    coord
+        .gdrive
+        .rename_file(&acc, req.item_id.trim(), &new_name)
+        .await?;
+    coord.db.update_node_name(req.item_id.trim(), &new_name)?;
+    let new_path = coord.db.resolve_node_path(req.item_id.trim()).ok().flatten();
+
+    let mut hints = Vec::new();
+    if let Some(op) = old_path {
+        hints.push(RcloneRefreshHint {
+            path: op,
+            is_dir,
+            is_deleted: true,
+        });
+    }
+    if let Some(np) = new_path {
+        hints.push(RcloneRefreshHint {
+            path: np,
+            is_dir,
+            is_deleted: false,
+        });
+    }
+    notify_rclone_paths(coord, hints).await;
+    Ok(())
+}
+
+pub fn preview_batch_rename(
+    coord: &SyncCoordinator,
+    req: &FmBatchRenamePreviewReq,
+) -> Result<Vec<FmBatchRenamePreviewRow>> {
+    let mut siblings_by_parent: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut parent_ids: HashSet<String> = HashSet::new();
+    for it in &req.items {
+        parent_ids.insert(it.parent_id.clone());
+    }
+
+    if req.medium == "local" {
+        for pid in parent_ids {
+            let p = PathBuf::from(&pid);
+            let mut set = HashSet::new();
+            if let Ok(rd) = std::fs::read_dir(&p) {
+                for ent in rd.flatten() {
+                    set.insert(ent.file_name().to_string_lossy().to_string());
+                }
+            }
+            siblings_by_parent.insert(pid, set);
+        }
+    } else {
+        for pid in parent_ids {
+            let mut set = HashSet::new();
+            if let Ok(children) = coord.db.browse_children(req.drive_id.trim(), &pid) {
+                for ch in children {
+                    set.insert(ch.name);
+                }
+            }
+            siblings_by_parent.insert(pid, set);
+        }
+    }
+
+    compute_batch_rename_preview(&req.items, &req.rule, &siblings_by_parent)
+}
+
+pub async fn execute_batch_rename(
+    coord: &SyncCoordinator,
+    req: &FmBatchRenameExecuteReq,
+) -> Result<FmOpResult> {
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    let active: Vec<&FmBatchRenamePreviewRow> = req
+        .items
+        .iter()
+        .filter(|r| r.changed && r.conflict.is_none())
+        .collect();
+    if active.is_empty() {
+        return Ok(out);
+    }
+
+    if req.medium == "local" {
+        // Two-phase temp rename to safely handle cyclic shifts like E01 -> E02, E02 -> E03
+        let mut staged: Vec<(PathBuf, PathBuf, String, String)> = Vec::new();
+        for row in &active {
+            let src = PathBuf::from(&row.id);
+            if is_protected_system_path(&src) || !src.exists() {
+                out.failed += 1;
+                out.errors.push(format!("无法重命名 '{}'", row.old_name));
+                continue;
+            }
+            let Some(parent) = src.parent() else {
+                out.failed += 1;
+                continue;
+            };
+            let Ok(clean_new) = validate_single_name(&row.new_name) else {
+                out.failed += 1;
+                out.errors.push(format!("非法文件名 '{}'", row.new_name));
+                continue;
+            };
+            let tmp = parent.join(format!(
+                ".__sf_tmp_{}_{}",
+                uuid::Uuid::new_v4().simple(),
+                clean_new
+            ));
+            let final_dst = parent.join(&clean_new);
+            match std::fs::rename(&src, &tmp) {
+                Ok(_) => staged.push((tmp, final_dst, row.old_name.clone(), clean_new)),
+                Err(e) => {
+                    out.failed += 1;
+                    out.errors.push(format!("{} -> {}: {}", row.old_name, clean_new, e));
+                }
+            }
+        }
+        for (tmp, final_dst, old_n, new_n) in staged {
+            if final_dst.exists() {
+                out.failed += 1;
+                out.errors.push(format!("目标已存在，跳过 '{}'", new_n));
+                continue;
+            }
+            match std::fs::rename(&tmp, &final_dst) {
+                Ok(_) => {
+                    out.succeeded += 1;
+                    out.messages.push(format!("{} -> {}", old_n, new_n));
+                }
+                Err(e) => {
+                    out.failed += 1;
+                    out.errors.push(format!("{} -> {}: {}", old_n, new_n, e));
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(&drive, &acc, None, true);
+    let write_pool: Vec<GoogleAccount> = if write_accts.is_empty() {
+        vec![acc.clone()]
+    } else {
+        write_accts
+    };
+    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
+        .min(active.len().max(1));
+    let sem = Arc::new(Semaphore::new(streams));
+    let write_pool = Arc::new(write_pool);
+
+    let mut prepared = Vec::new();
+    for (idx, row) in active.iter().enumerate() {
+        let Ok(clean_new) = validate_single_name(&row.new_name) else {
+            out.failed += 1;
+            out.errors.push(format!("非法文件名 '{}'", row.new_name));
+            continue;
+        };
+        let is_dir = coord
+            .db
+            .get_node(&row.id)
+            .ok()
+            .flatten()
+            .map(|n| n.is_dir)
+            .unwrap_or(false);
+        let old_p = coord.db.resolve_node_path(&row.id).ok().flatten();
+        prepared.push((idx, row.id.clone(), row.old_name.clone(), clean_new, is_dir, old_p));
+    }
+
+    let mut handles = Vec::with_capacity(prepared.len());
+    for (idx, id, old_name, clean_new, is_dir, old_p) in prepared {
+        let permit = sem.clone().acquire_owned().await?;
+        let gdrive = coord.gdrive.clone();
+        let db = coord.db.clone();
+        let w_acc = write_pool[idx % write_pool.len()].clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            match gdrive.rename_file(&w_acc, &id, &clean_new).await {
+                Ok(_) => {
+                    let _ = db.update_node_name(&id, &clean_new);
+                    let new_p = db.resolve_node_path(&id).ok().flatten();
+                    Ok((old_name, clean_new, is_dir, old_p, new_p))
+                }
+                Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
+            }
+        }));
+    }
+
+    let mut hints = Vec::new();
+    for h in handles {
+        match h.await {
+            Ok(Ok((old_name, clean_new, is_dir, old_p, new_p))) => {
+                if let Some(op) = old_p {
+                    hints.push(RcloneRefreshHint {
+                        path: op,
+                        is_dir,
+                        is_deleted: true,
+                    });
+                }
+                if let Some(np) = new_p {
+                    hints.push(RcloneRefreshHint {
+                        path: np,
+                        is_dir,
+                        is_deleted: false,
+                    });
+                }
+                out.succeeded += 1;
+                out.messages.push(format!("{} -> {}", old_name, clean_new));
+            }
+            Ok(Err(e)) => {
+                out.failed += 1;
+                out.errors.push(e);
+            }
+            Err(e) => {
+                out.failed += 1;
+                out.errors.push(format!("重命名任务异常: {}", e));
+            }
+        }
+    }
+    notify_rclone_paths(coord, hints).await;
+    Ok(out)
+}
+
+pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<FmOpResult> {
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    if req.medium == "local" {
+        for raw in &req.item_ids {
+            let p = PathBuf::from(raw.trim());
+            if is_protected_system_path(&p) {
+                out.failed += 1;
+                out.errors.push(format!("拒绝删除受保护的系统目录 '{}'", raw));
+                continue;
+            }
+            if !p.exists() {
+                continue;
+            }
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            match res {
+                Ok(_) => {
+                    out.succeeded += 1;
+                    out.messages.push(format!("已删除 {}", raw));
+                }
+                Err(e) => {
+                    out.failed += 1;
+                    out.errors.push(format!("删除 '{}' 失败: {}", raw, e));
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(&drive, &acc, None, true);
+    let write_pool: Vec<GoogleAccount> = if write_accts.is_empty() {
+        vec![acc.clone()]
+    } else {
+        write_accts
+    };
+    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
+        .min(req.item_ids.len().max(1));
+    let sem = Arc::new(Semaphore::new(streams));
+    let write_pool = Arc::new(write_pool);
+
+    let mut handles = Vec::with_capacity(req.item_ids.len());
+    for (idx, id) in req.item_ids.iter().enumerate() {
+        let node = coord.db.get_node(id)?;
+        let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
+        let old_p = coord.db.resolve_node_path(id).ok().flatten();
+        let permit = sem.clone().acquire_owned().await?;
+        let gdrive = coord.gdrive.clone();
+        let db = coord.db.clone();
+        let w_acc = write_pool[idx % write_pool.len()].clone();
+        let id_owned = id.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            match gdrive.trash_file(&w_acc, &id_owned).await {
+                Ok(_) => {
+                    if is_dir {
+                        let _ = db.delete_node_subtree(&id_owned);
+                    } else {
+                        let _ = db.delete_single_node(&id_owned);
+                    }
+                    Ok((id_owned, is_dir, old_p))
+                }
+                Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
+            }
+        }));
+    }
+
+    let mut hints = Vec::new();
+    for h in handles {
+        match h.await {
+            Ok(Ok((id, is_dir, old_p))) => {
+                if let Some(op) = old_p {
+                    hints.push(RcloneRefreshHint {
+                        path: op.clone(),
+                        is_dir,
+                        is_deleted: true,
+                    });
+                    out.messages.push(format!("已移入回收站 {}", op));
+                } else {
+                    out.messages.push(format!("已移入回收站 {}", id));
+                }
+                out.succeeded += 1;
+            }
+            Ok(Err(e)) => {
+                out.failed += 1;
+                out.errors.push(e);
+            }
+            Err(e) => {
+                out.failed += 1;
+                out.errors.push(format!("回收任务异常: {}", e));
+            }
+        }
+    }
+    let _ = coord.db.refresh_drive_node_count(&drive.drive_id);
+    notify_rclone_paths(coord, hints).await;
+    Ok(out)
+}
+
+fn copy_local_recursive(src: &Path, dst: &Path) -> Result<()> {
+    if src.is_dir() {
+        // Guard against copying folder into itself
+        if dst.starts_with(src) {
+            bail!("不能将文件夹复制到自身子目录内");
+        }
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let child_src = entry.path();
+            let child_dst = dst.join(entry.file_name());
+            copy_local_recursive(&child_src, &child_dst)?;
+        }
+    } else {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
+pub async fn transfer_items(
+    coord: &SyncCoordinator,
+    req: &FmTransferReq,
+    is_move: bool,
+) -> Result<FmOpResult> {
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+
+    // Case 1: Local -> Local
+    if req.src_medium == "local" && req.dst_medium == "local" {
+        let dst_dir = PathBuf::from(req.dst_path.trim());
+        if !dst_dir.exists() || !dst_dir.is_dir() {
+            bail!("目标本地目录 '{}' 不存在", req.dst_path);
+        }
+        for raw in &req.item_ids {
+            let src = PathBuf::from(raw.trim());
+            if is_move && is_protected_system_path(&src) {
+                out.failed += 1;
+                out.errors.push(format!("禁止移动受保护目录 '{}'", raw));
+                continue;
+            }
+            let Some(fname) = src.file_name() else {
+                out.failed += 1;
+                continue;
+            };
+            let dst = dst_dir.join(fname);
+            if dst == src {
+                continue;
+            }
+            if is_move {
+                if src.is_dir() && dst.starts_with(&src) {
+                    out.failed += 1;
+                    out.errors.push(format!("不能将 '{}' 移动到自身子目录", raw));
+                    continue;
+                }
+                let res = match std::fs::rename(&src, &dst) {
+                    Ok(_) => Ok(()),
+                    Err(_) => {
+                        // Cross-filesystem move fallback: copy + remove
+                        copy_local_recursive(&src, &dst).and_then(|_| {
+                            if src.is_dir() {
+                                std::fs::remove_dir_all(&src)?;
+                            } else {
+                                std::fs::remove_file(&src)?;
+                            }
+                            Ok(())
+                        })
+                    }
+                };
+                match res {
+                    Ok(_) => {
+                        out.succeeded += 1;
+                        out.messages.push(format!("已移动 {}", fname.to_string_lossy()));
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("移动 '{}' 失败: {}", raw, e));
+                    }
+                }
+            } else {
+                match copy_local_recursive(&src, &dst) {
+                    Ok(_) => {
+                        out.succeeded += 1;
+                        out.messages.push(format!("已复制 {}", fname.to_string_lossy()));
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("复制 '{}' 失败: {}", raw, e));
+                    }
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    // Case 2: GDrive -> GDrive (Move or Copy)
+    if req.src_medium == "gdrive" && req.dst_medium == "gdrive" {
+        let dst_drive = coord
+            .db
+            .get_drive(req.dst_drive_id.trim())?
+            .ok_or_else(|| anyhow!("目标网盘不存在"))?;
+        let dst_acc = coord
+            .db
+            .get_account(&dst_drive.account_id)?
+            .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+        let dst_fid = if req.dst_folder_id.trim().is_empty() {
+            dst_drive.drive_id.clone()
+        } else {
+            req.dst_folder_id.trim().to_string()
+        };
+        let mut hints = Vec::new();
+
+        for id in &req.item_ids {
+            let Some(node) = coord.db.get_node(id)? else {
+                out.failed += 1;
+                out.errors.push(format!("未找到云端节点 {}", id));
+                continue;
+            };
+            if is_move && req.src_drive_id == req.dst_drive_id {
+                if node.parent_id == dst_fid || node.id == dst_fid {
+                    continue;
+                }
+                let old_p = coord.db.resolve_node_path(&node.id).ok().flatten();
+                match coord
+                    .gdrive
+                    .move_file_parent(&dst_acc, &node.id, &node.parent_id, &dst_fid)
+                    .await
+                {
+                    Ok(_) => {
+                        let _ = coord.db.update_node_parent(&node.id, &dst_fid);
+                        let new_p = coord.db.resolve_node_path(&node.id).ok().flatten();
+                        if let Some(op) = old_p {
+                            hints.push(RcloneRefreshHint {
+                                path: op,
+                                is_dir: node.is_dir,
+                                is_deleted: true,
+                            });
+                        }
+                        if let Some(np) = new_p {
+                            hints.push(RcloneRefreshHint {
+                                path: np,
+                                is_dir: node.is_dir,
+                                is_deleted: false,
+                            });
+                        }
+                        out.succeeded += 1;
+                        out.messages.push(format!("已移动 {}", node.name));
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("移动 '{}' 失败: {}", node.name, e));
+                    }
+                }
+            } else {
+                // Copy (same drive or cross-drive)
+                if node.is_dir {
+                    // Recursive folder copy using SQLite subtree
+                    match copy_cloud_folder_recursive(
+                        coord,
+                        &dst_acc,
+                        &dst_drive.drive_id,
+                        &node,
+                        &dst_fid,
+                    )
+                    .await
+                    {
+                        Ok((copied_cnt, new_root)) => {
+                            if let Ok(Some(np)) = coord.db.resolve_node_path(&new_root.id) {
+                                hints.push(RcloneRefreshHint {
+                                    path: np,
+                                    is_dir: true,
+                                    is_deleted: false,
+                                });
+                            }
+                            out.succeeded += 1;
+                            out.messages
+                                .push(format!("已复制目录 {} ({} 项)", node.name, copied_cnt));
+                            if is_move || req.delete_source {
+                                let _ = coord.gdrive.trash_file(&dst_acc, &node.id).await;
+                                let _ = coord.db.delete_node_subtree(&node.id);
+                            }
+                        }
+                        Err(e) => {
+                            out.failed += 1;
+                            out.errors.push(format!("复制目录 '{}' 失败: {}", node.name, e));
+                        }
+                    }
+                } else {
+                    match coord
+                        .gdrive
+                        .copy_file(&dst_acc, &dst_drive.drive_id, &node.id, &dst_fid, Some(&node.name))
+                        .await
+                    {
+                        Ok(copied) => {
+                            let _ = coord.db.upsert_node(&copied);
+                            if let Ok(Some(np)) = coord.db.resolve_node_path(&copied.id) {
+                                hints.push(RcloneRefreshHint {
+                                    path: np,
+                                    is_dir: false,
+                                    is_deleted: false,
+                                });
+                            }
+                            if is_move || req.delete_source {
+                                let _ = coord.gdrive.trash_file(&dst_acc, &node.id).await;
+                                let _ = coord.db.delete_single_node(&node.id);
+                            }
+                            out.succeeded += 1;
+                            out.messages.push(format!("已复制 {}", node.name));
+                        }
+                        Err(e) => {
+                            out.failed += 1;
+                            out.errors.push(format!("复制 '{}' 失败: {}", node.name, e));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id);
+        notify_rclone_paths(coord, hints).await;
+        return Ok(out);
+    }
+
+    // Case 3: GDrive -> Local (Stream-concurrent Download via Drive read carrier)
+    if req.src_medium == "gdrive" && req.dst_medium == "local" {
+        let src_drive = coord
+            .db
+            .get_drive(req.src_drive_id.trim())?
+            .ok_or_else(|| anyhow!("源网盘不存在"))?;
+        let src_acc = coord
+            .db
+            .get_account(&src_drive.account_id)?
+            .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
+        let dst_dir = PathBuf::from(req.dst_path.trim());
+        std::fs::create_dir_all(&dst_dir)?;
+
+        let (read_accts, _, _, _, _) = coord.resolve_drive_read_pool(&src_drive, &src_acc);
+        let read_n = read_accts.len().max(1);
+        let read_p = crate::gdrive::count_distinct_projects(&read_accts);
+        let base_dl_streams = crate::gdrive::auto_meta_download_streams(read_n, read_p, 0);
+
+        struct PendingFmDownload {
+            file_id: String,
+            name: String,
+            size: i64,
+            target: PathBuf,
+            dir_idx: Option<usize>,
+        }
+        let mut dir_summaries: Vec<(String, usize)> = Vec::new();
+        let mut jobs: Vec<PendingFmDownload> = Vec::new();
+
+        for id in &req.item_ids {
+            let Some(node) = coord.db.get_node(id)? else {
+                out.failed += 1;
+                continue;
+            };
+            if node.is_dir {
+                let sub = coord
+                    .db
+                    .list_subtree_files_with_rel_path(&src_drive.drive_id, &node.id)?;
+                let folder_dst = dst_dir.join(Database::sanitize_drive_segment(&node.name));
+                std::fs::create_dir_all(&folder_dst)?;
+                let d_idx = dir_summaries.len();
+                dir_summaries.push((node.name.clone(), 0));
+                let mut added = 0usize;
+                for (child, rel) in sub {
+                    if child.is_dir {
+                        continue;
+                    }
+                    if added >= 200 {
+                        out.errors.push("单次目录下载上限 200 个文件，已截断".into());
+                        break;
+                    }
+                    let target = folder_dst.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    if let Some(p) = target.parent() {
+                        let _ = std::fs::create_dir_all(p);
+                    }
+                    jobs.push(PendingFmDownload {
+                        file_id: child.id,
+                        name: child.name,
+                        size: child.size,
+                        target,
+                        dir_idx: Some(d_idx),
+                    });
+                    added += 1;
+                }
+            } else {
+                let target = dst_dir.join(Database::sanitize_drive_segment(&node.name));
+                jobs.push(PendingFmDownload {
+                    file_id: node.id,
+                    name: node.name,
+                    size: node.size,
+                    target,
+                    dir_idx: None,
+                });
+            }
+        }
+
+        if !jobs.is_empty() {
+            // Keep large-file batches (any file > 20 MB) gentle at <= 4 streams to avoid bandwidth saturation
+            let has_large = jobs.iter().any(|j| j.size > 20 * 1024 * 1024);
+            let eff_streams = if has_large {
+                base_dl_streams.min(4)
+            } else {
+                base_dl_streams
+            }
+            .min(jobs.len())
+            .max(1);
+            let sem = Arc::new(Semaphore::new(eff_streams));
+            let mut handles = Vec::with_capacity(jobs.len());
+            for job in jobs {
+                let permit = sem.clone().acquire_owned().await?;
+                let coord_c = coord.clone();
+                let drv_c = src_drive.clone();
+                let acc_c = src_acc.clone();
+                handles.push(tokio::spawn(async move {
+                    let _permit = permit;
+                    match coord_c
+                        .download_cloud_file_bytes(&drv_c, &acc_c, &job.file_id)
+                        .await
+                    {
+                        Ok(bytes) => match std::fs::write(&job.target, bytes) {
+                            Ok(_) => Ok((job.name, job.dir_idx)),
+                            Err(e) => Err((job.name, job.dir_idx, format!("写入本地失败: {}", e))),
+                        },
+                        Err(e) => Err((job.name, job.dir_idx, e.to_string())),
+                    }
+                }));
+            }
+            for h in handles {
+                match h.await {
+                    Ok(Ok((name, Some(d_idx)))) => {
+                        if let Some(entry) = dir_summaries.get_mut(d_idx) {
+                            entry.1 += 1;
+                        }
+                        let _ = name;
+                    }
+                    Ok(Ok((name, None))) => {
+                        out.succeeded += 1;
+                        out.messages.push(format!("已下载 {}", name));
+                    }
+                    Ok(Err((name, Some(_), err))) => {
+                        out.errors.push(format!("下载 '{}' 失败: {}", name, err));
+                    }
+                    Ok(Err((name, None, err))) => {
+                        out.failed += 1;
+                        out.errors.push(format!("下载 '{}' 失败: {}", name, err));
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("下载任务异常: {}", e));
+                    }
+                }
+            }
+        }
+        for (dname, cnt) in dir_summaries {
+            out.succeeded += 1;
+            out.messages.push(format!("已下载目录 {} ({} 文件)", dname, cnt));
+        }
+        return Ok(out);
+    }
+
+    // Case 4: Local -> GDrive (Stream-concurrent Upload via writable carrier)
+    if req.src_medium == "local" && req.dst_medium == "gdrive" {
+        let dst_drive = coord
+            .db
+            .get_drive(req.dst_drive_id.trim())?
+            .ok_or_else(|| anyhow!("目标网盘不存在"))?;
+        let dst_acc = coord
+            .db
+            .get_account(&dst_drive.account_id)?
+            .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+        let (w_accts, w_pkey, w_strat, w_cd) =
+            coord.resolve_drive_write_pool(&dst_drive, &dst_acc, None, false);
+        if w_accts.is_empty() {
+            bail!("目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法上传文件");
+        }
+        let dst_fid = if req.dst_folder_id.trim().is_empty() {
+            dst_drive.drive_id.clone()
+        } else {
+            req.dst_folder_id.trim().to_string()
+        };
+        let mut upload_jobs: Vec<(PathBuf, String)> = Vec::new();
+        for raw in &req.item_ids {
+            let src = PathBuf::from(raw.trim());
+            if !src.exists() {
+                out.failed += 1;
+                continue;
+            }
+            if src.is_dir() {
+                out.failed += 1;
+                out.errors.push(format!(
+                    "暂仅支持上传单个或多个文件（跳过目录 '{}'）",
+                    src.display()
+                ));
+                continue;
+            }
+            let fname = src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".into());
+            upload_jobs.push((src, fname));
+        }
+
+        let mut hints = Vec::new();
+        if !upload_jobs.is_empty() {
+            let eff_streams = crate::gdrive::auto_cloud_write_streams(w_accts.len(), 0)
+                .min(upload_jobs.len())
+                .max(1);
+            let sem = Arc::new(Semaphore::new(eff_streams));
+            let w_accts = Arc::new(w_accts);
+            let mut handles = Vec::with_capacity(upload_jobs.len());
+            for (src, fname) in upload_jobs {
+                let permit = sem.clone().acquire_owned().await?;
+                let hub = coord.gdrive.clone();
+                let db = coord.db.clone();
+                let accts = w_accts.clone();
+                let pkey = w_pkey.clone();
+                let did = dst_drive.drive_id.clone();
+                let pfid = dst_fid.clone();
+                handles.push(tokio::spawn(async move {
+                    let _permit = permit;
+                    let bytes = match std::fs::read(&src) {
+                        Ok(b) => b,
+                        Err(e) => return Err(format!("读取本地 '{}' 失败: {}", fname, e)),
+                    };
+                    match hub
+                        .upload_metadata_file_pooled(
+                            &accts, &pkey, w_strat, w_cd, &did, &pfid, None, &fname, &bytes,
+                        )
+                        .await
+                    {
+                        Ok(uploaded) => {
+                            let _ = db.record_self_upload(&uploaded.id, &uploaded.md5_checksum);
+                            let _ = db.upsert_node(&uploaded);
+                            let np = db.resolve_node_path(&uploaded.id).ok().flatten();
+                            if is_move {
+                                let _ = std::fs::remove_file(&src);
+                            }
+                            Ok((fname, np))
+                        }
+                        Err(e) => Err(format!("上传 '{}' 失败: {}", fname, e)),
+                    }
+                }));
+            }
+            for h in handles {
+                match h.await {
+                    Ok(Ok((fname, np))) => {
+                        if let Some(p) = np {
+                            hints.push(RcloneRefreshHint {
+                                path: p,
+                                is_dir: false,
+                                is_deleted: false,
+                            });
+                        }
+                        out.succeeded += 1;
+                        out.messages.push(format!("已上传 {}", fname));
+                    }
+                    Ok(Err(e)) => {
+                        out.failed += 1;
+                        out.errors.push(e);
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("上传任务异常: {}", e));
+                    }
+                }
+            }
+        }
+        let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id);
+        notify_rclone_paths(coord, hints).await;
+        return Ok(out);
+    }
+
+    bail!("不支持的跨介质传输组合")
+}
+
+async fn copy_cloud_folder_recursive(
+    coord: &SyncCoordinator,
+    dst_acc: &GoogleAccount,
+    dst_drive_id: &str,
+    src_folder: &CloudNode,
+    dst_parent_id: &str,
+) -> Result<(usize, CloudNode)> {
+    let new_root = coord
+        .gdrive
+        .create_folder(dst_acc, dst_drive_id, dst_parent_id, &src_folder.name)
+        .await?;
+    coord.db.upsert_node(&new_root)?;
+
+    let sub = coord
+        .db
+        .list_subtree_files_with_rel_path(&src_folder.drive_id, &src_folder.id)?;
+    let mut id_map: HashMap<String, String> = HashMap::new();
+    id_map.insert(src_folder.id.clone(), new_root.id.clone());
+
+    let mut dirs: Vec<CloudNode> = Vec::new();
+    let mut files: Vec<CloudNode> = Vec::new();
+    for (n, _) in sub {
+        if n.is_dir {
+            dirs.push(n);
+        } else {
+            files.push(n);
+        }
+    }
+
+    let mut copied = 1usize;
+    // Create dirs top-down
+    let mut remaining_dirs = dirs;
+    for _ in 0..32 {
+        if remaining_dirs.is_empty() {
+            break;
+        }
+        let mut next_round = Vec::new();
+        let mut progressed = false;
+        for d in remaining_dirs {
+            if let Some(mapped_parent) = id_map.get(&d.parent_id).cloned() {
+                let created = coord
+                    .gdrive
+                    .create_folder(dst_acc, dst_drive_id, &mapped_parent, &d.name)
+                    .await?;
+                coord.db.upsert_node(&created)?;
+                id_map.insert(d.id.clone(), created.id);
+                copied += 1;
+                progressed = true;
+            } else {
+                next_round.push(d);
+            }
+        }
+        remaining_dirs = next_round;
+        if !progressed {
+            break;
+        }
+    }
+
+    for f in files.into_iter().take(300) {
+        if let Some(mapped_parent) = id_map.get(&f.parent_id).cloned() {
+            let cf = coord
+                .gdrive
+                .copy_file(dst_acc, dst_drive_id, &f.id, &mapped_parent, Some(&f.name))
+                .await?;
+            coord.db.upsert_node(&cf)?;
+            copied += 1;
+        }
+    }
+
+    Ok((copied, new_root))
+}
+
+pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result<FmPreviewResp> {
+    const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+    if q.medium == "local" {
+        let p = PathBuf::from(q.item_id.trim());
+        if !p.exists() || !p.is_file() {
+            bail!("文件 '{}' 不存在", q.item_id);
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let size = p.metadata().map(|m| m.len() as i64).unwrap_or(0);
+        let (ext, media_kind) = classify_media_kind(&name, false);
+        let path_s = p.to_string_lossy().replace('\\', "/");
+
+        if media_kind == "image" {
+            return Ok(FmPreviewResp {
+                name,
+                path: path_s,
+                preview_kind: "image".into(),
+                ext,
+                size,
+                editable: false,
+                content: String::new(),
+                strm_target_exists: None,
+                strm_target_note: None,
+            });
+        }
+        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" {
+            let bytes = std::fs::read(&p)?;
+            let slice = if bytes.len() > MAX_TEXT_BYTES {
+                &bytes[..MAX_TEXT_BYTES]
+            } else {
+                &bytes
+            };
+            let content = String::from_utf8_lossy(slice).to_string();
+            let (strm_target_exists, strm_target_note) = if media_kind == "strm" {
+                let first = content.lines().next().unwrap_or("").trim();
+                if first.starts_with("http://") || first.starts_with("https://") {
+                    (None, Some("云端直链 URL（无需检测本地挂载路径）".into()))
+                } else if !first.is_empty() {
+                    let exists = Path::new(first).exists();
+                    (
+                        Some(exists),
+                        Some(if exists {
+                            "指向的本地挂载文件存在，可正常播放".into()
+                        } else {
+                            "指向的本地路径当前不存在（请检查 Rclone 挂载或重名目录）".into()
+                        }),
+                    )
+                } else {
+                    (Some(false), Some("STRM 内容为空".into()))
+                }
+            } else {
+                (None, None)
+            };
+            return Ok(FmPreviewResp {
+                name,
+                path: path_s,
+                preview_kind: "text".into(),
+                ext,
+                size,
+                editable: bytes.len() <= MAX_TEXT_BYTES,
+                content,
+                strm_target_exists,
+                strm_target_note,
+            });
+        }
+        return Ok(FmPreviewResp {
+            name,
+            path: path_s,
+            preview_kind: "binary".into(),
+            ext,
+            size,
+            editable: false,
+            content: String::new(),
+            strm_target_exists: None,
+            strm_target_note: None,
+        });
+    }
+
+    // Google Drive preview
+    let drive = coord
+        .db
+        .get_drive(q.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let node = coord
+        .db
+        .get_node(q.item_id.trim())?
+        .ok_or_else(|| anyhow!("云端文件不存在"))?;
+    let full_p = coord
+        .db
+        .resolve_node_path(&node.id)?
+        .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
+    let (ext, media_kind) = classify_media_kind(&node.name, node.is_dir);
+
+    if media_kind == "image" {
+        return Ok(FmPreviewResp {
+            name: node.name,
+            path: full_p,
+            preview_kind: "image".into(),
+            ext,
+            size: node.size,
+            editable: false,
+            content: String::new(),
+            strm_target_exists: None,
+            strm_target_note: None,
+        });
+    }
+    if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm")
+        && node.size <= MAX_TEXT_BYTES as i64
+    {
+        let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
+        let content = String::from_utf8_lossy(&bytes).to_string();
+        return Ok(FmPreviewResp {
+            name: node.name,
+            path: full_p,
+            preview_kind: "text".into(),
+            ext,
+            size: node.size,
+            editable: !acc.read_only_lock,
+            content,
+            strm_target_exists: None,
+            strm_target_note: None,
+        });
+    }
+
+    Ok(FmPreviewResp {
+        name: node.name,
+        path: full_p,
+        preview_kind: "binary".into(),
+        ext,
+        size: node.size,
+        editable: false,
+        content: String::new(),
+        strm_target_exists: None,
+        strm_target_note: None,
+    })
+}
+
+pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) -> Result<()> {
+    if req.medium == "local" {
+        let p = PathBuf::from(req.item_id.trim());
+        if is_protected_system_path(&p) {
+            bail!("禁止写入受保护系统路径");
+        }
+        std::fs::write(&p, req.content.as_bytes())?;
+        return Ok(());
+    }
+
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    if acc.read_only_lock {
+        bail!("当前账号已开启只读保护，无法编辑云端文件");
+    }
+    let node = coord
+        .db
+        .get_node(req.item_id.trim())?
+        .ok_or_else(|| anyhow!("云端文件不存在"))?;
+    let updated = coord
+        .gdrive
+        .upload_metadata_file(
+            &acc,
+            &drive.drive_id,
+            &node.parent_id,
+            Some(&node.id),
+            &node.name,
+            req.content.as_bytes(),
+        )
+        .await?;
+    let _ = coord
+        .db
+        .record_self_upload(&updated.id, &updated.md5_checksum);
+    let _ = coord.db.upsert_node(&updated);
+    if let Ok(Some(np)) = coord.db.resolve_node_path(&updated.id) {
+        notify_rclone_paths(
+            coord,
+            vec![RcloneRefreshHint {
+                path: np,
+                is_dir: false,
+                is_deleted: false,
+            }],
+        )
+        .await;
+    }
+    Ok(())
+}
+
+pub async fn read_raw_bytes(
+    coord: &SyncCoordinator,
+    q: &FmPreviewQuery,
+) -> Result<(Vec<u8>, String)> {
+    let guess_ct = |name: &str| -> String {
+        match file_ext_lower(name).as_str() {
+            ".jpg" | ".jpeg" => "image/jpeg",
+            ".png" => "image/png",
+            ".webp" => "image/webp",
+            ".gif" => "image/gif",
+            ".svg" => "image/svg+xml",
+            _ => "application/octet-stream",
+        }
+        .to_string()
+    };
+
+    if q.medium == "local" {
+        let p = PathBuf::from(q.item_id.trim());
+        if !p.exists() || !p.is_file() {
+            bail!("文件不存在");
+        }
+        let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
+        if sz > 32 * 1024 * 1024 {
+            bail!("文件超过 32MB 预览上限");
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return Ok((std::fs::read(&p)?, guess_ct(&name)));
+    }
+
+    let drive = coord
+        .db
+        .get_drive(q.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let node = coord
+        .db
+        .get_node(q.item_id.trim())?
+        .ok_or_else(|| anyhow!("云端文件不存在"))?;
+    if node.size > 32 * 1024 * 1024 {
+        bail!("云端文件超过 32MB 预览上限");
+    }
+    let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
+    Ok((bytes, guess_ct(&node.name)))
+}
+
+fn join_rel_path(base: &Path, rel: &str) -> PathBuf {
+    let mut p = base.to_path_buf();
+    for seg in rel.replace('\\', "/").split('/').filter(|s| !s.is_empty()) {
+        p.push(seg);
+    }
+    p
+}
+
+fn apply_sync_overrides(task: &mut SyncTask, req: &FmSyncSelectedReq) {
+    if let Some(ref v) = req.local_mount_root {
+        if !v.trim().is_empty() {
+            task.local_mount_root = v.trim().to_string();
+        }
+    }
+    if let Some(v) = req.strm_mode {
+        task.strm_mode = v;
+    }
+    if let Some(v) = req.cloud_link_type {
+        task.cloud_link_type = v;
+    }
+    if let Some(ref v) = req.cloud_base_url {
+        task.cloud_base_url = v.trim().to_string();
+    }
+    if let Some(ref v) = req.cloud_url_suffix {
+        task.cloud_url_suffix = v.trim().to_string();
+    }
+    if let Some(ref v) = req.strm_strip_prefix {
+        task.strm_strip_prefix = v.trim().to_string();
+    }
+    if let Some(ref v) = req.strm_exts {
+        task.strm_exts = v.trim().to_string();
+    }
+    if let Some(v) = req.min_video_size_mb {
+        task.min_video_size_mb = v;
+    }
+    if let Some(ref v) = req.exclude_keywords {
+        task.exclude_keywords = v.trim().to_string();
+    }
+    if let Some(v) = req.skip_bdmv_fragments {
+        task.skip_bdmv_fragments = v;
+    }
+    if let Some(v) = req.force_overwrite_strm {
+        task.force_overwrite_strm = v;
+    }
+    if let Some(v) = req.download_missing_meta {
+        task.download_missing_meta = v;
+    }
+    if let Some(v) = req.meta_download_source {
+        task.meta_download_source = v;
+    }
+    if let Some(ref v) = req.meta_exts {
+        task.meta_exts = v.trim().to_string();
+    }
+    if let Some(v) = req.conflict_policy {
+        task.conflict_policy = v;
+    }
+    if let Some(ref v) = req.upload_meta_whitelist {
+        task.upload_meta_whitelist = v.trim().to_string();
+    }
+}
+
+pub async fn sync_selected_from_cloud(
+    coord: &SyncCoordinator,
+    req: &FmSyncSelectedReq,
+) -> Result<FmSyncSelectedResp> {
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let acc = coord
+        .db
+        .get_account(&drive.account_id)?
+        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+    let cfg = coord.db.load_config()?;
+
+    let (mut base_task, out_root, monitor_prefix) = if !req.task_id.trim().is_empty() {
+        let t = coord
+            .db
+            .get_task(req.task_id.trim())?
+            .ok_or_else(|| anyhow!("同步任务不存在"))?;
+        let mappings = t.effective_mappings();
+        // Pick mapping whose cloud_path best matches the first selected node, or fallback to first mapping
+        let first_node_path = req
+            .item_ids
+            .first()
+            .and_then(|id| coord.db.resolve_node_path(id).ok().flatten())
+            .unwrap_or_default();
+        let chosen = mappings
+            .iter()
+            .find(|m| {
+                let pfx = SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+                !first_node_path.is_empty()
+                    && (first_node_path == pfx
+                        || first_node_path.starts_with(&format!("{}/", pfx)))
+            })
+            .cloned()
+            .unwrap_or_else(|| mappings.into_iter().next().unwrap());
+        let root = if !req.output_dir.trim().is_empty() {
+            PathBuf::from(req.output_dir.trim())
+        } else {
+            SyncCoordinator::resolve_mapping_strm_root(
+                Path::new(&t.strm_output_dir),
+                &chosen.strm_sub_dir,
+            )
+        };
+        let mut scoped = t.clone();
+        scoped.local_mount_root =
+            SyncCoordinator::resolve_mapping_mount_root(&t, &drive.drive_name, &chosen);
+        let prefix =
+            SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &chosen.cloud_path);
+        (scoped, root, prefix)
+    } else {
+        if req.output_dir.trim().is_empty() {
+            bail!("请选择关联同步任务或填写本地输出目录");
+        }
+        let d = &cfg.strm_defaults;
+        let synthetic = SyncTask {
+            id: "fm-adhoc".into(),
+            name: "文件管理手动同步".into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: format!("/{}", drive.drive_name),
+            cloud_monitor_folder_id: drive.drive_id.clone(),
+            local_mount_root: String::new(),
+            strm_output_dir: req.output_dir.trim().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: d.default_strm_mode,
+            cloud_link_type: d.default_cloud_link_type,
+            cloud_base_url: d.default_cloud_base_url.clone(),
+            cloud_url_suffix: d.default_cloud_url_suffix.clone(),
+            strm_strip_prefix: String::new(),
+            strm_exts: d.default_strm_exts.clone(),
+            min_video_size_mb: d.default_min_video_size_mb,
+            exclude_keywords: d.default_exclude_keywords.clone(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: d.default_meta_exts.clone(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: d.default_upload_whitelist.clone(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        (
+            synthetic,
+            PathBuf::from(req.output_dir.trim()),
+            format!("/{}", drive.drive_name),
+        )
+    };
+
+    apply_sync_overrides(&mut base_task, req);
+
+    if !req.dry_run {
+        std::fs::create_dir_all(&out_root)?;
+    }
+
+    let strm_exts = parse_ext_set(&base_task.strm_exts);
+    let meta_exts = parse_ext_set(&base_task.meta_exts);
+    let upload_exts = parse_ext_set(&base_task.upload_meta_whitelist);
+    let exclude_kw = parse_keywords(&base_task.exclude_keywords);
+    let min_bytes = (base_task.min_video_size_mb as i64) * 1024 * 1024;
+
+    let mut out = FmSyncSelectedResp {
+        dry_run: req.dry_run,
+        output_dir: out_root.to_string_lossy().replace('\\', "/"),
+        succeeded: 0,
+        failed: 0,
+        strm_created: 0,
+        strm_updated: 0,
+        meta_downloaded: 0,
+        meta_uploaded: 0,
+        skipped: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut events = Vec::new();
+    let mut rclone_hints = Vec::new();
+
+    // Collect candidate (CloudNode, full_cloud_path)
+    let mut candidates: Vec<(CloudNode, String)> = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for id in &req.item_ids {
+        let Some(node) = coord.db.get_node(id)? else {
+            continue;
+        };
+        if node.is_dir {
+            let folder_full = coord
+                .db
+                .resolve_node_path(&node.id)?
+                .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
+            if req.notify_rclone {
+                rclone_hints.push(RcloneRefreshHint {
+                    path: folder_full.clone(),
+                    is_dir: true,
+                    is_deleted: false,
+                });
+            }
+            let sub = coord
+                .db
+                .list_subtree_files_with_rel_path(&drive.drive_id, &node.id)?;
+            for (child, rel) in sub {
+                if !child.is_dir && seen_ids.insert(child.id.clone()) {
+                    candidates.push((
+                        child,
+                        format!("{}/{}", folder_full.trim_end_matches('/'), rel),
+                    ));
+                }
+            }
+        } else if seen_ids.insert(node.id.clone()) {
+            let full = coord
+                .db
+                .resolve_node_path(&node.id)?
+                .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
+            if req.notify_rclone {
+                rclone_hints.push(RcloneRefreshHint {
+                    path: full.clone(),
+                    is_dir: false,
+                    is_deleted: false,
+                });
+            }
+            candidates.push((node, full));
+        }
+    }
+
+    struct FmPendingDl {
+        node: CloudNode,
+        full_cp: String,
+        rel: String,
+        dst: PathBuf,
+        dst_display: String,
+        is_overwrite: bool,
+        use_local_mount: bool,
+        local_mount_root: String,
+    }
+    struct FmPendingUp {
+        node: CloudNode,
+        rel: String,
+        dst: PathBuf,
+    }
+    let mut pending_dls: Vec<FmPendingDl> = Vec::new();
+    let mut pending_ups: Vec<FmPendingUp> = Vec::new();
+
+    for (node, full_cp) in candidates {
+        let rel = SyncCoordinator::strip_monitor_scope(&full_cp, &monitor_prefix)
+            .unwrap_or_else(|| {
+                full_cp
+                    .trim_start_matches(&format!("/{}/", drive.drive_name))
+                    .trim_start_matches('/')
+                    .to_string()
+            });
+
+        if is_excluded_by_keywords(&rel, &exclude_kw) {
+            out.skipped += 1;
+            continue;
+        }
+        if base_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel) {
+            out.skipped += 1;
+            continue;
+        }
+
+        let ext = file_ext_lower(&node.name);
+
+        // 1. Video -> STRM
+        if strm_exts.contains(&ext) {
+            if node.size > 0 && node.size < min_bytes {
+                out.skipped += 1;
+                continue;
+            }
+            let sp = target_strm_file_path(&out_root, &rel);
+            let sp_display = sp.to_string_lossy().replace('\\', "/");
+            let link = build_strm_content(&base_task, &full_cp, &rel);
+            match write_strm_if_changed(&sp, &link, base_task.force_overwrite_strm, req.dry_run) {
+                Ok(StrmWriteOutcome::Created) => {
+                    out.strm_created += 1;
+                    out.succeeded += 1;
+                    if out.messages.len() < 150 {
+                        out.messages
+                            .push(format!("[+STRM] {}\n↳ 写入内容：{}", sp_display, link));
+                    }
+                    events.push(DownstreamChangeEvent {
+                        action: "create".into(),
+                        media_kind: "strm".into(),
+                        is_dir: false,
+                        cloud_rel_path: full_cp,
+                        local_path: sp.to_string_lossy().to_string(),
+                        file_size: node.size,
+                    });
+                }
+                Ok(StrmWriteOutcome::Updated) => {
+                    out.strm_updated += 1;
+                    out.succeeded += 1;
+                    if out.messages.len() < 150 {
+                        out.messages
+                            .push(format!("[~STRM] {}\n↳ 写入内容：{}", sp_display, link));
+                    }
+                    events.push(DownstreamChangeEvent {
+                        action: "create".into(),
+                        media_kind: "strm".into(),
+                        is_dir: false,
+                        cloud_rel_path: full_cp,
+                        local_path: sp.to_string_lossy().to_string(),
+                        file_size: node.size,
+                    });
+                }
+                Ok(StrmWriteOutcome::Unchanged) => {
+                    out.skipped += 1;
+                    if req.dry_run && out.messages.len() < 30 {
+                        out.messages
+                            .push(format!("[=已一致] {}\n↳ 写入内容：{}", sp_display, link));
+                    }
+                }
+                Err(e) => {
+                    out.failed += 1;
+                    out.errors.push(format!("{}: {}", sp_display, e));
+                }
+            }
+            continue;
+        }
+
+        // 2. Metadata -> Download / Overwrite / Upload based on policy
+        if meta_exts.contains(&ext) {
+            let dst = join_rel_path(&out_root, &rel);
+            let local_exists = dst.exists();
+            let same_content = if local_exists {
+                if !node.md5_checksum.is_empty() {
+                    compute_file_md5(&dst)
+                        .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
+                        .unwrap_or(false)
+                } else {
+                    dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == node.size
+                }
+            } else {
+                false
+            };
+            let local_mtime = dst
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let can_upload =
+                !acc.read_only_lock && upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+
+            let dec = evaluate_alive_metadata(
+                &base_task,
+                true,
+                local_exists,
+                same_content,
+                node.modified_time,
+                local_mtime,
+                false,
+                can_upload,
+            );
+
+            match dec {
+                AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
+                    let is_overwrite = dec == AliveMetaDecision::OverwriteLocalFromCloud;
+                    let dst_display = dst.to_string_lossy().replace('\\', "/");
+                    if req.dry_run {
+                        out.meta_downloaded += 1;
+                        out.succeeded += 1;
+                        if out.messages.len() < 150 {
+                            out.messages.push(format!(
+                                "[{}元数据] {}",
+                                if is_overwrite { "~" } else { "+" },
+                                dst_display
+                            ));
+                        }
+                        continue;
+                    }
+                    let use_local_mount = base_task.meta_download_source
+                        == MetaDownloadSource::LocalMount
+                        && !base_task.local_mount_root.trim().is_empty();
+                    pending_dls.push(FmPendingDl {
+                        node,
+                        full_cp,
+                        rel,
+                        dst,
+                        dst_display,
+                        is_overwrite,
+                        use_local_mount,
+                        local_mount_root: base_task.local_mount_root.clone(),
+                    });
+                }
+                AliveMetaDecision::UploadOverwriteToCloud => {
+                    if req.dry_run {
+                        out.meta_uploaded += 1;
+                        out.succeeded += 1;
+                        if out.messages.len() < 150 {
+                            out.messages.push(format!("[↑回传元数据] {}", rel));
+                        }
+                        continue;
+                    }
+                    pending_ups.push(FmPendingUp { node, rel, dst });
+                }
+                AliveMetaDecision::NoOp
+                | AliveMetaDecision::UploadNewToCloud
+                | AliveMetaDecision::DeleteLocal => {
+                    out.skipped += 1;
+                }
+            }
+        }
+    }
+
+    // Concurrent SA-pooled metadata downloads for selected items
+    if !req.dry_run && !pending_dls.is_empty() {
+        let (read_accts, read_pkey, read_strat, _pc, read_cd) =
+            coord.resolve_drive_read_pool(&drive, &acc);
+        let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
+        let desired_conc = req
+            .concurrency
+            .filter(|c| *c > 0)
+            .unwrap_or_else(|| {
+                let (cfg, cap) = if !req.task_id.trim().is_empty() {
+                    (base_task.num_threads, base_task.meta_download_cap)
+                } else {
+                    (0, 0)
+                };
+                SyncCoordinator::resolve_meta_download_streams(
+                    cfg,
+                    read_accts.len(),
+                    read_projects,
+                    cap,
+                    false,
+                    pending_dls.len(),
+                )
+            });
+        let eff_conc = desired_conc.max(1).min(pending_dls.len());
+        let sem = Arc::new(Semaphore::new(eff_conc));
+        let read_accts = Arc::new(read_accts);
+        let mut handles = Vec::with_capacity(pending_dls.len());
+
+        for item in pending_dls {
+            let permit = sem.clone().acquire_owned().await?;
+            let hub = coord.gdrive.clone();
+            let accts = read_accts.clone();
+            let pkey = read_pkey.clone();
+            let did = drive.drive_id.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = permit;
+                let res: Result<()> = async {
+                    if let Some(parent) = item.dst.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    if item.use_local_mount {
+                        let src = join_rel_path(Path::new(&item.local_mount_root), &item.rel);
+                        std::fs::copy(&src, &item.dst)?;
+                    } else {
+                        let bytes = hub
+                            .download_file_bytes_pooled(
+                                &accts,
+                                &pkey,
+                                read_strat,
+                                read_cd,
+                                &did,
+                                &item.node.id,
+                            )
+                            .await?;
+                        std::fs::write(&item.dst, &bytes)?;
+                    }
+                    Ok(())
+                }
+                .await;
+                (item, res)
+            }));
+        }
+
+        for h in handles {
+            if let Ok((item, write_res)) = h.await {
+                match write_res {
+                    Ok(()) => {
+                        out.meta_downloaded += 1;
+                        out.succeeded += 1;
+                        if out.messages.len() < 150 {
+                            out.messages.push(format!(
+                                "[{}元数据] {}",
+                                if item.is_overwrite { "~" } else { "+" },
+                                item.dst_display
+                            ));
+                        }
+                        events.push(DownstreamChangeEvent {
+                            action: if item.is_overwrite {
+                                "update_meta".into()
+                            } else {
+                                "create".into()
+                            },
+                            media_kind: "metadata".into(),
+                            is_dir: false,
+                            cloud_rel_path: item.full_cp,
+                            local_path: item.dst.to_string_lossy().to_string(),
+                            file_size: item.node.size,
+                        });
+                    }
+                    Err(e) => {
+                        out.failed += 1;
+                        out.errors.push(format!("元数据 {}: {}", item.rel, e));
+                    }
+                }
+            }
+        }
+    }
+
+    // Gentle concurrent metadata uploads for selected items
+    if !req.dry_run && !pending_ups.is_empty() {
+        let (w_accts, w_pkey, w_strat, w_cd) =
+            coord.resolve_drive_write_pool(&drive, &acc, None, false);
+        if w_accts.is_empty() {
+            for item in pending_ups {
+                out.failed += 1;
+                out.errors.push(format!(
+                    "回传 {}: 无可用可写账号（请检查只读锁或共享盘写权限）",
+                    item.rel
+                ));
+            }
+        } else {
+            let up_conc = SyncCoordinator::resolve_meta_upload_streams(
+                base_task.meta_upload_streams,
+                w_accts.len(),
+                base_task.meta_upload_cap,
+                pending_ups.len(),
+            );
+            let sem = Arc::new(Semaphore::new(up_conc));
+            let w_accts = Arc::new(w_accts);
+            let mut handles = Vec::with_capacity(pending_ups.len());
+            for item in pending_ups {
+                let permit = sem.clone().acquire_owned().await?;
+                let hub = coord.gdrive.clone();
+                let db = coord.db.clone();
+                let accts = w_accts.clone();
+                let pkey = w_pkey.clone();
+                handles.push(tokio::spawn(async move {
+                    let _permit = permit;
+                    let bytes = match std::fs::read(&item.dst) {
+                        Ok(b) => b,
+                        Err(e) => return (item.rel, Err(format!("读取本地: {}", e))),
+                    };
+                    match hub
+                        .upload_metadata_file_pooled(
+                            &accts,
+                            &pkey,
+                            w_strat,
+                            w_cd,
+                            &item.node.drive_id,
+                            &item.node.parent_id,
+                            Some(&item.node.id),
+                            &item.node.name,
+                            &bytes,
+                        )
+                        .await
+                    {
+                        Ok(updated) => {
+                            let _ = db.record_self_upload(&updated.id, &updated.md5_checksum);
+                            let _ = db.upsert_node(&updated);
+                            (item.rel, Ok(()))
+                        }
+                        Err(e) => (item.rel, Err(format!("回传: {}", e))),
+                    }
+                }));
+            }
+            for h in handles {
+                if let Ok((rel, res)) = h.await {
+                    match res {
+                        Ok(()) => {
+                            out.meta_uploaded += 1;
+                            out.succeeded += 1;
+                            if out.messages.len() < 150 {
+                                out.messages.push(format!("[↑回传元数据] {}", rel));
+                            }
+                        }
+                        Err(e) => {
+                            out.failed += 1;
+                            out.errors.push(format!("{} {}", rel, e));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !req.dry_run && req.notify_rclone && !rclone_hints.is_empty() {
+        let rc_logs = coord
+            .dispatcher
+            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &rclone_hints, false)
+            .await;
+        for msg in rc_logs {
+            coord.emit_log("INFO", "Rclone", msg);
+        }
+    }
+
+    if !req.dry_run && req.notify_emby && !events.is_empty() {
+        let emby_logs = coord
+            .dispatcher
+            .notify_emby_changes(
+                &cfg.emby_servers,
+                &events,
+                &[out_root.to_string_lossy().to_string()],
+            )
+            .await;
+        for msg in emby_logs {
+            coord.emit_log("INFO", "Emby", msg);
+        }
+    }
+
+    Ok(out)
+}
+
+pub fn compare_cloud_vs_local_strm(
+    coord: &SyncCoordinator,
+    req: &FmCompareStrmReq,
+) -> Result<FmCompareStrmResp> {
+    let drive = coord
+        .db
+        .get_drive(req.drive_id.trim())?
+        .ok_or_else(|| anyhow!("网盘不存在"))?;
+    let fid = if req.folder_id.trim().is_empty() {
+        drive.drive_id.clone()
+    } else {
+        req.folder_id.trim().to_string()
+    };
+    let cloud_path = if fid == drive.drive_id {
+        format!("/{}", drive.drive_name)
+    } else {
+        coord
+            .db
+            .resolve_node_path(&fid)?
+            .unwrap_or_else(|| format!("/{}", drive.drive_name))
+    };
+
+    let (local_strm_dir, strm_exts, min_bytes) = if !req.task_id.trim().is_empty() {
+        let t = coord
+            .db
+            .get_task(req.task_id.trim())?
+            .ok_or_else(|| anyhow!("同步任务不存在"))?;
+        let m = t.effective_mappings().into_iter().next().unwrap();
+        let base_strm = SyncCoordinator::resolve_mapping_strm_root(
+            Path::new(&t.strm_output_dir),
+            &m.strm_sub_dir,
+        );
+        let monitor_prefix = SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+        let sub_dir = if let Some(rel) = SyncCoordinator::strip_monitor_scope(&cloud_path, &monitor_prefix) {
+            base_strm.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+        } else {
+            base_strm
+        };
+        (
+            sub_dir,
+            parse_ext_set(&t.strm_exts),
+            (t.min_video_size_mb as i64) * 1024 * 1024,
+        )
+    } else {
+        if req.local_strm_dir.trim().is_empty() {
+            bail!("请选择关联同步任务或填写本地 STRM 目录");
+        }
+        let d = &coord.db.load_config()?.strm_defaults;
+        (
+            PathBuf::from(req.local_strm_dir.trim()),
+            parse_ext_set(&d.default_strm_exts),
+            (d.default_min_video_size_mb as i64) * 1024 * 1024,
+        )
+    };
+
+    let sub = coord
+        .db
+        .list_subtree_files_with_rel_path(&drive.drive_id, &fid)?;
+    let mut expected_rel_strms: HashSet<String> = HashSet::new();
+    let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
+    let mut matched_count = 0usize;
+
+    for (node, rel_path) in sub {
+        if node.is_dir {
+            continue;
+        }
+        let ext = file_ext_lower(&node.name);
+        if !strm_exts.contains(&ext) {
+            continue;
+        }
+        if node.size > 0 && node.size < min_bytes {
+            continue;
+        }
+        let sp = target_strm_file_path(&local_strm_dir, &rel_path);
+        let strm_rel = sp
+            .strip_prefix(&local_strm_dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| rel_path.clone());
+        if !expected_rel_strms.insert(strm_rel) {
+            continue;
+        }
+        if sp.exists() {
+            matched_count += 1;
+        } else if missing_local.len() < 500 {
+            missing_local.push(FmCompareMissingItem {
+                node_id: node.id,
+                rel_path,
+                size: node.size,
+            });
+        }
+    }
+
+    let mut orphan_local: Vec<FmCompareOrphanItem> = Vec::new();
+    if local_strm_dir.exists() {
+        for entry in WalkDir::new(&local_strm_dir).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let p = entry.path();
+            if file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm" {
+                continue;
+            }
+            if let Ok(rel) = p.strip_prefix(&local_strm_dir) {
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if !expected_rel_strms.contains(&rel_s) && orphan_local.len() < 500 {
+                    orphan_local.push(FmCompareOrphanItem {
+                        local_path: p.to_string_lossy().replace('\\', "/"),
+                        rel_path: rel_s,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(FmCompareStrmResp {
+        cloud_path,
+        local_strm_dir: local_strm_dir.to_string_lossy().replace('\\', "/"),
+        matched_count,
+        missing_local,
+        orphan_local,
+    })
+}
+
+pub async fn notify_refresh_paths(
+    coord: &SyncCoordinator,
+    req: &FmNotifyRefreshReq,
+) -> Result<FmOpResult> {
+    let cfg = coord.db.load_config()?;
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    if req.paths.is_empty() {
+        return Ok(out);
+    }
+
+    let drive_prefix = if req.medium == "gdrive" && !req.drive_id.trim().is_empty() {
+        coord
+            .db
+            .get_drive(req.drive_id.trim())?
+            .map(|d| format!("/{}", d.drive_name.trim_matches('/')))
+    } else {
+        None
+    };
+
+    let normalized_paths: Vec<String> = req
+        .paths
+        .iter()
+        .map(|raw| {
+            let p = raw.trim().replace('\\', "/");
+            if let Some(ref prefix) = drive_prefix {
+                if p == *prefix || p.starts_with(&format!("{}/", prefix)) {
+                    p
+                } else {
+                    let rel = p.trim_start_matches('/');
+                    if rel.is_empty() {
+                        prefix.clone()
+                    } else {
+                        format!("{}/{}", prefix, rel)
+                    }
+                }
+            } else {
+                p
+            }
+        })
+        .collect();
+
+    if req.refresh_rclone {
+        let hints: Vec<RcloneRefreshHint> = normalized_paths
+            .iter()
+            .map(|p| RcloneRefreshHint {
+                path: p.clone(),
+                is_dir: true,
+                is_deleted: false,
+            })
+            .collect();
+        let logs = coord
+            .dispatcher
+            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &hints, true)
+            .await;
+        for m in logs {
+            coord.emit_log("INFO", "Rclone", m.clone());
+            out.messages.push(m);
+            out.succeeded += 1;
+        }
+    }
+
+    if req.refresh_emby {
+        if req.medium == "gdrive" {
+            let note = "云端路径直接通知 Emby 依赖「媒体服务器」中的路径映射；若未映射，建议切换到对应本地 STRM 目录触发刷新。".to_string();
+            coord.emit_log("WARN", "Emby", note.clone());
+            out.messages.push(note);
+        }
+        let events: Vec<DownstreamChangeEvent> = normalized_paths
+            .iter()
+            .map(|p| DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "folder".into(),
+                is_dir: true,
+                cloud_rel_path: p.clone(),
+                local_path: p.clone(),
+                file_size: 0,
+            })
+            .collect();
+        let logs = coord
+            .dispatcher
+            .notify_emby_changes(&cfg.emby_servers, &events, &[])
+            .await;
+        for m in logs {
+            coord.emit_log("INFO", "Emby", m.clone());
+            out.messages.push(m);
+            out.succeeded += 1;
+        }
+    }
+
+    Ok(out)
+}
+
+pub fn organize_local_dir(req: &FmLocalOrganizeReq) -> Result<FmLocalOrganizeResp> {
+    let root = PathBuf::from(req.root_path.trim());
+    if is_protected_system_path(&root) {
+        bail!("禁止对系统根目录执行整理");
+    }
+    if !root.exists() || !root.is_dir() {
+        bail!("本地目录 '{}' 不存在", req.root_path);
+    }
+
+    let mut resp = FmLocalOrganizeResp {
+        root_path: root.to_string_lossy().replace('\\', "/"),
+        dry_run: req.dry_run,
+        empty_dirs: 0,
+        orphan_metas: 0,
+        zero_files: 0,
+        deleted_total: 0,
+        items: Vec::new(),
+        errors: Vec::new(),
+    };
+
+    // Index which directories (and their ancestors) contain at least one video or .strm file
+    let mut dirs_with_media: HashSet<PathBuf> = HashSet::new();
+    let mut dirs_with_descendant_media: HashSet<PathBuf> = HashSet::new();
+    let mut all_files: Vec<PathBuf> = Vec::new();
+    let mut all_dirs: Vec<PathBuf> = Vec::new();
+
+    for entry in WalkDir::new(&root).into_iter().flatten() {
+        let p = entry.path().to_path_buf();
+        if entry.file_type().is_dir() {
+            if p != root {
+                all_dirs.push(p);
+            }
+        } else if entry.file_type().is_file() {
+            let fname = entry.file_name().to_string_lossy();
+            let ext = file_ext_lower(&fname);
+            if ext == ".strm" || VIDEO_EXTS.contains(&ext.as_str()) {
+                if let Some(parent) = p.parent() {
+                    dirs_with_media.insert(parent.to_path_buf());
+                    let mut cur = parent.to_path_buf();
+                    while cur.starts_with(&root) {
+                        dirs_with_descendant_media.insert(cur.clone());
+                        match cur.parent() {
+                            Some(pp) if pp != cur => cur = pp.to_path_buf(),
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            all_files.push(p);
+        }
+    }
+
+    let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
+
+    // 1. 0-byte files
+    if req.clean_zero_files {
+        for f in &all_files {
+            if f.metadata().map(|m| m.len()).unwrap_or(1) == 0 {
+                resp.zero_files += 1;
+                if !req.dry_run {
+                    match std::fs::remove_file(f) {
+                        Ok(_) => {
+                            resp.deleted_total += 1;
+                            deleted_paths.insert(f.clone());
+                        }
+                        Err(e) => resp.errors.push(format!("{}: {}", f.display(), e)),
+                    }
+                } else {
+                    deleted_paths.insert(f.clone());
+                }
+                if resp.items.len() < 300 {
+                    resp.items.push(FmLocalOrganizeItem {
+                        kind: "zero_file".into(),
+                        path: f.to_string_lossy().replace('\\', "/"),
+                        detail: "0 字节空文件".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Orphan metadata files (NFO/images/subtitles in folders with no video/STRM)
+    if req.clean_orphan_metas {
+        for f in &all_files {
+            if deleted_paths.contains(f) {
+                continue;
+            }
+            let fname = f
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let ext = file_ext_lower(&fname);
+            if !META_ORGANIZE_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            let Some(parent) = f.parent() else { continue };
+            if dirs_with_media.contains(parent) {
+                continue;
+            }
+            // Protect show-root metadata if any child Season folder still has media
+            if SHOW_ROOT_META_NAMES.contains(&fname.as_str())
+                && dirs_with_descendant_media.contains(parent)
+            {
+                continue;
+            }
+            resp.orphan_metas += 1;
+            if !req.dry_run {
+                match std::fs::remove_file(f) {
+                    Ok(_) => {
+                        resp.deleted_total += 1;
+                        deleted_paths.insert(f.clone());
+                    }
+                    Err(e) => resp.errors.push(format!("{}: {}", f.display(), e)),
+                }
+            } else {
+                deleted_paths.insert(f.clone());
+            }
+            if resp.items.len() < 300 {
+                resp.items.push(FmLocalOrganizeItem {
+                    kind: "orphan_meta".into(),
+                    path: f.to_string_lossy().replace('\\', "/"),
+                    detail: "所在目录无对应视频或 STRM".into(),
+                });
+            }
+        }
+    }
+
+    // 3. Bottom-up empty directories
+    if req.clean_empty_dirs {
+        all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+        for d in all_dirs {
+            let is_empty_after = if req.dry_run {
+                std::fs::read_dir(&d)
+                    .map(|rd| {
+                        rd.flatten()
+                            .all(|e| deleted_paths.contains(&e.path()))
+                    })
+                    .unwrap_or(false)
+            } else {
+                std::fs::read_dir(&d)
+                    .map(|mut rd| rd.next().is_none())
+                    .unwrap_or(false)
+            };
+            if is_empty_after {
+                resp.empty_dirs += 1;
+                if !req.dry_run {
+                    match std::fs::remove_dir(&d) {
+                        Ok(_) => {
+                            resp.deleted_total += 1;
+                            deleted_paths.insert(d.clone());
+                        }
+                        Err(e) => resp.errors.push(format!("{}: {}", d.display(), e)),
+                    }
+                } else {
+                    deleted_paths.insert(d.clone());
+                }
+                if resp.items.len() < 300 {
+                    resp.items.push(FmLocalOrganizeItem {
+                        kind: "empty_dir".into(),
+                        path: d.to_string_lossy().replace('\\', "/"),
+                        detail: "空文件夹".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_smart_batch_rename_episode_regex_and_conflict_detection() {
+        let items = vec![
+            FmBatchRenameItemInput {
+                id: "1".into(),
+                name: "[LoliHouse] 葬送的芙莉莲 - 01 [1080p].mkv".into(),
+                is_dir: false,
+                parent_id: "p1".into(),
+            },
+            FmBatchRenameItemInput {
+                id: "2".into(),
+                name: "[LoliHouse] 葬送的芙莉莲 - 02 [1080p].mkv".into(),
+                is_dir: false,
+                parent_id: "p1".into(),
+            },
+        ];
+        let mut siblings = HashMap::new();
+        siblings.insert(
+            "p1".to_string(),
+            items.iter().map(|i| i.name.clone()).collect(),
+        );
+
+        // 1. Episode template formatting with season & offset
+        let rule_ep = FmBatchRenameRule {
+            mode: "episode".into(),
+            find: String::new(),
+            replace: String::new(),
+            use_regex: false,
+            case_sensitive: false,
+            include_ext: false,
+            prefix: String::new(),
+            suffix: String::new(),
+            trim_start: 0,
+            trim_end: 0,
+            title: "葬送的芙莉莲".into(),
+            season: Some(1),
+            ep_offset: 0,
+            ep_pad: 2,
+            keep_tags: true,
+            start_num: 1,
+            step: 1,
+            template: "{title} S{season}E{ep}{tags}{ext}".into(),
+        };
+        let rows = compute_batch_rename_preview(&items, &rule_ep, &siblings).unwrap();
+        assert_eq!(rows[0].new_name, "葬送的芙莉莲 S01E01 [1080p].mkv");
+        assert_eq!(rows[1].new_name, "葬送的芙莉莲 S01E02 [1080p].mkv");
+        assert!(rows.iter().all(|r| r.conflict.is_none() && r.changed));
+
+        // 2. Duplicate target collision must be flagged
+        let rule_dup = FmBatchRenameRule {
+            mode: "sequence".into(),
+            template: "SameName{ext}".into(),
+            ..rule_ep.clone()
+        };
+        let dup_rows = compute_batch_rename_preview(&items, &rule_dup, &siblings).unwrap();
+        assert!(dup_rows.iter().all(|r| r.conflict.is_some()));
+
+        // 3. Regex find & replace
+        let rule_re = FmBatchRenameRule {
+            mode: "replace".into(),
+            find: r"^\[LoliHouse\]\s*".into(),
+            replace: "".into(),
+            use_regex: true,
+            ..rule_ep
+        };
+        let re_rows = compute_batch_rename_preview(&items, &rule_re, &siblings).unwrap();
+        assert_eq!(re_rows[0].new_name, "葬送的芙莉莲 - 01 [1080p].mkv");
+    }
+
+    #[test]
+    fn test_local_organize_dry_run_and_execute_protects_show_root_meta() {
+        let tmp = std::env::temp_dir().join(format!(
+            "strmflow_fm_org_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let show = tmp.join("ShowA");
+        let s1 = show.join("Season 1");
+        let dead = tmp.join("DeadShow");
+        let empty = tmp.join("EmptyFolder").join("SubEmpty");
+        std::fs::create_dir_all(&s1).unwrap();
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+
+        // Surviving media + show root poster (must be kept!)
+        std::fs::write(s1.join("E01.strm"), "/mnt/ShowA/S01E01.mkv").unwrap();
+        std::fs::write(show.join("tvshow.nfo"), "<tvshow/>").unwrap();
+        // Orphan metadata in dead show (should be cleaned)
+        std::fs::write(dead.join("E01.nfo"), "<episode/>").unwrap();
+        // 0-byte empty file (should be cleaned)
+        std::fs::write(tmp.join("broken.tmp"), b"").unwrap();
+
+        let dry = organize_local_dir(&FmLocalOrganizeReq {
+            root_path: tmp.to_string_lossy().to_string(),
+            dry_run: true,
+            clean_empty_dirs: true,
+            clean_orphan_metas: true,
+            clean_zero_files: true,
+        })
+        .unwrap();
+        assert_eq!(dry.zero_files, 1);
+        assert_eq!(dry.orphan_metas, 1);
+        assert_eq!(dry.empty_dirs, 3); // SubEmpty, EmptyFolder, DeadShow (becomes empty after E01.nfo removed)
+        assert!(dead.join("E01.nfo").exists());
+
+        let exec = organize_local_dir(&FmLocalOrganizeReq {
+            root_path: tmp.to_string_lossy().to_string(),
+            dry_run: false,
+            clean_empty_dirs: true,
+            clean_orphan_metas: true,
+            clean_zero_files: true,
+        })
+        .unwrap();
+        assert_eq!(exec.deleted_total, 5);
+        assert!(show.join("tvshow.nfo").exists());
+        assert!(s1.join("E01.strm").exists());
+        assert!(!dead.exists());
+        assert!(!tmp.join("EmptyFolder").exists());
+        assert!(!tmp.join("broken.tmp").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_protected_system_path_guard() {
+        assert!(is_protected_system_path(Path::new("/")));
+        assert!(is_protected_system_path(Path::new("/etc")));
+        assert!(is_protected_system_path(Path::new("C:\\")));
+        assert!(!is_protected_system_path(Path::new("/Media/strm")));
+    }
+
+    #[tokio::test]
+    async fn test_fm_sync_selected_dry_run_and_meta_conflict_policy() {
+        let tmp = std::env::temp_dir().join(format!(
+            "strmflow_fm_sync_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let db_path = tmp.join("test.db");
+        let mount_dir = tmp.join("mount");
+        let out_dir = tmp.join("out");
+        std::fs::create_dir_all(mount_dir.join("ShowA")).unwrap();
+        std::fs::create_dir_all(out_dir.join("ShowA")).unwrap();
+
+        // Mount source metadata & existing local metadata with different content & size
+        std::fs::write(mount_dir.join("ShowA/E01.nfo"), "<cloud-new-nfo-v2/>").unwrap();
+        std::fs::write(out_dir.join("ShowA/E01.nfo"), "<local-old/>").unwrap();
+
+        let db = Database::open(&db_path).unwrap();
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        db.upsert_account(&GoogleAccount {
+            id: "acc1".into(),
+            name: "test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: chrono::Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "anime".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 3,
+        })
+        .unwrap();
+        db.upsert_node(&CloudNode {
+            id: "dir-show".into(),
+            drive_id: "drv1".into(),
+            parent_id: "drv1".into(),
+            name: "ShowA".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        })
+        .unwrap();
+        db.upsert_node(&CloudNode {
+            id: "vid-1".into(),
+            drive_id: "drv1".into(),
+            parent_id: "dir-show".into(),
+            name: "E01.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 200 * 1024 * 1024,
+            md5_checksum: String::new(),
+            modified_time: 2000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        })
+        .unwrap();
+        db.upsert_node(&CloudNode {
+            id: "nfo-1".into(),
+            drive_id: "drv1".into(),
+            parent_id: "dir-show".into(),
+            name: "E01.nfo".into(),
+            mime_type: "text/xml".into(),
+            is_dir: false,
+            size: 19,
+            md5_checksum: String::new(),
+            modified_time: 2000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        })
+        .unwrap();
+
+        // 1) Dry-run with CloudOverwrite must NOT touch disk
+        let dry = sync_selected_from_cloud(
+            &coord,
+            &FmSyncSelectedReq {
+                drive_id: "drv1".into(),
+                item_ids: vec!["dir-show".into()],
+                task_id: String::new(),
+                output_dir: out_dir.to_string_lossy().to_string(),
+                local_mount_root: Some(mount_dir.to_string_lossy().to_string()),
+                dry_run: true,
+                strm_mode: Some(StrmMode::Local),
+                cloud_link_type: None,
+                cloud_base_url: None,
+                cloud_url_suffix: None,
+                strm_strip_prefix: None,
+                strm_exts: Some(".mkv".into()),
+                min_video_size_mb: Some(10),
+                exclude_keywords: None,
+                skip_bdmv_fragments: Some(true),
+                force_overwrite_strm: Some(false),
+                download_missing_meta: Some(true),
+                meta_download_source: Some(MetaDownloadSource::LocalMount),
+                meta_exts: Some(".nfo".into()),
+                conflict_policy: Some(MetaConflictPolicy::CloudOverwrite),
+                upload_meta_whitelist: None,
+                notify_emby: false,
+                notify_rclone: false,
+                concurrency: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry.strm_created, 1);
+        assert_eq!(dry.meta_downloaded, 1);
+        assert!(!out_dir.join("ShowA/E01.strm").exists());
+        assert_eq!(
+            std::fs::read_to_string(out_dir.join("ShowA/E01.nfo")).unwrap(),
+            "<local-old/>"
+        );
+
+        // 2) Real run with KeepLocal creates STRM but preserves local NFO
+        let keep_res = sync_selected_from_cloud(
+            &coord,
+            &FmSyncSelectedReq {
+                drive_id: "drv1".into(),
+                item_ids: vec!["dir-show".into()],
+                task_id: String::new(),
+                output_dir: out_dir.to_string_lossy().to_string(),
+                local_mount_root: Some(mount_dir.to_string_lossy().to_string()),
+                dry_run: false,
+                strm_mode: Some(StrmMode::Local),
+                cloud_link_type: None,
+                cloud_base_url: None,
+                cloud_url_suffix: None,
+                strm_strip_prefix: None,
+                strm_exts: Some(".mkv".into()),
+                min_video_size_mb: Some(10),
+                exclude_keywords: None,
+                skip_bdmv_fragments: Some(true),
+                force_overwrite_strm: Some(false),
+                download_missing_meta: Some(true),
+                meta_download_source: Some(MetaDownloadSource::LocalMount),
+                meta_exts: Some(".nfo".into()),
+                conflict_policy: Some(MetaConflictPolicy::KeepLocal),
+                upload_meta_whitelist: None,
+                notify_emby: false,
+                notify_rclone: false,
+                concurrency: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(keep_res.strm_created, 1);
+        assert_eq!(keep_res.meta_downloaded, 0);
+        assert!(out_dir.join("ShowA/E01.strm").exists());
+        assert_eq!(
+            std::fs::read_to_string(out_dir.join("ShowA/E01.nfo")).unwrap(),
+            "<local-old/>"
+        );
+
+        // 3) Real run with CloudOverwrite overwrites local NFO from mount
+        let ov_res = sync_selected_from_cloud(
+            &coord,
+            &FmSyncSelectedReq {
+                drive_id: "drv1".into(),
+                item_ids: vec!["dir-show".into()],
+                task_id: String::new(),
+                output_dir: out_dir.to_string_lossy().to_string(),
+                local_mount_root: Some(mount_dir.to_string_lossy().to_string()),
+                dry_run: false,
+                strm_mode: Some(StrmMode::Local),
+                cloud_link_type: None,
+                cloud_base_url: None,
+                cloud_url_suffix: None,
+                strm_strip_prefix: None,
+                strm_exts: Some(".mkv".into()),
+                min_video_size_mb: Some(10),
+                exclude_keywords: None,
+                skip_bdmv_fragments: Some(true),
+                force_overwrite_strm: Some(false),
+                download_missing_meta: Some(true),
+                meta_download_source: Some(MetaDownloadSource::LocalMount),
+                meta_exts: Some(".nfo".into()),
+                conflict_policy: Some(MetaConflictPolicy::CloudOverwrite),
+                upload_meta_whitelist: None,
+                notify_emby: false,
+                notify_rclone: false,
+                concurrency: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ov_res.meta_downloaded, 1);
+        assert_eq!(
+            std::fs::read_to_string(out_dir.join("ShowA/E01.nfo")).unwrap(),
+            "<cloud-new-nfo-v2/>"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

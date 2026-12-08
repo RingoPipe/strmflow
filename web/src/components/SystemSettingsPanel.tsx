@@ -1,0 +1,636 @@
+import React, { useRef, useState } from 'react';
+import { Download, Save, Trash2, Upload } from 'lucide-react';
+import type { AppConfig, CloudLinkType, StrmDefaultsConfig, StrmMode } from '../types';
+import { api } from '../api';
+import {
+  CopyButton,
+  FormRow,
+  Panel,
+  SecretInput,
+  Switch,
+  btnDangerCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+  selectCls,
+} from './UiPrimitives';
+
+type SettingsSection = 'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'backup';
+
+const DEFAULT_STRM_DEFS: StrmDefaultsConfig = {
+  default_strm_output_root: './strm_output',
+  default_strm_mode: 'cloud',
+  default_cloud_link_type: 'cd2',
+  default_cloud_base_url: 'http://127.0.0.1:19798',
+  default_cloud_url_suffix: '',
+  default_strm_exts: '.mkv;.mp4;.avi;.ts;.m2ts;.iso;.mov;.wmv;.flv;.rmvb;.webm',
+  default_meta_exts: '.nfo;.jpg;.jpeg;.png;.webp;.tbn;.svg;.ass;.srt;.ssa;.sup',
+  default_upload_whitelist: '.nfo;.jpg;.jpeg;.png;.svg;.ass;.srt;.sup',
+  default_exclude_keywords: 'sample;预告;@eaDir',
+  default_min_video_size_mb: 10,
+};
+
+export function SystemSettingsPanel({
+  config,
+  onSaveConfig,
+  notify,
+}: {
+  config: AppConfig;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  const [sec, setSec] = useState<SettingsSection>('auth');
+  const [draft, setDraft] = useState<AppConfig>(() => ({
+    ...structuredClone(config),
+    strm_defaults: { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) },
+  }));
+  const [saving, setSaving] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const defs = draft.strm_defaults || DEFAULT_STRM_DEFS;
+  const setDefs = (patch: Partial<StrmDefaultsConfig>) =>
+    setDraft({ ...draft, strm_defaults: { ...defs, ...patch } });
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveConfig(draft);
+      notify('success', '系统设置已保存');
+    } catch (e: any) {
+      notify('error', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const gdCallback = `${
+    (draft.server.public_url || 'https://example.com').replace(/\/+$/, '')
+  }/${(draft.server.gd_webhook_path || '/gd-webhook').replace(/^\/+/, '')}`;
+
+  const sections: { key: SettingsSection; label: string }[] = [
+    { key: 'auth', label: '常规与访问鉴权' },
+    { key: 'network', label: '网络代理与限流' },
+    { key: 'webhook', label: 'Google Push 监听' },
+    { key: 'defaults', label: '默认同步规则' },
+    { key: 'logging', label: '日志文件策略' },
+    { key: 'backup', label: '配置备份与恢复' },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-5 items-start">
+        {/* 二级左侧分类菜单 */}
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 space-y-1 shadow-sm">
+          {sections.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              onClick={() => setSec(s.key)}
+              className={`w-full text-left rounded-md px-3 py-2 text-[13px] font-medium transition-colors ${
+                sec === s.key
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        {/* 右侧配置表单 */}
+        <Panel
+          title={sections.find((s) => s.key === sec)?.label}
+          right={
+            sec !== 'backup' ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSave}
+                className={btnPrimaryCls}
+              >
+                <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存当前设置'}
+              </button>
+            ) : undefined
+          }
+        >
+          {sec === 'auth' && (
+            <div className="max-w-2xl space-y-1">
+              <FormRow label="登录密码鉴权">
+                <div className="pt-1">
+                  <Switch
+                    checked={draft.auth.enabled}
+                    onChange={(v) =>
+                      setDraft({ ...draft, auth: { ...draft.auth, enabled: v } })
+                    }
+                  />
+                </div>
+              </FormRow>
+              <FormRow label="管理员账号">
+                <input
+                  value={draft.auth.username}
+                  onChange={(e) =>
+                    setDraft({ ...draft, auth: { ...draft.auth, username: e.target.value } })
+                  }
+                  className={inputCls}
+                />
+              </FormRow>
+              <FormRow label="管理员密码">
+                <SecretInput
+                  value={draft.auth.password}
+                  onChange={(v) =>
+                    setDraft({ ...draft, auth: { ...draft.auth, password: v } })
+                  }
+                  placeholder="留空保持不变"
+                />
+              </FormRow>
+              <FormRow label="API Bearer Token">
+                <div className="flex gap-1.5">
+                  <div className="flex-1">
+                    <SecretInput
+                      value={draft.auth.api_token}
+                      onChange={(v) =>
+                        setDraft({ ...draft, auth: { ...draft.auth, api_token: v } })
+                      }
+                      placeholder="留空保持不变"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        auth: { ...draft.auth, api_token: crypto.randomUUID() },
+                      })
+                    }
+                    className={btnSecondaryCls}
+                  >
+                    重新生成
+                  </button>
+                </div>
+              </FormRow>
+              <FormRow label="限制域名访问" tip="仅允许通过下方配置的公网域名访问面板">
+                <div className="pt-1">
+                  <Switch
+                    checked={draft.server.restrict_to_domain ?? false}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        server: { ...draft.server, restrict_to_domain: v },
+                      })
+                    }
+                  />
+                </div>
+              </FormRow>
+              <FormRow label="启用内置 SSL">
+                <div className="pt-1">
+                  <Switch
+                    checked={draft.server.ssl_enabled ?? false}
+                    onChange={(v) =>
+                      setDraft({ ...draft, server: { ...draft.server, ssl_enabled: v } })
+                    }
+                  />
+                </div>
+              </FormRow>
+              {draft.server.ssl_enabled && (
+                <>
+                  <FormRow label="SSL 证书路径">
+                    <input
+                      value={draft.server.ssl_cert_path || ''}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          server: { ...draft.server, ssl_cert_path: e.target.value },
+                        })
+                      }
+                      className={`${inputCls} font-mono text-xs`}
+                    />
+                  </FormRow>
+                  <FormRow label="SSL 私钥路径">
+                    <input
+                      value={draft.server.ssl_key_path || ''}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          server: { ...draft.server, ssl_key_path: e.target.value },
+                        })
+                      }
+                      className={`${inputCls} font-mono text-xs`}
+                    />
+                  </FormRow>
+                </>
+              )}
+            </div>
+          )}
+
+          {sec === 'network' && (
+            <div className="max-w-2xl space-y-1">
+              <FormRow label="代理服务器" tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram">
+                <input
+                  value={draft.google.proxy_url}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      google: { ...draft.google, proxy_url: e.target.value },
+                    })
+                  }
+                  placeholder="http://127.0.0.1:7890"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="Google API 速率 (QPS)">
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0.5}
+                  max={10}
+                  value={draft.google.qps_limit}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      google: { ...draft.google, qps_limit: Number(e.target.value) || 4 },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="分页请求延迟 (ms)">
+                <input
+                  type="number"
+                  min={0}
+                  value={draft.google.list_delay_ms ?? 250}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      google: { ...draft.google, list_delay_ms: Number(e.target.value) || 0 },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="个人云端硬盘名称">
+                <input
+                  value={draft.google.personal_drive_alias}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      google: { ...draft.google, personal_drive_alias: e.target.value },
+                    })
+                  }
+                  className={inputCls}
+                />
+              </FormRow>
+            </div>
+          )}
+
+          {sec === 'webhook' && (
+            <div className="max-w-2xl space-y-1">
+              <FormRow label="公网 HTTPS 域名" tip="向 Google 注册实时 Watch 通道必填">
+                <input
+                  value={draft.server.public_url}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      server: { ...draft.server, public_url: e.target.value },
+                    })
+                  }
+                  placeholder="https://strm.example.com"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="接收路径">
+                <input
+                  value={draft.server.gd_webhook_path}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      server: { ...draft.server, gd_webhook_path: e.target.value },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="校验密钥">
+                <SecretInput
+                  value={draft.server.gd_webhook_secret}
+                  onChange={(v) =>
+                    setDraft({
+                      ...draft,
+                      server: { ...draft.server, gd_webhook_secret: v },
+                    })
+                  }
+                />
+              </FormRow>
+              <FormRow label="完整回调 URL">
+                <div className="flex gap-1.5">
+                  <input
+                    readOnly
+                    value={gdCallback}
+                    className={`${inputCls} font-mono text-xs bg-slate-50 dark:bg-zinc-950 flex-1`}
+                  />
+                  <CopyButton text={gdCallback} />
+                </div>
+              </FormRow>
+              <FormRow label="聚批防抖窗口 (秒)">
+                <input
+                  type="number"
+                  min={1}
+                  value={draft.server.debounce_seconds}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      server: {
+                        ...draft.server,
+                        debounce_seconds: Number(e.target.value) || 5,
+                      },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="Rclone 刷新后等待 (秒)">
+                <input
+                  type="number"
+                  min={0}
+                  value={draft.server.rclone_wait_seconds ?? 5}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      server: {
+                        ...draft.server,
+                        rclone_wait_seconds: Number(e.target.value) || 0,
+                      },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="定时轮询间隔 (分钟)">
+                <input
+                  type="number"
+                  min={1}
+                  value={draft.server.fallback_poll_minutes}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      server: {
+                        ...draft.server,
+                        fallback_poll_minutes: Number(e.target.value) || 15,
+                      },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+            </div>
+          )}
+
+          {sec === 'defaults' && (
+            <div className="max-w-2xl space-y-1">
+              <FormRow label="默认输出根目录" tip="新建同步任务时自动填入的输出根目录">
+                <input
+                  value={defs.default_strm_output_root}
+                  onChange={(e) => setDefs({ default_strm_output_root: e.target.value })}
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="默认 STRM 模式">
+                <select
+                  value={defs.default_strm_mode}
+                  onChange={(e) => setDefs({ default_strm_mode: e.target.value as StrmMode })}
+                  className={selectCls}
+                >
+                  <option value="cloud">远程直链 URL</option>
+                  <option value="local">本地挂载路径</option>
+                </select>
+              </FormRow>
+              <FormRow label="默认直链协议">
+                <select
+                  value={defs.default_cloud_link_type}
+                  onChange={(e) =>
+                    setDefs({ default_cloud_link_type: e.target.value as CloudLinkType })
+                  }
+                  className={selectCls}
+                >
+                  <option value="cd2">CloudDrive2</option>
+                  <option value="alist">Alist / OpenList</option>
+                  <option value="fastemby_redia">FastEmby / Redia</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </FormRow>
+              <FormRow label="默认直链 Base URL">
+                <input
+                  value={defs.default_cloud_base_url}
+                  onChange={(e) => setDefs({ default_cloud_base_url: e.target.value })}
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="默认视频扩展名">
+                <input
+                  value={defs.default_strm_exts}
+                  onChange={(e) => setDefs({ default_strm_exts: e.target.value })}
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="默认元数据扩展名">
+                <input
+                  value={defs.default_meta_exts}
+                  onChange={(e) => setDefs({ default_meta_exts: e.target.value })}
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="默认排除关键词">
+                <input
+                  value={defs.default_exclude_keywords}
+                  onChange={(e) => setDefs({ default_exclude_keywords: e.target.value })}
+                  className={inputCls}
+                />
+              </FormRow>
+              <FormRow label="默认最小体积 (MB)">
+                <input
+                  type="number"
+                  value={defs.default_min_video_size_mb}
+                  onChange={(e) =>
+                    setDefs({ default_min_video_size_mb: Number(e.target.value) || 0 })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+            </div>
+          )}
+
+          {sec === 'logging' && (
+            <div className="max-w-2xl space-y-1">
+              <FormRow label="日志级别">
+                <select
+                  value={draft.logging.log_level}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      logging: { ...draft.logging, log_level: e.target.value },
+                    })
+                  }
+                  className={`${selectCls} w-48`}
+                >
+                  <option value="quiet">quiet (仅告警与错误)</option>
+                  <option value="info">info (标准)</option>
+                  <option value="debug">debug (调试)</option>
+                </select>
+              </FormRow>
+              <FormRow label="写入磁盘日志">
+                <div className="pt-1">
+                  <Switch
+                    checked={draft.logging.log_save_enabled}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        logging: { ...draft.logging, log_save_enabled: v },
+                      })
+                    }
+                  />
+                </div>
+              </FormRow>
+              <FormRow label="日志存储目录">
+                <input
+                  value={draft.logging.log_dir}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      logging: { ...draft.logging, log_dir: e.target.value },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </FormRow>
+              <FormRow label="单文件上限 (MB)">
+                <input
+                  type="number"
+                  value={draft.logging.log_max_size_mb}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      logging: {
+                        ...draft.logging,
+                        log_max_size_mb: Number(e.target.value) || 10,
+                      },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="过期日志清理">
+                <div className="pt-1">
+                  <Switch
+                    checked={draft.logging.cleanup_enabled}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        logging: { ...draft.logging, cleanup_enabled: v },
+                      })
+                    }
+                  />
+                </div>
+              </FormRow>
+              <FormRow label="保留天数">
+                <input
+                  type="number"
+                  value={draft.logging.retention_days}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      logging: {
+                        ...draft.logging,
+                        retention_days: Number(e.target.value) || 7,
+                      },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="清理 Cron">
+                <input
+                  value={draft.logging.cleanup_cron}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      logging: { ...draft.logging, cleanup_cron: e.target.value },
+                    })
+                  }
+                  className={`${inputCls} font-mono text-xs w-40`}
+                />
+              </FormRow>
+              <FormRow label="磁盘清理">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!confirm('确认删除日志目录下的全部历史日志文件？')) return;
+                    const res = await api.clearFileLogs();
+                    notify('info', `已删除 ${res.removed_files} 个日志文件`);
+                  }}
+                  className={btnDangerCls}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> 立即清理日志文件
+                </button>
+              </FormRow>
+            </div>
+          )}
+
+          {sec === 'backup' && (
+            <div className="max-w-xl space-y-3">
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const r = new FileReader();
+                  r.onload = async () => {
+                    try {
+                      const parsed = JSON.parse(String(r.result)) as AppConfig;
+                      setDraft(parsed);
+                      await onSaveConfig(parsed);
+                      notify('success', '配置已恢复');
+                    } catch (err: any) {
+                      notify('error', err.message);
+                    }
+                  };
+                  r.readAsText(f);
+                  e.target.value = '';
+                }}
+              />
+              <FormRow label="导出配置">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([JSON.stringify(draft, null, 2)], {
+                      type: 'application/json',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `strmflow-config-${new Date().toISOString().slice(0, 10)}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className={btnSecondaryCls}
+                >
+                  <Download className="h-3.5 w-3.5" /> 导出 JSON 配置文件
+                </button>
+              </FormRow>
+              <FormRow label="导入恢复">
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className={btnSecondaryCls}
+                >
+                  <Upload className="h-3.5 w-3.5" /> 选择 JSON 文件恢复
+                </button>
+              </FormRow>
+            </div>
+          )}
+        </Panel>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,910 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  Database,
+  FolderOpen,
+  FolderSync,
+  HardDrive,
+  History,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  Loader2,
+  Lock,
+  LogOut,
+  Moon,
+  Pause,
+  Play,
+  Server,
+  Settings,
+  ShieldAlert,
+  Square,
+  Sun,
+  Terminal,
+  Tv,
+  Workflow,
+} from 'lucide-react';
+import type {
+  AccountDriveRole,
+  AccountHealthSnapshot,
+  AccountPool,
+  ActiveJob,
+  AppConfig,
+  DriveRecord,
+  GoogleAccount,
+  ModuleTabKey,
+  OverviewResp,
+  PendingApprovalBatch,
+  RealtimeLogEvent,
+  SyncTask,
+} from './types';
+import { api, getStoredToken, setStoredToken } from './api';
+import { DashboardPanel } from './components/DashboardPanel';
+import { OAuthStudioPanel } from './components/OAuthStudioPanel';
+import { DrivesPanel } from './components/DrivesPanel';
+import { FileManagerPanel } from './components/FileManagerPanel';
+import { TasksPanel, createEmptyTask } from './components/TasksPanel';
+import { WorkflowsPanel } from './components/WorkflowsPanel';
+import { StoragePanel } from './components/StoragePanel';
+import { EmbyPluginPanel } from './components/EmbyPluginPanel';
+import { NotifyPipelinesPanel } from './components/NotifyPipelinesPanel';
+import { LogsCenterPanel } from './components/LogsCenterPanel';
+import { SystemSettingsPanel } from './components/SystemSettingsPanel';
+import {
+  Modal,
+  StatusDot,
+  btnDangerCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from './components/UiPrimitives';
+
+interface ToastMsg {
+  id: number;
+  type: 'success' | 'error' | 'info';
+  text: string;
+}
+
+function JobElapsedSec({ job, fetchedAt }: { job: ActiveJob; fetchedAt: number }) {
+  const [tick, setTick] = useState(() => Date.now());
+  const isPaused = job.state === 'paused';
+  useEffect(() => {
+    if (isPaused) return;
+    const t = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [isPaused]);
+  const deltaSincePoll = isPaused ? 0 : Math.max(0, Math.floor((tick - fetchedAt) / 1000));
+  const elapsedSec =
+    typeof job.elapsed_seconds === 'number'
+      ? job.elapsed_seconds + deltaSincePoll
+      : Math.max(0, Math.floor((tick - new Date(job.started_at).getTime()) / 1000));
+  return (
+    <span className="font-mono text-[11px] text-blue-600/80 dark:text-blue-400/80">
+      {elapsedSec}s
+    </span>
+  );
+}
+
+export function App() {
+  const [dark, setDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem('strmflow_theme');
+    return saved ? saved === 'dark' : false;
+  });
+
+  const [activeTab, setActiveTab] = useState<ModuleTabKey>('dashboard');
+  const [authRequired, setAuthRequired] = useState(false);
+  const [loginUser, setLoginUser] = useState('admin');
+  const [loginPass, setLoginPass] = useState('');
+  const [loginErr, setLoginErr] = useState('');
+
+  const [overview, setOverview] = useState<OverviewResp | null>(null);
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
+  const [pools, setPools] = useState<AccountPool[]>([]);
+  const [accountHealth, setAccountHealth] = useState<AccountHealthSnapshot[]>([]);
+  const [accountDriveRoles, setAccountDriveRoles] = useState<AccountDriveRole[]>([]);
+  const [drives, setDrives] = useState<DriveRecord[]>([]);
+  const [tasks, setTasks] = useState<SyncTask[]>([]);
+  const [approvals, setApprovals] = useState<PendingApprovalBatch[]>([]);
+  const [logs, setLogs] = useState<RealtimeLogEvent[]>([]);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
+  const [jobsFetchedAt, setJobsFetchedAt] = useState<number>(() => Date.now());
+  const jobReqSeqRef = useRef(0);
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
+  const prevJobsSigRef = useRef<string>('');
+
+  const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
+  const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
+  const [toasts, setToasts] = useState<ToastMsg[]>([]);
+  const [showApprovalsModal, setShowApprovalsModal] = useState(false);
+  const [approvalBusyId, setApprovalBusyId] = useState('');
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (dark) {
+      root.classList.add('dark');
+      localStorage.setItem('strmflow_theme', 'dark');
+    } else {
+      root.classList.remove('dark');
+      localStorage.setItem('strmflow_theme', 'light');
+    }
+  }, [dark]);
+
+  const notify = useCallback((type: 'success' | 'error' | 'info', text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3500);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
+        api.getOverview(),
+        api.getConfig(),
+        api.listAccounts(),
+        api.listPools(),
+        api.listDrives(),
+        api.listTasks(),
+        api.listApprovals(),
+        api.getLogs(),
+      ]);
+      setAuthRequired(false);
+      setOverview(ov);
+      setConfig(cfg);
+      setAccounts(accs);
+      setPools(poolRes.pools || []);
+      setAccountHealth(poolRes.health || []);
+      setAccountDriveRoles(poolRes.drive_roles || []);
+      setDrives(drvs);
+      setTasks(tsks);
+      setApprovals(apps);
+      setLogs((prev) => (prev.length === 0 ? initLogs : prev));
+    } catch (e: any) {
+      if (e.message === 'UNAUTHORIZED') {
+        setAuthRequired(true);
+      }
+    }
+  }, []);
+
+  const triggerJobPoll = useCallback(() => {
+    const seq = ++jobReqSeqRef.current;
+    api
+      .listActiveJobs()
+      .then((jobs) => {
+        if (seq < jobReqSeqRef.current) return;
+        const nextIds = new Set(jobs.map((j) => j.id));
+        let anyCompleted = false;
+        for (const oldId of prevActiveIdsRef.current) {
+          if (!nextIds.has(oldId)) {
+            anyCompleted = true;
+            break;
+          }
+        }
+        prevActiveIdsRef.current = nextIds;
+        const sig = jobs
+          .map((j) => `${j.id}|${j.state}|${j.phase}|${j.processed}|${j.total ?? ''}`)
+          .join(';');
+        if (sig !== prevJobsSigRef.current) {
+          prevJobsSigRef.current = sig;
+          setActiveJobs(jobs);
+          setJobsFetchedAt(Date.now());
+        }
+        if (anyCompleted) {
+          void refreshAll();
+        }
+      })
+      .catch(() => {});
+  }, [refreshAll]);
+
+  useEffect(() => {
+    refreshAll();
+    triggerJobPoll();
+    const timer = setInterval(() => {
+      api
+        .getOverview()
+        .then((ov) => {
+          setOverview(ov);
+        })
+        .catch(() => {});
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [refreshAll, triggerJobPoll]);
+
+  const hasActiveJobs = activeJobs.length > 0;
+
+  useEffect(() => {
+    const pollMs = hasActiveJobs ? 2000 : 4000;
+    const pollTimer = setInterval(triggerJobPoll, pollMs);
+    return () => {
+      clearInterval(pollTimer);
+    };
+  }, [hasActiveJobs, triggerJobPoll]);
+
+  useEffect(() => {
+    if (!authRequired) {
+      triggerJobPoll();
+    }
+  }, [activeTab, authRequired, triggerJobPoll]);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        triggerJobPoll();
+      }
+    };
+    const onFocus = () => {
+      triggerJobPoll();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [triggerJobPoll]);
+
+  useEffect(() => {
+    if (authRequired) return;
+    const token = getStoredToken();
+    const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
+    const es = new EventSource(url);
+    es.onopen = () => setSseConnected(true);
+    es.onerror = () => setSseConnected(false);
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data) as RealtimeLogEvent;
+        setLogs((prev) => [...prev.slice(-499), parsed]);
+      } catch {
+        // heartbeat
+      }
+    };
+    return () => es.close();
+  }, [authRequired]);
+
+  const handleJobControl = useCallback(
+    async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
+      if (action === 'cancel') {
+        if (
+          !confirm(
+            `确认停止「${job.target_name}」的${job.action_label}吗？\n\n已完成的进度会安全保留，不会破坏现有数据。`
+          )
+        ) {
+          return;
+        }
+      }
+      try {
+        if (action === 'pause') {
+          await api.pauseJob(job.id);
+          notify('info', `已暂停「${job.target_name}」`);
+        } else if (action === 'resume') {
+          await api.resumeJob(job.id);
+          notify('info', `已继续「${job.target_name}」`);
+        } else {
+          await api.cancelJob(job.id);
+          notify('info', `正在安全停止「${job.target_name}」...`);
+        }
+        triggerJobPoll();
+      } catch (e: any) {
+        notify('error', e.message);
+      }
+    },
+    [notify, triggerJobPoll]
+  );
+
+  const handleSaveConfig = async (next: AppConfig) => {
+    const saved = await api.saveConfig(next);
+    setConfig(saved);
+    await refreshAll();
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginErr('');
+    try {
+      const res = await api.login(loginUser, loginPass);
+      setStoredToken(res.token);
+      setAuthRequired(false);
+      await refreshAll();
+    } catch (err: any) {
+      setLoginErr(err.message || '登录失败');
+    }
+  };
+
+  if (authRequired) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-slate-100 dark:bg-zinc-950 p-4">
+        <form
+          onSubmit={handleLogin}
+          className="w-full max-w-sm rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-md space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <Lock className="h-4 w-4 text-blue-600" />
+            <span className="text-sm font-semibold">StrmFlow 登录</span>
+          </div>
+          {loginErr && <div className="text-xs text-red-600">{loginErr}</div>}
+          <div className="space-y-2.5">
+            <input
+              value={loginUser}
+              onChange={(e) => setLoginUser(e.target.value)}
+              placeholder="用户名"
+              className={inputCls}
+            />
+            <input
+              type="password"
+              value={loginPass}
+              onChange={(e) => setLoginPass(e.target.value)}
+              placeholder="密码"
+              className={inputCls}
+            />
+          </div>
+          <button type="submit" className={`${btnPrimaryCls} w-full`}>
+            登录
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const navGroups: {
+    group: string;
+    items: {
+      key: ModuleTabKey;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      badge?: number;
+    }[];
+  }[] = [
+    {
+      group: '概览',
+      items: [{ key: 'dashboard', label: '仪表盘', icon: LayoutDashboard }],
+    },
+    {
+      group: '网盘管理',
+      items: [
+        { key: 'accounts', label: '账号授权', icon: KeyRound, badge: accounts.length },
+        { key: 'drives', label: '网盘与目录树', icon: HardDrive, badge: drives.length },
+        { key: 'files', label: '文件管理', icon: FolderOpen },
+      ],
+    },
+    {
+      group: 'STRM 同步',
+      items: [
+        { key: 'tasks', label: '同步任务', icon: FolderSync, badge: tasks.length },
+        { key: 'workflows', label: '工作流编排', icon: Workflow },
+        {
+          key: 'records',
+          label: '执行记录',
+          icon: History,
+          badge: approvals.length > 0 ? approvals.length : undefined,
+        },
+      ],
+    },
+    {
+      group: '服务联动',
+      items: [
+        { key: 'storage', label: '挂载与缓存', icon: Server },
+        { key: 'emby', label: '媒体服务器', icon: Tv },
+        { key: 'notify', label: '消息与 Webhook', icon: Bell },
+      ],
+    },
+    {
+      group: '系统',
+      items: [
+        { key: 'settings', label: '系统设置', icon: Settings },
+        { key: 'logs', label: '运行日志', icon: Terminal },
+      ],
+    },
+  ];
+
+  const activeNav = navGroups
+    .flatMap((g) => g.items.map((item) => ({ group: g.group, ...item })))
+    .find((i) => i.key === activeTab);
+
+  return (
+    <div className="h-dvh w-screen overflow-hidden flex bg-slate-100/80 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
+      {/* 右上角提示 */}
+      <div className="fixed top-4 right-6 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto rounded-lg border px-4 py-2.5 text-[13px] shadow-lg ${
+              t.type === 'error'
+                ? 'bg-red-50 dark:bg-red-950 border-red-200 dark:border-red-800 text-red-700 dark:text-red-200'
+                : t.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200'
+                : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200'
+            }`}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+
+      {/* 左侧固定导航栏 */}
+      <aside className="w-60 shrink-0 h-full border-r border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col">
+        <div className="h-[56px] shrink-0 px-5 border-b border-slate-200/90 dark:border-zinc-800 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
+              <Layers className="h-4 w-4" />
+            </div>
+            <span className="text-base font-bold leading-none tracking-tight text-slate-900 dark:text-zinc-50">
+              StrmFlow
+            </span>
+          </div>
+          <span className="rounded-md bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
+            v0.2.0
+          </span>
+        </div>
+
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3.5 py-5 space-y-5">
+          {navGroups.map((grp) => (
+            <div key={grp.group}>
+              <div className="px-3 mb-2 text-[11px] font-semibold tracking-wider text-slate-400 dark:text-zinc-500">
+                {grp.group}
+              </div>
+              <div className="space-y-1">
+                {grp.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setActiveTab(item.key)}
+                      className={`w-full flex items-center justify-between rounded-lg px-3 py-2.5 text-[13.5px] leading-none transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
+                          : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-zinc-200 font-medium'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            active
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-slate-400 dark:text-zinc-500'
+                          }`}
+                        />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono ${
+                            active
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <StatusDot on={sseConnected} label={sseConnected ? 'SSE 实时流在线' : '连接中'} />
+            <span className="font-mono text-[11px] text-slate-400">SQLite</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono">
+            <Database className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* 右侧工作区 */}
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        <header className="h-[56px] shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-sm leading-none">
+            <span className="text-slate-400 dark:text-zinc-500">{activeNav?.group}</span>
+            <span className="text-slate-300 dark:text-zinc-700">/</span>
+            <span className="font-semibold text-slate-900 dark:text-zinc-100">
+              {activeNav?.label}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {approvals.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowApprovalsModal(true)}
+                className="inline-flex items-center gap-1.5 h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+              >
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span>待确认删除</span>
+                <span className="rounded-full bg-amber-600 text-white px-1.5 py-0.5 font-mono text-[10px] leading-none">
+                  {approvals.length}
+                </span>
+              </button>
+            )}
+
+            <div className="hidden md:flex items-center gap-3 rounded-md bg-slate-50 dark:bg-zinc-800/70 border border-slate-200/80 dark:border-zinc-700/80 px-3 py-1.5 text-xs leading-none text-slate-500 dark:text-zinc-400">
+              <span>
+                网盘 <b className="font-mono text-slate-700 dark:text-zinc-200">{drives.length}</b>
+              </span>
+              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span>
+                任务{' '}
+                <b className="font-mono text-slate-700 dark:text-zinc-200">
+                  {overview?.enabled_tasks ?? 0}/{tasks.length}
+                </b>
+              </span>
+              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span>
+                运行 <b className="font-mono text-slate-700 dark:text-zinc-200">{overview?.uptime_display || '-'}</b>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              className="inline-flex items-center gap-1.5 h-8 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-700 transition-colors"
+            >
+              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
+              <span>{dark ? '浅色' : '深色'}</span>
+            </button>
+
+            {config?.auth.enabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStoredToken('');
+                  setAuthRequired(true);
+                }}
+                className="inline-flex items-center gap-1.5 h-8 rounded-md border border-slate-200 dark:border-zinc-700 px-3 text-xs leading-none text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+              >
+                <LogOut className="h-3.5 w-3.5" /> 退出
+              </button>
+            )}
+          </div>
+        </header>
+
+        {activeJobs.length > 0 && (
+          <div className="shrink-0 border-b border-blue-200 dark:border-blue-900/60 bg-blue-50/90 dark:bg-blue-950/50 px-6 py-2">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-blue-800 dark:text-blue-200">
+              {activeJobs.map((job) => {
+                const isPaused = job.state === 'paused';
+                const isCancelling = job.state === 'cancelling';
+                return (
+                  <div key={job.id} className="inline-flex items-center gap-2">
+                    {isPaused ? (
+                      <Pause className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    ) : (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
+                    )}
+                    <span className="font-semibold">{job.target_name}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                        isPaused
+                          ? 'bg-amber-100 dark:bg-amber-900/70 text-amber-800 dark:text-amber-200'
+                          : 'bg-blue-100 dark:bg-blue-900/80'
+                      }`}
+                    >
+                      {isPaused ? '已暂停' : isCancelling ? '停止中' : job.action_label}
+                    </span>
+                    <span className="text-blue-700/90 dark:text-blue-300/90">{job.phase}</span>
+                    <JobElapsedSec job={job} fetchedAt={jobsFetchedAt} />
+                    {!isCancelling && job.can_pause && (
+                      <button
+                        type="button"
+                        onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
+                        className="inline-flex items-center gap-1 rounded border border-blue-300/90 dark:border-blue-700 bg-white/80 dark:bg-zinc-900/80 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-zinc-800 transition-colors"
+                      >
+                        {isPaused ? (
+                          <>
+                            <Play className="h-2.5 w-2.5" /> 继续
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="h-2.5 w-2.5" /> 暂停
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {!isCancelling && job.can_cancel && (
+                      <button
+                        type="button"
+                        onClick={() => void handleJobControl(job, 'cancel')}
+                        className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-800/80 bg-white/80 dark:bg-zinc-900/80 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/60 transition-colors"
+                      >
+                        <Square className="h-2.5 w-2.5" /> 停止
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 min-w-0 overflow-y-auto px-6 py-5 w-full">
+          <div className="w-full">
+          {!config ? (
+            <div className="py-20 text-center text-sm text-slate-400">加载中...</div>
+          ) : (
+            <>
+              {activeTab === 'dashboard' && (
+                <DashboardPanel
+                  overview={overview}
+                  config={config}
+                  drives={drives}
+                  tasks={tasks}
+                  logs={logs}
+                  approvals={approvals}
+                  onNavigate={setActiveTab}
+                  onRefreshAll={refreshAll}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'accounts' && (
+                <OAuthStudioPanel
+                  config={config}
+                  accounts={accounts}
+                  pools={pools}
+                  accountHealth={accountHealth}
+                  accountDriveRoles={accountDriveRoles}
+                  drives={drives}
+                  onSaveConfig={handleSaveConfig}
+                  onRefreshAll={refreshAll}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'drives' && (
+                <DrivesPanel
+                  drives={drives}
+                  accounts={accounts}
+                  pools={pools}
+                  accountDriveRoles={accountDriveRoles}
+                  activeJobs={activeJobs}
+                  jobsFetchedAt={jobsFetchedAt}
+                  presetDupDriveId={presetDupDriveId}
+                  onClearPresetDupDriveId={() => setPresetDupDriveId('')}
+                  onRefreshAll={refreshAll}
+                  onTriggerJobPoll={triggerJobPoll}
+                  onCreateTaskFromFolders={(driveId, selectedFolders) => {
+                    setPresetTaskDraft(createEmptyTask(config, driveId, selectedFolders));
+                    setActiveTab('tasks');
+                  }}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'files' && (
+                <FileManagerPanel
+                  tasks={tasks}
+                  drives={drives}
+                  onRefreshAll={refreshAll}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'tasks' && (
+                <TasksPanel
+                  tasks={tasks}
+                  drives={drives}
+                  pools={pools}
+                  accounts={accounts}
+                  config={config}
+                  activeJobs={activeJobs}
+                  presetDraft={presetTaskDraft}
+                  onClearPresetDraft={() => setPresetTaskDraft(null)}
+                  onOpenDriveDuplicates={(driveId) => {
+                    setPresetDupDriveId(driveId);
+                    setActiveTab('drives');
+                  }}
+                  onRefreshAll={refreshAll}
+                  onTriggerJobPoll={triggerJobPoll}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'workflows' && (
+                <WorkflowsPanel
+                  config={config}
+                  drives={drives}
+                  tasks={tasks}
+                  onTriggerJobPoll={triggerJobPoll}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'records' && (
+                <LogsCenterPanel
+                  mode="records"
+                  logs={logs}
+                  approvals={approvals}
+                  onClearLocalLogs={() => setLogs([])}
+                  onRefreshAll={refreshAll}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'storage' && (
+                <StoragePanel
+                  config={config}
+                  onSaveConfig={handleSaveConfig}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'emby' && (
+                <EmbyPluginPanel
+                  config={config}
+                  tasks={tasks}
+                  onSaveConfig={handleSaveConfig}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'notify' && (
+                <NotifyPipelinesPanel
+                  config={config}
+                  onSaveConfig={handleSaveConfig}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'settings' && (
+                <SystemSettingsPanel
+                  config={config}
+                  onSaveConfig={handleSaveConfig}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'logs' && (
+                <LogsCenterPanel
+                  mode="logs"
+                  logs={logs}
+                  approvals={approvals}
+                  onClearLocalLogs={() => setLogs([])}
+                  onRefreshAll={refreshAll}
+                  notify={notify}
+                />
+              )}
+            </>
+          )}
+          </div>
+        </main>
+      </div>
+
+      {showApprovalsModal && (
+        <Modal
+          title={`防炸库熔断 · 待确认删除 (${approvals.length})`}
+          widthCls="max-w-2xl"
+          onClose={() => !approvalBusyId && setShowApprovalsModal(false)}
+          footer={
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                仅在净删除量触发保护阈值时挂起；确认无误可放行，误报可直接忽略。
+              </span>
+              <div className="flex items-center gap-2">
+                {approvals.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(approvalBusyId)}
+                    onClick={async () => {
+                      setApprovalBusyId('__all__');
+                      try {
+                        for (const b of approvals) {
+                          await api.rejectBatch(b.id);
+                        }
+                        notify('info', `已忽略全部 ${approvals.length} 条待确认批次`);
+                        setShowApprovalsModal(false);
+                        await refreshAll();
+                      } catch (e: any) {
+                        notify('error', e.message);
+                      } finally {
+                        setApprovalBusyId('');
+                      }
+                    }}
+                    className={btnDangerCls}
+                  >
+                    全部忽略
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={Boolean(approvalBusyId)}
+                  onClick={() => setShowApprovalsModal(false)}
+                  className={btnSecondaryCls}
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          }
+        >
+          {approvals.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-400">暂无待确认的删除批次</div>
+          ) : (
+            <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+              {approvals.map((b) => {
+                const allPaths = [
+                  ...b.delete_folder_paths.map((p) => `[目录] ${p}`),
+                  ...b.delete_strm_paths.map((p) => `[STRM] ${p}`),
+                ];
+                return (
+                  <div
+                    key={b.id}
+                    className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                          {b.task_name}
+                        </div>
+                        <div className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
+                          {b.reason}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(approvalBusyId)}
+                          onClick={async () => {
+                            setApprovalBusyId(b.id);
+                            try {
+                              const rep = await api.approveBatch(b.id);
+                              notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
+                              await refreshAll();
+                            } catch (e: any) {
+                              notify('error', e.message);
+                            } finally {
+                              setApprovalBusyId('');
+                            }
+                          }}
+                          className={btnPrimaryCls}
+                        >
+                          {approvalBusyId === b.id ? '执行中...' : '放行执行'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(approvalBusyId)}
+                          onClick={async () => {
+                            setApprovalBusyId(b.id);
+                            try {
+                              await api.rejectBatch(b.id);
+                              notify('info', '已忽略该批次');
+                              await refreshAll();
+                            } catch (e: any) {
+                              notify('error', e.message);
+                            } finally {
+                              setApprovalBusyId('');
+                            }
+                          }}
+                          className={btnDangerCls}
+                        >
+                          忽略
+                        </button>
+                      </div>
+                    </div>
+                    {allPaths.length > 0 && (
+                      <details className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        <summary className="cursor-pointer hover:text-slate-700 dark:hover:text-zinc-200">
+                          查看拟删除路径明细 ({allPaths.length} 项)
+                        </summary>
+                        <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-2 font-mono text-[11px] space-y-0.5">
+                          {allPaths.slice(0, 100).map((p, idx) => (
+                            <div key={idx} className="break-all">
+                              {p}
+                            </div>
+                          ))}
+                          {allPaths.length > 100 && (
+                            <div className="text-slate-400">... 其余 {allPaths.length - 100} 项已省略</div>
+                          )}
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Modal>
+      )}
+    </div>
+  );
+}

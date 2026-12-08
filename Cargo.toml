@@ -1,0 +1,58 @@
+[package]
+name = "strmflow"
+version = "0.1.0"
+edition = "2021"
+description = "Unified Cloud Drive Directory Tree Monitor & Intelligent STRM Sync Engine"
+authors = ["StrmFlow"]
+
+[dependencies]
+anyhow = "1.0"
+axum = { version = "0.7", features = ["macros", "multipart"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+hmac = "0.12"
+md-5 = "0.10"
+mime_guess = "2.0"
+parking_lot = "0.12"
+percent-encoding = "2.3"
+rand = "0.8"
+regex = "1.11"
+rsa = { version = "0.9", features = ["sha2"] }
+rust-embed = { version = "8.5", features = ["interpolate-folder-path"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1.42", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
+url = "2.5"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+walkdir = "2.5"
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "native-tls", "socks", "stream"] }
+rusqlite = { version = "0.32", features = ["modern_sqlite"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "rustls-tls", "socks", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[patch.crates-io]
+zerocopy = { path = "vendor/zerocopy" }
+rustversion = { path = "vendor/rustversion" }
+libc = { path = "vendor/libc" }
+autocfg = { path = "vendor/autocfg" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

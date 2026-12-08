@@ -1,0 +1,592 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  HelpCircle,
+  Play,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { PathRule, RegexMappingRule } from '../types';
+import { api } from '../api';
+
+export const inputCls =
+  'w-full h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all';
+
+export const textareaCls =
+  'w-full rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-3 text-[13.5px] leading-relaxed text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all';
+
+export const selectCls =
+  'w-full h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all';
+
+export const selectInlineCls =
+  'h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all shrink-0';
+
+export const btnPrimaryCls =
+  'inline-flex items-center justify-center gap-1.5 h-9 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 text-[13px] leading-none font-medium text-white shadow-sm transition-colors shrink-0';
+
+export const btnSecondaryCls =
+  'inline-flex items-center justify-center gap-1.5 h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 text-[13px] leading-none font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+
+// Crisp bordered mini-button for table row actions so actions never bleed into text
+export const btnGhostCls =
+  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-slate-200 dark:border-zinc-700/80 bg-slate-50/80 dark:bg-zinc-800/70 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800 dark:hover:text-blue-400 disabled:opacity-40 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+
+export const btnDangerCls =
+  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/70 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 transition-colors shrink-0';
+
+export const tableThCls =
+  'px-4 py-3 text-left text-xs font-semibold text-slate-500 dark:text-zinc-400 bg-slate-50/90 dark:bg-zinc-900/90 border-b border-slate-200 dark:border-zinc-800 whitespace-nowrap';
+
+export const tableTdCls =
+  'px-4 py-3.5 text-[13.5px] leading-snug text-slate-800 dark:text-zinc-200 border-b border-slate-100 dark:border-zinc-800/70 align-middle';
+
+export const stickyActionThCls =
+  'px-4 py-3 text-right text-xs font-semibold text-slate-500 dark:text-zinc-400 bg-slate-50/90 dark:bg-zinc-900/90 border-b border-slate-200 dark:border-zinc-800 whitespace-nowrap sticky right-0 z-10';
+
+export const stickyActionTdCls =
+  'px-4 py-3.5 text-right border-b border-slate-100 dark:border-zinc-800/70 align-middle whitespace-nowrap sticky right-0 bg-white dark:bg-zinc-900 group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 transition-colors';
+
+export function Toolbar({
+  left,
+  right,
+}: {
+  title?: string;
+  count?: number;
+  left?: React.ReactNode;
+  right?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">{left}</div>
+      {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
+    </div>
+  );
+}
+
+export function Panel({
+  title,
+  right,
+  children,
+  noPad = false,
+  collapsed = false,
+  className = '',
+}: {
+  title?: React.ReactNode;
+  right?: React.ReactNode;
+  children?: React.ReactNode;
+  noPad?: boolean;
+  collapsed?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`w-full rounded-lg border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm ${className}`}
+    >
+      {(title || right) && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 ${
+            collapsed ? '' : 'border-b border-slate-200/80 dark:border-zinc-800'
+          }`}
+        >
+          {title && (
+            <div className="text-sm font-semibold leading-snug text-slate-800 dark:text-zinc-100">
+              {title}
+            </div>
+          )}
+          {right && <div className="flex items-center gap-2">{right}</div>}
+        </div>
+      )}
+      {!collapsed && <div className={noPad ? '' : 'p-5'}>{children}</div>}
+    </div>
+  );
+}
+
+export function UnderlineTabs<T extends string>({
+  tabs,
+  active,
+  onChange,
+  right,
+}: {
+  tabs: { key: T; label: string; count?: number | string }[];
+  active: T;
+  onChange: (k: T) => void;
+  right?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-zinc-800">
+      <div className="flex flex-wrap items-center gap-6">
+        {tabs.map((t) => {
+          const isAct = active === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => onChange(t.key)}
+              className={`relative pb-2.5 pt-1 text-[13px] font-medium transition-colors flex items-center gap-1.5 ${
+                isAct
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <span>{t.label}</span>
+              {t.count !== undefined && (
+                <span
+                  className={`rounded-full px-1.5 py-0 text-[11px] font-mono ${
+                    isAct
+                      ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-300'
+                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
+                  }`}
+                >
+                  {t.count}
+                </span>
+              )}
+              {isAct && (
+                <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+      {right && <div className="pb-2 flex items-center gap-2">{right}</div>}
+    </div>
+  );
+}
+
+export function Tooltip({ text }: { text: string }) {
+  return (
+    <span className="group relative inline-flex items-center align-middle ml-1">
+      <HelpCircle className="h-3.5 w-3.5 text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-help" />
+      <span className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 transition-opacity z-50 absolute left-5 top-1/2 -translate-y-1/2 w-64 rounded-md bg-slate-800 dark:bg-zinc-800 border border-slate-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-lg leading-relaxed">
+        {text}
+      </span>
+    </span>
+  );
+}
+
+export function FormRow({
+  label,
+  required,
+  tip,
+  extra,
+  fullWidth = false,
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  tip?: string;
+  extra?: React.ReactNode;
+  fullWidth?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
+      <label className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
+        <span>{label}</span>
+        {required && <span className="text-red-500 ml-0.5">*</span>}
+        {tip && <Tooltip text={tip} />}
+      </label>
+      <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
+        {children}
+        {extra && (
+          <div className="mt-1 text-xs text-slate-500 dark:text-zinc-400">{extra}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function StatusDot({ on, label }: { on: boolean; label?: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs leading-none">
+      <span
+        className={`h-2 w-2 rounded-full shrink-0 ${
+          on ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-600'
+        }`}
+      />
+      {label && (
+        <span className={on ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400'}>
+          {label}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        navigator.clipboard.writeText(text || '');
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      }}
+      className="inline-flex items-center gap-1 h-8 rounded-md border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 px-2.5 text-xs text-slate-600 dark:text-zinc-300 shrink-0"
+    >
+      {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+      <span>{copied ? '已复制' : label}</span>
+    </button>
+  );
+}
+
+export function SecretInput({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="relative flex items-center">
+      <input
+        type={visible ? 'text' : 'password'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={`${inputCls} pr-20 font-mono text-xs`}
+      />
+      <div className="absolute right-1 flex items-center gap-0.5">
+        <button
+          type="button"
+          title={visible ? '隐藏' : '显示'}
+          onClick={() => setVisible((v) => !v)}
+          className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+        >
+          {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+        </button>
+        {value && (
+          <button
+            type="button"
+            title="复制"
+            onClick={() => {
+              navigator.clipboard.writeText(value);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1200);
+            }}
+            className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
+        {value && (
+          <button
+            type="button"
+            title="清空"
+            onClick={() => onChange('')}
+            className="rounded p-1 text-slate-400 hover:text-red-500"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function Switch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label?: string;
+}) {
+  return (
+    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors ${
+          checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'
+        }`}
+      >
+        <span
+          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+            checked ? 'translate-x-4' : 'translate-x-0'
+          }`}
+        />
+      </button>
+      {label && <span className="text-[13px] text-slate-700 dark:text-zinc-300">{label}</span>}
+    </label>
+  );
+}
+
+export function Modal({
+  title,
+  widthCls = 'max-w-3xl',
+  onClose,
+  footer,
+  children,
+}: {
+  title: string;
+  widthCls?: string;
+  onClose: () => void;
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4">
+      <div
+        className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden`}
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{title}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        {footer && (
+          <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function PathRulesEditor({
+  rules,
+  onChange,
+  fromPlaceholder = '源路径前缀',
+  toPlaceholder = '目标路径前缀',
+}: {
+  rules: PathRule[];
+  onChange: (next: PathRule[]) => void;
+  fromPlaceholder?: string;
+  toPlaceholder?: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      {rules.map((r, idx) => (
+        <div key={idx} className="grid grid-cols-[1fr_auto_1fr_auto] gap-1.5 items-center">
+          <input
+            value={r.from_prefix}
+            onChange={(e) => {
+              const next = [...rules];
+              next[idx] = { ...next[idx], from_prefix: e.target.value };
+              onChange(next);
+            }}
+            placeholder={fromPlaceholder}
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <span className="text-xs text-slate-400 font-mono">→</span>
+          <input
+            value={r.to_prefix}
+            onChange={(e) => {
+              const next = [...rules];
+              next[idx] = { ...next[idx], to_prefix: e.target.value };
+              onChange(next);
+            }}
+            placeholder={toPlaceholder}
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <button
+            type="button"
+            onClick={() => onChange(rules.filter((_, i) => i !== idx))}
+            className={btnDangerCls}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={() => onChange([...rules, { from_prefix: '', to_prefix: '' }])}
+        className={btnSecondaryCls}
+      >
+        <Plus className="h-3.5 w-3.5" /> 添加前缀映射
+      </button>
+    </div>
+  );
+}
+
+export function RegexRulesEditor({
+  rules,
+  onChange,
+  sharedRules = [],
+  showTester = true,
+}: {
+  rules: RegexMappingRule[];
+  onChange: (next: RegexMappingRule[]) => void;
+  sharedRules?: RegexMappingRule[];
+  showTester?: boolean;
+}) {
+  const [samplePath, setSamplePath] = useState('/pilipili2/动漫/S01E01.mkv');
+  const [previewOut, setPreviewOut] = useState<{ output_path: string; matched: boolean } | null>(
+    null
+  );
+  const [previewErr, setPreviewErr] = useState('');
+
+  const runPreview = async () => {
+    setPreviewErr('');
+    try {
+      const res = await api.previewRegexRules({
+        sample_path: samplePath,
+        shared_rules: sharedRules,
+        rules,
+      });
+      setPreviewOut(res);
+    } catch (e: any) {
+      setPreviewErr(e.message || String(e));
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      {rules.map((r, idx) => (
+        <div key={idx} className="grid grid-cols-[1fr_auto_1fr_auto] gap-1.5 items-center">
+          <input
+            value={r.regex}
+            onChange={(e) => {
+              const next = [...rules];
+              next[idx] = { ...next[idx], regex: e.target.value };
+              onChange(next);
+            }}
+            placeholder="正则表达式 (如 ^/pilipili2/(.*)$)"
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <span className="text-xs text-slate-400 font-mono">⇒</span>
+          <input
+            value={r.replacement}
+            onChange={(e) => {
+              const next = [...rules];
+              next[idx] = { ...next[idx], replacement: e.target.value };
+              onChange(next);
+            }}
+            placeholder="替换值 (如 /gd2/$1)"
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <button
+            type="button"
+            onClick={() => onChange(rules.filter((_, i) => i !== idx))}
+            className={btnDangerCls}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+
+      <button
+        type="button"
+        onClick={() => onChange([...rules, { regex: '', replacement: '' }])}
+        className={btnSecondaryCls}
+      >
+        <Plus className="h-3.5 w-3.5" /> 添加正则规则
+      </button>
+
+      {showTester && (
+        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-2.5 space-y-1.5 max-w-2xl">
+          <div className="flex gap-1.5">
+            <input
+              value={samplePath}
+              onChange={(e) => setSamplePath(e.target.value)}
+              placeholder="输入测试路径..."
+              className={`${inputCls} font-mono text-xs flex-1`}
+            />
+            <button type="button" onClick={runPreview} className={btnSecondaryCls}>
+              <Play className="h-3.5 w-3.5" /> 测试匹配
+            </button>
+          </div>
+          {previewErr && <div className="text-xs text-red-500">{previewErr}</div>}
+          {previewOut && (
+            <div className="text-xs font-mono flex items-center gap-2">
+              <span
+                className={
+                  previewOut.matched ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'
+                }
+              >
+                [{previewOut.matched ? '命中' : '未命中'}]
+              </span>
+              <span className="truncate">{previewOut.output_path}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function HeadersEditor({
+  headers,
+  onChange,
+}: {
+  headers: Record<string, string>;
+  onChange: (next: Record<string, string>) => void;
+}) {
+  const entries = Object.entries(headers || {});
+
+  const updateKey = (oldKey: string, newKey: string, val: string) => {
+    const next: Record<string, string> = {};
+    for (const [k, v] of entries) {
+      next[k === oldKey ? newKey : k] = k === oldKey ? val : v;
+    }
+    onChange(next);
+  };
+
+  const addHeader = () => {
+    let idx = entries.length + 1;
+    let key = `X-Header-${idx}`;
+    while (key in (headers || {})) {
+      idx++;
+      key = `X-Header-${idx}`;
+    }
+    onChange({ ...(headers || {}), [key]: '' });
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {entries.map(([k, v], i) => (
+        <div key={i} className="grid grid-cols-[1fr_1.5fr_auto] gap-1.5 items-center">
+          <input
+            value={k}
+            onChange={(e) => updateKey(k, e.target.value, v)}
+            placeholder="Header 名称"
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <input
+            value={v}
+            onChange={(e) => onChange({ ...headers, [k]: e.target.value })}
+            placeholder="Header 值"
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const next = { ...headers };
+              delete next[k];
+              onChange(next);
+            }}
+            className={btnDangerCls}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+      <button type="button" onClick={addHeader} className={btnSecondaryCls}>
+        <Plus className="h-3.5 w-3.5" /> 添加请求头
+      </button>
+    </div>
+  );
+}
