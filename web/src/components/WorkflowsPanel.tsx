@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Copy,
   History,
   Play,
@@ -29,6 +33,7 @@ import {
   WORKFLOW_NODE_CATALOG,
   WorkflowCanvas,
   getNodeMeta,
+  isTriggerNode,
 } from './WorkflowCanvas';
 import {
   Switch,
@@ -208,6 +213,8 @@ export function WorkflowsPanel({
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [newConnPort, setNewConnPort] = useState<'out' | 'true' | 'false'>('out');
+  const [newConnTarget, setNewConnTarget] = useState<string>('');
   const [addNodeAnchor, setAddNodeAnchor] = useState<{ top: number; left: number } | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [rightMode, setRightMode] = useState<'inspector' | 'runs'>('inspector');
@@ -438,6 +445,64 @@ export function WorkflowsPanel({
   };
 
   const selectedNode = draft?.nodes.find((n) => n.id === selectedNodeId) || null;
+
+  useEffect(() => {
+    setNewConnTarget('');
+    setNewConnPort(selectedNode?.kind === 'condition' ? 'true' : 'out');
+  }, [selectedNodeId, selectedNode?.kind]);
+
+  const connectNodes = useCallback(
+    (source: string, sourcePort: string, target: string) => {
+      if (!source || !target || source === target) return;
+      let added = false;
+      setDraft((prev) => {
+        if (!prev) return null;
+        const targetNode = prev.nodes.find((n) => n.id === target);
+        if (!targetNode || isTriggerNode(targetNode.kind)) return prev;
+        const exists = prev.edges.some(
+          (e) => e.source === source && e.source_port === sourcePort && e.target === target
+        );
+        if (exists) return prev;
+        added = true;
+        return {
+          ...prev,
+          edges: [...prev.edges, { id: uid('e'), source, source_port: sourcePort, target }],
+        };
+      });
+      if (added) setDirty(true);
+    },
+    []
+  );
+
+  const deleteEdgeById = useCallback(
+    (id: string) => {
+      setDraft((prev) =>
+        prev ? { ...prev, edges: prev.edges.filter((e) => e.id !== id) } : null
+      );
+      if (selectedEdgeId === id) setSelectedEdgeId(null);
+      setDirty(true);
+    },
+    [selectedEdgeId]
+  );
+
+  const selectedNodeOutgoingEdges = useMemo(() => {
+    if (!draft || !selectedNode) return [];
+    return draft.edges.filter((e) => e.source === selectedNode.id);
+  }, [draft, selectedNode]);
+
+  const availableTargetNodes = useMemo(() => {
+    if (!draft || !selectedNode) return [];
+    const activePort = selectedNode.kind === 'condition' ? newConnPort : 'out';
+    return draft.nodes.filter((n) => {
+      if (n.id === selectedNode.id) return false;
+      if (isTriggerNode(n.kind)) return false;
+      const alreadyConnected = draft.edges.some(
+        (e) => e.source === selectedNode.id && e.source_port === activePort && e.target === n.id
+      );
+      return !alreadyConnected;
+    });
+  }, [draft, selectedNode, newConnPort]);
+
   const publicBase = (config.server.public_url || window.location.origin).replace(/\/+$/, '');
   const webhookUrl = draft
     ? `${publicBase}/api/workflows/${draft.id}/trigger?token=${encodeURIComponent(draft.webhook_token || '')}`
@@ -733,26 +798,7 @@ export function WorkflowsPanel({
                   );
                   setDirty(true);
                 }}
-                onConnect={(source, sourcePort, target) => {
-                  setDraft((prev) => {
-                    if (!prev) return null;
-                    const exists = prev.edges.some(
-                      (e) =>
-                        e.source === source &&
-                        e.source_port === sourcePort &&
-                        e.target === target
-                    );
-                    if (exists) return prev;
-                    return {
-                      ...prev,
-                      edges: [
-                        ...prev.edges,
-                        { id: uid('e'), source, source_port: sourcePort, target },
-                      ],
-                    };
-                  });
-                  setDirty(true);
-                }}
+                onConnect={connectNodes}
                 onDeleteNode={(id) => {
                   setDraft((prev) =>
                     prev
@@ -766,13 +812,7 @@ export function WorkflowsPanel({
                   if (selectedNodeId === id) setSelectedNodeId(null);
                   setDirty(true);
                 }}
-                onDeleteEdge={(id) => {
-                  setDraft((prev) =>
-                    prev ? { ...prev, edges: prev.edges.filter((e) => e.id !== id) } : null
-                  );
-                  if (selectedEdgeId === id) setSelectedEdgeId(null);
-                  setDirty(true);
-                }}
+                onDeleteEdge={deleteEdgeById}
                 onAutoLayout={() => {
                   setDraft((prev) =>
                     prev ? { ...prev, nodes: autoLayoutGraph(prev.nodes, prev.edges) } : null
@@ -961,6 +1001,188 @@ export function WorkflowsPanel({
                         onChange={(e) => updateSelectedNode({ label: e.target.value })}
                         className={inputCls}
                       />
+                    </div>
+
+                    {/* Node Position (X/Y inputs + directional nudge controls) */}
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        节点位置
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                          <span className="text-[11px] font-medium text-slate-400 shrink-0">X</span>
+                          <input
+                            type="number"
+                            step={10}
+                            aria-label="X 坐标"
+                            value={selectedNode.x}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (!Number.isNaN(val)) {
+                                updateSelectedNode({ x: Math.round(val) });
+                              }
+                            }}
+                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 flex-1 min-w-0">
+                          <span className="text-[11px] font-medium text-slate-400 shrink-0">Y</span>
+                          <input
+                            type="number"
+                            step={10}
+                            aria-label="Y 坐标"
+                            value={selectedNode.y}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (!Number.isNaN(val)) {
+                                updateSelectedNode({ y: Math.round(val) });
+                              }
+                            }}
+                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                          />
+                        </div>
+                        <div
+                          className="flex items-center gap-0.5 shrink-0"
+                          role="group"
+                          aria-label="微调节点位置"
+                        >
+                          <button
+                            type="button"
+                            title="上移节点"
+                            aria-label="上移节点"
+                            onClick={(e) =>
+                              updateSelectedNode({ y: selectedNode.y - (e.shiftKey ? 50 : 10) })
+                            }
+                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                          >
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="下移节点"
+                            aria-label="下移节点"
+                            onClick={(e) =>
+                              updateSelectedNode({ y: selectedNode.y + (e.shiftKey ? 50 : 10) })
+                            }
+                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                          >
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="左移节点"
+                            aria-label="左移节点"
+                            onClick={(e) =>
+                              updateSelectedNode({ x: selectedNode.x - (e.shiftKey ? 50 : 10) })
+                            }
+                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="右移节点"
+                            aria-label="右移节点"
+                            onClick={(e) =>
+                              updateSelectedNode({ x: selectedNode.x + (e.shiftKey ? 50 : 10) })
+                            }
+                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                          >
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Outgoing Connections */}
+                    <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-2">
+                      <div className="text-[11px] font-medium text-slate-500">下游连线</div>
+                      {selectedNodeOutgoingEdges.length === 0 ? (
+                        <div className="text-[11px] text-slate-400">暂无下游连线</div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {selectedNodeOutgoingEdges.map((edge) => {
+                            const targetNode = draft.nodes.find((n) => n.id === edge.target);
+                            const targetLabel = targetNode?.label || edge.target;
+                            return (
+                              <div
+                                key={edge.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 px-2.5 py-1.5"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {selectedNode.kind === 'condition' && (
+                                    <span
+                                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        edge.source_port === 'true'
+                                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                          : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      {edge.source_port === 'true' ? 'True' : 'False'}
+                                    </span>
+                                  )}
+                                  <span className="truncate text-xs font-medium text-slate-700 dark:text-zinc-200">
+                                    {targetLabel}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  aria-label={`删除到 ${targetLabel} 的连线`}
+                                  onClick={() => deleteEdgeById(edge.id)}
+                                  className={btnDangerCls}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        {selectedNode.kind === 'condition' && (
+                          <select
+                            aria-label="选择分支端口"
+                            value={newConnPort}
+                            onChange={(e) => {
+                              setNewConnPort(e.target.value as 'true' | 'false');
+                              setNewConnTarget('');
+                            }}
+                            className={`${selectCls} h-8 text-xs`}
+                          >
+                            <option value="true">True 分支 (满足条件)</option>
+                            <option value="false">False 分支 (不满足条件)</option>
+                          </select>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="选择目标节点"
+                            value={newConnTarget}
+                            onChange={(e) => setNewConnTarget(e.target.value)}
+                            className={`${selectCls} h-8 text-xs flex-1 min-w-0`}
+                          >
+                            <option value="">选择目标节点...</option>
+                            {availableTargetNodes.map((n) => (
+                              <option key={n.id} value={n.id}>
+                                {n.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!newConnTarget}
+                            onClick={() => {
+                              if (!newConnTarget) return;
+                              const port = selectedNode.kind === 'condition' ? newConnPort : 'out';
+                              connectNodes(selectedNode.id, port, newConnTarget);
+                              setNewConnTarget('');
+                            }}
+                            className={`${btnPrimaryCls} h-8 px-2.5 text-xs`}
+                          >
+                            添加连线
+                          </button>
+                        </div>
+                      </div>
                     </div>
 
                     {/* Kind-specific config editors */}
