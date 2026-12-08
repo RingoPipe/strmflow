@@ -871,17 +871,16 @@ impl SyncCoordinator {
                 );
 
                 for t in affected_tasks {
-                    match self
-                        .run_task_full_sync_locked(
-                            &t.id,
-                            SyncTriggerMode::FullTree,
-                            false,
-                            false,
-                            DuplicateStrmPolicy::Skip,
-                            Some("TreeRebuildReconcile"),
-                            true,
-                        )
-                        .await
+                    match Box::pin(self.run_task_full_sync_locked(
+                        &t.id,
+                        SyncTriggerMode::FullTree,
+                        false,
+                        false,
+                        DuplicateStrmPolicy::Skip,
+                        Some("TreeRebuildReconcile"),
+                        true,
+                    ))
+                    .await
                     {
                         Ok(rep) => {
                             if rep.strm_created > 0
@@ -1334,6 +1333,18 @@ impl SyncCoordinator {
 
     /// Caller MUST hold `self.lock_for_drive(drive_id)`!
     async fn pull_drive_full_tree_locked(&self, drive_id: &str) -> Result<TreeRebuildOutcome> {
+        self.pull_drive_full_tree_locked_with_job(drive_id, None)
+            .await
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// When `existing_job_id` is `Some`, progress is reported on the caller's job card
+    /// instead of spawning a second nested `tree_pull` ActiveJobGuard.
+    async fn pull_drive_full_tree_locked_with_job(
+        &self,
+        drive_id: &str,
+        existing_job_id: Option<&str>,
+    ) -> Result<TreeRebuildOutcome> {
         let drive = self
             .db
             .get_drive(drive_id)?
@@ -1344,7 +1355,7 @@ impl SyncCoordinator {
             .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
         let t0 = Instant::now();
         let Some((token_before, nodes, job_id, _owned_guard)) = self
-            .fetch_drive_tree_pages_controlled(&drive, &acc, None, false)
+            .fetch_drive_tree_pages_controlled(&drive, &acc, existing_job_id, false)
             .await?
         else {
             bail!("全量拉取目录树已手动停止");
@@ -1765,8 +1776,44 @@ impl SyncCoordinator {
                         None,
                     );
                 }
-                let _ = self.pull_drive_full_tree_locked(drive_id).await?;
-                return Ok(Vec::new());
+                let _ = self
+                    .pull_drive_full_tree_locked_with_job(drive_id, inc_job_id.as_deref())
+                    .await?;
+                let mut reconciled = Vec::new();
+                for t in &tasks {
+                    if let Some(ref jid) = inc_job_id {
+                        self.update_job_progress(
+                            jid,
+                            format!("目录树重建完成，正在对账任务「{}」...", t.name),
+                            0,
+                            None,
+                        );
+                    }
+                    match Box::pin(self.run_task_full_sync_locked(
+                        &t.id,
+                        SyncTriggerMode::FullTree,
+                        false,
+                        false,
+                        DuplicateStrmPolicy::Skip,
+                        Some("TreeRebuildReconcile"),
+                        true,
+                    ))
+                    .await
+                    {
+                        Ok(st) => reconciled.push(st),
+                        Err(err) => {
+                            self.emit_log(
+                                "WARN",
+                                trigger_source,
+                                format!(
+                                    "网盘 '{}' 溢出重建后对账任务 '{}' 失败: {}",
+                                    drive.drive_name, t.name, err
+                                ),
+                            );
+                        }
+                    }
+                }
+                return Ok(reconciled);
             }
             Err(e) => return Err(e),
         };
@@ -2950,7 +2997,9 @@ impl SyncCoordinator {
                 0,
                 None,
             );
-            let outcome = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+            let outcome = self
+                .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                .await?;
             if !dry_run && outcome.window_change_count > 0 && !outcome.rclone_hints.is_empty() {
                 let need_sync_rclone = task.strm_mode == StrmMode::Local
                     || task.meta_download_source == MetaDownloadSource::LocalMount;
@@ -2997,7 +3046,9 @@ impl SyncCoordinator {
                             0,
                             None,
                         );
-                        let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+                        let _ = self
+                            .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                            .await?;
                     } else if let Err(e) = self
                         .run_drive_incremental_sync_locked_with_job(
                             &task.drive_id,
@@ -3023,7 +3074,9 @@ impl SyncCoordinator {
                                 0,
                                 None,
                             );
-                            let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+                            let _ = self
+                                .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                                .await?;
                         } else if es.contains("HTTP 400") || es.contains("HTTP 410") || es.contains("pageToken") {
                             self.emit_log(
                                 "WARN",
@@ -3039,7 +3092,9 @@ impl SyncCoordinator {
                                 0,
                                 None,
                             );
-                            let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+                            let _ = self
+                                .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                                .await?;
                         } else {
                             self.emit_log(
                                 "WARN",
@@ -3053,8 +3108,14 @@ impl SyncCoordinator {
                     }
                 } else if !drv.start_page_token.trim().is_empty() {
                     // Read-only staleness peek for Dry-Run without advancing cursor
-                    if let Ok(Some(acc)) = self.db.get_account(&drv.account_id) {
-                        if let Ok((_, raw_pending)) = self
+                    let peek_acc = self
+                        .db
+                        .get_account(drv.effective_watch_account_id())
+                        .ok()
+                        .flatten()
+                        .or_else(|| self.db.get_account(&drv.account_id).ok().flatten());
+                    if let Some(acc) = peek_acc {
+                        match self
                             .gdrive
                             .fetch_incremental_changes_with_progress(
                                 &acc,
@@ -3066,12 +3127,18 @@ impl SyncCoordinator {
                             )
                             .await
                         {
-                            if !raw_pending.is_empty() {
+                            Ok((_, raw_pending)) if !raw_pending.is_empty() => {
                                 pre_sync_tree_notice = Some(format!(
                                     "[目录树提示] 云端尚有 {} 条未追平变更；正式执行「树同步」前会自动先增量追平至最新",
                                     raw_pending.len()
                                 ));
                             }
+                            Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
+                                pre_sync_tree_notice = Some(
+                                    "[目录树提示] 云端尚有超过 3,000 条未追平变更；正式执行「树同步」前会自动切换为多流并发重建目录树以快速追平".to_string()
+                                );
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -4970,7 +5037,10 @@ impl SyncCoordinator {
                         drive.drive_name, total_ops
                     ),
                 );
-                if let Err(e) = self.pull_drive_full_tree_locked(drive_id).await {
+                if let Err(e) = self
+                    .pull_drive_full_tree_locked_with_job(drive_id, dedupe_job_id.as_deref())
+                    .await
+                {
                     self.emit_log(
                         "WARN",
                         "Dedupe",
