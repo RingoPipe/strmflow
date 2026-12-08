@@ -1,15 +1,70 @@
 use crate::models::*;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension};
+use parking_lot::{Condvar, Mutex, RwLock};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
 
+const READER_POOL_SIZE: usize = 6;
+
+struct ReaderPool {
+    conns: Mutex<Vec<Connection>>,
+    available: Condvar,
+}
+
+impl ReaderPool {
+    fn new(conns: Vec<Connection>) -> Self {
+        assert!(!conns.is_empty(), "ReaderPool requires at least one connection");
+        Self {
+            conns: Mutex::new(conns),
+            available: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> ReaderGuard<'_> {
+        let mut guard = self.conns.lock();
+        while guard.is_empty() {
+            self.available.wait(&mut guard);
+        }
+        let conn = guard.pop().expect("reader pool non-empty after wait");
+        ReaderGuard {
+            pool: self,
+            conn: Some(conn),
+        }
+    }
+}
+
+struct ReaderGuard<'a> {
+    pool: &'a ReaderPool,
+    conn: Option<Connection>,
+}
+
+impl Deref for ReaderGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("reader connection present")
+    }
+}
+
+impl Drop for ReaderGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let mut guard = self.pool.conns.lock();
+            guard.push(conn);
+            self.pool.available.notify_one();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Database {
-    conn: Arc<Mutex<Connection>>,
+    writer: Arc<Mutex<Connection>>,
+    readers: Arc<ReaderPool>,
+    config_cache: Arc<RwLock<AppConfig>>,
 }
 
 impl Database {
@@ -17,24 +72,80 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)
+        let writer = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite DB at {}", path.display()))?;
-        conn.execute_batch(
+        writer.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -32000;",
+             PRAGMA cache_size = -32000;
+             PRAGMA busy_timeout = 5000;",
         )?;
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
-        };
-        db.migrate()?;
-        Ok(db)
+
+        Self::migrate_on_conn(&writer)?;
+
+        let initial_config = Self::load_or_init_config_on_conn(&writer)?;
+
+        let mut reader_conns = Vec::with_capacity(READER_POOL_SIZE);
+        for _ in 0..READER_POOL_SIZE {
+            let rconn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .with_context(|| {
+                format!("Failed to open read-only SQLite DB at {}", path.display())
+            })?;
+            rconn.execute_batch(
+                "PRAGMA query_only = ON;
+                 PRAGMA busy_timeout = 5000;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -16000;",
+            )?;
+            reader_conns.push(rconn);
+        }
+
+        Ok(Self {
+            writer: Arc::new(Mutex::new(writer)),
+            readers: Arc::new(ReaderPool::new(reader_conns)),
+            config_cache: Arc::new(RwLock::new(initial_config)),
+        })
     }
 
-    fn migrate(&self) -> Result<()> {
-        let conn = self.conn.lock();
+    fn read_conn(&self) -> ReaderGuard<'_> {
+        self.readers.acquire()
+    }
+
+    pub async fn run_blocking<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(Database) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || f(db))
+            .await
+            .map_err(|e| anyhow::anyhow!("Database blocking task failed: {}", e))?
+    }
+
+    fn load_or_init_config_on_conn(conn: &Connection) -> Result<AppConfig> {
+        let raw: Option<String> = conn
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
+            .optional()?;
+        match raw {
+            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            None => {
+                let cfg = AppConfig::default();
+                let s = serde_json::to_string(&cfg)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+                    params![s],
+                )?;
+                Ok(cfg)
+            }
+        }
+    }
+
+    fn migrate_on_conn(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS app_kv (
                 key TEXT PRIMARY KEY,
@@ -240,36 +351,22 @@ impl Database {
     }
 
     pub fn load_config(&self) -> Result<AppConfig> {
-        let conn = self.conn.lock();
-        let raw: Option<String> = conn
-            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
-            .optional()?;
-        match raw {
-            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
-            None => {
-                let cfg = AppConfig::default();
-                let s = serde_json::to_string(&cfg)?;
-                conn.execute(
-                    "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
-                    params![s],
-                )?;
-                Ok(cfg)
-            }
-        }
+        Ok(self.config_cache.read().clone())
     }
 
     pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
         let s = serde_json::to_string(cfg)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
             params![s],
         )?;
+        *self.config_cache.write() = cfg.clone();
         Ok(())
     }
 
     pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         conn.query_row("SELECT val FROM app_kv WHERE key = ?1", params![key], |r| {
             r.get(0)
         })
@@ -278,16 +375,21 @@ impl Database {
     }
 
     pub fn set_kv(&self, key: &str, val: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, ?2)",
             params![key, val],
         )?;
+        if key == "config" {
+            if let Ok(cfg) = serde_json::from_str::<AppConfig>(val) {
+                *self.config_cache.write() = cfg;
+            }
+        }
         Ok(())
     }
 
     pub fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -300,7 +402,7 @@ impl Database {
     }
 
     pub fn get_account(&self, id: &str) -> Result<Option<GoogleAccount>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let raw: Option<String> = conn
             .query_row("SELECT json FROM gd_accounts WHERE id = ?1", params![id], |r| {
                 r.get(0)
@@ -311,7 +413,7 @@ impl Database {
 
     pub fn upsert_account(&self, acc: &GoogleAccount) -> Result<()> {
         let s = serde_json::to_string(acc)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO gd_accounts (id, json) VALUES (?1, ?2)",
             params![acc.id, s],
@@ -320,7 +422,7 @@ impl Database {
     }
 
     pub fn delete_account(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
         conn.execute("DELETE FROM gd_account_drive_roles WHERE account_id = ?1", params![id])?;
         conn.execute(
@@ -352,7 +454,7 @@ impl Database {
     }
 
     pub fn list_pools(&self) -> Result<Vec<AccountPool>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM gd_account_pools ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -365,7 +467,7 @@ impl Database {
     }
 
     pub fn get_pool(&self, id: &str) -> Result<Option<AccountPool>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM gd_account_pools WHERE id = ?1",
@@ -378,7 +480,7 @@ impl Database {
 
     pub fn upsert_pool(&self, pool: &AccountPool) -> Result<()> {
         let s = serde_json::to_string(pool)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO gd_account_pools (id, json) VALUES (?1, ?2)",
             params![pool.id, s],
@@ -387,7 +489,7 @@ impl Database {
     }
 
     pub fn delete_pool(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute("DELETE FROM gd_account_pools WHERE id = ?1", params![id])?;
         conn.execute(
             "UPDATE gd_drives SET pool_id = '' WHERE pool_id = ?1",
@@ -397,7 +499,7 @@ impl Database {
     }
 
     pub fn upsert_account_drive_role(&self, r: &AccountDriveRole) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO gd_account_drive_roles (
                 account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
@@ -417,7 +519,7 @@ impl Database {
     }
 
     pub fn list_account_drive_roles(&self) -> Result<Vec<AccountDriveRole>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
              FROM gd_account_drive_roles ORDER BY drive_id ASC, account_id ASC",
@@ -448,7 +550,7 @@ impl Database {
         &self,
         drive_id: &str,
     ) -> Result<HashMap<String, AccountDriveRole>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
              FROM gd_account_drive_roles WHERE drive_id = ?1",
@@ -477,7 +579,7 @@ impl Database {
     }
 
     pub fn list_drives(&self) -> Result<Vec<DriveRecord>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT drive_id, account_id, drive_name, is_team_drive, start_page_token,
                     watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
@@ -548,7 +650,7 @@ impl Database {
     }
 
     pub fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let mode = if d.pull_concurrency_mode == "manual" {
             "manual"
         } else {
@@ -602,7 +704,7 @@ impl Database {
         concurrency: usize,
         finalized: bool,
     ) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let cal_ts: Option<String> = if finalized {
             Some(Utc::now().to_rfc3339())
         } else {
@@ -619,7 +721,7 @@ impl Database {
 
     /// Clears a drive's locked calibration so the next full-tree pull runs ramp-up calibration again.
     pub fn reset_drive_calibration(&self, drive_id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "UPDATE gd_drives
              SET pull_concurrency_mode = 'auto', pull_concurrency = 0, pull_calibrated_at = NULL
@@ -630,7 +732,7 @@ impl Database {
     }
 
     pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM gd_nodes WHERE drive_id = ?1", params![drive_id])?;
         tx.execute("DELETE FROM gd_account_drive_roles WHERE drive_id = ?1", params![drive_id])?;
@@ -640,7 +742,7 @@ impl Database {
     }
 
     pub fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {
-        let mut conn = self.conn.lock();
+        let mut conn = self.writer.lock();
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM gd_nodes WHERE drive_id = ?1",
@@ -697,7 +799,7 @@ impl Database {
     }
 
     pub fn get_node(&self, id: &str) -> Result<Option<CloudNode>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         Self::get_node_on_conn(&conn, id)
     }
 
@@ -735,7 +837,7 @@ impl Database {
     }
 
     pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         Self::resolve_node_path_on_conn(&conn, id)
     }
 
@@ -764,7 +866,7 @@ impl Database {
     }
 
     pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO gd_nodes (
                 id, drive_id, parent_id, name, mime_type, is_dir, size,
@@ -789,7 +891,7 @@ impl Database {
     }
 
     pub fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let file_count: i64 = conn.query_row(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
@@ -813,13 +915,13 @@ impl Database {
     }
 
     pub fn delete_single_node(&self, file_id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute("DELETE FROM gd_nodes WHERE id = ?1", params![file_id])?;
         Ok(())
     }
 
     pub fn update_node_parent(&self, file_id: &str, new_parent_id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1",
             params![file_id, new_parent_id],
@@ -828,7 +930,7 @@ impl Database {
     }
 
     pub fn update_node_name(&self, file_id: &str, new_name: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "UPDATE gd_nodes SET name = ?2 WHERE id = ?1",
             params![file_id, new_name],
@@ -837,7 +939,7 @@ impl Database {
     }
 
     pub fn refresh_drive_node_count(&self, drive_id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let alive_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
             params![drive_id],
@@ -851,7 +953,7 @@ impl Database {
     }
 
     pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -882,7 +984,7 @@ impl Database {
     }
 
     pub fn refresh_drive_stats_and_token(&self, drive_id: &str, new_token: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let alive_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
             params![drive_id],
@@ -908,7 +1010,7 @@ impl Database {
         deleted_file_ids: &[String],
         new_token: Option<&str>,
     ) -> Result<()> {
-        let mut conn = self.conn.lock();
+        let mut conn = self.writer.lock();
         let tx = conn.transaction()?;
 
         if !upserts.is_empty() {
@@ -978,7 +1080,7 @@ impl Database {
     }
 
     pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let file_count: i64 = conn.query_row(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
@@ -998,7 +1100,7 @@ impl Database {
         parent_id: &str,
         name: &str,
     ) -> Result<Vec<CloudNode>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -1033,7 +1135,7 @@ impl Database {
         drive_id: &str,
         parent_id: &str,
     ) -> Result<Vec<CloudNode>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -1071,7 +1173,7 @@ impl Database {
         name: &str,
         excluded_id: &str,
     ) -> Result<Option<CloudNode>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         conn.query_row(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -1105,7 +1207,7 @@ impl Database {
         drive_id: &str,
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
                                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path) AS (
@@ -1157,7 +1259,7 @@ impl Database {
             return Ok(Some(drive_id.to_string()));
         }
         let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let Some(root_node) = Self::get_node_on_conn(&conn, drive_id)? else {
             return Ok(None);
         };
@@ -1192,7 +1294,7 @@ impl Database {
         } else {
             parent_id
         };
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -1239,7 +1341,7 @@ impl Database {
         };
         let live_ids: HashSet<&str> = live_children.iter().map(|n| n.id.as_str()).collect();
         let existing = self.browse_children(drive_id, pid)?;
-        let mut conn = self.conn.lock();
+        let mut conn = self.writer.lock();
         let tx = conn.transaction()?;
 
         for old in &existing {
@@ -1307,8 +1409,8 @@ impl Database {
         }
         let pattern = format!("%{}%", kw.replace('%', "\\%").replace('_', "\\_"));
         let cap = limit.clamp(1, 500) as i64;
+        let conn = self.read_conn();
         let nodes: Vec<CloudNode> = {
-            let conn = self.conn.lock();
             let mut stmt = conn.prepare(
                 "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                         md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -1365,8 +1467,7 @@ impl Database {
             if !keep {
                 continue;
             }
-            let full_path = self
-                .resolve_node_path(&n.id)?
+            let full_path = Self::resolve_node_path_on_conn(&conn, &n.id)?
                 .unwrap_or_else(|| format!("/{}", n.name));
             out.push((n, full_path));
             if out.len() >= limit.clamp(1, 500) {
@@ -1595,7 +1696,7 @@ impl Database {
     }
 
     pub fn record_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO self_uploads (file_id, md5_checksum, uploaded_at)
              VALUES (?1, ?2, ?3)",
@@ -1605,7 +1706,7 @@ impl Database {
     }
 
     pub fn is_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<bool> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let stored: Option<String> = conn
             .query_row(
                 "SELECT md5_checksum FROM self_uploads WHERE file_id = ?1",
@@ -1619,7 +1720,7 @@ impl Database {
     }
 
     pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -1632,7 +1733,7 @@ impl Database {
     }
 
     pub fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let raw: Option<String> = conn
             .query_row("SELECT json FROM sync_tasks WHERE id = ?1", params![id], |r| {
                 r.get(0)
@@ -1643,7 +1744,7 @@ impl Database {
 
     pub fn upsert_task(&self, task: &SyncTask) -> Result<()> {
         let s = serde_json::to_string(task)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO sync_tasks (id, json) VALUES (?1, ?2)",
             params![task.id, s],
@@ -1652,7 +1753,7 @@ impl Database {
     }
 
     pub fn delete_task(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -1663,7 +1764,7 @@ impl Database {
         let mut norm_dirs = batch.delete_folder_paths.clone();
         norm_dirs.sort();
 
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         // Deduplicate identical pending batches for the same task and paths
         let mut duplicate_ids: Vec<String> = Vec::new();
         {
@@ -1695,7 +1796,7 @@ impl Database {
     }
 
     pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM pending_approvals ORDER BY rowid DESC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -1708,7 +1809,7 @@ impl Database {
     }
 
     pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let raw: Option<String> = conn
             .query_row(
                 "SELECT json FROM pending_approvals WHERE id = ?1",
@@ -1724,7 +1825,7 @@ impl Database {
 
     pub fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
         let s = serde_json::to_string(stats)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
             params![Utc::now().to_rfc3339(), stats.task_id, s],
@@ -1739,7 +1840,7 @@ impl Database {
     }
 
     pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
         let today_prefix = Utc::now().format("%Y-%m-%d").to_string();
         let today: i64 = conn.query_row(
@@ -1751,7 +1852,7 @@ impl Database {
     }
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1",
         )?;
@@ -1770,7 +1871,7 @@ impl Database {
 
     // ---------------- Workflows & Runs ----------------
     pub fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM workflows ORDER BY rowid ASC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -1783,7 +1884,7 @@ impl Database {
     }
 
     pub fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let raw: Option<String> = conn
             .query_row("SELECT json FROM workflows WHERE id = ?1", params![id], |r| {
                 r.get(0)
@@ -1794,7 +1895,7 @@ impl Database {
 
     pub fn upsert_workflow(&self, wf: &WorkflowDefinition) -> Result<()> {
         let s = serde_json::to_string(wf)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO workflows (id, json) VALUES (?1, ?2)",
             params![wf.id, s],
@@ -1803,7 +1904,7 @@ impl Database {
     }
 
     pub fn delete_workflow(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute("DELETE FROM workflow_runs WHERE workflow_id = ?1", params![id])?;
         conn.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
         Ok(())
@@ -1811,7 +1912,7 @@ impl Database {
 
     pub fn append_workflow_run(&self, run: &WorkflowRunRecord) -> Result<()> {
         let s = serde_json::to_string(run)?;
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO workflow_runs (id, workflow_id, created_at, json) VALUES (?1, ?2, ?3, ?4)",
             params![run.id, run.workflow_id, run.started_at.to_rfc3339(), s],
@@ -1830,7 +1931,7 @@ impl Database {
         workflow_id: &str,
         limit: usize,
     ) -> Result<Vec<WorkflowRunRecord>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
         )?;
@@ -1848,7 +1949,7 @@ impl Database {
         if records.is_empty() {
             return Ok(());
         }
-        let mut conn = self.conn.lock();
+        let mut conn = self.writer.lock();
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -1901,7 +2002,7 @@ impl Database {
              ORDER BY id DESC LIMIT ?",
             placeholders
         );
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(&sql)?;
         let mut param_vals: Vec<rusqlite::types::Value> = actions
             .iter()
@@ -1933,7 +2034,7 @@ impl Database {
     }
 
     pub fn count_today_media_activities(&self) -> Result<(usize, usize)> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn();
         let today_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
         let added: i64 = conn.query_row(
             "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('added', 'updated')",
@@ -1946,5 +2047,173 @@ impl Database {
             |r| r.get(0),
         )?;
         Ok((added as usize, deleted as usize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::TransactionBehavior;
+    use tempfile::TempDir;
+
+    fn sample_drive(id: &str, name: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: id.to_string(),
+            account_id: "acc1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: name.to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok1".to_string(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        }
+    }
+
+    fn sample_node(id: &str, drive_id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: drive_id.to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".to_string()
+            } else {
+                "video/x-matroska".to_string()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    #[test]
+    fn test_reader_pool_reads_concurrently_during_open_write_transaction() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("wal_concurrent.db")).unwrap();
+        let drive = sample_drive("drv1", "MediaDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(
+            &drive,
+            &[
+                sample_node("dir1", "drv1", "drv1", "Movies", true),
+                sample_node("file1", "drv1", "dir1", "film.mkv", false),
+            ],
+        )
+        .unwrap();
+
+        // Hold both the writer mutex and an active SQLite IMMEDIATE write transaction.
+        let mut writer = db.writer.lock();
+        let tx = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute(
+            "INSERT INTO gd_nodes (
+                id, drive_id, parent_id, name, mime_type, is_dir, size,
+                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+            ) VALUES ('file2', 'drv1', 'dir1', 'uncommitted.mkv', 'video/x-matroska', 0, 2048, '', 1000, '', '', 0)",
+            [],
+        )
+        .unwrap();
+
+        // Concurrent reader queries on another thread must succeed immediately without waiting on writer.
+        let db_reader = db.clone();
+        let handle = std::thread::spawn(move || {
+            let drives = db_reader.list_drives().unwrap();
+            let children = db_reader.browse_children("drv1", "dir1").unwrap();
+            let all_nodes = db_reader.list_all_drive_nodes("drv1").unwrap();
+            let cfg = db_reader.load_config().unwrap();
+            (drives.len(), children.len(), all_nodes.len(), cfg.server.gd_webhook_path)
+        });
+
+        let (drive_cnt, child_cnt, all_cnt, webhook_path) = handle.join().unwrap();
+        assert_eq!(drive_cnt, 1);
+        // WAL snapshot isolation: reader sees committed rows only (not uncommitted file2)
+        assert_eq!(child_cnt, 1);
+        assert_eq!(all_cnt, 3); // root + dir1 + file1
+        assert!(!webhook_path.is_empty());
+
+        tx.commit().unwrap();
+        drop(writer);
+
+        // Once committed, readers immediately see the new row.
+        let children_after = db.browse_children("drv1", "dir1").unwrap();
+        assert_eq!(children_after.len(), 2);
+    }
+
+    #[test]
+    fn test_reader_connections_enforce_query_only() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("readonly_check.db")).unwrap();
+        let rconn = db.read_conn();
+        let res = rconn.execute(
+            "INSERT INTO app_kv (key, val) VALUES ('should_fail', '1')",
+            [],
+        );
+        assert!(res.is_err(), "read-only WAL reader connection must reject writes");
+    }
+
+    #[test]
+    fn test_save_config_immediately_updates_cached_load_config() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cfg_cache.db");
+        let db = Database::open(&db_path).unwrap();
+
+        let mut cfg = db.load_config().unwrap();
+        assert!(!cfg.auth.enabled);
+        cfg.auth.enabled = true;
+        cfg.auth.username = "operator".to_string();
+        cfg.auth.api_token = "tok_secret_123".to_string();
+        cfg.server.gd_webhook_path = "/custom-hook".to_string();
+
+        db.save_config(&cfg).unwrap();
+
+        // Immediate in-memory cache update (even while writer mutex is held).
+        let _writer_guard = db.writer.lock();
+        let loaded = db.load_config().unwrap();
+        assert!(loaded.auth.enabled);
+        assert_eq!(loaded.auth.username, "operator");
+        assert_eq!(loaded.auth.api_token, "tok_secret_123");
+        assert_eq!(loaded.server.gd_webhook_path, "/custom-hook");
+        drop(_writer_guard);
+
+        // Verify persisted to SQLite on reopen.
+        let reopened = Database::open(&db_path).unwrap();
+        let loaded_reopened = reopened.load_config().unwrap();
+        assert!(loaded_reopened.auth.enabled);
+        assert_eq!(loaded_reopened.auth.username, "operator");
+        assert_eq!(loaded_reopened.server.gd_webhook_path, "/custom-hook");
+    }
+
+    #[tokio::test]
+    async fn test_run_blocking_offloads_and_propagates_results() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("blocking.db")).unwrap();
+        let drive = sample_drive("drv_b", "BlockingDrive");
+        db.upsert_drive(&drive).unwrap();
+
+        let count = db
+            .run_blocking(|db| Ok(db.list_drives()?.len()))
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let err: Result<()> = db
+            .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
+            .await;
+        assert!(err.is_err());
     }
 }

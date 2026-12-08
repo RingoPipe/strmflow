@@ -1384,7 +1384,10 @@ impl SyncCoordinator {
         );
 
         drive.start_page_token = token_before.clone();
-        self.db.replace_drive_tree(&drive, &nodes)?;
+        let drive_for_write = drive.clone();
+        self.db
+            .run_blocking(move |db| db.replace_drive_tree(&drive_for_write, &nodes))
+            .await?;
 
         // Immediately catch up any changes that occurred during the full-tree listing window
         let mut window_change_count = 0usize;
@@ -1415,20 +1418,26 @@ impl SyncCoordinator {
                 if !raw_window_changes.is_empty() {
                     let coalesced = Self::coalesce_raw_changes(raw_window_changes);
                     window_change_count = coalesced.len();
-                    let token_to_commit = if !defer_window_token
+                    let token_to_commit_owned = if !defer_window_token
                         && !new_token.is_empty()
                         && new_token != token_before
                     {
-                        Some(new_token.as_str())
+                        Some(new_token.clone())
                     } else {
                         None
                     };
-                    let (hints, paths, unresolved_del) = Self::apply_window_changes_to_db(
-                        &self.db,
-                        &drive.drive_id,
-                        coalesced,
-                        token_to_commit,
-                    )?;
+                    let drive_id_owned = drive.drive_id.clone();
+                    let (hints, paths, unresolved_del) = self
+                        .db
+                        .run_blocking(move |db| {
+                            Self::apply_window_changes_to_db(
+                                &db,
+                                &drive_id_owned,
+                                coalesced,
+                                token_to_commit_owned.as_deref(),
+                            )
+                        })
+                        .await?;
                     rclone_hints = hints;
                     changed_paths = paths;
                     has_unresolved_delete = unresolved_del;
@@ -2165,18 +2174,25 @@ impl SyncCoordinator {
         // the process was killed mid-sync, SQLite remains on the pre-batch snapshot for lossless replay).
         if !dry_run {
             let ordered_upserts = overlay.ordered_upserts();
+            let deleted_dir_ids = overlay.deleted_dir_ids;
+            let deleted_file_ids = overlay.deleted_file_ids;
+            let drive_id_owned = drive_id.to_string();
             let token_opt = if defer_token_advance {
                 None
             } else {
-                Some(new_token.as_str())
+                Some(new_token.clone())
             };
-            self.db.commit_incremental_batch(
-                drive_id,
-                &ordered_upserts,
-                &overlay.deleted_dir_ids,
-                &overlay.deleted_file_ids,
-                token_opt,
-            )?;
+            self.db
+                .run_blocking(move |db| {
+                    db.commit_incremental_batch(
+                        &drive_id_owned,
+                        &ordered_upserts,
+                        &deleted_dir_ids,
+                        &deleted_file_ids,
+                        token_opt.as_deref(),
+                    )
+                })
+                .await?;
             if trigger_source != "WorkflowIncremental" {
                 let total_created: usize = all_reports.iter().map(|r| r.strm_created).sum();
                 let total_deleted: usize = all_reports.iter().map(|r| r.strm_deleted).sum();
