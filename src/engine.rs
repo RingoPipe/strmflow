@@ -1616,6 +1616,18 @@ impl SyncCoordinator {
         trigger_source: &str,
         dry_run: bool,
     ) -> Result<Vec<SyncExecutionStats>> {
+        self.run_drive_incremental_sync_locked_with_job(drive_id, trigger_source, dry_run, None)
+            .await
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    async fn run_drive_incremental_sync_locked_with_job(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        dry_run: bool,
+        existing_job_id: Option<&str>,
+    ) -> Result<Vec<SyncExecutionStats>> {
 
         let drive = self
             .db
@@ -1670,12 +1682,13 @@ impl SyncCoordinator {
             }
         }
 
-        // Only surface manual/workflow/task incremental runs in active_jobs so silent sub-second
-        // RealtimeWebhook / IntervalPoll updates do not flash the UI progress banner every few seconds.
-        let show_inc_job = matches!(
-            trigger_source,
-            "ManualIncremental" | "WorkflowIncremental" | "TaskIncremental"
-        );
+        // Only surface manual/workflow/task incremental runs in active_jobs (or reuse caller's job_id)
+        // so silent sub-second RealtimeWebhook / IntervalPoll updates do not flash the UI banner.
+        let show_inc_job = existing_job_id.is_none()
+            && matches!(
+                trigger_source,
+                "ManualIncremental" | "WorkflowIncremental" | "TaskIncremental"
+            );
         let inc_job = if show_inc_job {
             Some(self.begin_job(
                 "drive_inc",
@@ -1687,17 +1700,76 @@ impl SyncCoordinator {
         } else {
             None
         };
-        let inc_job_id = inc_job.as_ref().map(|g| g.id().to_string());
+        let inc_job_id: Option<String> = existing_job_id
+            .map(|s| s.to_string())
+            .or_else(|| inc_job.as_ref().map(|g| g.id().to_string()));
+        if let Some(ref jid) = inc_job_id {
+            self.update_job_progress(jid, "正在拉取云端增量变更...".to_string(), 0, None);
+        }
 
-        let (new_token, raw_changes) = self
+        // Guard against massive single-threaded `changes.list` backlogs (e.g. >20,000 changes after bulk dedupe/move)
+        let max_inc_pages = if !dry_run && drive.is_team_drive {
+            Some(20usize)
+        } else {
+            None
+        };
+        let fetch_res = self
             .gdrive
-            .fetch_incremental_changes(
+            .fetch_incremental_changes_with_progress(
                 &watch_acc,
                 &drive.drive_id,
                 drive.is_team_drive,
                 &drive.start_page_token,
+                max_inc_pages,
+                |pages, cnt| {
+                    if let Some(ref jid) = inc_job_id {
+                        self.update_job_progress(
+                            jid,
+                            format!("正在拉取云端增量变更：第 {} 页（累计 {} 条）...", pages, cnt),
+                            cnt,
+                            None,
+                        );
+                    } else if pages == 3 || pages % 5 == 0 {
+                        self.emit_log(
+                            "INFO",
+                            trigger_source,
+                            format!(
+                                "网盘 '{}' 正在追平大量云端变更：已拉取第 {} 页（累计 {} 条）...",
+                                drive.drive_name, pages, cnt
+                            ),
+                        );
+                    }
+                },
             )
-            .await?;
+            .await;
+
+        let (new_token, raw_changes) = match fetch_res {
+            Ok(pair) => pair,
+            Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
+                if trigger_source == "PreTreeSyncCatchup" {
+                    return Err(e);
+                }
+                self.emit_log(
+                    "WARN",
+                    trigger_source,
+                    format!(
+                        "网盘 '{}' 待追平云端变更超过 20,000 条（{}），自动切换为多流并发重建目录树以快速推进游标...",
+                        drive.drive_name, e
+                    ),
+                );
+                if let Some(ref jid) = inc_job_id {
+                    self.update_job_progress(
+                        jid,
+                        "待追平变更超 2 万条，切换为多流并发重建目录树...".to_string(),
+                        0,
+                        None,
+                    );
+                }
+                let _ = self.pull_drive_full_tree_locked(drive_id).await?;
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e),
+        };
 
         if raw_changes.is_empty() {
             if !dry_run && new_token != drive.start_page_token {
@@ -2739,16 +2811,37 @@ impl SyncCoordinator {
         dry_run: bool,
         duplicate_policy: DuplicateStrmPolicy,
     ) -> Result<SyncExecutionStats> {
-        let drive_id = self
+        let task_meta = self
             .db
             .get_task(task_id)?
-            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?
-            .drive_id;
+            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+        let drive_id = task_meta.drive_id.clone();
+
+        let friendly_action = if dry_run {
+            "全量演练 (Dry-Run)"
+        } else if mode == SyncTriggerMode::FullLocal {
+            "本地挂载扫描"
+        } else {
+            "全量目录树同步"
+        };
+        let initial_phase = if !drive_id.is_empty() {
+            "正在等待网盘操作队列释放..."
+        } else {
+            "正在准备扫描..."
+        };
+        let task_job = self.begin_job(
+            "task_sync",
+            &task_meta.id,
+            &task_meta.name,
+            friendly_action,
+            initial_phase,
+        );
+        let job_ctx = (task_job.id().to_string(), task_job.control());
 
         if !drive_id.is_empty() {
             let lock = self.lock_for_drive(&drive_id);
             let _guard = lock.lock().await;
-            self.run_task_full_sync_locked(
+            self.run_task_full_sync_locked_with_job(
                 task_id,
                 mode,
                 refresh_cloud_tree_first,
@@ -2756,10 +2849,11 @@ impl SyncCoordinator {
                 duplicate_policy,
                 None,
                 false,
+                Some(job_ctx),
             )
             .await
         } else {
-            self.run_task_full_sync_locked(
+            self.run_task_full_sync_locked_with_job(
                 task_id,
                 mode,
                 refresh_cloud_tree_first,
@@ -2767,6 +2861,7 @@ impl SyncCoordinator {
                 duplicate_policy,
                 None,
                 false,
+                Some(job_ctx),
             )
             .await
         }
@@ -2783,6 +2878,32 @@ impl SyncCoordinator {
         mode_override: Option<&str>,
         skip_empty_history: bool,
     ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_locked_with_job(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            None,
+        )
+        .await
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
+    #[allow(clippy::too_many_arguments)]
+    async fn run_task_full_sync_locked_with_job(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        mode_override: Option<&str>,
+        skip_empty_history: bool,
+        existing_job: Option<(String, Arc<JobControl>)>,
+    ) -> Result<SyncExecutionStats> {
         let mut task = self
             .db
             .get_task(task_id)?
@@ -2793,12 +2914,42 @@ impl SyncCoordinator {
             self.ensure_task_mount_healthy(&task, &cfg).await?;
         }
 
+        let friendly_action = if dry_run {
+            "全量演练 (Dry-Run)"
+        } else if mode == SyncTriggerMode::FullLocal {
+            "本地挂载扫描"
+        } else if mode_override == Some("TreeRebuildReconcile") {
+            "建树并发对账"
+        } else {
+            "全量目录树同步"
+        };
+        let (_owned_task_job, task_job_id, task_ctrl) = if let Some((jid, ctrl)) = existing_job {
+            (None, jid, ctrl)
+        } else {
+            let g = self.begin_job(
+                "task_sync",
+                &task.id,
+                &task.name,
+                friendly_action,
+                "正在准备扫描...",
+            );
+            let jid = g.id().to_string();
+            let ctrl = g.control();
+            (Some(g), jid, ctrl)
+        };
+
         let mut pre_sync_tree_notice: Option<String> = None;
 
         if mode == SyncTriggerMode::FullTree
             && refresh_cloud_tree_first
             && !task.drive_id.is_empty()
         {
+            self.update_job_progress(
+                &task_job_id,
+                "正在并发刷新全量目录树...".to_string(),
+                0,
+                None,
+            );
             let outcome = self.pull_drive_full_tree_locked(&task.drive_id).await?;
             if !dry_run && outcome.window_change_count > 0 && !outcome.rclone_hints.is_empty() {
                 let need_sync_rclone = task.strm_mode == StrmMode::Local
@@ -2840,17 +2991,40 @@ impl SyncCoordinator {
                                 drv.drive_name
                             ),
                         );
+                        self.update_job_progress(
+                            &task_job_id,
+                            "缺少本地目录树，正在并发拉取全量目录树...".to_string(),
+                            0,
+                            None,
+                        );
                         let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
                     } else if let Err(e) = self
-                        .run_drive_incremental_sync_locked(
+                        .run_drive_incremental_sync_locked_with_job(
                             &task.drive_id,
                             "PreTreeSyncCatchup",
                             false,
+                            Some(&task_job_id),
                         )
                         .await
                     {
                         let es = e.to_string();
-                        if es.contains("HTTP 400") || es.contains("HTTP 410") || es.contains("pageToken") {
+                        if es.contains("INCREMENTAL_BACKLOG_OVERFLOW") {
+                            self.emit_log(
+                                "WARN",
+                                "TreeHealth",
+                                format!(
+                                    "网盘 '{}' 待追平云端变更超过 20,000 条（{}），自动切换为多流并发重建目录树并推进游标...",
+                                    drv.drive_name, es
+                                ),
+                            );
+                            self.update_job_progress(
+                                &task_job_id,
+                                "待追平变更超 2 万条，切换为多流并发重建目录树...".to_string(),
+                                0,
+                                None,
+                            );
+                            let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
+                        } else if es.contains("HTTP 400") || es.contains("HTTP 410") || es.contains("pageToken") {
                             self.emit_log(
                                 "WARN",
                                 "TreeHealth",
@@ -2858,6 +3032,12 @@ impl SyncCoordinator {
                                     "网盘 '{}' 增量游标已失效 ({})，自动触发全量拉取目录树自愈...",
                                     drv.drive_name, es
                                 ),
+                            );
+                            self.update_job_progress(
+                                &task_job_id,
+                                "游标已失效，正在并发拉取全量目录树自愈...".to_string(),
+                                0,
+                                None,
                             );
                             let _ = self.pull_drive_full_tree_locked(&task.drive_id).await?;
                         } else {
@@ -2876,11 +3056,13 @@ impl SyncCoordinator {
                     if let Ok(Some(acc)) = self.db.get_account(&drv.account_id) {
                         if let Ok((_, raw_pending)) = self
                             .gdrive
-                            .fetch_incremental_changes(
+                            .fetch_incremental_changes_with_progress(
                                 &acc,
                                 &drv.drive_id,
                                 drv.is_team_drive,
                                 &drv.start_page_token,
+                                Some(3),
+                                |_, _| {},
                             )
                             .await
                         {
@@ -2912,24 +3094,7 @@ impl SyncCoordinator {
             stats.sample_actions.push(notice);
         }
 
-        let friendly_action = if dry_run {
-            "全量演练 (Dry-Run)"
-        } else if mode == SyncTriggerMode::FullLocal {
-            "本地挂载扫描"
-        } else if mode_override == Some("TreeRebuildReconcile") {
-            "建树并发对账"
-        } else {
-            "全量目录树同步"
-        };
-        let task_job = self.begin_job(
-            "task_sync",
-            &task.id,
-            &task.name,
-            friendly_action,
-            "正在准备扫描...",
-        );
-        let task_job_id = task_job.id().to_string();
-        let task_ctrl = task_job.control();
+        self.update_job_progress(&task_job_id, "正在扫描目录树并对账 STRM...".to_string(), 0, None);
         let mut was_cancelled = false;
         if !skip_empty_history {
             self.emit_log(
@@ -4778,6 +4943,44 @@ impl SyncCoordinator {
                     report.duration_ms
                 ),
             );
+            // If bulk dedupe generated >=500 cloud mutations on a Shared Drive, immediately run a fast
+            // pooled full-tree refresh to advance `start_page_token` to latest so subsequent incremental
+            // syncs / PreTreeSyncCatchup do not choke replaying tens of thousands of self-generated changes.
+            let dedupe_cancelled = dedupe_ctrl
+                .as_deref()
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false);
+            if total_ops >= 500 && drive.is_team_drive && !dedupe_cancelled {
+                if let Some(ref jid) = dedupe_job_id {
+                    self.update_job_progress(
+                        jid,
+                        format!(
+                            "整合完成（{} 项），正在并发刷新目录树并推进增量游标...",
+                            total_ops
+                        ),
+                        total_ops,
+                        Some(total_ops),
+                    );
+                }
+                self.emit_log(
+                    "INFO",
+                    "Dedupe",
+                    format!(
+                        "网盘 '{}' 本次整合产生 {} 项云端变更，自动并发刷新目录树并推进游标以避免后续增量回放积压...",
+                        drive.drive_name, total_ops
+                    ),
+                );
+                if let Err(e) = self.pull_drive_full_tree_locked(drive_id).await {
+                    self.emit_log(
+                        "WARN",
+                        "Dedupe",
+                        format!(
+                            "网盘 '{}' 整合后自动刷新游标未完成（可手动点一次拉取目录树）: {}",
+                            drive.drive_name, e
+                        ),
+                    );
+                }
+            }
             if total_ops > 0 && !rclone_hints.is_empty() {
                 if let Ok(cfg) = self.db.load_config() {
                     let rc_logs = self
