@@ -197,6 +197,9 @@ async fn main() -> Result<()> {
             strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore: coord.workflow_semaphore(),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::BLOCKING_FS_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx.clone(),
     };
 
@@ -806,6 +809,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 strmflow::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                strmflow::api::BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx: shutdown_rx.clone(),
         };
