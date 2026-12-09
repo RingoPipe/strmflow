@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Database,
@@ -24,40 +24,57 @@ import {
   Tv,
   Workflow,
 } from 'lucide-react';
-import type {
-  AccountDriveRole,
-  AccountHealthSnapshot,
-  AccountPool,
-  ActiveJob,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-  ModuleTabKey,
-  OverviewResp,
-  PendingApprovalBatch,
-  RealtimeLogEvent,
-  SyncTask,
-} from './types';
-import { api, getStoredToken, setStoredToken } from './api';
-import { DashboardPanel } from './components/DashboardPanel';
-import { OAuthStudioPanel } from './components/OAuthStudioPanel';
-import { DrivesPanel } from './components/DrivesPanel';
-import { FileManagerPanel } from './components/FileManagerPanel';
-import { TasksPanel, createEmptyTask } from './components/TasksPanel';
-import { WorkflowsPanel } from './components/WorkflowsPanel';
-import { StoragePanel } from './components/StoragePanel';
-import { EmbyPluginPanel } from './components/EmbyPluginPanel';
-import { NotifyPipelinesPanel } from './components/NotifyPipelinesPanel';
-import { LogsCenterPanel } from './components/LogsCenterPanel';
-import { SystemSettingsPanel } from './components/SystemSettingsPanel';
+import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
+import { api, setStoredToken } from './api';
+import { createEmptyTask } from './utils/taskHelpers';
+import { syncSseConnection } from './stores/sseLogStore';
+import {
+  type AppDomainKey,
+  domainsForCompletedJobs,
+  useAppDomains,
+} from './hooks/useAppDomains';
+import { SseStatusBadge } from './components/SseStatusBadge';
 import {
   Modal,
-  StatusDot,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
 } from './components/UiPrimitives';
+
+const DashboardPanel = lazy(() =>
+  import('./components/DashboardPanel').then((m) => ({ default: m.DashboardPanel }))
+);
+const OAuthStudioPanel = lazy(() =>
+  import('./components/OAuthStudioPanel').then((m) => ({ default: m.OAuthStudioPanel }))
+);
+const DrivesPanel = lazy(() =>
+  import('./components/DrivesPanel').then((m) => ({ default: m.DrivesPanel }))
+);
+const FileManagerPanel = lazy(() =>
+  import('./components/FileManagerPanel').then((m) => ({ default: m.FileManagerPanel }))
+);
+const TasksPanel = lazy(() =>
+  import('./components/TasksPanel').then((m) => ({ default: m.TasksPanel }))
+);
+const WorkflowsPanel = lazy(() =>
+  import('./components/WorkflowsPanel').then((m) => ({ default: m.WorkflowsPanel }))
+);
+const StoragePanel = lazy(() =>
+  import('./components/StoragePanel').then((m) => ({ default: m.StoragePanel }))
+);
+const EmbyPluginPanel = lazy(() =>
+  import('./components/EmbyPluginPanel').then((m) => ({ default: m.EmbyPluginPanel }))
+);
+const NotifyPipelinesPanel = lazy(() =>
+  import('./components/NotifyPipelinesPanel').then((m) => ({ default: m.NotifyPipelinesPanel }))
+);
+const LogsCenterPanel = lazy(() =>
+  import('./components/LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
+);
+const SystemSettingsPanel = lazy(() =>
+  import('./components/SystemSettingsPanel').then((m) => ({ default: m.SystemSettingsPanel }))
+);
 
 interface ToastMsg {
   id: number;
@@ -97,21 +114,30 @@ export function App() {
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
 
-  const [overview, setOverview] = useState<OverviewResp | null>(null);
-  const [config, setConfig] = useState<AppConfig | null>(null);
-  const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
-  const [pools, setPools] = useState<AccountPool[]>([]);
-  const [accountHealth, setAccountHealth] = useState<AccountHealthSnapshot[]>([]);
-  const [accountDriveRoles, setAccountDriveRoles] = useState<AccountDriveRole[]>([]);
-  const [drives, setDrives] = useState<DriveRecord[]>([]);
-  const [tasks, setTasks] = useState<SyncTask[]>([]);
-  const [approvals, setApprovals] = useState<PendingApprovalBatch[]>([]);
-  const [logs, setLogs] = useState<RealtimeLogEvent[]>([]);
-  const [sseConnected, setSseConnected] = useState(false);
+  const handleUnauthorized = useCallback(() => {
+    setAuthRequired(true);
+  }, []);
+
+  const {
+    overview,
+    config,
+    setConfig,
+    accounts,
+    pools,
+    accountHealth,
+    accountDriveRoles,
+    drives,
+    tasks,
+    approvals,
+    refreshOverview,
+    refreshDomains,
+    bootstrapAll,
+  } = useAppDomains(handleUnauthorized);
+
   const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
   const [jobsFetchedAt, setJobsFetchedAt] = useState<number>(() => Date.now());
   const jobReqSeqRef = useRef(0);
-  const prevActiveIdsRef = useRef<Set<string>>(new Set());
+  const prevActiveJobsRef = useRef<Map<string, string>>(new Map());
   const prevJobsSigRef = useRef<string>('');
 
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
@@ -139,35 +165,37 @@ export function App() {
     }, 3500);
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
-        api.getOverview(),
-        api.getConfig(),
-        api.listAccounts(),
-        api.listPools(),
-        api.listDrives(),
-        api.listTasks(),
-        api.listApprovals(),
-        api.getLogs(),
-      ]);
+  const loadBootstrap = useCallback(async () => {
+    const ok = await bootstrapAll();
+    if (ok) {
       setAuthRequired(false);
-      setOverview(ov);
-      setConfig(cfg);
-      setAccounts(accs);
-      setPools(poolRes.pools || []);
-      setAccountHealth(poolRes.health || []);
-      setAccountDriveRoles(poolRes.drive_roles || []);
-      setDrives(drvs);
-      setTasks(tsks);
-      setApprovals(apps);
-      setLogs((prev) => (prev.length === 0 ? initLogs : prev));
-    } catch (e: any) {
-      if (e.message === 'UNAUTHORIZED') {
-        setAuthRequired(true);
-      }
     }
-  }, []);
+  }, [bootstrapAll]);
+
+  const refreshDashboard = useCallback(
+    () => refreshDomains(['overview', 'drives', 'tasks', 'approvals']),
+    [refreshDomains]
+  );
+  const refreshAccountsDomain = useCallback(
+    () => refreshDomains(['accounts', 'overview', 'drives']),
+    [refreshDomains]
+  );
+  const refreshDrivesDomain = useCallback(
+    (extra: AppDomainKey[] = []) => refreshDomains(['drives', 'overview', ...extra]),
+    [refreshDomains]
+  );
+  const refreshFilesDomain = useCallback(
+    () => refreshDomains(['drives', 'tasks']),
+    [refreshDomains]
+  );
+  const refreshTasksDomain = useCallback(
+    () => refreshDomains(['tasks', 'overview', 'approvals']),
+    [refreshDomains]
+  );
+  const refreshApprovalsDomain = useCallback(
+    () => refreshDomains(['approvals', 'overview']),
+    [refreshDomains]
+  );
 
   const triggerJobPoll = useCallback(() => {
     const seq = ++jobReqSeqRef.current;
@@ -175,15 +203,14 @@ export function App() {
       .listActiveJobs()
       .then((jobs) => {
         if (seq < jobReqSeqRef.current) return;
-        const nextIds = new Set(jobs.map((j) => j.id));
-        let anyCompleted = false;
-        for (const oldId of prevActiveIdsRef.current) {
-          if (!nextIds.has(oldId)) {
-            anyCompleted = true;
-            break;
+        const nextJobsMap = new Map(jobs.map((j) => [j.id, j.kind]));
+        const completedKinds: string[] = [];
+        for (const [oldId, oldKind] of prevActiveJobsRef.current.entries()) {
+          if (!nextJobsMap.has(oldId)) {
+            completedKinds.push(oldKind);
           }
         }
-        prevActiveIdsRef.current = nextIds;
+        prevActiveJobsRef.current = nextJobsMap;
         const sig = jobs
           .map((j) => `${j.id}|${j.state}|${j.phase}|${j.processed}|${j.total ?? ''}`)
           .join(';');
@@ -192,26 +219,21 @@ export function App() {
           setActiveJobs(jobs);
           setJobsFetchedAt(Date.now());
         }
-        if (anyCompleted) {
-          void refreshAll();
+        if (completedKinds.length > 0) {
+          void refreshDomains(domainsForCompletedJobs(completedKinds));
         }
       })
       .catch(() => {});
-  }, [refreshAll]);
+  }, [refreshDomains]);
 
   useEffect(() => {
-    refreshAll();
+    void loadBootstrap();
     triggerJobPoll();
     const timer = setInterval(() => {
-      api
-        .getOverview()
-        .then((ov) => {
-          setOverview(ov);
-        })
-        .catch(() => {});
+      void refreshOverview();
     }, 8000);
     return () => clearInterval(timer);
-  }, [refreshAll, triggerJobPoll]);
+  }, [loadBootstrap, refreshOverview, triggerJobPoll]);
 
   const hasActiveJobs = activeJobs.length > 0;
 
@@ -247,21 +269,10 @@ export function App() {
   }, [triggerJobPoll]);
 
   useEffect(() => {
-    if (authRequired) return;
-    const token = getStoredToken();
-    const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
-    const es = new EventSource(url);
-    es.onopen = () => setSseConnected(true);
-    es.onerror = () => setSseConnected(false);
-    es.onmessage = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.data) as RealtimeLogEvent;
-        setLogs((prev) => [...prev.slice(-499), parsed]);
-      } catch {
-        // heartbeat
-      }
+    syncSseConnection(!authRequired);
+    return () => {
+      syncSseConnection(false);
     };
-    return () => es.close();
   }, [authRequired]);
 
   const handleJobControl = useCallback(
@@ -297,7 +308,7 @@ export function App() {
   const handleSaveConfig = async (next: AppConfig) => {
     const saved = await api.saveConfig(next);
     setConfig(saved);
-    await refreshAll();
+    await refreshOverview();
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -307,7 +318,7 @@ export function App() {
       const res = await api.login(loginUser, loginPass);
       setStoredToken(res.token);
       setAuthRequired(false);
-      await refreshAll();
+      await loadBootstrap();
     } catch (err: any) {
       setLoginErr(err.message || '登录失败');
     }
@@ -491,7 +502,7 @@ export function App() {
 
         <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 space-y-2 text-xs">
           <div className="flex items-center justify-between">
-            <StatusDot on={sseConnected} label={sseConnected ? 'SSE 实时流在线' : '连接中'} />
+            <SseStatusBadge />
             <span className="font-mono text-[11px] text-slate-400">SQLite</span>
           </div>
           <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono">
@@ -633,17 +644,23 @@ export function App() {
           {!config ? (
             <div className="py-20 text-center text-sm text-slate-400">加载中...</div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="py-20 flex items-center justify-center gap-2 text-sm text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>加载模块中...</span>
+                </div>
+              }
+            >
               {activeTab === 'dashboard' && (
                 <DashboardPanel
                   overview={overview}
                   config={config}
                   drives={drives}
                   tasks={tasks}
-                  logs={logs}
                   approvals={approvals}
                   onNavigate={setActiveTab}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshDashboard}
                   notify={notify}
                 />
               )}
@@ -656,7 +673,7 @@ export function App() {
                   accountDriveRoles={accountDriveRoles}
                   drives={drives}
                   onSaveConfig={handleSaveConfig}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshAccountsDomain}
                   notify={notify}
                 />
               )}
@@ -670,7 +687,7 @@ export function App() {
                   jobsFetchedAt={jobsFetchedAt}
                   presetDupDriveId={presetDupDriveId}
                   onClearPresetDupDriveId={() => setPresetDupDriveId('')}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshDrivesDomain}
                   onTriggerJobPoll={triggerJobPoll}
                   onCreateTaskFromFolders={(driveId, selectedFolders) => {
                     setPresetTaskDraft(createEmptyTask(config, driveId, selectedFolders));
@@ -683,7 +700,7 @@ export function App() {
                 <FileManagerPanel
                   tasks={tasks}
                   drives={drives}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshFilesDomain}
                   notify={notify}
                 />
               )}
@@ -701,7 +718,7 @@ export function App() {
                     setPresetDupDriveId(driveId);
                     setActiveTab('drives');
                   }}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshTasksDomain}
                   onTriggerJobPoll={triggerJobPoll}
                   notify={notify}
                 />
@@ -718,10 +735,8 @@ export function App() {
               {activeTab === 'records' && (
                 <LogsCenterPanel
                   mode="records"
-                  logs={logs}
                   approvals={approvals}
-                  onClearLocalLogs={() => setLogs([])}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshApprovalsDomain}
                   notify={notify}
                 />
               )}
@@ -757,14 +772,12 @@ export function App() {
               {activeTab === 'logs' && (
                 <LogsCenterPanel
                   mode="logs"
-                  logs={logs}
                   approvals={approvals}
-                  onClearLocalLogs={() => setLogs([])}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshApprovalsDomain}
                   notify={notify}
                 />
               )}
-            </>
+            </Suspense>
           )}
           </div>
         </main>
@@ -793,7 +806,7 @@ export function App() {
                         }
                         notify('info', `已忽略全部 ${approvals.length} 条待确认批次`);
                         setShowApprovalsModal(false);
-                        await refreshAll();
+                        await refreshApprovalsDomain();
                       } catch (e: any) {
                         notify('error', e.message);
                       } finally {
@@ -849,7 +862,7 @@ export function App() {
                             try {
                               const rep = await api.approveBatch(b.id);
                               notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
-                              await refreshAll();
+                              await refreshApprovalsDomain();
                             } catch (e: any) {
                               notify('error', e.message);
                             } finally {
@@ -868,7 +881,7 @@ export function App() {
                             try {
                               await api.rejectBatch(b.id);
                               notify('info', '已忽略该批次');
-                              await refreshAll();
+                              await refreshApprovalsDomain();
                             } catch (e: any) {
                               notify('error', e.message);
                             } finally {
