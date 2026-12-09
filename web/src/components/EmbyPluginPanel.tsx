@@ -29,6 +29,7 @@ import {
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 function generateRandomSecretHex(bytes = 16): string {
   const buf = new Uint8Array(bytes);
@@ -223,8 +224,8 @@ export function EmbyPluginPanel({
                                 'success',
                                 `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`
                               );
-                            } catch (e: any) {
-                              notify('error', e.message);
+                            } catch (e: unknown) {
+                              notify('error', getErrorMessage(e));
                             }
                           }}
                           className={btnGhostCls}
@@ -335,8 +336,8 @@ export function EmbyPluginPanel({
                     });
                     setForceLogs(res.results);
                     notify('success', '已下发刷新指令');
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   } finally {
                     setForcing(false);
                   }
@@ -441,8 +442,8 @@ export function EmbyPluginPanel({
                     const res = await api.testEmbyServer(editSrv.item);
                     setTestInfo(res);
                     notify('success', `连接成功: ${res.server_name} v${res.version}`);
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   }
                 }}
                 className={btnSecondaryCls}

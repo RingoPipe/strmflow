@@ -20,6 +20,7 @@ import { TaskDirPickerModal } from './tasks/TaskDirPickerModal';
 import { TaskReportModal } from './tasks/TaskReportModal';
 import { TasksListTable } from './tasks/TasksListTable';
 import { type TaskEditTab, getEffectiveMappings } from './tasks/taskFormHelpers';
+import { getErrorMessage } from '../utils/error';
 
 export { createEmptyTask } from '../utils/taskHelpers';
 
@@ -120,8 +121,8 @@ export function TasksPanel({
         `${task.name}: +${rep.strm_created} / -${rep.strm_deleted}${skipSuffix} (${rep.duration_ms}ms)`
       );
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setRunningTaskId('');
       setRunningLabel('');
@@ -141,8 +142,8 @@ export function TasksPanel({
       setEditing(null);
       notify('success', '同步任务已保存');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     }
   };
 

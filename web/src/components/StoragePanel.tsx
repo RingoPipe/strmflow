@@ -23,6 +23,7 @@ import {
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 export function StoragePanel({
   config,
@@ -220,8 +221,8 @@ export function StoragePanel({
                             try {
                               const res = await api.testRclone(rc);
                               notify('success', res.message);
-                            } catch (e: any) {
-                              notify('error', e.message);
+                            } catch (e: unknown) {
+                              notify('error', getErrorMessage(e));
                             }
                           }}
                           className={btnGhostCls}
@@ -316,8 +317,8 @@ export function StoragePanel({
                           try {
                             const res = await api.testAlist(al);
                             notify('success', res.message);
-                          } catch (e: any) {
-                            notify('error', e.message);
+                          } catch (e: unknown) {
+                            notify('error', getErrorMessage(e));
                           }
                         }}
                         className={btnGhostCls}
@@ -405,8 +406,8 @@ export function StoragePanel({
                           try {
                             const res = await api.testMountCheck(m);
                             notify('success', res.message);
-                          } catch (e: any) {
-                            notify('error', e.message);
+                          } catch (e: unknown) {
+                            notify('error', getErrorMessage(e));
                           }
                         }}
                         className={btnGhostCls}
@@ -456,8 +457,8 @@ export function StoragePanel({
                   try {
                     const res = await api.testRclone(editRc.item);
                     notify('success', res.message);
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   }
                 }}
                 className={btnSecondaryCls}
@@ -609,8 +610,8 @@ export function StoragePanel({
                   try {
                     const res = await api.testAlist(editAl.item);
                     notify('success', res.message);
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   }
                 }}
                 className={btnSecondaryCls}

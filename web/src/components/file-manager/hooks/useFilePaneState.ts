@@ -8,6 +8,7 @@ import type {
   FilePaneProps,
   SortKey,
 } from '../fileManagerTypes';
+import { getErrorMessage } from '../../../utils/error';
 
 export function useFilePaneState(props: FilePaneProps) {
   const {
@@ -184,10 +185,10 @@ export function useFilePaneState(props: FilePaneProps) {
           folderId: resp.current_id,
           readOnly: resp.read_only,
         });
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (isAbortError(e)) return;
         if (loadDirAbortRef.current === ctrl) {
-          setError(e.message || '加载目录失败');
+          setError(getErrorMessage(e, '加载目录失败'));
         }
       } finally {
         if (loadDirAbortRef.current === ctrl) {
@@ -250,8 +251,8 @@ export function useFilePaneState(props: FilePaneProps) {
       await api.fmInitRoot(activeMedium.root_path);
       notify('success', `已创建本地目录：${activeMedium.root_path}`);
       await onMediaChanged();
-    } catch (e: any) {
-      notify('error', e.message || '初始化本地目录失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '初始化本地目录失败'));
     } finally {
       setInitializingRoot(false);
     }
@@ -290,9 +291,9 @@ export function useFilePaneState(props: FilePaneProps) {
         truncated: res.truncated,
         entries: res.entries,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (isAbortError(err)) return;
-      notify('error', err.message || '全局搜索失败');
+      notify('error', getErrorMessage(err, '全局搜索失败'));
     } finally {
       if (searchAbortRef.current === ctrl) {
         setSearchingGlobal(false);
@@ -429,7 +430,6 @@ export function useFilePaneState(props: FilePaneProps) {
   } = useFilePaneActions({
     activeMedium,
     listing,
-    readOnly,
     selectedItems,
     mkdirName,
     setMkdirName,
@@ -440,7 +440,6 @@ export function useFilePaneState(props: FilePaneProps) {
     setRenameTarget,
     setRenameBusy,
     setBusyAction,
-    setSelectedIds,
     refreshCurrent,
     onAnyPaneShouldReload,
     onMediaChanged,

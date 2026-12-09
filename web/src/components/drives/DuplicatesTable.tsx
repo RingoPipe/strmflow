@@ -1,10 +1,8 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, File, Folder } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import type { DuplicateSiblingGroup } from '../../types';
 import {
   Panel,
-  btnSecondaryCls,
-  selectInlineCls,
   tableTdCls,
   tableThCls,
 } from '../UiPrimitives';

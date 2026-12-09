@@ -177,6 +177,7 @@ pub fn tick_cron_workflows_with_loaded(
     let now_local = Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
 
+    let sem = coord.workflow_semaphore();
     for wf in workflows.into_iter().filter(|w| w.enabled) {
         if *shutdown_rx.borrow() {
             break;
@@ -187,8 +188,20 @@ pub fn tick_cron_workflows_with_loaded(
         }
         let c = coord.clone();
         let mk = minute_key.clone();
-        let rx = shutdown_rx.clone();
+        let sem = std::sync::Arc::clone(&sem);
+        let mut rx = shutdown_rx.clone();
         tasks.spawn(async move {
+            if *rx.borrow() {
+                return;
+            }
+            let _permit = tokio::select! {
+                biased;
+                _ = rx.wait_for(|v| *v) => return,
+                res = sem.acquire_owned() => match res {
+                    Ok(p) => p,
+                    Err(_) => return,
+                }
+            };
             if *rx.borrow() {
                 return;
             }

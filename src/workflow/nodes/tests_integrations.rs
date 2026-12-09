@@ -1,7 +1,7 @@
 use super::super::template::UpstreamContext;
 use super::execute_single_node;
 use crate::db::Database;
-use crate::engine::SyncCoordinator;
+use crate::engine::{JobControl, SyncCoordinator};
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::{RcloneTarget, WorkflowErrorPolicy, WorkflowNode};
@@ -77,6 +77,7 @@ async fn test_action_rclone_emby_and_notify_nodes() {
         "Manual".into(),
         make_test_node("rc0", "rclone_refresh", json!({})),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r_empty.run.status, "success");
@@ -107,6 +108,7 @@ async fn test_action_rclone_emby_and_notify_nodes() {
         "Manual".into(),
         make_test_node("rc1", "rclone_refresh", json!({})),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r_ok.run.status, "success");
@@ -119,6 +121,7 @@ async fn test_action_rclone_emby_and_notify_nodes() {
         "Manual".into(),
         make_test_node("em1", "emby_refresh", json!({})),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(e1.run.status, "failed");
@@ -135,6 +138,7 @@ async fn test_action_rclone_emby_and_notify_nodes() {
         "Manual".into(),
         make_test_node("em2", "emby_refresh", json!({"target_path": "/media/movies"})),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(e2.run.status, "failed");
@@ -153,6 +157,7 @@ async fn test_action_rclone_emby_and_notify_nodes() {
             }),
         ),
         ctx,
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(n1.run.status, "success");
@@ -184,6 +189,7 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
         "Manual".into(),
         make_test_node("h0", "http_request", json!({})),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r_empty.run.status, "failed");
@@ -210,6 +216,7 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
             }),
         ),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r_post.run.status, "success", "error: {:?}", r_post.run.error);
@@ -227,6 +234,7 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
             json!({"url": fail_url, "method": "DELETE"}),
         ),
         ctx,
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r_fail.run.status, "failed");

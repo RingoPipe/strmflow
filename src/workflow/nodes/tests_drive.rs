@@ -1,12 +1,13 @@
 use super::super::template::UpstreamContext;
 use super::execute_single_node;
 use crate::db::Database;
-use crate::engine::SyncCoordinator;
+use crate::engine::{JobControl, SyncCoordinator};
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::{SyncTask, WorkflowErrorPolicy, WorkflowNode};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::Arc;
 use uuid::Uuid;
 
 fn make_test_coord(prefix: &str) -> (PathBuf, SyncCoordinator) {
@@ -45,6 +46,7 @@ async fn test_action_drive_nodes_validation_and_error_propagation() {
             "Manual".into(),
             empty_node,
             ctx.clone(),
+            Arc::new(JobControl::new()),
         )
         .await;
         assert_eq!(res.run.status, "failed");
@@ -71,6 +73,7 @@ async fn test_action_drive_nodes_validation_and_error_propagation() {
             "Manual".into(),
             missing_node,
             ctx.clone(),
+            Arc::new(JobControl::new()),
         )
         .await;
         assert_eq!(res2.run.status, "failed");
@@ -96,6 +99,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
         "Manual".into(),
         make_test_node("t1", "task_sync", json!({})),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r1.run.status, "failed");
@@ -116,6 +120,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
             json!({"task_id": "nope", "mode": "incremental_api"}),
         ),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r2.run.status, "failed");
@@ -157,6 +162,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
             json!({"task_id": "local_task_1", "mode": "incremental_api"}),
         ),
         ctx.clone(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r3.run.status, "failed");
@@ -172,6 +178,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
             json!({"task_id": "local_task_1", "mode": "full_local", "dry_run": true}),
         ),
         ctx,
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(r4.run.status, "success", "error: {:?}", r4.run.error);
@@ -191,6 +198,7 @@ async fn test_unknown_node_kind_returns_error() {
         "Manual".into(),
         make_test_node("u1", "nonexistent_kind", json!({})),
         UpstreamContext::default(),
+        Arc::new(JobControl::new()),
     )
     .await;
     assert_eq!(res.run.status, "failed");

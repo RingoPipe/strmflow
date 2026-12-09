@@ -265,6 +265,7 @@ pub fn record_workflow_run(status: &str, duration_secs: f64) {
         "success" => "success",
         "partial" => "partial",
         "failed" => "failed",
+        "cancelled" => "cancelled",
         _ => "other",
     };
     counter!("strmflow_workflow_runs_total", "status" => status_label).increment(1);
