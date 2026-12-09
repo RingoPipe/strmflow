@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../types';
-import { api } from '../../api';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import { api } from '../../../api';
 import { useDragDropController } from './useDragDropController';
 import { useFilePaneActions } from './useFilePaneActions';
 import type {
   ContextMenuState,
   FilePaneProps,
   SortKey,
-} from './fileManagerTypes';
+} from '../fileManagerTypes';
 
-export function useFilePane(props: FilePaneProps) {
+export function useFilePaneState(props: FilePaneProps) {
   const {
     paneId,
     paneLabel,
@@ -577,4 +577,4 @@ export function useFilePane(props: FilePaneProps) {
   };
 }
 
-export type FilePaneController = ReturnType<typeof useFilePane>;
+export type FilePaneController = ReturnType<typeof useFilePaneState>;
