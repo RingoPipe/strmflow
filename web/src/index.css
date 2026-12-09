@@ -50,6 +50,9 @@
     /* Skeleton shimmer colors */
     --skeleton-base: #e9eef5;
     --skeleton-highlight: #f5f7fb;
+
+    /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
+    --focus-ring-color: #2563eb;
   }
 
   .dark {
@@ -86,6 +89,9 @@
     /* Skeleton shimmer colors */
     --skeleton-base: #1d1d23;
     --skeleton-highlight: #272730;
+
+    /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
+    --focus-ring-color: #60a5fa;
   }
 
   html,
@@ -120,6 +126,18 @@
   select,
   textarea {
     font-family: inherit;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])):focus-visible {
+    outline: 2px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+
+  @media (forced-colors: active) {
+    :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])):focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 }
 
