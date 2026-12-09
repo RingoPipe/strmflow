@@ -58,29 +58,13 @@ export function EntryIcon({ kind, isDir }: { kind: string; isDir: boolean }) {
     case 'image':
       return <ImageIcon className="h-4 w-4 text-pink-500 shrink-0" />;
     case 'text':
-      return <FileText className="h-4 w-4 text-slate-500 dark:text-zinc-400 shrink-0" />;
+      return <FileText className="h-4 w-4 text-ink-muted shrink-0" />;
     default:
-      return <File className="h-4 w-4 text-slate-400 dark:text-zinc-500 shrink-0" />;
+      return <File className="h-4 w-4 text-ink-muted shrink-0" />;
   }
 }
 
-export function resolveDropAction(
-  drag: FmDragPayload,
-  dstMedium: 'local' | 'gdrive',
-  dstDriveId: string,
-  ev: { ctrlKey: boolean; altKey: boolean; metaKey: boolean; shiftKey: boolean }
-): { action: 'copy' | 'move'; sameStore: boolean } {
-  const sameStore = drag.srcMedium === dstMedium && drag.srcDriveId === dstDriveId;
-  if (drag.srcReadOnly) {
-    return { action: 'copy', sameStore };
-  }
-  if (sameStore) {
-    const copyMod = ev.ctrlKey || ev.altKey || ev.metaKey;
-    return { action: copyMod ? 'copy' : 'move', sameStore };
-  }
-  // Cross-medium or cross-drive defaults to safe copy; Shift switches to move
-  return { action: ev.shiftKey ? 'move' : 'copy', sameStore };
-}
+export { resolveDropAction } from '../../utils/fileManagerHelpers';
 
 export interface FilePaneProps {
   paneId: string;

@@ -84,7 +84,7 @@ export function FileManagerPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-zinc-100">文件管理</h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+          <p className="text-xs text-ink-muted mt-0.5">
             统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift 多选、拖放传档、批量重命名与完整同步。
           </p>
         </div>
@@ -97,7 +97,7 @@ export function FileManagerPanel({
                 setDualPane(false);
                 setActivePaneId('left');
               }}
-              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
+              className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 !dualPane
                   ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
@@ -109,7 +109,7 @@ export function FileManagerPanel({
             <button
               type="button"
               onClick={() => setDualPane(true)}
-              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
+              className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 dualPane
                   ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
@@ -123,7 +123,7 @@ export function FileManagerPanel({
           <button
             type="button"
             onClick={() => setShowAddRoot(true)}
-            className={`${btnSecondaryCls} h-8 text-xs`}
+            className={`${btnSecondaryCls} lg:h-8 text-xs`}
           >
             <FolderPlus className="h-3.5 w-3.5" />
             添加本地目录
@@ -133,7 +133,7 @@ export function FileManagerPanel({
             type="button"
             disabled={loadingMedia}
             onClick={() => void loadMedia()}
-            className={`${btnSecondaryCls} h-8 text-xs`}
+            className={`${btnSecondaryCls} lg:h-8 text-xs`}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingMedia ? 'animate-spin' : ''}`} />
             刷新介质
@@ -155,7 +155,7 @@ export function FileManagerPanel({
           </div>
         </div>
       ) : media.length === 0 ? (
-        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-10 text-center text-xs text-slate-400">
+        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-10 text-center text-xs text-ink-muted">
           暂未检测到可用存储介质，请先添加本地目录或接入 Google Drive 网盘。
         </div>
       ) : (

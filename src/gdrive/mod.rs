@@ -67,6 +67,8 @@ struct HubInner {
     rr_cursors: HashMap<String, usize>,
     #[cfg(test)]
     retry_backoff_override_ms: Option<u64>,
+    #[cfg(test)]
+    test_drive_api_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,8 +216,26 @@ impl GoogleDriveHub {
                 rr_cursors: HashMap::new(),
                 #[cfg(test)]
                 retry_backoff_override_ms: None,
+                #[cfg(test)]
+                test_drive_api_base: None,
             })),
         })
+    }
+
+    #[cfg(test)]
+    pub fn set_test_drive_api_base(&self, base_url: impl Into<String>) {
+        self.state.lock().test_drive_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn seed_test_access_token(&self, account_id: &str, token: &str) {
+        self.state.lock().tokens.insert(
+            account_id.to_string(),
+            CachedToken {
+                access_token: token.to_string(),
+                obtained_at: Instant::now(),
+            },
+        );
     }
 
     fn build_http_client(proxy_url: &str) -> Result<Client> {
@@ -941,6 +961,71 @@ mod tests {
             assert!(!guard.tokens.contains_key(&acc.id));
             assert!(!guard.sa_signing_keys.contains_key(&acc.id));
         }
+    }
+
+    #[tokio::test]
+    async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = attempts.clone();
+        let base_url = spawn_mock_http_server(move |_| {
+            let n = attempts_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                (500, r#"{"error":"server_error"}"#.to_string(), 10)
+            } else {
+                (200, format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n), 10)
+            }
+        })
+        .await;
+
+        // 1. Invalid PKCS#8 PEM fails inside spawn_blocking, propagates error, and releases lock.
+        let mut acc = make_acc("sa-err-retry", true);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.email = "sa-err-retry@demo.iam.gserviceaccount.com".into();
+        acc.sa_private_key = "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".into();
+        acc.sa_token_uri = format!("{}/token", base_url);
+
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let err = hub
+            .get_access_token(&acc, false)
+            .await
+            .expect_err("invalid PKCS#8 PEM must fail");
+        assert!(
+            err.to_string().contains("PKCS#8"),
+            "unexpected error message: {}",
+            err
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            0,
+            "invalid PEM must fail before hitting token endpoint"
+        );
+
+        // 2. Replace with a valid RSA key; first HTTP call returns 500 and releases lock cleanly.
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        acc.sa_private_key = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+
+        let http_err = hub
+            .get_access_token(&acc, false)
+            .await
+            .expect_err("500 token endpoint response must return Err");
+        assert!(
+            http_err.to_string().contains("500"),
+            "expected HTTP 500 error, got: {}",
+            http_err
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        // 3. Subsequent retry acquires the released lock and succeeds.
+        let tok = hub
+            .get_access_token(&acc, false)
+            .await
+            .expect("retry after transient error must succeed");
+        assert_eq!(tok, "recovered_tok_2");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

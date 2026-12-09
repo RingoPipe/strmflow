@@ -35,6 +35,7 @@ import {
   inputCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 import {
   filterOAuthAccounts,
@@ -78,6 +79,7 @@ export function OAuthStudioPanel({
   const [sectionTab, setSectionTab] = useState<'accounts' | 'pools' | 'auto_sa' | 'import_sa'>(
     'accounts'
   );
+  const confirmDialog = useConfirm();
   const [showAddModal, setShowAddModal] = useState(false);
   const [addInitialScopeMode, setAddInitialScopeMode] = useState<
     OAuthAppDraft['scope_mode'] | undefined
@@ -235,7 +237,7 @@ export function OAuthStudioPanel({
         <>
           <Toolbar
             left={
-              <span className="text-xs text-slate-500 dark:text-zinc-400">
+              <span className="text-xs text-ink-muted">
                 已绑定 <b>{accounts.length}</b> 个 Google 授权凭证（支持 OAuth 与 Service Account 混编号池）
               </span>
             }
@@ -285,7 +287,7 @@ export function OAuthStudioPanel({
                           setAccTypeFilter(item.key);
                           setAccPage(1);
                         }}
-                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-colors ${
                           active
                             ? 'bg-blue-600 text-white shadow-xs'
                             : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
@@ -294,7 +296,7 @@ export function OAuthStudioPanel({
                         <span>{item.label}</span>
                         <span
                           className={`tabular-nums text-[11px] ${
-                            active ? 'text-blue-100' : 'text-slate-400 dark:text-zinc-500'
+                            active ? 'text-blue-100' : 'text-ink-muted'
                           }`}
                         >
                           {item.count}
@@ -311,7 +313,7 @@ export function OAuthStudioPanel({
                       setAccPoolFilter(e.target.value);
                       setAccPage(1);
                     }}
-                    className="h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
+                    className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
                     aria-label="按号池筛选"
                   >
                     <option value="all">全部号池归属</option>
@@ -326,26 +328,28 @@ export function OAuthStudioPanel({
               </div>
 
               <div className="relative flex-1 min-w-[190px] max-w-xs">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ink-muted" />
                 <input
                   type="text"
+                  aria-label="搜索备注、邮箱或 GCP 项目"
                   value={accSearch}
                   onChange={(e) => {
                     setAccSearch(e.target.value);
                     setAccPage(1);
                   }}
                   placeholder="搜索备注 / 邮箱 / GCP 项目..."
-                  className={`${inputCls} h-8 pl-8 pr-7 py-1 text-xs`}
+                  className={`${inputCls} lg:h-8 pl-8 ${accSearch ? 'pr-11 lg:pr-7' : 'pr-3'} py-1 text-xs`}
                 />
                 {accSearch && (
                   <button
                     type="button"
+                    aria-label="清空搜索"
                     onClick={() => {
                       setAccSearch('');
                       setAccPage(1);
                     }}
                     title="清空搜索"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
+                    className="absolute right-0 lg:right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-ink-muted hover:text-ink-primary"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -413,7 +417,7 @@ export function OAuthStudioPanel({
                 <tbody>
                   {filteredAccounts.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
+                      <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
                         {accounts.length === 0 ? (
                           '暂无授权账号，点击右上角「添加 OAuth 账号」或切到「批量导入 SA」导入凭证'
                         ) : (
@@ -466,7 +470,7 @@ export function OAuthStudioPanel({
                                 className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                               />
                             ) : (
-                              <span className="text-[10px] text-slate-300 dark:text-zinc-700 select-none">
+                              <span className="text-[10px] text-ink-subtle select-none">
                                 —
                               </span>
                             )}
@@ -488,7 +492,7 @@ export function OAuthStudioPanel({
                           <td className={`${tableTdCls} font-mono text-xs whitespace-nowrap`}>
                             <div>{acc.email || '-'}</div>
                             {isSa && acc.sa_project_id && (
-                              <div className="text-[10px] text-slate-400">{acc.sa_project_id}</div>
+                              <div className="text-[10px] text-ink-muted">{acc.sa_project_id}</div>
                             )}
                           </td>
                           <td className={`${tableTdCls} whitespace-nowrap`}>
@@ -512,7 +516,7 @@ export function OAuthStudioPanel({
                                   组织群组
                                 </span>
                               )}
-                              <span className="font-mono text-[11px] text-slate-500">
+                              <span className="font-mono text-[11px] text-ink-muted">
                                 {acc.qps_limit ? `${acc.qps_limit} QPS` : '全局 QPS'}
                               </span>
                             </div>
@@ -529,7 +533,7 @@ export function OAuthStudioPanel({
                                     notify('info', `已重置「${acc.name}」的调度状态`);
                                     await onRefreshAll();
                                   }}
-                                  className="text-slate-400 hover:text-blue-600"
+                                  className="text-ink-muted hover:text-blue-600"
                                 >
                                   <RotateCcw className="h-3.5 w-3.5" />
                                 </button>
@@ -557,9 +561,11 @@ export function OAuthStudioPanel({
                                       type="button"
                                       onClick={async () => {
                                         if (
-                                          !confirm(
-                                            `确认取消添加个人盘「${personalDrive.drive_name}」？（将从网盘列表移除其本地索引）`
-                                          )
+                                          !(await confirmDialog({
+                                            title: '移除个人盘',
+                                            message: `确认取消添加个人盘「${personalDrive.drive_name}」？（将从网盘列表移除其本地索引）`,
+                                            confirmLabel: '确认移除',
+                                          }))
                                         ) {
                                           return;
                                         }
@@ -571,7 +577,7 @@ export function OAuthStudioPanel({
                                           notify('error', e.message);
                                         }
                                       }}
-                                      className="inline-flex items-center justify-center gap-1 h-7 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
+                                      className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
                                       title="点击取消添加个人云端硬盘"
                                     >
                                       移除个人盘
@@ -619,11 +625,14 @@ export function OAuthStudioPanel({
                               )}
                               <button
                                 type="button"
+                                aria-label={`删除账号 ${acc.name}`}
                                 onClick={async () => {
                                   if (
-                                    !confirm(
-                                      `确认仅删除本地账号「${acc.name}」？（将自动从所属号池移出，不删云端 SA）`
-                                    )
+                                    !(await confirmDialog({
+                                      title: '删除本地账号',
+                                      message: `确认仅删除本地账号「${acc.name}」？（将自动从所属号池移出，不删云端 SA）`,
+                                      confirmLabel: '确认删除',
+                                    }))
                                   )
                                     return;
                                   await api.deleteAccount(acc.id);
@@ -647,7 +656,7 @@ export function OAuthStudioPanel({
 
             {/* 分页条 */}
             {filteredAccounts.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-zinc-800 px-4 py-2.5 text-xs text-slate-500 dark:text-zinc-400 bg-slate-50/40 dark:bg-zinc-900/30">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-zinc-800 px-4 py-2.5 text-xs text-ink-muted bg-slate-50/40 dark:bg-zinc-900/30">
                 <div className="tabular-nums">
                   显示第{' '}
                   <b className="text-slate-700 dark:text-zinc-200">
@@ -660,7 +669,7 @@ export function OAuthStudioPanel({
                   条，共{' '}
                   <b className="text-slate-700 dark:text-zinc-200">{filteredAccounts.length}</b> 条
                   {filteredAccounts.length !== accounts.length && (
-                    <span className="ml-1 text-slate-400 dark:text-zinc-500">
+                    <span className="ml-1 text-ink-muted">
                       （全部 {accounts.length} 条）
                     </span>
                   )}
@@ -699,7 +708,7 @@ export function OAuthStudioPanel({
                       item === 'ellipsis' ? (
                         <span
                           key={`el-${idx}`}
-                          className="px-1.5 text-slate-400 dark:text-zinc-500 select-none"
+                          className="px-1.5 text-ink-muted select-none"
                         >
                           …
                         </span>

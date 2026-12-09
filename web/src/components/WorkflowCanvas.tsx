@@ -26,9 +26,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types';
+import {
+  NODE_H,
+  NODE_W,
+  getOutputPortOffset,
+  summarizeNodeConfig,
+} from '../utils/workflowHelpers';
 
-export const NODE_W = 228;
-export const NODE_H = 76;
+export { NODE_H, NODE_W };
 
 export interface NodeMeta {
   kind: string;
@@ -221,69 +226,6 @@ export function getNodeMeta(kind: string): NodeMeta {
 
 export function isTriggerNode(kind: string): boolean {
   return kind.startsWith('trigger_');
-}
-
-function getOutputPortOffset(kind: string, port: string): { dx: number; dy: number } {
-  if (kind === 'condition') {
-    if (port === 'true') return { dx: NODE_W, dy: NODE_H * 0.3 };
-    if (port === 'false') return { dx: NODE_W, dy: NODE_H * 0.72 };
-  }
-  return { dx: NODE_W, dy: NODE_H * 0.5 };
-}
-
-function summarizeNodeConfig(
-  n: WorkflowNode,
-  driveNameById: Record<string, string>,
-  taskNameById: Record<string, string>
-): string {
-  const c = n.config || {};
-  switch (n.kind) {
-    case 'trigger_manual':
-      return '点击运行按钮立即触发';
-    case 'trigger_cron':
-      return `Cron: ${c.cron || '未设置'}`;
-    case 'trigger_webhook':
-      return 'POST /api/workflows/:id/trigger';
-    case 'trigger_event':
-      return `事件: ${c.event_type || 'drive_push_completed'}`;
-    case 'condition': {
-      const ruleMap: Record<string, string> = {
-        prev_has_changes: '上游存在变更',
-        prev_strm_created_gte: `新建 STRM >= ${c.threshold ?? 1}`,
-        prev_errors_empty: '上游全部成功',
-        prev_dedupe_found: `检测到重名/空项 >= ${c.threshold ?? 1}`,
-        payload_contains: `入参含 "${c.keyword || ''}"`,
-        always_true: '恒为 True',
-        always_false: '恒为 False',
-      };
-      return ruleMap[c.rule] || c.rule || '条件判断';
-    }
-    case 'delay':
-      return `等待 ${c.seconds ?? 5} 秒`;
-    case 'merge':
-      return '等待上游并行分支汇合';
-    case 'drive_pull_tree':
-      return c.drive_id ? `网盘: ${driveNameById[c.drive_id] || c.drive_id}` : '请选择网盘';
-    case 'drive_incremental':
-      return `${c.drive_id ? driveNameById[c.drive_id] || c.drive_id : '未选网盘'}${c.dry_run ? ' [演练]' : ''}`;
-    case 'drive_dedupe':
-      return `${c.drive_id ? driveNameById[c.drive_id] || c.drive_id : '未选网盘'} · ${c.dry_run ? '预览' : '执行'}`;
-    case 'task_sync': {
-      const mLabel =
-        c.mode === 'full_local' ? '扫本地' : c.mode === 'incremental_api' ? '增量' : '树同步';
-      return `${c.task_id ? taskNameById[c.task_id] || c.task_id : '未选任务'} · ${mLabel}${c.dry_run ? ' [演练]' : ''}`;
-    }
-    case 'rclone_refresh':
-      return c.path ? `目录: ${c.path}` : '全盘缓存刷新';
-    case 'emby_refresh':
-      return c.target_path ? `路径: ${c.target_path}` : '未填路径';
-    case 'notify_message':
-      return c.title || '发送消息通知';
-    case 'http_request':
-      return c.url ? `${c.method || 'POST'} ${c.url}` : '未填 URL';
-    default:
-      return '';
-  }
 }
 
 export function WorkflowCanvas({
@@ -786,7 +728,7 @@ export function WorkflowCanvas({
       )}
 
       {/* Bottom-left quick usage hint */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-slate-500 dark:text-zinc-400 shadow-sm backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
         方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 
@@ -1110,14 +1052,14 @@ export function WorkflowCanvas({
                     }}
                     className={`${
                       isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                    } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
+                    } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-ink-muted hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[11px] text-slate-500 dark:text-zinc-400">
+                  <span className="truncate text-[11px] text-ink-muted">
                     {summarizeNodeConfig(node, driveNameById, taskNameById)}
                   </span>
                   {run && (
@@ -1128,7 +1070,7 @@ export function WorkflowCanvas({
                           ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                           : run.status === 'failed'
                           ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                          : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
+                          : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
                       }`}
                     >
                       {run.status === 'success'

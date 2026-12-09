@@ -6,8 +6,7 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../types';
-import { confirmAction } from '../../utils/confirmAction';
-import { Modal, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, useConfirm } from '../UiPrimitives';
 
 export function TaskReportModal({
   report,
@@ -27,6 +26,7 @@ export function TaskReportModal({
     duplicatePolicy?: DuplicateStrmPolicy
   ) => Promise<void>;
 }) {
+  const confirmDialog = useConfirm();
   const dupConflicts: DuplicateStrmConflict[] = report.duplicate_conflicts || [];
   const dupSkippedCount = report.duplicate_conflicts_skipped ?? 0;
   const groupedConflicts = Object.values(
@@ -81,18 +81,20 @@ export function TaskReportModal({
               {dupSkippedCount > 0 && taskForReport && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (
-                      !confirmAction(
-                        `确认跳过警告，直接生成这 ${dupSkippedCount} 个 STRM 吗？\n\n同级存在重名文件夹或文件时，Rclone 本地挂载可能指向空目录，导致 Emby 无法播放。`
-                      )
+                      !(await confirmDialog({
+                        title: '强制生成 STRM',
+                        message: `确认跳过警告，直接生成这 ${dupSkippedCount} 个 STRM 吗？\n\n同级存在重名文件夹或文件时，Rclone 本地挂载可能指向空目录，导致 Emby 无法播放。`,
+                        confirmLabel: '强制生成',
+                      }))
                     ) {
                       return;
                     }
                     onClose();
                     void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 h-8 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
                 >
                   忽视警告，强制生成 ({dupSkippedCount})
                 </button>
@@ -139,7 +141,7 @@ export function TaskReportModal({
                 className={`text-[11px] ${
                   x.warn
                     ? 'text-amber-700 dark:text-amber-300 font-medium'
-                    : 'text-slate-500'
+                    : 'text-ink-muted'
                 }`}
               >
                 {x.k}
@@ -166,7 +168,7 @@ export function TaskReportModal({
                     : `已强制生成 ${dupConflicts.length} 个存在重名冲突的 STRM`}
                 </span>
               </div>
-              <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0 font-mono">
+              <span className="text-[11px] text-ink-muted shrink-0 font-mono">
                 {groupedConflicts.length} 组
               </span>
             </div>
@@ -188,7 +190,7 @@ export function TaskReportModal({
                         {g.conflict_target}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">
+                    <span className="text-[11px] text-ink-muted shrink-0">
                       影响 {g.items.length} 个 STRM
                     </span>
                   </div>
@@ -201,7 +203,7 @@ export function TaskReportModal({
                         <span className="truncate" title={item.rel_path}>
                           {item.rel_path}
                         </span>
-                        <span className="shrink-0 text-[10px] font-sans text-slate-500 dark:text-zinc-400">
+                        <span className="shrink-0 text-[10px] font-sans text-ink-muted">
                           {item.skipped ? '已跳过' : '已强制生成'}
                         </span>
                       </div>
@@ -217,7 +219,7 @@ export function TaskReportModal({
           {report.sample_actions.length ? (
             report.sample_actions.map((s, i) => <div key={i}>{s}</div>)
           ) : (
-            <div className="text-zinc-500">无变更</div>
+            <div className="text-zinc-400">无变更</div>
           )}
         </div>
       </div>

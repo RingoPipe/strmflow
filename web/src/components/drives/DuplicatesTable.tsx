@@ -50,13 +50,13 @@ export const DuplicatesTable = memo(function DuplicatesTable({
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={5} className="py-12 text-center text-xs text-slate-400">
+                <td colSpan={5} className="py-12 text-center text-xs text-ink-muted">
                   检测中...
                 </td>
               </tr>
             ) : pageItems.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-12 text-center text-xs text-slate-400">
+                <td colSpan={5} className="py-12 text-center text-xs text-ink-muted">
                   {totalLoaded === 0
                     ? '未发现同目录重名项（如仍有 0B 空文件或空目录，也可点右上角一键整合清理）'
                     : '当前筛选条件下无匹配项'}
@@ -132,13 +132,13 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                                   ? `${nd.child_count} 子项`
                                   : formatBytes(nd.size)}
                               </span>
-                              <span className="text-slate-400">
+                              <span className="text-ink-muted">
                                 {formatEpoch(nd.modified_time)}
                               </span>
-                              <span className="font-mono text-slate-400">
+                              <span className="font-mono text-ink-muted">
                                 {nd.id.slice(0, 8)}…
                               </span>
-                              <ExternalLink className="h-2.5 w-2.5 text-slate-400" />
+                              <ExternalLink className="h-2.5 w-2.5 text-ink-muted" />
                             </a>
                           );
                         })}
@@ -152,7 +152,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
         </table>
       </div>
       {groups.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-zinc-800 px-4 py-2 text-xs text-slate-500 dark:text-zinc-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-zinc-800 px-4 py-2 text-xs text-ink-muted">
           <div className="flex items-center gap-2">
             <span>
               显示第 <strong className="font-mono text-slate-700 dark:text-zinc-200">{startIdx + 1}–{Math.min(startIdx + pageSize, groups.length)}</strong> 组，共{' '}

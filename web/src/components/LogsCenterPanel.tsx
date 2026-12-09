@@ -234,11 +234,11 @@ function LiveLogsView() {
 
       <div className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5">
         {filteredLogs.length === 0 ? (
-          <div className="py-16 text-center text-zinc-500">暂无日志</div>
+          <div className="py-16 text-center text-zinc-400">暂无日志</div>
         ) : (
           filteredLogs.map((l, i) => (
             <div key={l.id || i} className="flex gap-2 leading-relaxed text-zinc-200">
-              <span className="shrink-0 text-zinc-500">
+              <span className="shrink-0 text-zinc-400">
                 {new Date(l.timestamp).toLocaleTimeString()}
               </span>
               <span
@@ -391,13 +391,13 @@ function ExecutionRecordsView({
         {/* 顶部 4 项精炼执行汇总 */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-4 shadow-sm">
-            <div className="text-xs font-medium text-slate-500 dark:text-zinc-400">有效执行批次</div>
+            <div className="text-xs font-medium text-ink-muted">有效执行批次</div>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-2xl font-bold font-mono text-slate-900 dark:text-zinc-50">
                 {summaryStats.effectiveCount}
               </span>
               {summaryStats.hiddenEmptyCount > 0 && (
-                <span className="text-xs text-slate-400">
+                <span className="text-xs text-ink-muted">
                   已折叠 {summaryStats.hiddenEmptyCount} 条空跑
                 </span>
               )}
@@ -405,21 +405,21 @@ function ExecutionRecordsView({
           </div>
 
           <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-4 shadow-sm">
-            <div className="text-xs font-medium text-slate-500 dark:text-zinc-400">累计新增 STRM</div>
+            <div className="text-xs font-medium text-ink-muted">累计新增 STRM</div>
             <div className="mt-2 text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
               +{summaryStats.created.toLocaleString()}
             </div>
           </div>
 
           <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-4 shadow-sm">
-            <div className="text-xs font-medium text-slate-500 dark:text-zinc-400">累计更新 / 重写</div>
+            <div className="text-xs font-medium text-ink-muted">累计更新 / 重写</div>
             <div className="mt-2 text-2xl font-bold font-mono text-blue-600 dark:text-blue-400">
               ~{summaryStats.updated.toLocaleString()}
             </div>
           </div>
 
           <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-4 shadow-sm">
-            <div className="text-xs font-medium text-slate-500 dark:text-zinc-400">累计删除与回收</div>
+            <div className="text-xs font-medium text-ink-muted">累计删除与回收</div>
             <div className="mt-2 flex items-baseline gap-2 font-mono">
               <span className="text-2xl font-bold text-rose-600 dark:text-rose-400">
                 -{summaryStats.deleted.toLocaleString()}
@@ -453,7 +453,7 @@ function ExecutionRecordsView({
             <Toolbar
               left={
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <Filter className="h-3.5 w-3.5 text-slate-400" />
+                  <Filter className="h-3.5 w-3.5 text-ink-muted" />
                   <FilterSelect
                     label="按任务筛选"
                     value={taskFilter}
@@ -508,7 +508,7 @@ function ExecutionRecordsView({
                   <tbody>
                     {filteredHistory.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-12 text-center text-sm text-slate-400">
+                        <td colSpan={6} className="py-12 text-center text-sm text-ink-muted">
                           {onlyEffective && history.length > 0
                             ? '当前筛选条件下暂无有效变更（取消勾选“隐藏无变更空跑”可查看全部批次）'
                             : '暂无执行记录'}
@@ -535,7 +535,7 @@ function ExecutionRecordsView({
                               <div className="font-mono text-xs text-slate-700 dark:text-zinc-200">
                                 {t.main}
                               </div>
-                              <div className="text-[11px] text-slate-400 dark:text-zinc-500 mt-0.5">
+                              <div className="text-[11px] text-ink-muted mt-0.5">
                                 {t.rel}
                               </div>
                             </td>
@@ -590,7 +590,7 @@ function ExecutionRecordsView({
                                   </span>
                                 )}
                                 {!hasAny && (
-                                  <span className="text-slate-400 dark:text-zinc-500">无变更</span>
+                                  <span className="text-ink-muted">无变更</span>
                                 )}
                               </div>
                             </td>
@@ -605,17 +605,17 @@ function ExecutionRecordsView({
                                     {previewLine}
                                   </span>
                                   {extraCount > 0 && (
-                                    <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                                    <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
                                       等 {extraCount + 1} 项
                                     </span>
                                   )}
                                 </div>
                               ) : (
-                                <span className="text-xs text-slate-400">-</span>
+                                <span className="text-xs text-ink-muted">-</span>
                               )}
                             </td>
 
-                            <td className={`${tableTdCls} font-mono text-xs text-slate-500 whitespace-nowrap`}>
+                            <td className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}>
                               <span className="inline-flex items-center gap-1">
                                 <Clock className="h-3 w-3 opacity-60" />
                                 {formatDuration(st.duration_ms)}
@@ -685,7 +685,7 @@ function ExecutionRecordsView({
             <Panel noPad>
               <div className="divide-y divide-slate-100 dark:divide-zinc-800">
                 {allMediaActivities.length === 0 ? (
-                  <div className="py-12 text-center text-sm text-slate-400">
+                  <div className="py-12 text-center text-sm text-ink-muted">
                     暂无匹配的媒体增删记录
                   </div>
                 ) : (
@@ -772,7 +772,7 @@ function ExecutionRecordsView({
                               </span>
                             )}
                           </div>
-                          <div className="font-mono text-xs text-slate-500 dark:text-zinc-400 truncate">
+                          <div className="font-mono text-xs text-ink-muted truncate">
                             {rec.rel_path || rec.file_name}
                           </div>
                         </div>
@@ -781,7 +781,7 @@ function ExecutionRecordsView({
                           <div className="text-xs font-medium text-slate-600 dark:text-zinc-300">
                             {rec.task_name}
                           </div>
-                          <div className="font-mono text-[11.5px] text-slate-400 dark:text-zinc-500">
+                          <div className="font-mono text-[11.5px] text-ink-muted">
                             {t.main} · {t.rel}
                           </div>
                         </div>
@@ -801,7 +801,7 @@ function ExecutionRecordsView({
             onClose={() => setDetail(null)}
           >
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                 <div className="flex items-center gap-2">
                   {modeBadge(detail.st.mode, detail.st.dry_run)}
                   <span className="font-mono">{new Date(detail.ts).toLocaleString()}</span>
@@ -811,25 +811,25 @@ function ExecutionRecordsView({
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center font-mono">
                 <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">新增 STRM</div>
+                  <div className="text-[11px] text-ink-muted">新增 STRM</div>
                   <div className="mt-1 text-base font-bold text-emerald-600">
                     +{detail.st.strm_created}
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">改写 STRM</div>
+                  <div className="text-[11px] text-ink-muted">改写 STRM</div>
                   <div className="mt-1 text-base font-bold text-blue-600">
                     ~{detail.st.strm_updated}
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">删除 STRM</div>
+                  <div className="text-[11px] text-ink-muted">删除 STRM</div>
                   <div className="mt-1 text-base font-bold text-rose-600">
                     -{detail.st.strm_deleted}
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">元数据 下/传/GC</div>
+                  <div className="text-[11px] text-ink-muted">元数据 下/传/GC</div>
                   <div className="mt-1 text-base font-bold text-slate-700 dark:text-zinc-200">
                     {detail.st.meta_downloaded} / {detail.st.meta_uploaded} /{' '}
                     {detail.st.meta_deleted_or_gc}
@@ -864,7 +864,7 @@ function ExecutionRecordsView({
                     </div>
                   ))
                 ) : (
-                  <div className="py-6 text-center text-slate-500">该批次无文件变更样本</div>
+                  <div className="py-6 text-center text-zinc-400">该批次无文件变更样本</div>
                 )}
               </div>
             </div>

@@ -27,6 +27,7 @@ import {
   selectCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 
 function generateRandomSecretHex(bytes = 16): string {
@@ -47,6 +48,7 @@ export function EmbyPluginPanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState<'servers' | 'refresh' | 'webhook'>('servers');
+  const confirmDialog = useConfirm();
 
   const [editSrv, setEditSrv] = useState<{ idx: number; item: EmbyServerConfig } | null>(null);
   const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
@@ -167,7 +169,7 @@ export function EmbyPluginPanel({
             <tbody>
               {config.emby_servers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={8} className="py-10 text-center text-xs text-ink-muted">
                     暂未添加 Emby / Jellyfin 服务器
                   </td>
                 </tr>
@@ -188,13 +190,13 @@ export function EmbyPluginPanel({
                     <td className={`${tableTdCls} font-medium`}>
                       {srv.name}
                       {idx === 0 && (
-                        <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500">
+                        <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
                           主服
                         </span>
                       )}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{srv.host}</td>
-                    <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                       {srv.public_host || '-'}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{srv.time_delay}s</td>
@@ -243,7 +245,15 @@ export function EmbyPluginPanel({
                           type="button"
                           aria-label={`删除服务器 ${srv.name}`}
                           onClick={async () => {
-                            if (!confirm(`删除服务器「${srv.name}」？`)) return;
+                            if (
+                              !(await confirmDialog({
+                                title: '删除服务器',
+                                message: `删除服务器「${srv.name}」？`,
+                                confirmLabel: '确认删除',
+                              }))
+                            ) {
+                              return;
+                            }
                             await onSaveConfig({
                               ...config,
                               emby_servers: config.emby_servers.filter((_, i) => i !== idx),
