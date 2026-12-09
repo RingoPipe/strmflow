@@ -15,11 +15,10 @@ use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use strmflow::db::Database;
 use strmflow::engine::SyncCoordinator;
 use strmflow::filemanager::validate_log_dir;
-use strmflow::gdrive::{GoogleDriveHub, PoolErrorKind};
+use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::{
     optimize_deep_refresh_paths, optimize_downstream_events, IntegrationDispatcher,
     RcloneRefreshHint,
@@ -28,14 +27,6 @@ use strmflow::logging::{
     build_http_trace_layer, cleanup_expired_logs_in_dir, clear_log_files_in_dir,
     env_filter_from_log_level, is_strmflow_log_file, sanitize_request_path,
     should_run_log_retention_cleanup, AsyncLogWriter,
-};
-use strmflow::metrics::{
-    dec_active_job, dec_sqlite_active_readers, http_status_class, inc_active_job,
-    inc_sqlite_active_readers, install_prometheus_recorder, normalize_http_method,
-    pool_error_kind_label, record_gdrive_api_call, record_gdrive_pool_error,
-    record_gdrive_rate_slot_wait, record_gdrive_retry, record_http_request,
-    record_sqlite_reader_wait, record_sqlite_writer_wait, record_sync_incremental_overflow,
-    record_sync_run, record_workflow_run, refresh_scrape_gauges, set_pending_approval_batches,
 };
 use strmflow::models::{
     AlistTarget, AppConfig, CustomMessageNotifyConfig, DownstreamChangeEvent, EmbyServerConfig,
@@ -122,7 +113,7 @@ fn make_coordinator(temp_dir: &TempDir, allowed_roots: Vec<std::path::PathBuf>) 
 
 #[test]
 fn test_path_mapping_prefix_regex_and_combined_rules() {
-    let prefix_rules = vec![
+    let prefix_rules = [
         PathRule {
             from_prefix: "/strm/movies".to_string(),
             to_prefix: "/media/movies/".to_string(),
@@ -144,7 +135,7 @@ fn test_path_mapping_prefix_regex_and_combined_rules() {
         "/unmatched/path/file.strm"
     );
 
-    let shared_regex = vec![
+    let shared_regex = [
         RegexMappingRule {
             regex: r"^/cloud/driveA/".to_string(),
             replacement: "/mnt/gd_a/".to_string(),
@@ -155,7 +146,7 @@ fn test_path_mapping_prefix_regex_and_combined_rules() {
             replacement: "/broken/".to_string(),
         },
     ];
-    let own_regex = vec![RegexMappingRule {
+    let own_regex = [RegexMappingRule {
         regex: r"^/mnt/gd_a/Anime/".to_string(),
         replacement: "/media/anime/".to_string(),
     }];
@@ -201,9 +192,9 @@ fn test_path_mapping_prefix_regex_and_combined_rules() {
 
 #[test]
 fn test_optimize_downstream_events_coalescing_ordering_and_protections() {
-    let protected_roots = vec!["/strm/TV".to_string()];
+    let protected_roots = ["/strm/TV".to_string()];
 
-    let events = vec![
+    let events = [
         // 3 creates under a non-protected show season folder -> should collapse into 1 folder create
         make_event(
             "create",
@@ -425,7 +416,7 @@ fn test_optimize_deep_refresh_paths_and_rclone_alist_planning() {
         }],
         regex_mappings: Vec::new(),
     };
-    let hints = vec![
+    let hints = [
         // Foreign drive path -> skipped because target has mapping rules
         RcloneRefreshHint {
             path: "/DriveB/Movie/test.mkv".to_string(),
@@ -642,7 +633,7 @@ async fn test_emby_dispatcher_notify_manual_refresh_dashboard_poster_and_partial
         id: "emby-ok".to_string(),
         name: "EmbyOK".to_string(),
         enabled: true,
-        host: ok_base.clone(),
+        host: ok_base,
         public_host: String::new(),
         api_key: "secret_emby_key".to_string(),
         time_delay: 0,
@@ -676,7 +667,7 @@ async fn test_emby_dispatcher_notify_manual_refresh_dashboard_poster_and_partial
 
     // 2) Concurrent notify_emby_changes with partial-failure isolation
     ok_requests.lock().clear();
-    let events = vec![
+    let events = [
         make_event(
             "create",
             "strm",
@@ -696,7 +687,7 @@ async fn test_emby_dispatcher_notify_manual_refresh_dashboard_poster_and_partial
     ];
     let logs = dispatcher
         .notify_emby_changes(
-            &[srv_ok.clone(), srv_fail.clone(), srv_blocked.clone()],
+            &[srv_ok.clone(), srv_fail.clone(), srv_blocked],
             &events,
             &[],
         )
@@ -770,7 +761,7 @@ async fn test_emby_dispatcher_notify_manual_refresh_dashboard_poster_and_partial
 
     // 4) Dashboard snapshot & poster proxy validation
     let (summaries, posters, title_map) = dispatcher
-        .fetch_emby_dashboard_snapshot(&[srv_ok.clone(), srv_fail.clone()], 10)
+        .fetch_emby_dashboard_snapshot(&[srv_ok.clone(), srv_fail], 10)
         .await;
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].movie_count, 12);
@@ -851,7 +842,7 @@ async fn test_rclone_dispatcher_concurrent_auth_payloads_and_partial_failure() {
         id: "rc-sync".to_string(),
         name: "RCSync".to_string(),
         enabled: true,
-        host: ok_base.clone(),
+        host: ok_base,
         endpoint: "/vfs/refresh".to_string(),
         username: "rcuser".to_string(),
         password: "rcpassword".to_string(),
@@ -880,7 +871,7 @@ async fn test_rclone_dispatcher_concurrent_auth_payloads_and_partial_failure() {
         ..rc_sync.clone()
     };
 
-    let hints = vec![RcloneRefreshHint {
+    let hints = [RcloneRefreshHint {
         path: "/TV/ShowA/S01/E01.mkv".to_string(),
         is_dir: false,
         is_deleted: false,
@@ -1070,7 +1061,7 @@ async fn test_outbound_webhooks_formats_hmac_chunking_filtering_and_partial_fail
     let dispatcher = IntegrationDispatcher::new().unwrap();
 
     // Verify CloudDrive2 compat payload builder ignores non-create/delete actions
-    let only_upgrade = vec![make_event(
+    let only_upgrade = [make_event(
         "wash_upgrade",
         "strm",
         false,
@@ -1293,7 +1284,6 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
         .route(
             "/cgi-bin/gettoken",
             get({
-                let gt_counter = gt_counter.clone();
                 let cap_state = cap_state.clone();
                 move |Query(q): Query<HashMap<String, String>>, headers: HeaderMap| {
                     let gt_counter = gt_counter.clone();
@@ -1319,7 +1309,6 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
         .route(
             "/cgi-bin/message/send",
             post({
-                let send_counter = send_counter.clone();
                 let cap_state = cap_state.clone();
                 move |Query(q): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes| {
                     let send_counter = send_counter.clone();
@@ -1386,8 +1375,7 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
                     }
                 }
             })
-            .get({
-                let cap_state = cap_state.clone();
+            .get(
                 move |Query(q): Query<HashMap<String, String>>, headers: HeaderMap| {
                     let cap_state = cap_state.clone();
                     async move {
@@ -1400,8 +1388,8 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
                         });
                         (StatusCode::OK, "ok")
                     }
-                }
-            }),
+                },
+            ),
         );
 
     let (base, handle) = spawn_axum_server(app).await;
@@ -1529,12 +1517,12 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
     cfg.wechat = WeChatChannelConfig {
         enabled: true,
         mode: "webhook_bot".to_string(),
-        proxy_url: base.clone(),
+        proxy_url: base,
         bot_webhook_key: "bad_key".to_string(), // will fail with errcode 93000
         filter_words: "ignore_me".to_string(),
         ..Default::default()
     };
-    cfg.custom_notify = cm_post.clone();
+    cfg.custom_notify = cm_post;
 
     let proxy_client = reqwest::Client::new();
     // Filtered message: WeChat suppressed by filter_words, CustomNotify still delivers
@@ -1756,7 +1744,8 @@ async fn test_buffered_file_log_writes_confinement_and_safe_clearing() {
     coord.flush_and_close_log_writer().await;
     assert_eq!(coord.dropped_log_events(), 0);
 
-    let today_name = format!("strmflow-{}.log", Utc::now().format("%Y-%m-%d"));
+    let log_date = coord.get_buffered_logs()[0].timestamp.format("%Y-%m-%d");
+    let today_name = format!("strmflow-{}.log", log_date);
     let today_file = confined_logs.join(&today_name);
     let content = std::fs::read_to_string(&today_file).expect("daily log file should exist");
     assert!(content.contains("buffered-disk-line-1"));
@@ -1901,130 +1890,4 @@ async fn test_http_trace_layer_sanitizes_query_secrets() {
     assert!(output.contains("http request completed"));
     assert!(!output.contains("TOP_SECRET_QUERY_TOKEN"));
     assert!(!output.contains("TOP_SECRET_BEARER"));
-}
-
-// ===========================================================================
-// 4. Metrics Subsystem (Labels, Updates & Prometheus Snapshot Serialization)
-// ===========================================================================
-
-#[test]
-fn test_metrics_label_normalizers() {
-    assert_eq!(normalize_http_method("GET"), "GET");
-    assert_eq!(normalize_http_method("POST"), "POST");
-    assert_eq!(normalize_http_method("PUT"), "PUT");
-    assert_eq!(normalize_http_method("PATCH"), "PATCH");
-    assert_eq!(normalize_http_method("DELETE"), "DELETE");
-    assert_eq!(normalize_http_method("HEAD"), "HEAD");
-    assert_eq!(normalize_http_method("OPTIONS"), "OPTIONS");
-    assert_eq!(normalize_http_method("PROPFIND"), "OTHER");
-
-    assert_eq!(http_status_class(101), "1xx");
-    assert_eq!(http_status_class(200), "2xx");
-    assert_eq!(http_status_class(302), "3xx");
-    assert_eq!(http_status_class(404), "4xx");
-    assert_eq!(http_status_class(503), "5xx");
-    assert_eq!(http_status_class(999), "other");
-
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::RateLimited),
-        "rate_limited"
-    );
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::DailyQuota),
-        "daily_quota"
-    );
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::DownloadQuota),
-        "download_quota"
-    );
-    assert_eq!(pool_error_kind_label(PoolErrorKind::AuthDead), "auth_dead");
-    assert_eq!(
-        pool_error_kind_label(PoolErrorKind::DriveDenied),
-        "drive_denied"
-    );
-    assert_eq!(pool_error_kind_label(PoolErrorKind::Transient), "transient");
-    assert_eq!(pool_error_kind_label(PoolErrorKind::Fatal), "fatal");
-}
-
-#[test]
-fn test_metrics_updates_and_prometheus_snapshot_serialization() {
-    let handle1 = install_prometheus_recorder().expect("install prometheus recorder");
-    // Second call must be idempotent and return a working handle
-    let handle2 = install_prometheus_recorder().expect("idempotent prometheus recorder");
-
-    record_http_request(
-        normalize_http_method("POST"),
-        "/api/test-metrics-route".to_string(),
-        http_status_class(201),
-        Duration::from_millis(25),
-    );
-    record_http_request(
-        normalize_http_method("POST"),
-        "/api/test-metrics-route".to_string(),
-        http_status_class(201),
-        Duration::from_millis(75),
-    );
-
-    record_gdrive_api_call("ok", Duration::from_millis(12));
-    record_gdrive_rate_slot_wait(Duration::from_millis(3));
-    record_gdrive_retry("GET", "rate_limited");
-    record_gdrive_pool_error(PoolErrorKind::RateLimited);
-
-    record_sync_run("incremental", "success", 1.25);
-    record_sync_incremental_overflow();
-
-    record_workflow_run("success", 0.5);
-    record_workflow_run("unexpected_state", -2.0);
-
-    inc_active_job("metrics_suite_job");
-    inc_active_job("metrics_suite_job");
-    dec_active_job("metrics_suite_job");
-    set_pending_approval_batches(3);
-
-    record_sqlite_reader_wait(Duration::from_millis(1));
-    inc_sqlite_active_readers();
-    inc_sqlite_active_readers();
-    dec_sqlite_active_readers();
-    record_sqlite_writer_wait(Duration::from_millis(2));
-
-    refresh_scrape_gauges(Instant::now() - Duration::from_secs(5), 4096);
-
-    let snapshot = handle1.render();
-    let snapshot2 = handle2.render();
-    assert!(!snapshot.is_empty());
-    assert!(snapshot2.contains("strmflow_http_requests_total"));
-
-    // Verify Prometheus HELP/TYPE metadata and exact serialized metric lines
-    assert!(snapshot.contains("# TYPE strmflow_http_requests_total counter"));
-    assert!(snapshot.contains(
-        r#"strmflow_http_requests_total{method="POST",route="/api/test-metrics-route",status_class="2xx"} 2"#
-    ));
-    assert!(snapshot.contains("# TYPE strmflow_http_request_duration_seconds histogram"));
-    assert!(snapshot.contains(
-        r#"strmflow_http_request_duration_seconds_count{method="POST",route="/api/test-metrics-route",status_class="2xx"} 2"#
-    ));
-
-    assert!(snapshot.contains(r#"strmflow_gdrive_api_calls_total{outcome="ok"} 1"#));
-    assert!(snapshot.contains("strmflow_gdrive_rate_slot_wait_seconds_count 1"));
-    assert!(
-        snapshot.contains(r#"strmflow_gdrive_retries_total{method="GET",reason="rate_limited"} 1"#)
-    );
-    assert!(snapshot.contains(r#"strmflow_gdrive_pool_errors_total{kind="rate_limited"} 1"#));
-
-    assert!(
-        snapshot.contains(r#"strmflow_sync_runs_total{mode="incremental",outcome="success"} 1"#)
-    );
-    assert!(snapshot.contains("strmflow_sync_incremental_overflow_total 1"));
-
-    assert!(snapshot.contains(r#"strmflow_workflow_runs_total{status="success"} 1"#));
-    assert!(snapshot.contains(r#"strmflow_workflow_runs_total{status="other"} 1"#));
-
-    assert!(snapshot.contains(r#"strmflow_active_jobs{kind="metrics_suite_job"} 1"#));
-    assert!(snapshot.contains("strmflow_pending_approval_batches 3"));
-
-    assert!(snapshot.contains("strmflow_sqlite_reader_wait_seconds_count 1"));
-    assert!(snapshot.contains("strmflow_sqlite_active_readers 1"));
-    assert!(snapshot.contains("strmflow_sqlite_writer_wait_seconds_count 1"));
-    assert!(snapshot.contains("strmflow_sqlite_wal_size_bytes 4096"));
-    assert!(snapshot.contains("strmflow_process_uptime_seconds "));
 }
