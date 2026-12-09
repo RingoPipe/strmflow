@@ -56,7 +56,7 @@ export function TaskDirPickerModal({
       onClose={onClose}
       footer={
         <>
-          <span className="text-xs text-slate-500 mr-auto">
+          <span className="text-xs text-ink-muted mr-auto">
             已勾选 {Object.keys(checkedDirs).length} 个文件夹
           </span>
           <button

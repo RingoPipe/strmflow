@@ -69,11 +69,11 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
       {pools.length === 0 ? (
         <Panel>
           <div className="py-10 text-center space-y-2">
-            <Layers className="h-8 w-8 mx-auto text-slate-300 dark:text-zinc-600" />
+            <Layers className="h-8 w-8 mx-auto text-ink-subtle" />
             <div className="text-sm font-medium text-slate-700 dark:text-zinc-300">
               暂未配置号池分组
             </div>
-            <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
+            <p className="text-xs text-ink-muted max-w-md mx-auto">
               可将多个 OAuth 或 Service Account 账号编入同一个号池并绑定到共享盘，实现单号独立限流、全量拉树时间分片并发加速及 429/403 自动故障切换。
             </p>
             <div className="pt-2">
@@ -149,9 +149,9 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                       className="inline-flex items-center gap-1.5 rounded-md -ml-1.5 px-1.5 py-0.5 text-left hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
                     >
                       {isCollapsed ? (
-                        <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+                        <ChevronRight className="h-4 w-4 text-ink-muted shrink-0" />
                       ) : (
-                        <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+                        <ChevronDown className="h-4 w-4 text-ink-muted shrink-0" />
                       )}
                       <span className="font-semibold text-slate-900 dark:text-zinc-100">
                         {pool.name}
@@ -177,12 +177,12 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                       </span>
                     )}
                     {isCollapsed && (
-                      <span className="text-[11px] font-normal text-slate-400 dark:text-zinc-500">
+                      <span className="text-[11px] font-normal text-ink-muted">
                         已折叠
                       </span>
                     )}
                     {!isCollapsed && pool.description && (
-                      <span className="text-xs font-normal text-slate-500 dark:text-zinc-400">
+                      <span className="text-xs font-normal text-ink-muted">
                         {pool.description}
                       </span>
                     )}
@@ -295,7 +295,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                 {selectableDrives.length > 0 && members.length > 0 && (
                   <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-zinc-900/50 border-b border-slate-200/80 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                      <span className="text-[11px] font-medium text-ink-muted">
                         权限视图：
                       </span>
                       <select
@@ -323,7 +323,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                         className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
                           roleCm > 0
                             ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                            : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-500 dark:text-zinc-400'
+                            : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-ink-muted'
                         }`}
                       >
                         内容管理员 {roleCm}
@@ -337,7 +337,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                         className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
                           roleViewer > 0
                             ? 'border-indigo-200 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-                            : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-500 dark:text-zinc-400'
+                            : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-ink-muted'
                         }`}
                       >
                         查看者 {roleViewer}
@@ -348,7 +348,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                         </span>
                       )}
                       {roleUnknown > 0 && (
-                        <span className="rounded-full border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                        <span className="rounded-full border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-ink-muted">
                           未检测 {roleUnknown}
                         </span>
                       )}
@@ -369,7 +369,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                           只读并发池（可并发拉树与拉元数据；如需云端去重请另配「内容管理员」SA）
                         </span>
                       ) : (
-                        <span className="text-slate-500 dark:text-zinc-400">
+                        <span className="text-ink-muted">
                           点击右上角「检测网盘权限」识别各成员在「{activeRoleDrive?.drive_name || '目标盘'}」中的真实角色
                         </span>
                       )}
@@ -423,7 +423,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                     <tbody>
                       {members.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="py-8 text-center text-xs text-slate-400">
+                          <td colSpan={6} className="py-8 text-center text-xs text-ink-muted">
                             该号池尚未勾选成员账号，请点击「编辑」添加
                           </td>
                         </tr>
@@ -443,7 +443,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                                 <div className="font-medium text-slate-800 dark:text-zinc-200">
                                   {m.name}
                                 </div>
-                                <div className="text-[11px] font-mono text-slate-400">
+                                <div className="text-[11px] font-mono text-ink-muted">
                                   {m.email || '-'}
                                 </div>
                               </td>
@@ -458,7 +458,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                                   >
                                     {isSa ? 'SA' : 'OAuth'}
                                   </span>
-                                  <span className="font-mono text-xs text-slate-500">
+                                  <span className="font-mono text-xs text-ink-muted">
                                     {m.qps_limit ? `${m.qps_limit} QPS` : '全局 QPS'}
                                   </span>
                                 </div>
@@ -483,7 +483,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                                   className={
                                     (h?.total_errors ?? 0) > 0
                                       ? 'text-red-600 dark:text-red-400 font-medium'
-                                      : 'text-slate-500'
+                                      : 'text-ink-muted'
                                   }
                                 >
                                   {h?.total_errors ?? 0} 错

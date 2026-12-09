@@ -4,6 +4,15 @@ export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
   theme: {
     extend: {
+      colors: {
+        'ink-primary': 'rgb(var(--ink-primary) / <alpha-value>)',
+        'ink-secondary': 'rgb(var(--ink-secondary) / <alpha-value>)',
+        'ink-muted': 'rgb(var(--ink-muted) / <alpha-value>)',
+        'ink-subtle': 'rgb(var(--ink-subtle) / <alpha-value>)',
+        'surface-badge': 'rgb(var(--surface-badge) / <alpha-value>)',
+        'ink-badge': 'rgb(var(--ink-badge) / <alpha-value>)',
+        'border-badge': 'rgb(var(--border-badge) / <alpha-value>)',
+      },
       fontFamily: {
         sans: [
           'Inter',

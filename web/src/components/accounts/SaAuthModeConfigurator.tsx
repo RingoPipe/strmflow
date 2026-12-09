@@ -514,7 +514,7 @@ export function SaAuthModeConfigurator({
 
               {freeGroups.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  <span className="text-[11px] text-ink-muted">
                     点击选用已有免费群：
                   </span>
                   {freeGroups.map((fg) => {
@@ -535,7 +535,7 @@ export function SaAuthModeConfigurator({
                         }`}
                       >
                         <span className="font-mono">{fg.email}</span>
-                        <span className="text-[10px] text-slate-400 dark:text-zinc-500">
+                        <span className="text-[10px] text-ink-muted">
                           · {drvLabel}
                         </span>
                       </button>
@@ -635,7 +635,7 @@ export function SaAuthModeConfigurator({
 
               <FormRow label="目标共享盘" group>
                 {teamDrives.length === 0 ? (
-                  <div className="text-xs text-slate-500">
+                  <div className="text-xs text-ink-muted">
                     暂无已添加的共享盘，请先在「账号列表」扫描并添加共享盘。
                   </div>
                 ) : (
@@ -690,10 +690,10 @@ export function SaAuthModeConfigurator({
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-400 truncate">
+                            <div className="text-[11px] font-mono text-ink-muted truncate">
                               {d.drive_id}
                               {chk && !chk.error && (
-                                <span className="ml-2 text-slate-500 dark:text-zinc-400">
+                                <span className="ml-2 text-ink-muted">
                                   (群组 {chk.group_members} · 直加SA {chk.direct_sa_members} · 剩{' '}
                                   {chk.remaining_slots} 名额)
                                 </span>

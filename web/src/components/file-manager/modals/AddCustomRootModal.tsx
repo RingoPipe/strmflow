@@ -77,7 +77,7 @@ export function AddCustomRootModal({
             placeholder="/Media 或 /data"
             className={`${inputCls} font-mono`}
           />
-          <p className="mt-1.5 text-[11px] text-slate-400">
+          <p className="mt-1.5 text-[11px] text-ink-muted">
             系统目录（如 `/`、`/etc`、`/usr`）仅可浏览，禁止删除或移动。
           </p>
         </div>

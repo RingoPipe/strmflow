@@ -222,7 +222,7 @@ export function BatchRenameModal({
       onClose={onClose}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-slate-500 dark:text-zinc-400">
+          <div className="text-xs text-ink-muted">
             {conflictCount > 0 ? (
               <span className="text-red-600 dark:text-red-400 font-medium">
                 发现 {conflictCount} 处名称冲突，请调整规则后再执行
@@ -506,7 +506,7 @@ export function BatchRenameModal({
                 <div className="truncate font-mono text-slate-600 dark:text-zinc-400" title={r.old_name}>
                   {r.old_name}
                 </div>
-                <ArrowRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <ArrowRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
                 <div className="min-w-0">
                   <div
                     className={`truncate font-mono ${
@@ -514,7 +514,7 @@ export function BatchRenameModal({
                         ? 'text-red-600 dark:text-red-400 font-semibold'
                         : r.changed
                           ? 'text-blue-700 dark:text-blue-300 font-medium'
-                          : 'text-slate-400 dark:text-zinc-500'
+                          : 'text-ink-muted'
                     }`}
                     title={r.new_name}
                   >
