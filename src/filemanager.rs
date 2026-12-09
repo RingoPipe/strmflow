@@ -4865,8 +4865,8 @@ mod tests {
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
 
         let roots = collect_allowed_local_roots(&coord).unwrap();
-        let canon_allowed = std::fs::canonicalize(&allowed_root).unwrap();
-        let canon_data = std::fs::canonicalize(&data_dir).unwrap();
+        let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
+        let canon_data = canonicalize_clean(&data_dir).unwrap();
         assert!(roots.contains(&canon_allowed));
         assert!(!roots.contains(&canon_data));
         assert!(!roots.iter().any(|r| is_protected_system_path(r)));
