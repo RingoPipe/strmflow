@@ -1,9 +1,11 @@
 import {
+  Check,
   CheckCircle2,
   ExternalLink,
   KeyRound,
   Loader2,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import type { SaProvisionAuthMode } from '../../types';
 import { CopySaEmailsBox } from '../SaAutoProvisionTab';
@@ -259,8 +261,13 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                       />
                     )}
                     {authRunReport.steps.map((s, idx) => (
-                      <div key={idx} className="text-[11px] text-slate-600 dark:text-zinc-400">
-                        {s.ok ? '✓' : '✗'} {s.message}
+                      <div key={idx} className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400">
+                        {s.ok ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                        )}
+                        <span>{s.message}</span>
                       </div>
                     ))}
                   </div>

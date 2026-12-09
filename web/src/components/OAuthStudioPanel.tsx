@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -823,9 +824,9 @@ export function OAuthStudioPanel({
 
             {/* SA 多选联动清理条 */}
             {liveSelectedSas.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/70 dark:bg-indigo-950/40 px-4 py-2 text-xs">
-                <span className="text-indigo-900 dark:text-indigo-200">
-                  已勾选 <b>{liveSelectedSas.length}</b> 个 SA（无需先建号池，可直接联动清理共享盘直加权限 / 群组成员 / GCP 云端 SA / 本地与号池引用）
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/70 px-4 py-2 text-xs">
+                <span className="text-slate-700 dark:text-zinc-200">
+                  已勾选 <b>{liveSelectedSas.length}</b> 个 SA，可直接发起联动清理（共享盘 / 群组 / 云端 SA / 本地记录）
                 </span>
                 <div className="inline-flex items-center gap-2">
                   <button
@@ -838,7 +839,7 @@ export function OAuthStudioPanel({
                   <button
                     type="button"
                     onClick={() => setSelectedSaIds([])}
-                    className="h-7 rounded-md border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-zinc-900 px-2 text-xs text-slate-600 dark:text-zinc-300 hover:bg-slate-50"
+                    className="h-7 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 text-xs text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
                   >
                     清空选择
                   </button>
@@ -1600,9 +1601,9 @@ export function OAuthStudioPanel({
 
                 {/* 已生成的重新授权链接卡片 */}
                 {editingAcc.reauthUrl && (
-                  <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-3 space-y-2.5">
+                  <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-blue-800 dark:text-blue-200">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
                         重新授权链接已生成（完成后将自动原位更新当前账号）
                       </span>
                       <div className="inline-flex items-center gap-1.5">
@@ -1618,10 +1619,10 @@ export function OAuthStudioPanel({
                         <CopyButton text={editingAcc.reauthUrl} label="复制链接" />
                       </div>
                     </div>
-                    <div className="truncate rounded bg-white/80 dark:bg-zinc-900/80 border border-blue-200/70 dark:border-blue-900/50 px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
+                    <div className="truncate rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
                       {editingAcc.reauthUrl}
                     </div>
-                    <div className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                       打开后确认选中 <b>{editingAcc.email || editingAcc.name}</b> 并同意权限；网页回调成功后页面会自动刷新生效。
                     </div>
                   </div>
@@ -1637,11 +1638,19 @@ export function OAuthStudioPanel({
                         showAdvancedReauth: !editingAcc.showAdvancedReauth,
                       })
                     }
-                    className="text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
                   >
-                    {editingAcc.showAdvancedReauth
-                      ? '▾ 收起自定义回调 / 桌面端手动换取'
-                      : '▸ 桌面端 / rclone 客户端（localhost 回调）？展开手动回调设置'}
+                    {editingAcc.showAdvancedReauth ? (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                        <span>收起自定义回调 / 桌面端手动换取</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                        <span>桌面端 / rclone 客户端（localhost 回调）？展开手动回调设置</span>
+                      </>
+                    )}
                   </button>
                   {editingAcc.showAdvancedReauth && (
                     <div className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
@@ -1700,7 +1709,7 @@ export function OAuthStudioPanel({
 
             {/* SA 令牌 Scope 自动联动提示 */}
             {editingAcc.auth_type === 'service_account' && (
-              <div className="mt-2 rounded-md border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 px-3 py-2 text-[11px] text-indigo-800 dark:text-indigo-200">
+              <div className="mt-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400">
                 Service Account 通过本地私钥实时签发 JWT，令牌 Scope 直接联动上方「只读保护」开关（开启 ={' '}
                 <code>drive.readonly</code>，关闭 = <code>drive</code>），无需网页重新授权。
               </div>
@@ -1928,7 +1937,7 @@ export function OAuthStudioPanel({
               {oauthAccounts.length > 0 && (
                 <FormRow
                   label="复用已有应用凭证"
-                  tip="若多个 Google 账号（如 GCP 建号号 / 管理员号 / 群组管理员）共用同一个 Google Cloud OAuth 客户端，直接选择已有账号即可，下方 Client ID/Secret 可留空（后端自动复用，不暴露密钥）"
+                  tip="共用同一 OAuth 客户端时可选已有账号，下方密钥可留空自动复用"
                 >
                   <select
                     value={draft.reuse_account_id || ''}
@@ -1970,7 +1979,7 @@ export function OAuthStudioPanel({
               <FormRow
                 label="Redirect URI"
                 required
-                tip="Web 客户端点「当前域名」（自动完成回调）；复用 rclone 等桌面端客户端请点「桌面端 (127.0.0.1)」，授权完成后复制浏览器地址栏完整 URL 粘贴到下方步骤 2 换取"
+                tip="Web 客户端点当前域名；rclone 桌面端选 127.0.0.1 并手动换取"
               >
                 <div className="flex flex-wrap gap-1.5">
                   <input
@@ -2008,7 +2017,7 @@ export function OAuthStudioPanel({
               </FormRow>
               <FormRow
                 label="授权范围"
-                tip="可自由组合所需权限：拉树选只读；共享盘加人/去重选读写；自动建 SA 开启 GCP 建号；域名群组管理员再开启组织群组"
+                tip="按需组合权限：拉树选只读，加人/去重选读写，建号开 GCP 权限"
               >
                 <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2114,7 +2123,7 @@ export function OAuthStudioPanel({
               </FormRow>
               <FormRow
                 label="步骤 2 (远程换取)"
-                tip="本机访问会自动完成回调；若部署在远程 NAS 无法直接回调 127.0.0.1，请复制授权后浏览器地址栏完整 URL 粘贴在此换取"
+                tip="远程部署无法回调 127.0.0.1 时，粘贴授权后完整 URL 换取"
               >
                 <div className="flex gap-1.5">
                   <input
@@ -2141,7 +2150,7 @@ export function OAuthStudioPanel({
               <FormRow
                 label="配置内容"
                 required
-                tip="支持粘贴包含多个 [remote] 的完整 rclone.conf，自动提取 client_id、client_secret、refresh_token 与 team_drive"
+                tip="支持粘贴完整 rclone.conf，自动提取密钥、Token 与共享盘"
               >
                 <textarea
                   rows={6}
