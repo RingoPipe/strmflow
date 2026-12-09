@@ -42,5 +42,10 @@ export { SecretInput } from './ui/SecretInput';
 
 export { Modal } from './ui/Modal';
 
-export { ConfirmDialog, ConfirmProvider, useConfirm } from './ui/ConfirmDialog';
+export {
+  ConfirmDialog,
+  ConfirmDialog as ConfirmModal,
+  ConfirmProvider,
+  useConfirm,
+} from './ui/ConfirmDialog';
 export type { ConfirmOptions } from './ui/ConfirmDialog';

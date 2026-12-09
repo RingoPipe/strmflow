@@ -4,11 +4,23 @@ import { api } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
 import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
-import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
+import {
+  getHasActiveJobs,
+  pollActiveJobs,
+  resetActiveJobsStore,
+} from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
-import { type AppDomainKey, domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
-import { UnsavedChangesProvider, useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
+import {
+  type AppDomainKey,
+  domainsForCompletedJobs,
+  useAppDomains,
+} from './hooks/useAppDomains';
+import {
+  UnsavedChangesProvider,
+  useUnsavedChanges,
+} from './hooks/useUnsavedChangesGuard';
+import { useTheme } from './hooks/useTheme';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';
 import { LoginGate } from './components/shell/LoginGate';
 import { AppNavigation } from './components/shell/AppNavigation';
@@ -35,10 +47,7 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const [dark, setDark] = useState<boolean>(() => {
-    const saved = localStorage.getItem('strmflow_theme');
-    return saved ? saved === 'dark' : false;
-  });
+  const { dark, toggleDark: handleToggleDark } = useTheme();
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
@@ -117,17 +126,6 @@ function AppShell() {
 
   const configRef = useRef(config);
   configRef.current = config;
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (dark) {
-      root.classList.add('dark');
-      localStorage.setItem('strmflow_theme', 'dark');
-    } else {
-      root.classList.remove('dark');
-      localStorage.setItem('strmflow_theme', 'light');
-    }
-  }, [dark]);
 
   useEffect(() => {
     if (authRequired) {
@@ -270,10 +268,6 @@ function AppShell() {
         setAuthRequired(true);
       }
     })();
-  }, []);
-
-  const handleToggleDark = useCallback(() => {
-    setDark((d) => !d);
   }, []);
 
   const handleOpenMobileNav = useCallback(() => {

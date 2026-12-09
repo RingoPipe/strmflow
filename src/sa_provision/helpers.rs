@@ -1,14 +1,7 @@
 use chrono::Utc;
 use std::time::Duration;
 
-pub(crate) fn normalize_drive_perm_role(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "fileorganizer" | "content_manager" => "fileOrganizer",
-        "writer" | "contributor" => "writer",
-        "commenter" => "commenter",
-        _ => "reader",
-    }
-}
+pub(crate) use crate::drive_role::normalize_sa_drive_role as normalize_drive_perm_role;
 
 pub(crate) async fn gentle_throttle_sleep(base_ms: u64, jitter_ms: u64) {
     let jitter = if jitter_ms > 0 {

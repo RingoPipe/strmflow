@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Save, Trash2 } from 'lucide-react';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../types';
 import { api } from '../api';
+import { useConfigArrayModal } from '../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
@@ -39,9 +40,41 @@ export function StoragePanel({
   const [tab, setTab] = useState<'rclone' | 'shared_regex' | 'alist' | 'mount'>('rclone');
   const confirmDialog = useConfirm();
 
-  const [editRc, setEditRc] = useState<{ idx: number; item: RcloneTarget } | null>(null);
-  const [editAl, setEditAl] = useState<{ idx: number; item: AlistTarget } | null>(null);
-  const [editMount, setEditMount] = useState<{ idx: number; item: CloudStatusRule } | null>(null);
+  const {
+    editing: editRc,
+    setEditing: setEditRc,
+    save: saveRcloneItem,
+  } = useConfigArrayModal<RcloneTarget>({
+    items: config.rclone_targets,
+    onSaveList: (list) => onSaveConfig({ ...config, rclone_targets: list }),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: 'Rclone 实例已保存',
+  });
+
+  const {
+    editing: editAl,
+    setEditing: setEditAl,
+    save: saveAlistItem,
+  } = useConfigArrayModal<AlistTarget>({
+    items: config.alist_targets,
+    onSaveList: (list) => onSaveConfig({ ...config, alist_targets: list }),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: 'Alist 实例已保存',
+  });
+
+  const {
+    editing: editMount,
+    setEditing: setEditMount,
+    save: saveMountItem,
+  } = useConfigArrayModal<CloudStatusRule>({
+    items: config.mount_checks,
+    onSaveList: (list) => onSaveConfig({ ...config, mount_checks: list }),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: '掉盘检测规则已保存',
+  });
   const {
     draft: sharedRegex,
     setDraft: setSharedRegex,
@@ -65,36 +98,6 @@ export function StoragePanel({
     } finally {
       setSaving(false);
     }
-  };
-
-  const saveRcloneItem = async () => {
-    if (!editRc) return;
-    const list = [...config.rclone_targets];
-    if (editRc.idx >= 0) list[editRc.idx] = editRc.item;
-    else list.push(editRc.item);
-    await onSaveConfig({ ...config, rclone_targets: list });
-    setEditRc(null);
-    notify('success', 'Rclone 实例已保存');
-  };
-
-  const saveAlistItem = async () => {
-    if (!editAl) return;
-    const list = [...config.alist_targets];
-    if (editAl.idx >= 0) list[editAl.idx] = editAl.item;
-    else list.push(editAl.item);
-    await onSaveConfig({ ...config, alist_targets: list });
-    setEditAl(null);
-    notify('success', 'Alist 实例已保存');
-  };
-
-  const saveMountItem = async () => {
-    if (!editMount) return;
-    const list = [...config.mount_checks];
-    if (editMount.idx >= 0) list[editMount.idx] = editMount.item;
-    else list.push(editMount.item);
-    await onSaveConfig({ ...config, mount_checks: list });
-    setEditMount(null);
-    notify('success', '掉盘检测规则已保存');
   };
 
   return (

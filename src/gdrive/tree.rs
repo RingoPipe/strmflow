@@ -90,7 +90,7 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         drive_id: &str,
         is_team_drive: bool,
-        control: Option<&crate::engine::JobControl>,
+        control: Option<&crate::job_control::JobControl>,
         mut on_progress: F,
     ) -> Result<Option<(String, Vec<CloudNode>)>>
     where
@@ -135,7 +135,7 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
 
-            let files_url = self.api_url("/drive/v3/files");
+            let files_url = self.drive_v3_url("/files");
             let val = match self
                 .get_json_with_retry_controlled(
                     acc,
@@ -290,7 +290,7 @@ impl GoogleDriveHub {
         } else {
             q.push(("corpora", "user".to_string()));
         }
-        let files_url = self.api_url("/drive/v3/files");
+        let files_url = self.drive_v3_url("/files");
         let val = self.get_json_with_retry(acc, &files_url, &q).await?;
         let ts = val
             .get("files")
@@ -310,7 +310,7 @@ impl GoogleDriveHub {
         drive_id: &str,
         is_team_drive: bool,
         shard: &TimeShard,
-        control: Option<&crate::engine::JobControl>,
+        control: Option<&crate::job_control::JobControl>,
         done_flag: Option<&AtomicBool>,
         done_notify: Option<&tokio::sync::Notify>,
         pages_counter: &AtomicUsize,
@@ -368,7 +368,7 @@ impl GoogleDriveHub {
         drive_id: &str,
         is_team_drive: bool,
         shard: &TimeShard,
-        control: Option<&crate::engine::JobControl>,
+        control: Option<&crate::job_control::JobControl>,
         done_flag: Option<&AtomicBool>,
         done_notify: Option<&tokio::sync::Notify>,
         pages_counter: &AtomicUsize,
@@ -424,7 +424,7 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
             let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
-            let files_url = self.api_url("/drive/v3/files");
+            let files_url = self.drive_v3_url("/files");
             let val = match self
                 .get_json_with_retry_controlled(
                     acc,
@@ -533,7 +533,7 @@ impl GoogleDriveHub {
         cooldown_base_secs: u64,
         drive_id: &str,
         is_team_drive: bool,
-        control: Option<Arc<crate::engine::JobControl>>,
+        control: Option<Arc<crate::job_control::JobControl>>,
         on_progress: F,
         on_calibration_log: L,
     ) -> Result<Option<PooledPullResult>>
@@ -659,7 +659,7 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         drive_id: &str,
         is_team_drive: bool,
-        control: Option<&crate::engine::JobControl>,
+        control: Option<&crate::job_control::JobControl>,
         calibrate: bool,
         on_progress: F,
     ) -> Result<Option<PooledPullResult>>
@@ -789,7 +789,7 @@ struct ShardedPullRuntime {
     progress_cb: ShardedProgressCb,
     log_cb: CalibrationLogCb,
     pool_accounts: Vec<GoogleAccount>,
-    control: Option<Arc<crate::engine::JobControl>>,
+    control: Option<Arc<crate::job_control::JobControl>>,
     first_err: Mutex<Option<anyhow::Error>>,
     cancelled_flag: AtomicBool,
     handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -815,7 +815,7 @@ impl ShardedPullRuntime {
         strategy: PoolScheduleStrategy,
         cooldown_base_secs: u64,
         lo_hint: i64,
-        control: Option<Arc<crate::engine::JobControl>>,
+        control: Option<Arc<crate::job_control::JobControl>>,
         progress_cb: ShardedProgressCb,
         log_cb: CalibrationLogCb,
     ) -> Self {

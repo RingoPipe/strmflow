@@ -14,10 +14,9 @@ mod tests;
 
 pub use emby::{EmbyLibraryBrief, EmbyTestResult};
 #[allow(unused_imports)]
-pub use events::{
-    is_strict_descendant_path, norm_slash_path, optimize_deep_refresh_paths,
-    optimize_downstream_events, parent_slash_path,
-};
+pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
+#[allow(unused_imports)]
+pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub use rclone::RcloneRefreshHint;
 
 use crate::models::*;
@@ -99,6 +98,34 @@ impl IntegrationDispatcher {
 
     pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
         self.outbound_policy.read().validate_url(raw_url)
+    }
+
+    pub async fn send_workflow_http_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<String>,
+    ) -> Result<(reqwest::StatusCode, String)> {
+        self.validate_outbound_url(url)?;
+        let mut req = match method {
+            "GET" => self.lan_client.get(url),
+            "PUT" => self.lan_client.put(url),
+            "DELETE" => self.lan_client.delete(url),
+            _ => self.lan_client.post(url),
+        };
+        for &(k, v) in headers {
+            req = req.header(k, v);
+        }
+        if let Some(b) = body {
+            if method != "GET" && !b.trim().is_empty() {
+                req = req.header("Content-Type", "application/json").body(b);
+            }
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        Ok((status, text))
     }
 
     #[allow(dead_code)]

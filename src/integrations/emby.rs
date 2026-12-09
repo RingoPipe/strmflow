@@ -1,5 +1,7 @@
+pub use crate::models::EmbyLibraryBrief;
 use crate::models::{DownstreamChangeEvent, EmbyServerConfig};
 use crate::outbound::truncate_body_for_log;
+use crate::path_utils::parent_slash_path;
 use anyhow::{bail, Result};
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -8,7 +10,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use super::emby_dashboard::parse_virtual_folders;
-use super::events::{optimize_deep_refresh_paths, optimize_downstream_events, parent_slash_path};
+use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{join_url, normalize_base_url};
 use super::mapping::apply_prefix_rules;
 use super::IntegrationDispatcher;
@@ -16,13 +18,6 @@ use super::IntegrationDispatcher;
 pub(super) const MAX_CONCURRENT_EMBY_SERVERS: usize = 8;
 const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
 const MAX_CONCURRENT_EMBY_ITEM_REFRESHES: usize = 4;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EmbyLibraryBrief {
-    pub name: String,
-    pub item_id: String,
-    pub locations: Vec<String>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbyTestResult {
