@@ -64,7 +64,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
 
   return (
     <>
-      {/* Pane Header: Medium Switcher + Source Badge */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/80">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {paneLabel && (
@@ -176,7 +175,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       </div>
 
-      {/* Cloud Drive Carrier & Stream Status Strip */}
       {isGdrive && activeMedium && (
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5 py-1.5 border-b border-slate-100 dark:border-zinc-800/80 bg-indigo-50/40 dark:bg-indigo-950/20 text-[11px]">
           <span
@@ -206,7 +204,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       )}
 
-      {/* Breadcrumbs (also Drag-and-Drop targets!) + Local Direct Path Input */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-white dark:bg-zinc-900">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
@@ -304,7 +301,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       </div>
 
-      {/* Search + Utility Action Row */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-slate-50/40 dark:bg-zinc-950/30">
         <form
           onSubmit={(e) => void handleGlobalSearch(e)}
@@ -444,7 +440,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       </div>
 
-      {/* Global Search Active Notice */}
       {globalResults && (
         <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 text-xs text-indigo-700 dark:text-indigo-300">
           <span>
@@ -465,7 +460,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       )}
 
-      {/* Error Banner */}
       {error && (
         <div className="px-3.5 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900/60 text-xs text-red-600 dark:text-red-300">
           {error}

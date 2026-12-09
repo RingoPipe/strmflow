@@ -100,7 +100,6 @@ export function SyncCloudModal({
       }
     >
       <div className="space-y-4">
-        {/* Preset Selector */}
         <div>
           <div className="text-xs font-medium text-slate-600 dark:text-zinc-400 mb-2">
             快速选择同步预设（下方所有参数均可继续微调）
@@ -136,7 +135,6 @@ export function SyncCloudModal({
           </div>
         </div>
 
-        {/* Target & Task Scope */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3.5">
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
@@ -207,7 +205,6 @@ export function SyncCloudModal({
           </div>
         </div>
 
-        {/* Metadata Handling Strategy */}
         <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">

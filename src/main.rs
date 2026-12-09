@@ -444,7 +444,7 @@ fn spawn_background_schedulers(
 
             let now = Instant::now();
 
-            // 1. Per-Task Interval Incremental Polling & Periodic Full Tree Sync
+            // Per-task interval incremental polling and periodic full tree sync
             let mut drives_to_poll_now = Vec::new();
             for t in tasks.iter().filter(|t| t.enabled) {
                 if t.poll_interval_seconds >= 30 && !t.drive_id.is_empty() {
@@ -497,13 +497,13 @@ fn spawn_background_schedulers(
                 });
             }
 
-            // 2. Safety Fallback Poll for Webhook-watched drives + 6-Day Auto Channel Renewal
+            // Fallback poll for webhook-watched drives and 6-day channel renewal
             let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
             let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
 
             for d in drives {
                 if !d.watch_channel_id.is_empty() {
-                    // Fallback poll every N minutes even with active webhook (100% zero missed events!)
+                    // Fallback poll every N minutes even with an active webhook to catch missed events.
                     if fallback_secs >= 60 {
                         let due = last_drive_fallback
                             .get(&d.drive_id)

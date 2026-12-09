@@ -340,7 +340,7 @@ pub enum StrmWriteOutcome {
     Unchanged,
 }
 
-/// Idempotent atomic write: skips touching disk if `.strm` already has the exact same link!
+/// Idempotent atomic write: skips touching disk if `.strm` already has the exact same link.
 pub fn write_strm_if_changed(
     strm_path: &Path,
     content: &str,

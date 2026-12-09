@@ -518,7 +518,7 @@ impl GoogleDriveHub {
         Some(cap)
     }
 
-    /// Stream-oriented concurrent time-sharded full-tree pull!
+    /// Stream-oriented concurrent time-sharded full-tree pull.
     /// Decouples stream count from carrier size: even a single-account Shared Drive carrier
     /// can execute multi-stream sharded pulls (recommended cap 16 streams, override up to 36),
     /// while multi-account pools scale cleanly up to `min(N*8, P*200, 512)` streams.

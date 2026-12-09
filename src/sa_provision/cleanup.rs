@@ -40,7 +40,7 @@ impl CleanupJobCtx<'_> {
 
 impl SyncCoordinator {
     /// Unified 4-stage cleanup pipeline with mandatory Dry-Run preview support:
-    /// 1. Revoke Shared Drive permissions (direct SAs and/or group email — works for free `@googlegroups.com` too!)
+    /// 1. Revoke Shared Drive permissions (direct SAs and/or group email — works for free `@googlegroups.com` too)
     /// 2. Remove SAs from Cloud Identity / Workspace org group (and optionally delete the org group itself)
     /// 3. Delete user-managed Service Accounts in GCP IAM (NEVER deletes GCP projects or default system SAs)
     /// 4. Delete StrmFlow local SA records and/or the pool itself (safely skipping SAs shared elsewhere)
@@ -237,7 +237,7 @@ impl SyncCoordinator {
             .await
     }
 
-    // ---------------- Stage 1: Shared Drive Permission Revoke ----------------
+    // Stage 1: Shared Drive permission revoke
 
     #[allow(clippy::too_many_arguments)]
     async fn cleanup_stage_1_revoke_drives(
@@ -431,7 +431,7 @@ impl SyncCoordinator {
         true
     }
 
-    // ---------------- Stage 2: Org Group Cleanup ----------------
+    // Stage 2: org group cleanup
 
     #[allow(clippy::too_many_arguments)]
     async fn cleanup_stage_2_org_group(
@@ -647,7 +647,7 @@ impl SyncCoordinator {
         }
     }
 
-    // ---------------- Stage 3: GCP Cloud SA Deletion ----------------
+    // Stage 3: GCP cloud SA deletion
 
     async fn cleanup_stage_3_gcp_sas(
         &self,
@@ -838,7 +838,7 @@ impl SyncCoordinator {
         true
     }
 
-    // ---------------- Stage 4: Local StrmFlow Record Cleanup ----------------
+    // Stage 4: local StrmFlow record cleanup
 
     async fn cleanup_stage_4_local_records(
         &self,

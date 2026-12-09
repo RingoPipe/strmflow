@@ -312,7 +312,6 @@ export function OAuthStudioPanel({
           />
 
           <Panel noPad>
-            {/* 筛选与搜索栏 */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-slate-50/50 dark:bg-zinc-900/40">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs">
@@ -402,7 +401,6 @@ export function OAuthStudioPanel({
               </div>
             </div>
 
-            {/* SA 多选联动清理条 */}
             {liveSelectedSas.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/70 px-4 py-2 text-xs">
                 <span className="text-slate-700 dark:text-zinc-200">
@@ -700,7 +698,6 @@ export function OAuthStudioPanel({
               </table>
             </div>
 
-            {/* 分页条 */}
             {filteredAccounts.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-zinc-800 px-4 py-2.5 text-xs text-ink-muted bg-slate-50/40 dark:bg-zinc-900/30">
                 <div className="tabular-nums">
@@ -788,7 +785,6 @@ export function OAuthStudioPanel({
       )}
 
       <Suspense fallback={null}>
-        {/* 扫描到的共享盘选择弹窗 */}
         {discovered && (
           <DiscoveredDrivesModal
             discovered={discovered}
@@ -799,7 +795,6 @@ export function OAuthStudioPanel({
           />
         )}
 
-        {/* 编辑已有账号弹窗 */}
         {editingAccount && (
           <EditAccountModal
             key={editingAccount.id}
@@ -813,7 +808,6 @@ export function OAuthStudioPanel({
           />
         )}
 
-        {/* 添加账号三合一模态框 */}
         {showAddModal && (
           <AddAccountModal
             config={config}
@@ -825,7 +819,6 @@ export function OAuthStudioPanel({
           />
         )}
 
-        {/* 全部账号 · 无效账号巡检与清理弹窗 */}
         {showAuditModal && (
           <InvalidAccountAuditModal
             onClose={() => setShowAuditModal(false)}
@@ -834,7 +827,6 @@ export function OAuthStudioPanel({
           />
         )}
 
-        {/* 账号列表单/多选 SA 直通联动清理流弹窗 */}
         {directCleanupSas && directCleanupSas.length > 0 && (
           <DirectSaCleanupModal
             selectedSas={directCleanupSas}

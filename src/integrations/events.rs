@@ -155,10 +155,10 @@ pub fn optimize_downstream_events(
 ) -> Vec<DownstreamChangeEvent> {
     let protected_set = build_protected_set(protected_roots);
 
-    // Step 1: exact dedup by (action, norm_local_path)
+    // Exact dedup by (action, norm_local_path)
     let deduped = dedup_events(events);
 
-    // Step 2: partition deletes first, then creates, then upgrades/others
+    // Partition deletes first, then creates, then upgrades/others
     let mut deletes = Vec::new();
     let mut creates = Vec::new();
     let mut others = Vec::new();
@@ -170,15 +170,15 @@ pub fn optimize_downstream_events(
         }
     }
 
-    // Step 3: prune child events already covered by an ancestor folder event
+    // Prune child events already covered by an ancestor folder event
     deletes = prune_covered_ancestors(deletes);
     creates = prune_covered_ancestors(creates);
 
-    // Step 4: suppress redundant sibling metadata (.jpg/.nfo) creates when same parent already has strm/folder activity
+    // Suppress redundant sibling metadata (.jpg/.nfo) creates when same parent already has strm/folder activity
     suppress_sibling_metadata(&mut creates, &others);
 
-    // Step 5: collapse >= 3 file creates in the same non-protected parent dir into 1 folder create
-    // (NEVER collapse individual file deletes into a parent folder delete!)
+    // Collapse >= 3 file creates in the same non-protected parent dir into 1 folder create
+    // (never collapse individual file deletes into a parent folder delete).
     creates = collapse_bulk_creates(creates, &protected_set);
 
     let mut out = Vec::with_capacity(deletes.len() + creates.len() + others.len());

@@ -72,7 +72,6 @@ export function SaAutoProvisionTab({
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
   const teamDrives = useMemo(() => filterSharedDrives(drives, true), [drives]);
 
-  // Step 1: SA Source
   const [sourceMode, setSourceMode] = useState<'generate' | 'existing_pool'>('generate');
   const gcpCapableAccounts = useMemo(() => filterGcpCapableAccounts(accounts), [accounts]);
   const [gcpAccountId, setGcpAccountId] = useState<string>(() => gcpCapableAccounts[0]?.id || '');
@@ -99,7 +98,6 @@ export function SaAutoProvisionTab({
   const [poolEmailsPreview, setPoolEmailsPreview] = useState<string[] | null>(null);
   const [loadingPoolEmails, setLoadingPoolEmails] = useState(false);
 
-  // Step 2: 3-Mode Auth
   const [authMode, setAuthMode] = useState<SaProvisionAuthMode>('free_group');
   const [orgGroupAccountId, setOrgGroupAccountId] = useState<string>(
     () => filterOrgGroupAccounts(accounts)[0]?.id || ''
@@ -318,7 +316,6 @@ export function SaAutoProvisionTab({
         />
       )}
 
-      {/* Step 1: SA Source */}
       <Panel
         title="步骤 1 · SA 来源配置"
         right={
@@ -655,7 +652,6 @@ export function SaAutoProvisionTab({
         )}
       </Panel>
 
-      {/* Step 2: 3 Authorization Modes */}
       <Panel title="步骤 2 · 共享盘授权方式">
         <div className="space-y-4">
           <SaAuthModeConfigurator
@@ -685,7 +681,6 @@ export function SaAutoProvisionTab({
             notify={notify}
           />
 
-          {/* Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="text-xs text-ink-muted flex items-center gap-1.5">
               <Layers className="h-3.5 w-3.5" />
@@ -708,7 +703,6 @@ export function SaAutoProvisionTab({
         </div>
       </Panel>
 
-      {/* Step 3: Live Execution Receipt & 10-per-batch Copy Cards */}
       {report && <SaProvisionReceipt report={report} notify={notify} />}
     </div>
   );

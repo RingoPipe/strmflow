@@ -102,7 +102,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
 
   return (
     <>
-      {/* Main File Table (supports Blank-Area Right-Click & Cross-Pane Drop, zero layout-shift!) */}
       <div className="relative flex-1 min-w-0">
         {dropHighlight && (
           <div
