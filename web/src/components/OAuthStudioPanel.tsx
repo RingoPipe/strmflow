@@ -14,6 +14,7 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
+  ActiveJob,
   AppConfig,
   DriveRecord,
   GoogleAccount,
@@ -57,6 +58,8 @@ export function OAuthStudioPanel({
   accountHealth,
   accountDriveRoles = [],
   drives,
+  activeJobs = [],
+  onTriggerJobPoll,
   onSaveConfig: _onSaveConfig,
   onRefreshAll,
   notify,
@@ -67,6 +70,8 @@ export function OAuthStudioPanel({
   accountHealth: AccountHealthSnapshot[];
   accountDriveRoles?: AccountDriveRole[];
   drives: DriveRecord[];
+  activeJobs?: ActiveJob[];
+  onTriggerJobPoll?: () => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
@@ -196,6 +201,8 @@ export function OAuthStudioPanel({
           healthList={accountHealth}
           driveRoles={accountDriveRoles}
           drives={drives}
+          activeJobs={activeJobs}
+          onTriggerJobPoll={onTriggerJobPoll}
           onRefreshAll={onRefreshAll}
           notify={notify}
         />
@@ -792,6 +799,8 @@ export function OAuthStudioPanel({
           accounts={accounts}
           pools={pools}
           drives={drives}
+          activeJobs={activeJobs}
+          onTriggerJobPoll={onTriggerJobPoll}
           onClose={() => setDirectCleanupSas(null)}
           onCleaned={async () => {
             setSelectedSaIds([]);

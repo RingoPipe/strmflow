@@ -9,6 +9,7 @@ import {
 import type {
   AccountAuditResp,
   AccountPool,
+  ActiveJob,
   CleanupInvalidAccountsResp,
   DriveRecord,
   GoogleAccount,
@@ -493,6 +494,8 @@ export function DirectSaCleanupModal({
   accounts,
   pools,
   drives,
+  activeJobs = [],
+  onTriggerJobPoll,
   onClose,
   onCleaned,
   notify,
@@ -501,6 +504,8 @@ export function DirectSaCleanupModal({
   accounts: GoogleAccount[];
   pools: AccountPool[];
   drives: DriveRecord[];
+  activeJobs?: ActiveJob[];
+  onTriggerJobPoll?: () => void;
   onClose: () => void;
   onCleaned: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
@@ -512,6 +517,8 @@ export function DirectSaCleanupModal({
       accounts={accounts}
       pools={pools}
       drives={drives}
+      activeJobs={activeJobs}
+      onTriggerJobPoll={onTriggerJobPoll}
       onCleaned={onCleaned}
       notify={notify}
       renderLayout={({ content, busy, report, handlePreview, handleExecute }) => (
