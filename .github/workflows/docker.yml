@@ -1,0 +1,155 @@
+name: Docker
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker-entrypoint.sh
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - vendor/**
+      - web/package.json
+      - web/pnpm-lock.yaml
+      - web/pnpm-workspace.yaml
+      - src/**
+      - web/src/**
+      - .github/workflows/docker.yml
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-smoke-test:
+    name: Docker Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          tags: strmflow:ci-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CONTAINER_NAME="strmflow-smoke-test"
+          FAILED=1
+
+          cleanup() {
+            if [ "$FAILED" -ne 0 ]; then
+              echo "=== Container state ==="
+              docker inspect --format '{{json .State}}' "$CONTAINER_NAME" 2>/dev/null || true
+              echo "=== Container logs ==="
+              docker logs "$CONTAINER_NAME" 2>&1 || true
+            fi
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p 127.0.0.1:8686:8686 \
+            -e TZ=UTC \
+            strmflow:ci-test
+
+          READY=0
+          for attempt in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME")" != "true" ]; then
+              echo "Container exited unexpectedly before becoming healthy." >&2
+              exit 1
+            fi
+
+            if docker exec "$CONTAINER_NAME" /usr/local/bin/strmflow --healthcheck; then
+              READY=1
+              echo "Healthcheck passed on attempt ${attempt}."
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "Timed out waiting for /usr/local/bin/strmflow --healthcheck to succeed." >&2
+            exit 1
+          fi
+
+          # Verify HTTP API responds cleanly on port 8686
+          AUTH_STATUS_BODY="$(curl -fsS http://127.0.0.1:8686/api/auth/status)"
+          echo "GET /api/auth/status => ${AUTH_STATUS_BODY}"
+
+          # Verify docker-entrypoint.sh dropped privileges to the default non-root user (UID 1000)
+          PROC_UID="$(docker exec "$CONTAINER_NAME" awk '/^Uid:/ { print $2 }' /proc/1/status)"
+          echo "Container PID 1 UID => ${PROC_UID}"
+          if [ "$PROC_UID" != "1000" ]; then
+            echo "Expected docker-entrypoint.sh to run strmflow as UID 1000, got UID ${PROC_UID}." >&2
+            exit 1
+          fi
+
+          # Verify graceful shutdown
+          docker stop --time 15 "$CONTAINER_NAME" >/dev/null
+          FAILED=0
+
+  publish:
+    name: Publish Image to GHCR
+    needs: docker-smoke-test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
