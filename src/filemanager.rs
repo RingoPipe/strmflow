@@ -2641,16 +2641,25 @@ pub async fn transfer_items(
 
     // Case 2: GDrive -> GDrive (Move or Copy)
     if req.src_medium == "gdrive" && req.dst_medium == "gdrive" {
+        let src_drive_id = req.src_drive_id.trim();
+        let dst_drive_id = req.dst_drive_id.trim();
+        let mutates_source = is_move || req.delete_source;
+        if mutates_source && src_drive_id.is_empty() {
+            bail!(
+                "{}移动或删除源云端文件时必须指定源网盘",
+                ACCESS_DENIED_PREFIX
+            );
+        }
         let dst_drive = coord
             .db
-            .get_drive(req.dst_drive_id.trim())?
+            .get_drive(dst_drive_id)?
             .ok_or_else(|| anyhow!("目标网盘不存在"))?;
         let dst_acc = coord
             .db
             .get_account(&dst_drive.account_id)?
             .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
-        let same_drive = req.src_drive_id.trim() == req.dst_drive_id.trim();
-        let dst_require_trash_move = (is_move || req.delete_source) && same_drive;
+        let same_drive = !src_drive_id.is_empty() && src_drive_id == dst_drive.drive_id;
+        let dst_require_trash_move = mutates_source && same_drive;
         let (dst_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
             coord,
             &dst_drive,
@@ -2663,34 +2672,53 @@ pub async fn transfer_items(
             },
         )?;
         let dst_write_acc = dst_write_accts[0].clone();
-        let src_trash_acc = if (is_move || req.delete_source)
-            && !same_drive
-            && !req.src_drive_id.trim().is_empty()
-        {
-            let src_drive = coord
-                .db
-                .get_drive(req.src_drive_id.trim())?
-                .ok_or_else(|| anyhow!("源网盘不存在"))?;
-            let src_acc = coord
-                .db
-                .get_account(&src_drive.account_id)?
-                .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
-            let (src_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
-                coord,
-                &src_drive,
-                &src_acc,
-                true,
-                "删除源云端文件",
-            )?;
-            src_write_accts[0].clone()
+        let src_trash_acc = if mutates_source {
+            if same_drive {
+                Some(dst_write_acc.clone())
+            } else {
+                let src_drive = coord
+                    .db
+                    .get_drive(src_drive_id)?
+                    .ok_or_else(|| anyhow!("源网盘不存在"))?;
+                let src_acc = coord
+                    .db
+                    .get_account(&src_drive.account_id)?
+                    .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
+                let (src_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
+                    coord,
+                    &src_drive,
+                    &src_acc,
+                    true,
+                    "删除源云端文件",
+                )?;
+                Some(src_write_accts[0].clone())
+            }
         } else {
-            dst_write_acc.clone()
+            None
         };
         let dst_fid = if req.dst_folder_id.trim().is_empty() {
             dst_drive.drive_id.clone()
         } else {
             req.dst_folder_id.trim().to_string()
         };
+
+        // Upfront verify every existing source node belongs to the authorized source drive
+        // so an empty or spoofed src_drive_id cannot bypass another drive's read_only_lock.
+        if !src_drive_id.is_empty() {
+            for id in &req.item_ids {
+                if let Some(node) = coord.db.get_node(id)? {
+                    if node.drive_id != src_drive_id {
+                        bail!(
+                            "{}源云端节点 '{}' 属于网盘 '{}'，与请求源网盘 '{}' 不匹配",
+                            ACCESS_DENIED_PREFIX,
+                            node.id,
+                            node.drive_id,
+                            src_drive_id
+                        );
+                    }
+                }
+            }
+        }
         let mut hints = Vec::new();
 
         for id in &req.item_ids {
@@ -2758,8 +2786,8 @@ pub async fn transfer_items(
                             out.succeeded += 1;
                             out.messages
                                 .push(format!("已复制目录 {} ({} 项)", node.name, copied_cnt));
-                            if is_move || req.delete_source {
-                                let _ = coord.gdrive.trash_file(&src_trash_acc, &node.id).await;
+                            if let Some(ref trash_acc) = src_trash_acc {
+                                let _ = coord.gdrive.trash_file(trash_acc, &node.id).await;
                                 let _ = coord.db.delete_node_subtree(&node.id);
                             }
                         }
@@ -2789,8 +2817,8 @@ pub async fn transfer_items(
                                     is_deleted: false,
                                 });
                             }
-                            if is_move || req.delete_source {
-                                let _ = coord.gdrive.trash_file(&src_trash_acc, &node.id).await;
+                            if let Some(ref trash_acc) = src_trash_acc {
+                                let _ = coord.gdrive.trash_file(trash_acc, &node.id).await;
                                 let _ = coord.db.delete_single_node(&node.id);
                             }
                             out.succeeded += 1;
@@ -5884,6 +5912,48 @@ mod tests {
         assert!(
             is_access_denied_error(&err.to_string()),
             "cross-drive move from locked source: {}",
+            err
+        );
+
+        // 6b) Cross-drive move/delete_source with empty src_drive_id must be rejected
+        let empty_src_req = FmTransferReq {
+            src_drive_id: String::new(),
+            dst_drive_id: "drv-rw".into(),
+            dst_folder_id: "drv-rw".into(),
+            delete_source: true,
+            ..g2g_req.clone()
+        };
+        let err = transfer_items(&coord, &empty_src_req, true).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "empty src_drive_id move must be rejected: {}",
+            err
+        );
+        let err = transfer_items(&coord, &empty_src_req, false).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "empty src_drive_id delete_source must be rejected: {}",
+            err
+        );
+
+        // 6c) Spoofed src_drive_id="drv-rw" targeting node-1 (owned by drv-ro) must be rejected
+        let spoofed_src_req = FmTransferReq {
+            src_drive_id: "drv-rw".into(),
+            dst_drive_id: "drv-rw".into(),
+            dst_folder_id: "drv-rw".into(),
+            delete_source: true,
+            ..g2g_req.clone()
+        };
+        let err = transfer_items(&coord, &spoofed_src_req, true).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "spoofed src_drive_id move must be rejected: {}",
+            err
+        );
+        let err = transfer_items(&coord, &spoofed_src_req, false).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "spoofed src_drive_id delete_source must be rejected: {}",
             err
         );
 

@@ -10748,17 +10748,18 @@ mod tests {
             p
         };
 
-        let db = crate::db::Database::open(&data_dir.join("fm_oneshot.db")).unwrap();
-        let mut cfg = db.load_config().unwrap();
+        let mut cfg = AppConfig::default();
         cfg.auth.enabled = false;
         cfg.file_manager_roots.push(FileManagerRoot {
             id: "r-lib".into(),
             name: "Library".into(),
             path: allowed_root.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        let mut state = build_test_api_state(&data_dir, &cfg);
+        state.allowed_local_roots = vec![allowed_root.clone()];
+        let db = state.coord.db.clone();
 
-        // Seed a read-only locked cloud account & drive
+        // Seed a read-only locked cloud account & drive, plus a writable destination drive
         db.upsert_account(&GoogleAccount {
             id: "acc-ro".into(),
             name: "Locked".into(),
@@ -10774,6 +10775,24 @@ mod tests {
             qps_limit: None,
             enabled: true,
             read_only_lock: true,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_account(&GoogleAccount {
+            id: "acc-rw".into(),
+            name: "Writable".into(),
+            email: "rw@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
             created_at: Utc::now(),
         })
         .unwrap();
@@ -10798,6 +10817,12 @@ mod tests {
             total_nodes: 2,
         };
         db.upsert_drive(&drv).unwrap();
+        let mut drv_rw = drv.clone();
+        drv_rw.drive_id = "drv-rw".into();
+        drv_rw.account_id = "acc-rw".into();
+        drv_rw.drive_name = "WritableMovies".into();
+        drv_rw.total_nodes = 0;
+        db.upsert_drive(&drv_rw).unwrap();
         db.replace_drive_tree(
             &drv,
             &[
@@ -10833,26 +10858,7 @@ mod tests {
         )
         .unwrap();
 
-        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
-        let dispatcher = IntegrationDispatcher::new().unwrap();
-        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
-        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
-        let app = build_router(ApiState {
-            coord,
-            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
-            oauth_states: Arc::new(Mutex::new(HashMap::new())),
-            allowed_local_roots: vec![allowed_root.clone()],
-            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
-            metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
-            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
-            import_root,
-            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                SYNC_ALL_INCREMENTAL_CONCURRENCY,
-            )),
-            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
-            )),
-        });
+        let app = build_router(state);
 
         let post_json = |uri: &str, payload: serde_json::Value| {
             Request::builder()
@@ -11152,6 +11158,35 @@ mod tests {
                         "dst_medium": "gdrive",
                         "dst_drive_id": "drv-ro",
                         "dst_folder_id": "drv-ro"
+                    }),
+                ),
+            ),
+            (
+                "gdrive->gdrive cross-drive move with empty src_drive_id",
+                post_json(
+                    "/api/fm/move",
+                    json!({
+                        "src_medium": "gdrive",
+                        "src_drive_id": "",
+                        "item_ids": ["node-ro-1"],
+                        "dst_medium": "gdrive",
+                        "dst_drive_id": "drv-rw",
+                        "dst_folder_id": "drv-rw"
+                    }),
+                ),
+            ),
+            (
+                "gdrive->gdrive cross-drive delete_source with spoofed src_drive_id",
+                post_json(
+                    "/api/fm/copy",
+                    json!({
+                        "src_medium": "gdrive",
+                        "src_drive_id": "drv-rw",
+                        "item_ids": ["node-ro-1"],
+                        "dst_medium": "gdrive",
+                        "dst_drive_id": "drv-rw",
+                        "dst_folder_id": "drv-rw",
+                        "delete_source": true
                     }),
                 ),
             ),
