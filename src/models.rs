@@ -155,12 +155,16 @@ pub fn generate_random_password() -> String {
 
     let mut out = String::with_capacity(INITIAL_PASSWORD_LEN);
     let mut buf = [0u8; 32];
-    let limit = (u8::MAX as usize / INITIAL_PASSWORD_ALPHABET.len()) * INITIAL_PASSWORD_ALPHABET.len();
+    let limit =
+        (u8::MAX as usize / INITIAL_PASSWORD_ALPHABET.len()) * INITIAL_PASSWORD_ALPHABET.len();
     while out.len() < INITIAL_PASSWORD_LEN {
         OsRng.fill_bytes(&mut buf);
         for &b in &buf {
             if (b as usize) < limit {
-                out.push(INITIAL_PASSWORD_ALPHABET[(b as usize) % INITIAL_PASSWORD_ALPHABET.len()] as char);
+                out.push(
+                    INITIAL_PASSWORD_ALPHABET[(b as usize) % INITIAL_PASSWORD_ALPHABET.len()]
+                        as char,
+                );
                 if out.len() == INITIAL_PASSWORD_LEN {
                     break;
                 }
