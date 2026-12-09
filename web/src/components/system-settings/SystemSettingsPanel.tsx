@@ -1,0 +1,156 @@
+import { useMemo, useState } from 'react';
+import { Save } from 'lucide-react';
+import type { AppConfig, StrmDefaultsConfig } from '../../types';
+import { useConfigDraft } from '../../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
+import { Panel, btnPrimaryCls } from '../UiPrimitives';
+import { getErrorMessage } from '../../utils/error';
+import { AuthSecuritySection } from './AuthSecuritySection';
+import { BackupRestoreSection } from './BackupRestoreSection';
+import { LoggingPolicySection } from './LoggingPolicySection';
+import { NetworkProxySection } from './NetworkProxySection';
+import { SyncDefaultsSection } from './SyncDefaultsSection';
+import { WebhookWatchSection } from './WebhookWatchSection';
+import {
+  computeSectionDirty,
+  formatOutboundAllowlist,
+  normalizeSystemConfig,
+  parseOutboundAllowlist,
+} from './systemSettingsHelpers';
+import {
+  DEFAULT_STRM_DEFS,
+  SETTINGS_SECTIONS,
+  type SettingsSection,
+  type SystemSettingsPanelProps,
+} from './systemSettingsTypes';
+
+export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSettingsPanelProps) {
+  const [sec, setSec] = useState<SettingsSection>('auth');
+  const [allowlistText, setAllowlistText] = useState<string>(() =>
+    formatOutboundAllowlist(config.server.outbound_allowlist)
+  );
+  const { draft, setDraft, isDirty, reset, runSave } = useConfigDraft(config, {
+    select: normalizeSystemConfig,
+    onSync: (synced) => {
+      setAllowlistText(formatOutboundAllowlist(synced.server.outbound_allowlist));
+    },
+  });
+  const [saving, setSaving] = useState(false);
+
+  useUnsavedChangesGuard(isDirty, { label: '系统设置' });
+
+  const sectionDirty = useMemo(() => computeSectionDirty(config, draft), [config, draft]);
+
+  const defs = draft.strm_defaults || DEFAULT_STRM_DEFS;
+  const setDefs = (patch: Partial<StrmDefaultsConfig>) =>
+    setDraft({ ...draft, strm_defaults: { ...defs, ...patch } });
+
+  const handleAllowlistTextChange = (raw: string) => {
+    setAllowlistText(raw);
+    setDraft({
+      ...draft,
+      server: {
+        ...draft.server,
+        outbound_allowlist: parseOutboundAllowlist(raw),
+      },
+    });
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await runSave(() => onSaveConfig(draft));
+      notify('success', '系统设置已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRestoreConfig = async (parsed: AppConfig) => {
+    await runSave(() => onSaveConfig(parsed));
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-5 items-start">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 space-y-1 shadow-sm">
+          {SETTINGS_SECTIONS.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              onClick={() => setSec(s.key)}
+              className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
+                sec === s.key
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span>{s.label}</span>
+              {sectionDirty[s.key] && (
+                <span
+                  aria-hidden="true"
+                  title="该分组有未保存的修改"
+                  className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30 shrink-0"
+                />
+              )}
+            </button>
+          ))}
+        </div>
+
+        <Panel
+          title={SETTINGS_SECTIONS.find((s) => s.key === sec)?.label}
+          right={
+            sec !== 'backup' ? (
+              <button
+                type="button"
+                disabled={saving || !isDirty}
+                onClick={handleSave}
+                className={btnPrimaryCls}
+              >
+                <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存当前设置'}
+              </button>
+            ) : undefined
+          }
+        >
+          {sec === 'auth' && <AuthSecuritySection draft={draft} onChange={setDraft} />}
+
+          {sec === 'network' && (
+            <NetworkProxySection
+              draft={draft}
+              allowlistText={allowlistText}
+              onAllowlistTextChange={handleAllowlistTextChange}
+              onChange={setDraft}
+            />
+          )}
+
+          {sec === 'webhook' && <WebhookWatchSection draft={draft} onChange={setDraft} />}
+
+          {sec === 'defaults' && <SyncDefaultsSection defs={defs} onPatchDefs={setDefs} />}
+
+          {sec === 'logging' && (
+            <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
+          )}
+
+          {sec === 'backup' && (
+            <BackupRestoreSection
+              draft={draft}
+              onRestoreConfig={handleRestoreConfig}
+              notify={notify}
+            />
+          )}
+        </Panel>
+      </div>
+
+      <UnsavedChangesBar
+        dirty={isDirty}
+        saving={saving}
+        onDiscard={reset}
+        onSave={handleSave}
+        saveLabel="保存当前设置"
+      />
+    </div>
+  );
+}

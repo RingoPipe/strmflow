@@ -1,0 +1,118 @@
+import type { AppConfig } from '../../types';
+import { CopyButton, FieldInput, FormRow, SecretInput, inputCls } from '../UiPrimitives';
+import { buildGdWebhookCallbackUrl } from './systemSettingsHelpers';
+
+interface WebhookWatchSectionProps {
+  draft: AppConfig;
+  onChange: (next: AppConfig) => void;
+}
+
+export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProps) {
+  const gdCallback = buildGdWebhookCallbackUrl(
+    draft.server.public_url,
+    draft.server.gd_webhook_path
+  );
+
+  return (
+    <div className="max-w-2xl space-y-1">
+      <FormRow label="公网 HTTPS 域名" tip="向 Google 注册实时 Watch 通道必填">
+        <FieldInput
+          value={draft.server.public_url}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              server: { ...draft.server, public_url: e.target.value },
+            })
+          }
+          placeholder="https://strm.example.com"
+          className={`${inputCls} font-mono text-xs`}
+        />
+      </FormRow>
+      <FormRow label="接收路径">
+        <FieldInput
+          value={draft.server.gd_webhook_path}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              server: { ...draft.server, gd_webhook_path: e.target.value },
+            })
+          }
+          className={`${inputCls} font-mono text-xs`}
+        />
+      </FormRow>
+      <FormRow label="校验密钥">
+        <SecretInput
+          value={draft.server.gd_webhook_secret}
+          onChange={(v) =>
+            onChange({
+              ...draft,
+              server: { ...draft.server, gd_webhook_secret: v },
+            })
+          }
+          placeholder="留空保持不变"
+        />
+      </FormRow>
+      <FormRow label="完整回调 URL">
+        <div className="flex gap-1.5">
+          <FieldInput
+            readOnly
+            value={gdCallback}
+            className={`${inputCls} font-mono text-xs bg-slate-50 dark:bg-zinc-950 flex-1`}
+          />
+          <CopyButton text={gdCallback} />
+        </div>
+      </FormRow>
+      <FormRow label="聚批防抖窗口 (秒)">
+        <FieldInput
+          type="number"
+          min={1}
+          value={draft.server.debounce_seconds}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              server: {
+                ...draft.server,
+                debounce_seconds: Number(e.target.value) || 5,
+              },
+            })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+      <FormRow label="Rclone 刷新后等待 (秒)">
+        <FieldInput
+          type="number"
+          min={0}
+          value={draft.server.rclone_wait_seconds ?? 5}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              server: {
+                ...draft.server,
+                rclone_wait_seconds: Number(e.target.value) || 0,
+              },
+            })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+      <FormRow label="定时轮询间隔 (分钟)">
+        <FieldInput
+          type="number"
+          min={1}
+          value={draft.server.fallback_poll_minutes}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              server: {
+                ...draft.server,
+                fallback_poll_minutes: Number(e.target.value) || 15,
+              },
+            })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+    </div>
+  );
+}
