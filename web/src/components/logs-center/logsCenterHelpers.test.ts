@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import type { DashboardMediaResp, MediaActivityRecord, SyncExecutionStats } from '../../types';
+import type { DisplayLogEvent } from '../../stores/sseLogStore';
+import {
+  buildLogExportFilename,
+  cleanActionPreview,
+  computeExecutionSummary,
+  filterExecutionHistory,
+  filterLiveLogs,
+  filterMediaActivities,
+  formatPlainLogLine,
+  hasEffectiveChanges,
+  logLevelBadgeClass,
+} from './logsCenterHelpers';
+
+function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
+  return {
+    task_id: 'task-1',
+    task_name: 'Movies',
+    mode: 'RealtimeWebhook',
+    dry_run: false,
+    duration_ms: 120,
+    strm_created: 0,
+    strm_updated: 0,
+    strm_deleted: 0,
+    folders_fast_deleted: 0,
+    meta_downloaded: 0,
+    meta_uploaded: 0,
+    meta_deleted_or_gc: 0,
+    duplicate_siblings_spared: 0,
+    wash_upgrades_refreshed: 0,
+    circuit_breaker_triggered: false,
+    pending_approval_id: null,
+    sample_actions: [],
+    errors: [],
+    ...overrides,
+  };
+}
+
+function makeLog(overrides: Partial<DisplayLogEvent> = {}): DisplayLogEvent {
+  return {
+    id: 1,
+    timestamp: '2026-01-01T12:00:00Z',
+    formattedTime: '12:00:00',
+    level: 'INFO',
+    scope: 'sync',
+    message: 'hello',
+    ...overrides,
+  };
+}
+
+function makeMediaRecord(overrides: Partial<MediaActivityRecord> = {}): MediaActivityRecord {
+  return {
+    id: 1,
+    created_at: '2026-01-01T12:00:00Z',
+    task_id: 't1',
+    task_name: 'Shows',
+    action: 'added',
+    media_title: 'Andor',
+    episode_label: 'S01E01',
+    file_name: 'Andor.S01E01.mkv',
+    rel_path: 'Shows/Andor/S01E01.strm',
+    file_size: 1024,
+    meta_gc_count: 0,
+    poster_url: '',
+    emby_web_url: '',
+    ...overrides,
+  };
+}
+
+describe('logsCenterHelpers', () => {
+  it('detects effective execution changes across all counters, flags, and errors', () => {
+    expect(hasEffectiveChanges(makeStats())).toBe(false);
+    expect(hasEffectiveChanges(makeStats({ strm_created: 1 }))).toBe(true);
+    expect(hasEffectiveChanges(makeStats({ circuit_breaker_triggered: true }))).toBe(true);
+    expect(hasEffectiveChanges(makeStats({ errors: ['boom'] }))).toBe(true);
+  });
+
+  it('cleans action preview prefixes and formats plain log lines', () => {
+    expect(cleanActionPreview('[+STRM] Movies/Dune.strm')).toBe('Movies/Dune.strm');
+    expect(cleanActionPreview('[-目录] Shows/Old')).toBe('Shows/Old');
+    expect(cleanActionPreview('[同名保护] Movies/Dup.strm')).toBe('Movies/Dup.strm');
+    expect(formatPlainLogLine(makeLog({ level: 'WARN', scope: 'gd', message: 'retrying' }))).toBe(
+      '12:00:00 [WARN] [gd] retrying'
+    );
+  });
+
+  it('maps log level badge classes and builds export filenames', () => {
+    expect(logLevelBadgeClass('error')).toContain('rose');
+    expect(logLevelBadgeClass('WARN')).toContain('amber');
+    expect(logLevelBadgeClass('SUCCESS')).toContain('emerald');
+    expect(logLevelBadgeClass('INFO')).toContain('sky');
+    expect(buildLogExportFilename(new Date(2026, 0, 2, 3, 4, 5))).toBe(
+      'strmflow-logs-20260102-030405.log'
+    );
+  });
+
+  it('filters live logs by level, keyword, and sort order', () => {
+    const logs = [
+      makeLog({ id: 1, level: 'INFO', scope: 'gd_webhook', message: 'first' }),
+      makeLog({ id: 2, level: 'ERROR', scope: 'strm_sync', message: 'failed' }),
+      makeLog({ id: 3, level: 'ERROR', scope: 'gd_webhook', message: 'timeout' }),
+    ];
+
+    expect(filterLiveLogs(logs, 'ALL', '', true).map((l) => l.id)).toEqual([3, 2, 1]);
+    expect(filterLiveLogs(logs, 'ERROR', 'strm', false).map((l) => l.id)).toEqual([2]);
+  });
+
+  it('filters execution history and computes execution summary totals', () => {
+    const history: [string, SyncExecutionStats][] = [
+      ['2026-01-01T00:00:00Z', makeStats({ task_name: 'A', mode: 'full_tree', strm_created: 3 })],
+      ['2026-01-01T01:00:00Z', makeStats({ task_name: 'B', mode: 'full_local' })],
+      [
+        '2026-01-01T02:00:00Z',
+        makeStats({
+          task_name: 'A',
+          mode: 'RealtimeWebhook',
+          strm_updated: 2,
+          strm_deleted: 1,
+          meta_deleted_or_gc: 4,
+        }),
+      ],
+    ];
+
+    const effective = history.filter(([, st]) => hasEffectiveChanges(st));
+    expect(computeExecutionSummary(history, effective)).toEqual({
+      effectiveCount: 2,
+      hiddenEmptyCount: 1,
+      created: 3,
+      updated: 2,
+      deleted: 1,
+      gc: 4,
+    });
+
+    expect(filterExecutionHistory(history, true, 'A', 'ALL')).toHaveLength(2);
+    expect(filterExecutionHistory(history, false, 'ALL', 'full_local')).toHaveLength(1);
+  });
+
+  it('merges, sorts descending by id, and filters media activities', () => {
+    const media: DashboardMediaResp = {
+      emby_connected: false,
+      emby_summaries: [],
+      latest_items: [],
+      recent_added: [makeMediaRecord({ id: 10, action: 'added', media_title: 'Andor' })],
+      recent_deleted: [makeMediaRecord({ id: 20, action: 'deleted', media_title: 'Severance' })],
+      today_added_count: 1,
+      today_deleted_count: 1,
+    };
+
+    expect(filterMediaActivities(media, 'ALL', '').map((r) => r.id)).toEqual([20, 10]);
+    expect(filterMediaActivities(media, 'added', '').map((r) => r.id)).toEqual([10]);
+    expect(filterMediaActivities(media, 'deleted', 'sev').map((r) => r.id)).toEqual([20]);
+  });
+});

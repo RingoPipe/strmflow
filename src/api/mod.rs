@@ -39,7 +39,7 @@ pub use drives::DriveDebounceState;
 pub use oauth::PendingOAuthState;
 
 #[derive(RustEmbed)]
-#[folder = "web/dist/"]
+#[folder = "$STRMFLOW_UI_DIST"]
 struct EmbeddedUiAssets;
 
 pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
