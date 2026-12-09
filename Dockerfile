@@ -15,7 +15,7 @@ RUN pnpm run build
 # =============================================================================
 # Stage 2: Build Single-Binary Rust Backend with Embedded UI (`rust-embed`)
 # =============================================================================
-FROM rust:bookworm AS rust-builder
+FROM rust:1.100.1-bookworm AS rust-builder
 ARG TARGETARCH
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./

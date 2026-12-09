@@ -28,8 +28,6 @@ pub struct ParsedServiceAccountJson {
     pub client_id: String,
 }
 
-
-
 impl GoogleDriveHub {
     fn sign_service_account_jwt_with_key(
         signing_key: &SigningKey<Sha256>,
@@ -87,8 +85,8 @@ impl GoogleDriveHub {
             match val {
                 serde_json::Value::Array(arr) => {
                     for elem in arr {
-                        let parsed: ParsedServiceAccountJson = serde_json::from_value(elem)
-                            .context("SA 数组条目结构无效")?;
+                        let parsed: ParsedServiceAccountJson =
+                            serde_json::from_value(elem).context("SA 数组条目结构无效")?;
                         if !parsed.client_email.trim().is_empty()
                             && !parsed.private_key.trim().is_empty()
                         {
@@ -113,7 +111,6 @@ impl GoogleDriveHub {
         }
         Ok(results)
     }
-
 
     pub fn oauth_scope_for_mode(scope_mode: &str) -> &'static str {
         match scope_mode {
@@ -221,7 +218,9 @@ impl GoogleDriveHub {
             ])
             .send()
             .await
-            .context("连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）")?;
+            .context(
+                "连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）",
+            )?;
 
         let status = resp.status();
         let body = resp.text().await?;
@@ -240,7 +239,11 @@ impl GoogleDriveHub {
                 })
                 .filter(|s| !s.is_empty());
             match oauth_code {
-                Some(code) => bail!("OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})", status.as_u16(), code),
+                Some(code) => bail!(
+                    "OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})",
+                    status.as_u16(),
+                    code
+                ),
                 None => bail!("OAuth2 授权码换取令牌失败 (HTTP {})", status.as_u16()),
             }
         }
@@ -293,7 +296,7 @@ impl GoogleDriveHub {
                 let fresh = tok.obtained_at.elapsed() < Duration::from_secs(2400);
                 let refreshed_by_peer = if force_refresh {
                     tok.obtained_at > before_lock
-                        || prev_obtained_at.map_or(true, |prev| tok.obtained_at > prev)
+                        || prev_obtained_at.is_none_or(|prev| tok.obtained_at > prev)
                 } else {
                     true
                 };
@@ -346,8 +349,9 @@ impl GoogleDriveHub {
                     let (signing_key, newly_parsed) = if let Some(cached) = cached_key {
                         (cached, None)
                     } else {
-                        let private_key = RsaPrivateKey::from_pkcs8_pem(&pk_pem)
-                            .context("解析 Service Account PKCS#8 私钥失败，请检查 private_key 格式")?;
+                        let private_key = RsaPrivateKey::from_pkcs8_pem(&pk_pem).context(
+                            "解析 Service Account PKCS#8 私钥失败，请检查 private_key 格式",
+                        )?;
                         let key = Arc::new(SigningKey::<Sha256>::new(private_key));
                         (key.clone(), Some(key))
                     };
@@ -386,11 +390,17 @@ impl GoogleDriveHub {
         } else {
             let oauth_token_uri: String = {
                 #[cfg(test)]
-                let override_uri = self.state.lock().test_token_uri_override.clone();
+                {
+                    self.state
+                        .lock()
+                        .test_token_uri_override
+                        .clone()
+                        .unwrap_or_else(|| self.oauth_url("/token"))
+                }
                 #[cfg(not(test))]
-                let override_uri: Option<String> = None;
-
-                override_uri.unwrap_or_else(|| self.oauth_url("/token"))
+                {
+                    self.oauth_url("/token")
+                }
             };
             client
                 .post(&oauth_token_uri)
@@ -461,6 +471,4 @@ impl GoogleDriveHub {
             .unwrap_or_default()
             .to_string())
     }
-
-
 }

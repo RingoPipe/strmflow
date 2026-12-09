@@ -1,0 +1,2 @@
+# Keep function arity bounded; matches Clippy's default threshold so local runs and CI agree.
+too-many-arguments-threshold = 7

@@ -18,7 +18,7 @@ pub use calibration::{
 #[allow(unused_imports)]
 pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
 #[allow(unused_imports)]
-pub use pool::{AccountCallGuard, PoolErrorKind};
+pub use pool::{AccountCallGuard, PoolCallCtx, PoolErrorKind};
 #[allow(unused_imports)]
 pub use tree::{PooledPullPlan, PooledPullResult, TimeShard};
 
@@ -207,8 +207,6 @@ struct CachedToken {
     access_token: String,
     obtained_at: Instant,
 }
-
-
 
 impl GoogleDriveHub {
     #[allow(dead_code)]
@@ -532,7 +530,6 @@ impl GoogleDriveHub {
         }
     }
 
-
     pub fn get_client(&self) -> Client {
         self.state.lock().client.clone()
     }
@@ -549,18 +546,18 @@ impl GoogleDriveHub {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::tree::ShardPullOutcome;
+    use super::*;
+    use crate::models::GoogleAuthType;
     use crate::models::{DrivePermissionBrief, PoolScheduleStrategy};
     use anyhow::anyhow;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
     use chrono::Utc;
+    use rsa::pkcs8::EncodePrivateKey;
     use rsa::RsaPrivateKey;
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
-    use crate::models::GoogleAuthType;
-    use rsa::pkcs8::EncodePrivateKey;
 
     fn make_acc(id: &str, read_only: bool) -> GoogleAccount {
         GoogleAccount {
@@ -637,31 +634,66 @@ mod tests {
 
         // Failover always picks first healthy account
         let picked = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked.id, "a1");
 
         // Require write skips read-only a1 & a2 and picks a3
         let w = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, true)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                true,
+            )
             .unwrap();
         assert_eq!(w.id, "a3");
 
         // Cooling down a1 shifts failover to a2
         hub.record_pool_error("a1", "d1", PoolErrorKind::RateLimited, 15, "HTTP 429");
         let picked2 = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked2.id, "a2");
 
         // Drive denial isolates a2 only for drive d1 (still healthy for d2!)
         hub.record_pool_error("a2", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 404");
         let picked_d1 = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked_d1.id, "a3");
         let picked_d2 = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d2", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d2",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked_d2.id, "a2");
 
@@ -699,8 +731,9 @@ mod tests {
 
         // Dynamic work-stealing bisection of a hot shard (newest-first, lossless half-open)
         let hot = TimeShard::new(Some(1_700_000_000), None, 0);
-        let subs = GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
-            .expect("should split hot shard");
+        let subs =
+            GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+                .expect("should split hot shard");
         assert_eq!(subs.len(), 3);
         // Returned newest-first: subs[0] is top [b1, cursor+1), subs[2] is bottom [start, b0)
         assert_eq!(subs[0].end_ts, Some(1_700_300_001));
@@ -711,9 +744,13 @@ mod tests {
 
         // Open-bottom shard keeps start_ts = None on its bottommost sub-shard
         let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
-        let subs_open =
-            GoogleDriveHub::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
-                .expect("should split open-bottom shard");
+        let subs_open = GoogleDriveHub::split_time_shard_remaining(
+            &open_bottom,
+            1_700_000_000,
+            1_700_200_000,
+            2,
+        )
+        .expect("should split open-bottom shard");
         assert_eq!(subs_open.len(), 2);
         assert!(subs_open[1].start_ts.is_none());
         assert_eq!(subs_open[0].end_ts, Some(1_700_200_001));
@@ -730,22 +767,37 @@ mod tests {
 
         // Max depth guard stops splitting at depth 16
         let deep = TimeShard::new(Some(1_700_000_000), None, 16);
-        assert!(GoogleDriveHub::split_time_shard_remaining(
-            &deep,
-            1_700_000_000,
-            1_700_300_000,
-            2
-        )
-        .is_none());
+        assert!(
+            GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
+                .is_none()
+        );
 
         // Adaptive stream recommendations by drive scale (cold drives stay uncapped)
         assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(15_800), Some(8));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(58_149), Some(20));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(200_000), Some(40));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(418_210), Some(120));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(800_000), Some(160));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(1_500_000), Some(200));
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(15_800),
+            Some(8)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(58_149),
+            Some(20)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(200_000),
+            Some(40)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(418_210),
+            Some(120)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(800_000),
+            Some(160)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(1_500_000),
+            Some(200)
+        );
     }
 
     #[test]
@@ -753,36 +805,72 @@ mod tests {
         // 1. Scale-up with fast proportional ladder and 2-window plateau lock on a 20-stream cap
         let mut cal = RampUpCalibrator::new(20);
         assert_eq!(cal.current_workers, 2);
-        assert_eq!(cal.evaluate_window(2_000, 5, 4.0, 0), RampDecision::ScaleUp(4));
-        assert_eq!(cal.evaluate_window(3_900, 9, 4.0, 0), RampDecision::ScaleUp(8));
-        assert_eq!(cal.evaluate_window(7_200, 16, 4.0, 0), RampDecision::ScaleUp(12));
+        assert_eq!(
+            cal.evaluate_window(2_000, 5, 4.0, 0),
+            RampDecision::ScaleUp(4)
+        );
+        assert_eq!(
+            cal.evaluate_window(3_900, 9, 4.0, 0),
+            RampDecision::ScaleUp(8)
+        );
+        assert_eq!(
+            cal.evaluate_window(7_200, 16, 4.0, 0),
+            RampDecision::ScaleUp(12)
+        );
         // Flat window #1 holds to avoid noise false-lock
-        assert_eq!(cal.evaluate_window(7_300, 17, 4.0, 0), RampDecision::KeepMeasuring);
+        assert_eq!(
+            cal.evaluate_window(7_300, 17, 4.0, 0),
+            RampDecision::KeepMeasuring
+        );
         // Flat window #2 confirms plateau and locks back at best_workers = 8
-        assert_eq!(cal.evaluate_window(7_250, 17, 4.0, 0), RampDecision::PlateauLock(8));
+        assert_eq!(
+            cal.evaluate_window(7_250, 17, 4.0, 0),
+            RampDecision::PlateauLock(8)
+        );
         assert_eq!(cal.finalize_calibration(58_000, 22.0), (8, true));
 
         // 2. Meaningful rate-limit (>=3% or >=6 hits) immediately backs off one step and locks
         let mut cal_rl = RampUpCalibrator::new(20);
-        assert_eq!(cal_rl.evaluate_window(2_000, 5, 4.0, 0), RampDecision::ScaleUp(4));
-        assert_eq!(cal_rl.evaluate_window(4_000, 10, 4.0, 0), RampDecision::ScaleUp(8));
-        assert_eq!(cal_rl.evaluate_window(3_000, 8, 4.0, 1), RampDecision::BackoffAndLock(4));
+        assert_eq!(
+            cal_rl.evaluate_window(2_000, 5, 4.0, 0),
+            RampDecision::ScaleUp(4)
+        );
+        assert_eq!(
+            cal_rl.evaluate_window(4_000, 10, 4.0, 0),
+            RampDecision::ScaleUp(8)
+        );
+        assert_eq!(
+            cal_rl.evaluate_window(3_000, 8, 4.0, 1),
+            RampDecision::BackoffAndLock(4)
+        );
         assert_eq!(cal_rl.finalize_calibration(200_000, 14.0), (4, true));
 
         // 2b. Isolated <1% transient noise at high stream counts does NOT prematurely lock
         let mut cal_hi = RampUpCalibrator::new_with_start(16, 200);
-        assert_eq!(cal_hi.evaluate_window(50_000, 100, 4.0, 1), RampDecision::ScaleUp(32));
+        assert_eq!(
+            cal_hi.evaluate_window(50_000, 100, 4.0, 1),
+            RampDecision::ScaleUp(32)
+        );
 
         // 3. Fast/short drive finishing within <= 8.5s locks cleanly without chasing diminishing returns
         let mut cal_small = RampUpCalibrator::new_with_start(16, 200);
-        assert_eq!(cal_small.evaluate_window(12_000, 24, 4.0, 0), RampDecision::ScaleUp(32));
+        assert_eq!(
+            cal_small.evaluate_window(12_000, 24, 4.0, 0),
+            RampDecision::ScaleUp(32)
+        );
         assert_eq!(cal_small.finalize_calibration(16_000, 5.2), (32, true));
 
         // 3b. Medium/large drive (>8.5s) finishing mid-ramp before plateau/RL/cap returns finalized=false
         //     so baseline is saved and user can optionally trigger Round 2 from reached streams
         let mut cal_mid = RampUpCalibrator::new_with_start(16, 200);
-        assert_eq!(cal_mid.evaluate_window(20_000, 40, 4.0, 0), RampDecision::ScaleUp(32));
-        assert_eq!(cal_mid.evaluate_window(38_000, 76, 4.0, 0), RampDecision::ScaleUp(64));
+        assert_eq!(
+            cal_mid.evaluate_window(20_000, 40, 4.0, 0),
+            RampDecision::ScaleUp(32)
+        );
+        assert_eq!(
+            cal_mid.evaluate_window(38_000, 76, 4.0, 0),
+            RampDecision::ScaleUp(64)
+        );
         assert_eq!(cal_mid.finalize_calibration(250_000, 14.5), (64, false));
 
         // 4. Fast proportional ladder covers 16 -> 200 in 5 steps
@@ -885,8 +973,7 @@ mod tests {
             GoogleDriveHub::oauth_scope_for_mode("readwrite"),
             "https://www.googleapis.com/auth/drive"
         );
-        assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder")
-            .contains("cloud-platform"));
+        assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder").contains("cloud-platform"));
         assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
             .contains("admin.directory.group"));
         assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
@@ -953,7 +1040,10 @@ mod tests {
             403,
             r#"{"error":{"reason":"SERVICE_DISABLED","message":"Enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=123"}}"#,
         );
-        assert!(disabled_err.contains("尚未启用") && disabled_err.contains("console.developers.google.com"));
+        assert!(
+            disabled_err.contains("尚未启用")
+                && disabled_err.contains("console.developers.google.com")
+        );
 
         // 6. Cleanup safety guards: system SAs rejected, project ID inferred, free group URL, GCP display name sanitized
         assert!(GoogleDriveHub::is_user_managed_sa_email(
@@ -965,17 +1055,19 @@ mod tests {
         assert!(!GoogleDriveHub::is_user_managed_sa_email(
             "service-123456@gcp-sa-drive.iam.gserviceaccount.com"
         ));
-        assert!(!GoogleDriveHub::is_user_managed_sa_email(
-            "owner@gmail.com"
-        ));
+        assert!(!GoogleDriveHub::is_user_managed_sa_email("owner@gmail.com"));
         assert_eq!(
             GoogleDriveHub::extract_gcp_project_from_sa_email(
                 "sf-node-01@demo-sa-pool.iam.gserviceaccount.com"
             ),
             Some("demo-sa-pool".to_string())
         );
-        assert!(GoogleDriveHub::is_free_google_group_email("My-Pool@GoogleGroups.com"));
-        assert!(!GoogleDriveHub::is_free_google_group_email("sa-pool@example.com"));
+        assert!(GoogleDriveHub::is_free_google_group_email(
+            "My-Pool@GoogleGroups.com"
+        ));
+        assert!(!GoogleDriveHub::is_free_google_group_email(
+            "sa-pool@example.com"
+        ));
         assert_eq!(
             GoogleDriveHub::free_google_group_manage_url("my-pool@googlegroups.com"),
             "https://groups.google.com/g/my-pool/members"
@@ -1159,7 +1251,11 @@ mod tests {
             if n == 1 {
                 (500, r#"{"error":"server_error"}"#.to_string(), 10)
             } else {
-                (200, format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n), 10)
+                (
+                    200,
+                    format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n),
+                    10,
+                )
             }
         })
         .await;
@@ -1168,7 +1264,8 @@ mod tests {
         let mut acc = make_acc("sa-err-retry", true);
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.email = "sa-err-retry@demo.iam.gserviceaccount.com".into();
-        acc.sa_private_key = "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".into();
+        acc.sa_private_key =
+            "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".into();
 
         let hub = GoogleDriveHub::new("", 20.0).unwrap();
         hub.set_test_token_uri_override(format!("{}/token", base_url));
@@ -1235,7 +1332,10 @@ mod tests {
         });
         let started = Instant::now();
         let res = hub
-            .acquire_rate_slot_for_controlled(&acc1, Some(RequestAbortCtx::from_control(Some(&ctrl))))
+            .acquire_rate_slot_for_controlled(
+                &acc1,
+                Some(RequestAbortCtx::from_control(Some(&ctrl))),
+            )
             .await;
         assert_eq!(res, Err(AbortReason::UserCancelled));
         assert!(
@@ -1264,7 +1364,11 @@ mod tests {
         let res2 = hub
             .acquire_rate_slot_for_controlled(
                 &acc2,
-                Some(RequestAbortCtx::new(None, Some(&done_flag), Some(&done_notify))),
+                Some(RequestAbortCtx::new(
+                    None,
+                    Some(&done_flag),
+                    Some(&done_notify),
+                )),
             )
             .await;
         assert_eq!(res2, Err(AbortReason::PeerAborted));
@@ -1277,7 +1381,11 @@ mod tests {
     #[tokio::test]
     async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
         let base_url = spawn_mock_http_server(|_| {
-            (429, r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(), 0)
+            (
+                429,
+                r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(),
+                0,
+            )
         })
         .await;
         let url = format!("{}/drive/v3/files", base_url);
@@ -1335,7 +1443,11 @@ mod tests {
                 &acc,
                 &url,
                 &[],
-                Some(RequestAbortCtx::new(None, Some(&done_flag), Some(&done_notify))),
+                Some(RequestAbortCtx::new(
+                    None,
+                    Some(&done_flag),
+                    Some(&done_notify),
+                )),
             )
             .await
             .unwrap();
@@ -1403,15 +1515,14 @@ mod tests {
         // Verify pull_full_drive_tree_pooled finalizer logic preserves Err(first_err)
         assert!(!cancelled_flag.load(Ordering::Relaxed));
         assert!(!ctrl.is_cancelled());
-        let final_res: Result<Option<()>> = if cancelled_flag.load(Ordering::Relaxed)
-            || ctrl.is_cancelled()
-        {
-            Ok(None)
-        } else if let Some(err) = first_err.lock().take() {
-            Err(err)
-        } else {
-            Ok(Some(()))
-        };
+        let final_res: Result<Option<()>> =
+            if cancelled_flag.load(Ordering::Relaxed) || ctrl.is_cancelled() {
+                Ok(None)
+            } else if let Some(err) = first_err.lock().take() {
+                Err(err)
+            } else {
+                Ok(Some(()))
+            };
         let err = final_res.expect_err("first_err must not be masked as Ok(None)");
         assert!(err.to_string().contains("sibling shard fatal error"));
 
@@ -1445,7 +1556,11 @@ mod tests {
         format!("http://{}", addr)
     }
 
-    fn make_sa_account_with_token_uri(id: &str, read_only: bool, token_uri: String) -> GoogleAccount {
+    fn make_sa_account_with_token_uri(
+        id: &str,
+        read_only: bool,
+        token_uri: String,
+    ) -> GoogleAccount {
         let mut rng = rand::thread_rng();
         let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
         let pem = pk
@@ -1500,9 +1615,15 @@ mod tests {
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("");
                             if auth == "Bearer stale_tok" {
-                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
                             } else {
-                                (AxumStatus::OK, format!(r#"{{"ok":true,"auth":"{}"}}"#, auth))
+                                (
+                                    AxumStatus::OK,
+                                    format!(r#"{{"ok":true,"auth":"{}"}}"#, auth),
+                                )
                             }
                         }
                     }
@@ -1518,7 +1639,10 @@ mod tests {
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("");
                             if auth == "Bearer stale_tok" {
-                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
                             } else {
                                 (AxumStatus::OK, r#"{"patched":true}"#.to_string())
                             }
@@ -1536,7 +1660,10 @@ mod tests {
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("");
                             if auth == "Bearer stale_tok" {
-                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
                             } else {
                                 (AxumStatus::OK, r#"{"posted":true}"#.to_string())
                             }
@@ -1554,7 +1681,10 @@ mod tests {
                                 .and_then(|v| v.to_str().ok())
                                 .unwrap_or("");
                             if auth == "Bearer stale_tok" {
-                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
                             } else {
                                 (AxumStatus::NO_CONTENT, String::new())
                             }
@@ -1568,7 +1698,10 @@ mod tests {
                     let c = always_401_srv.clone();
                     async move {
                         c.fetch_add(1, Ordering::SeqCst);
-                        (AxumStatus::UNAUTHORIZED, r#"{"error":"invalid_credentials"}"#)
+                        (
+                            AxumStatus::UNAUTHORIZED,
+                            r#"{"error":"invalid_credentials"}"#,
+                        )
                     }
                 }),
             );
@@ -1718,8 +1851,14 @@ mod tests {
         use axum::routing::{delete, patch, post};
 
         let router = axum::Router::new()
-            .route("/not-found", delete(|| async { (AxumStatus::NOT_FOUND, "gone") }))
-            .route("/empty-patch", patch(|| async { (AxumStatus::NO_CONTENT, "") }))
+            .route(
+                "/not-found",
+                delete(|| async { (AxumStatus::NOT_FOUND, "gone") }),
+            )
+            .route(
+                "/empty-patch",
+                patch(|| async { (AxumStatus::NO_CONTENT, "") }),
+            )
             .route(
                 "/non-json-post",
                 post(|| async { (AxumStatus::OK, "plain text ok") }),
@@ -1740,7 +1879,12 @@ mod tests {
 
         // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
         let patch_err = hub
-            .patch_json_with_retry(&ro_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
+            .patch_json_with_retry(
+                &ro_acc,
+                &format!("{}/empty-patch", base_url),
+                &[],
+                &json!({}),
+            )
             .await
             .expect_err("read_only_lock must block patch_json_with_retry");
         assert!(patch_err.to_string().contains("只读保护"));
@@ -1760,7 +1904,12 @@ mod tests {
 
         // 3. post_json_with_retry allows non-Drive endpoints (e.g. GCP IAM / loopback) even with read_only_lock
         let non_json_val = hub
-            .post_json_with_retry(&ro_acc, &format!("{}/non-json-post", base_url), &[], &json!({}))
+            .post_json_with_retry(
+                &ro_acc,
+                &format!("{}/non-json-post", base_url),
+                &[],
+                &json!({}),
+            )
             .await
             .unwrap();
         assert_eq!(non_json_val, json!({}));
@@ -1776,7 +1925,12 @@ mod tests {
             },
         );
         let empty_patch_val = hub
-            .patch_json_with_retry(&rw_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
+            .patch_json_with_retry(
+                &rw_acc,
+                &format!("{}/empty-patch", base_url),
+                &[],
+                &json!({}),
+            )
             .await
             .unwrap();
         assert_eq!(empty_patch_val, json!({}));
@@ -1815,7 +1969,9 @@ mod tests {
             403,
             "SERVICE_DISABLED please enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview",
         );
-        assert!(disabled_with_link.contains("https://console.developers.google.com/apis/api/iam.googleapis.com/overview"));
+        assert!(disabled_with_link.contains(
+            "https://console.developers.google.com/apis/api/iam.googleapis.com/overview"
+        ));
 
         let non_google = GoogleDriveHub::format_google_api_hard_error(
             "https://www.googleapis.com/drive/v3/files/drv1/permissions",
@@ -1853,28 +2009,55 @@ mod tests {
         assert!(dl_err.to_string().contains("号池内无可用账号"));
 
         let trash_err = hub
-            .trash_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
+            .trash_file_pooled(
+                std::slice::from_ref(&ro),
+                "p1",
+                PoolScheduleStrategy::RoundRobin,
+                60,
+                "d1",
+                "f1",
+            )
             .await
             .expect_err("read-only account must be skipped for trash_file_pooled");
         assert!(trash_err.to_string().contains("无可用可写账号执行回收操作"));
 
+        let ro_ctx = PoolCallCtx {
+            candidates: std::slice::from_ref(&ro),
+            pool_key: "p1",
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 60,
+        };
         let rename_err = hub
-            .rename_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "n")
+            .rename_file_pooled(ro_ctx, "d1", "f1", "n")
             .await
             .expect_err("read-only account must be skipped for rename_file_pooled");
-        assert!(rename_err.to_string().contains("无可用可写账号执行改名操作"));
+        assert!(rename_err
+            .to_string()
+            .contains("无可用可写账号执行改名操作"));
 
         let move_err = hub
-            .move_file_parent_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "p0", "p1")
+            .move_file_parent_pooled(ro_ctx, "d1", "f1", "p0", "p1")
             .await
             .expect_err("read-only account must be skipped for move_file_parent_pooled");
         assert!(move_err.to_string().contains("无可用可写账号执行移动操作"));
 
         let upload_err = hub
-            .upload_metadata_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "p0", None, "a.nfo", b"hi")
+            .upload_metadata_file_pooled(
+                std::slice::from_ref(&ro),
+                "p1",
+                PoolScheduleStrategy::RoundRobin,
+                60,
+                "d1",
+                "p0",
+                None,
+                "a.nfo",
+                b"hi",
+            )
             .await
             .expect_err("read-only account must be skipped for upload_metadata_file_pooled");
-        assert!(upload_err.to_string().contains("无可用可写账号执行元数据上传"));
+        assert!(upload_err
+            .to_string()
+            .contains("无可用可写账号执行元数据上传"));
     }
 
     #[tokio::test]
@@ -1959,7 +2142,9 @@ mod tests {
             .delete_generic_with_retry(&acc, &format!("{}/always-503", base_url), &[])
             .await
             .expect_err("persistent DELETE 502 must exhaust retries");
-        assert!(err_del.to_string().contains("Google API DELETE max retries exceeded"));
+        assert!(err_del
+            .to_string()
+            .contains("Google API DELETE max retries exceeded"));
         assert_eq!(del_5xx_hits.load(Ordering::SeqCst), 6);
 
         // 4. patch_json_with_retry now uses unified format_google_api_hard_error
@@ -2013,7 +2198,9 @@ mod tests {
                     async move {
                         tried.lock().push(acc.id.clone());
                         if acc.id == "p-a1" {
-                            Err(anyhow!("Google Drive API hard error HTTP 429: rateLimitExceeded"))
+                            Err(anyhow!(
+                                "Google Drive API hard error HTTP 429: rateLimitExceeded"
+                            ))
                         } else {
                             Ok(acc.id)
                         }
@@ -2023,10 +2210,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res, "p-a2");
-        assert_eq!(*tried_ids.lock(), vec!["p-a1".to_string(), "p-a2".to_string()]);
+        assert_eq!(
+            *tried_ids.lock(),
+            vec!["p-a1".to_string(), "p-a2".to_string()]
+        );
         let snaps = hub.get_account_health_snapshots(&candidates);
         let snap_a1 = snaps.iter().find(|s| s.account_id == "p-a1").unwrap();
-        assert_eq!(snap_a1.status, "cooling", "a1 must be cooling down after RateLimited");
+        assert_eq!(
+            snap_a1.status, "cooling",
+            "a1 must be cooling down after RateLimited"
+        );
         assert!(snap_a1.cooldown_remaining_secs > 0);
 
         // 2. Fatal fast-fails on first account without trying second account
@@ -2057,8 +2250,14 @@ mod tests {
             )
             .await
             .expect_err("Fatal error should fast-fail");
-        assert!(fatal_err.to_string().contains("unexpected fatal parse error"));
-        assert_eq!(fatal_tried.lock().len(), 1, "Fatal must not fail over to other accounts");
+        assert!(fatal_err
+            .to_string()
+            .contains("unexpected fatal parse error"));
+        assert_eq!(
+            fatal_tried.lock().len(),
+            1,
+            "Fatal must not fail over to other accounts"
+        );
 
         // 3. DownloadQuota stops after 2 accounts confirm (does NOT try 3rd account)
         hub.reset_accounts_health(&["p-a1".into(), "p-a2".into(), "p-a3".into()]);
@@ -2304,7 +2503,10 @@ mod tests {
         })
         .await
         .unwrap_or(false);
-        assert!(part_created, "expected .part file to be created before abort");
+        assert!(
+            part_created,
+            "expected .part file to be created before abort"
+        );
 
         handle.abort();
         let _ = handle.await;
@@ -2447,7 +2649,9 @@ mod tests {
                 let hits = token_hits_srv.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(serde_json::json!({ "access_token": "fresh-tok", "expires_in": 3600 }))
+                    axum::Json(
+                        serde_json::json!({ "access_token": "fresh-tok", "expires_in": 3600 }),
+                    )
                 }
             }),
         );
@@ -2577,7 +2781,9 @@ mod tests {
                 let hits = token_hits_srv.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }))
+                    axum::Json(
+                        serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }),
+                    )
                 }
             }),
         );
@@ -2711,7 +2917,11 @@ mod tests {
         async fn put_stall_no_range(AxState(st): AxState<RecoveryState>) -> impl IntoResponse {
             st.stall_puts.fetch_add(1, Ordering::SeqCst);
             // 308 without Range header => 0 bytes committed => must not skip ahead or infinite loop
-            (StatusCode::PERMANENT_REDIRECT, HeaderMap::new(), String::new())
+            (
+                StatusCode::PERMANENT_REDIRECT,
+                HeaderMap::new(),
+                String::new(),
+            )
         }
 
         let state = RecoveryState::default();
@@ -2980,7 +3190,10 @@ mod tests {
         assert_eq!(updated.id, "up-multi");
         assert_eq!(*state.received.lock(), data);
         assert_eq!(state.ranges.lock().len(), 2);
-        assert_eq!(state.init_methods.lock().last().map(String::as_str), Some("PATCH"));
+        assert_eq!(
+            state.init_methods.lock().last().map(String::as_str),
+            Some("PATCH")
+        );
 
         // 4. 0-byte empty file uses Content-Range: bytes */0
         let empty_path = tmp.path().join("empty.txt");
@@ -3073,7 +3286,8 @@ mod tests {
                 .await
                 .expect_err("disallowed sa_token_uri must be rejected at runtime");
             assert!(
-                err.to_string().contains("Disallowed Service Account token_uri"),
+                err.to_string()
+                    .contains("Disallowed Service Account token_uri"),
                 "unexpected error for {}: {}",
                 disallowed_uri,
                 err
@@ -3120,13 +3334,9 @@ mod tests {
     #[test]
     fn test_gdrive_hub_enforces_outbound_policy_on_proxy_and_reconfigure() {
         // Cloud metadata proxy is blocked unconditionally even in default mode
-        assert!(GoogleDriveHub::new_with_policy(
-            "http://169.254.169.254:80",
-            4.0,
-            false,
-            &[],
-        )
-        .is_err());
+        assert!(
+            GoogleDriveHub::new_with_policy("http://169.254.169.254:80", 4.0, false, &[],).is_err()
+        );
         assert!(GoogleDriveHub::new_with_policy(
             "http://metadata.google.internal:80",
             4.0,
@@ -3136,20 +3346,8 @@ mod tests {
         .is_err());
 
         // Loopback/private proxy is blocked in strict mode unless allowlisted
-        assert!(GoogleDriveHub::new_with_policy(
-            "http://127.0.0.1:7890",
-            4.0,
-            true,
-            &[],
-        )
-        .is_err());
-        assert!(GoogleDriveHub::new_with_policy(
-            "http://10.0.0.1:7890",
-            4.0,
-            true,
-            &[],
-        )
-        .is_err());
+        assert!(GoogleDriveHub::new_with_policy("http://127.0.0.1:7890", 4.0, true, &[],).is_err());
+        assert!(GoogleDriveHub::new_with_policy("http://10.0.0.1:7890", 4.0, true, &[],).is_err());
         assert!(GoogleDriveHub::new_with_policy(
             "http://10.0.0.1:7890",
             4.0,
@@ -3167,7 +3365,12 @@ mod tests {
             .reconfigure("http://169.254.169.254:80", 8.0, false, &[])
             .is_err());
         assert!(hub
-            .reconfigure("http://192.168.1.5:7890", 8.0, true, &["192.168.1.5".to_string()])
+            .reconfigure(
+                "http://192.168.1.5:7890",
+                8.0,
+                true,
+                &["192.168.1.5".to_string()]
+            )
             .is_ok());
     }
 }

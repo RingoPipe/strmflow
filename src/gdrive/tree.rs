@@ -52,7 +52,6 @@ pub(super) struct ShardSplitCtx {
     lo_hint: i64,
 }
 
-
 #[derive(Debug, Clone)]
 pub struct PooledPullPlan {
     /// Target stream count when `calibrate == false`, or starting stream count when `calibrate == true`.
@@ -184,7 +183,6 @@ impl GoogleDriveHub {
         Ok(Some((start_token, nodes)))
     }
 
-
     /// covering `(-inf, t1), [t1, t2), ..., [t_{k-1}, +inf)`.
     pub fn build_time_shards(min_ts: i64, max_ts: i64, shard_count: usize) -> Vec<TimeShard> {
         let k = shard_count.clamp(1, 512);
@@ -248,7 +246,11 @@ impl GoogleDriveHub {
         }
         let next_depth = shard.depth.saturating_add(1);
         let mut sub_shards = Vec::with_capacity(boundaries.len() + 1);
-        sub_shards.push(TimeShard::new(shard.start_ts, Some(boundaries[0]), next_depth));
+        sub_shards.push(TimeShard::new(
+            shard.start_ts,
+            Some(boundaries[0]),
+            next_depth,
+        ));
         for w in boundaries.windows(2) {
             sub_shards.push(TimeShard::new(Some(w[0]), Some(w[1]), next_depth));
         }
@@ -426,12 +428,7 @@ impl GoogleDriveHub {
             let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
             let files_url = self.drive_v3_url("/files");
             let val = match self
-                .get_json_with_retry_controlled(
-                    acc,
-                    &files_url,
-                    &q,
-                    Some(abort_ctx),
-                )
+                .get_json_with_retry_controlled(acc, &files_url, &q, Some(abort_ctx))
                 .await?
             {
                 ControlledJsonOutcome::Value(v) => v,
@@ -456,7 +453,8 @@ impl GoogleDriveHub {
                             }
                             prev_mtime = Some(node.modified_time);
                             min_seen_ts = Some(
-                                min_seen_ts.map_or(node.modified_time, |m| m.min(node.modified_time)),
+                                min_seen_ts
+                                    .map_or(node.modified_time, |m| m.min(node.modified_time)),
                             );
                         }
                         out.push(node);
@@ -1076,7 +1074,12 @@ impl ShardedPullRuntime {
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                if rt.control.as_deref().map(|c| c.is_paused()).unwrap_or(false) {
+                if rt
+                    .control
+                    .as_deref()
+                    .map(|c| c.is_paused())
+                    .unwrap_or(false)
+                {
                     last_tick = Instant::now();
                     prev_nodes = rt.nodes_counter.load(Ordering::Relaxed);
                     prev_pages = rt.pages_counter.load(Ordering::Relaxed);
@@ -1173,8 +1176,9 @@ impl ShardedPullRuntime {
                 if self.is_stopping() {
                     break;
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(100), self.done_notify.notified())
-                    .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(100), self.done_notify.notified())
+                        .await;
                 let still_empty = self.handles.lock().is_empty();
                 if still_empty
                     && self.active_workers.load(Ordering::SeqCst) == 0
@@ -1379,4 +1383,3 @@ mod tests {
         assert_eq!(res2.nodes[0].name.as_ptr() as usize, orig_name_ptr);
     }
 }
-

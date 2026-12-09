@@ -97,7 +97,10 @@ struct ReaderPool {
 
 impl ReaderPool {
     fn new(conns: Vec<Connection>) -> Self {
-        assert!(!conns.is_empty(), "ReaderPool requires at least one connection");
+        assert!(
+            !conns.is_empty(),
+            "ReaderPool requires at least one connection"
+        );
         Self {
             conns: Mutex::new(conns),
             available: Condvar::new(),
@@ -292,9 +295,7 @@ impl Database {
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
-            .with_context(|| {
-                format!("Failed to open read-only SQLite DB at {}", path.display())
-            })?;
+            .with_context(|| format!("Failed to open read-only SQLite DB at {}", path.display()))?;
             rconn.execute_batch(
                 "PRAGMA query_only = ON;
                  PRAGMA busy_timeout = 5000;
@@ -368,13 +369,21 @@ impl Database {
     #[cfg(test)]
     pub fn query_stats(&self) -> DatabaseQueryStats {
         DatabaseQueryStats {
-            get_drive_calls: self.inner.query_stats.get_drive_calls.load(Ordering::Relaxed),
+            get_drive_calls: self
+                .inner
+                .query_stats
+                .get_drive_calls
+                .load(Ordering::Relaxed),
             list_drives_calls: self
                 .inner
                 .query_stats
                 .list_drives_calls
                 .load(Ordering::Relaxed),
-            get_pool_calls: self.inner.query_stats.get_pool_calls.load(Ordering::Relaxed),
+            get_pool_calls: self
+                .inner
+                .query_stats
+                .get_pool_calls
+                .load(Ordering::Relaxed),
             get_account_calls: self
                 .inner
                 .query_stats
@@ -514,15 +523,19 @@ impl Database {
 
     fn load_or_init_config_on_conn(conn: &Connection) -> Result<AppConfig> {
         let raw: Option<String> = conn
-            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| {
+                r.get(0)
+            })
             .optional()?;
         match raw {
             Some(s) => serde_json::from_str::<AppConfig>(&s)
                 .context("Failed to deserialize persisted AppConfig from app_kv"),
             None => {
                 let (auth, generated_password) = AuthConfig::new_initial_from_env();
-                let mut cfg = AppConfig::default();
-                cfg.auth = auth;
+                let cfg = AppConfig {
+                    auth,
+                    ..Default::default()
+                };
                 let s = serde_json::to_string(&cfg)?;
                 conn.execute(
                     "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
@@ -706,9 +719,8 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
             .unwrap_or(0);
         if ma_cnt == 0 {
-            let mut stmt = conn.prepare(
-                "SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200",
-            )?;
+            let mut stmt = conn
+                .prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200")?;
             let rows: Vec<(String, String)> = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .filter_map(|r| r.ok())
@@ -803,9 +815,10 @@ impl Database {
             != 0;
 
         if has_nodes && (!fts_existed || !fts_has_docs) {
-            if let Err(err) =
-                conn.execute("INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')", [])
-            {
+            if let Err(err) = conn.execute(
+                "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
+                [],
+            ) {
                 tracing::warn!(
                     "Failed to backfill gd_nodes_fts trigram index; falling back to LIKE search: {}",
                     err
@@ -882,7 +895,6 @@ impl BlockingWriteDb {
 }
 
 impl BlockingReadDb {
-
     #[allow(dead_code)]
     pub fn load_config(&self) -> Result<AppConfig> {
         match &*self.inner.config_cache.read() {
@@ -1014,9 +1026,11 @@ impl BlockingReadDb {
             .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
         let raw: Option<String> = conn
-            .query_row("SELECT json FROM gd_accounts WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT json FROM gd_accounts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -1046,7 +1060,10 @@ impl BlockingReadDb {
                 .map(|i| format!("?{}", i))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let sql = format!("SELECT id, json FROM gd_accounts WHERE id IN ({})", placeholders);
+            let sql = format!(
+                "SELECT id, json FROM gd_accounts WHERE id IN ({})",
+                placeholders
+            );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -1077,7 +1094,10 @@ impl BlockingWriteDb {
         let mut conn = self.lock_writer();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
-        tx.execute("DELETE FROM gd_account_drive_roles WHERE account_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM gd_account_drive_roles WHERE account_id = ?1",
+            params![id],
+        )?;
         tx.execute(
             "UPDATE gd_drives SET watch_account_id = '' WHERE watch_account_id = ?1",
             params![id],
@@ -1294,7 +1314,10 @@ impl BlockingReadDb {
             .list_drives_calls
             .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
-        let sql = format!("SELECT {} FROM gd_drives ORDER BY drive_name ASC", DRIVE_SELECT_COLS);
+        let sql = format!(
+            "SELECT {} FROM gd_drives ORDER BY drive_name ASC",
+            DRIVE_SELECT_COLS
+        );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], Self::drive_record_from_row)?;
         let mut out = Vec::new();
@@ -1311,7 +1334,10 @@ impl BlockingReadDb {
             .get_drive_calls
             .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
-        let sql = format!("SELECT {} FROM gd_drives WHERE drive_id = ?1", DRIVE_SELECT_COLS);
+        let sql = format!(
+            "SELECT {} FROM gd_drives WHERE drive_id = ?1",
+            DRIVE_SELECT_COLS
+        );
         let row = conn
             .query_row(&sql, params![drive_id], Self::drive_record_from_row)
             .optional()?;
@@ -1454,12 +1480,24 @@ impl BlockingWriteDb {
         if use_bulk_fts5_rebuild {
             tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
         }
-        tx.execute("DELETE FROM gd_nodes WHERE drive_id = ?1", params![drive_id])?;
-        tx.execute("DELETE FROM gd_account_drive_roles WHERE drive_id = ?1", params![drive_id])?;
-        tx.execute("DELETE FROM gd_drives WHERE drive_id = ?1", params![drive_id])?;
+        tx.execute(
+            "DELETE FROM gd_nodes WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
+        tx.execute(
+            "DELETE FROM gd_account_drive_roles WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
+        tx.execute(
+            "DELETE FROM gd_drives WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
         if use_bulk_fts5_rebuild {
             tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
-            tx.execute("INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')", [])?;
+            tx.execute(
+                "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
+                [],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -1538,7 +1576,10 @@ impl BlockingWriteDb {
         )?;
         if use_bulk_fts5_rebuild {
             tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
-            tx.execute("INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')", [])?;
+            tx.execute(
+                "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
+                [],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -1697,7 +1738,8 @@ impl BlockingReadDb {
         let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
         )?;
-        let mut fetch_node = |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
+        type NodeAncestorRow = (String, String, String, String, bool);
+        let mut fetch_node = |id: &str| -> Result<Option<NodeAncestorRow>> {
             stmt.query_row(params![id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -2111,7 +2153,10 @@ impl BlockingReadDb {
             std::collections::HashMap::new();
         for r in rows {
             let node = r?;
-            by_parent.entry(node.parent_id.clone()).or_default().push(node);
+            by_parent
+                .entry(node.parent_id.clone())
+                .or_default()
+                .push(node);
         }
         let mut out = Vec::new();
         let mut queue = std::collections::VecDeque::new();
@@ -2137,7 +2182,11 @@ impl BlockingReadDb {
         Ok(out)
     }
 
-    pub fn find_folder_id_by_path(&self, drive_id: &str, cloud_path: &str) -> Result<Option<String>> {
+    pub fn find_folder_id_by_path(
+        &self,
+        drive_id: &str,
+        cloud_path: &str,
+    ) -> Result<Option<String>> {
         let trimmed = cloud_path.trim().trim_matches('/');
         if trimmed.is_empty() {
             return Ok(Some(drive_id.to_string()));
@@ -2355,12 +2404,15 @@ impl BlockingReadDb {
             let mut probe_stmt = conn.prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts WHERE name MATCH ?1 LIMIT 1 OFFSET ?2)",
             )?;
-            let is_broad: bool = probe_stmt
-                .query_row(params![&candidate, FTS5_BROAD_MATCH_THRESHOLD], |r| {
+            let is_broad: bool =
+                probe_stmt.query_row(params![&candidate, FTS5_BROAD_MATCH_THRESHOLD], |r| {
                     r.get::<_, i64>(0)
-                })?
-                != 0;
-            if is_broad { None } else { Some(candidate) }
+                })? != 0;
+            if is_broad {
+                None
+            } else {
+                Some(candidate)
+            }
         } else {
             None
         };
@@ -2415,7 +2467,10 @@ impl BlockingReadDb {
             v
         };
 
-        let video_exts = [".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm"];
+        let video_exts = [
+            ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb",
+            ".webm",
+        ];
         let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
         let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
         let meta_exts = [".nfo", ".xml", ".json", ".txt"];
@@ -2684,7 +2739,9 @@ impl BlockingReadDb {
             let cutoff_prio = candidates[MAX_RETURNED_GROUPS - 1].prio;
             let cutoff_count = candidates[MAX_RETURNED_GROUPS - 1].count;
             candidates.retain(|g| {
-                g.prio.cmp(&cutoff_prio).then_with(|| cutoff_count.cmp(&g.count))
+                g.prio
+                    .cmp(&cutoff_prio)
+                    .then_with(|| cutoff_count.cmp(&g.count))
                     != std::cmp::Ordering::Greater
             });
         }
@@ -2696,21 +2753,21 @@ impl BlockingReadDb {
             let mut ancestor_stmt = conn.prepare_cached(
                 "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
             )?;
-            let mut fetch_node =
-                |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
-                    let row = ancestor_stmt
-                        .query_row(params![id], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, String>(3)?,
-                                r.get::<_, i64>(4)? != 0,
-                            ))
-                        })
-                        .optional()?;
-                    Ok(row.filter(|(_, node_drive_id, _, _, _)| node_drive_id == drive_id))
-                };
+            type NodeAncestorRow = (String, String, String, String, bool);
+            let mut fetch_node = |id: &str| -> Result<Option<NodeAncestorRow>> {
+                let row = ancestor_stmt
+                    .query_row(params![id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, i64>(4)? != 0,
+                        ))
+                    })
+                    .optional()?;
+                Ok(row.filter(|(_, node_drive_id, _, _, _)| node_drive_id == drive_id))
+            };
 
             for group in &mut candidates {
                 let resolved = Self::resolve_ancestor_path_cached(
@@ -2861,9 +2918,11 @@ impl BlockingReadDb {
     pub fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
         let conn = self.read_conn();
         let raw: Option<String> = conn
-            .query_row("SELECT json FROM sync_tasks WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT json FROM sync_tasks WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -2899,7 +2958,8 @@ impl BlockingWriteDb {
         let mut duplicate_ids: Vec<String> = Vec::new();
         {
             let mut stmt = tx.prepare("SELECT id, json FROM pending_approvals")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows.flatten() {
                 if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
                     if existing.task_id == batch.task_id {
@@ -2915,7 +2975,10 @@ impl BlockingWriteDb {
             }
         }
         for old_id in duplicate_ids {
-            tx.execute("DELETE FROM pending_approvals WHERE id = ?1", params![old_id])?;
+            tx.execute(
+                "DELETE FROM pending_approvals WHERE id = ?1",
+                params![old_id],
+            )?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
@@ -3008,9 +3071,8 @@ impl BlockingReadDb {
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
-            "SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
@@ -3041,9 +3103,11 @@ impl BlockingReadDb {
     pub fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>> {
         let conn = self.read_conn();
         let raw: Option<String> = conn
-            .query_row("SELECT json FROM workflows WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT json FROM workflows WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -3062,7 +3126,10 @@ impl BlockingWriteDb {
 
     pub fn delete_workflow(&self, id: &str) -> Result<()> {
         let conn = self.lock_writer();
-        conn.execute("DELETE FROM workflow_runs WHERE workflow_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM workflow_runs WHERE workflow_id = ?1",
+            params![id],
+        )?;
         conn.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -3094,7 +3161,9 @@ impl BlockingReadDb {
         let mut stmt = conn.prepare(
             "SELECT json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
         let mut out = Vec::new();
         for r in rows {
             if let Ok(rec) = serde_json::from_str::<WorkflowRunRecord>(&r?) {
@@ -3227,7 +3296,8 @@ impl Database {
 
     pub async fn save_config(&self, cfg: &AppConfig) -> Result<()> {
         let cfg = cfg.clone();
-        self.run_blocking_write(move |db| db.save_config(&cfg)).await
+        self.run_blocking_write(move |db| db.save_config(&cfg))
+            .await
     }
 
     pub async fn get_kv(&self, key: &str) -> Result<Option<String>> {
@@ -3547,11 +3617,7 @@ impl Database {
             .await
     }
 
-    pub async fn browse_children(
-        &self,
-        drive_id: &str,
-        parent_id: &str,
-    ) -> Result<Vec<CloudNode>> {
+    pub async fn browse_children(&self, drive_id: &str, parent_id: &str) -> Result<Vec<CloudNode>> {
         let drive_id = drive_id.to_string();
         let parent_id = parent_id.to_string();
         self.run_blocking(move |db| db.browse_children(&drive_id, &parent_id))
@@ -3763,7 +3829,13 @@ mod tests {
         }
     }
 
-    fn sample_node(id: &str, drive_id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+    fn sample_node(
+        id: &str,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+        is_dir: bool,
+    ) -> CloudNode {
         CloudNode {
             id: id.to_string(),
             drive_id: drive_id.to_string(),
@@ -3822,7 +3894,12 @@ mod tests {
             let children = db_reader.browse_children("drv1", "dir1").unwrap();
             let all_nodes = db_reader.list_all_drive_nodes("drv1").unwrap();
             let cfg = db_reader.load_config().unwrap();
-            (drives.len(), children.len(), all_nodes.len(), cfg.server.gd_webhook_path)
+            (
+                drives.len(),
+                children.len(),
+                all_nodes.len(),
+                cfg.server.gd_webhook_path,
+            )
         });
 
         let (drive_cnt, child_cnt, all_cnt, webhook_path) = handle.join().unwrap();
@@ -3851,7 +3928,10 @@ mod tests {
             "INSERT INTO app_kv (key, val) VALUES ('should_fail', '1')",
             [],
         );
-        assert!(res.is_err(), "read-only WAL reader connection must reject writes");
+        assert!(
+            res.is_err(),
+            "read-only WAL reader connection must reject writes"
+        );
     }
 
     #[test]
@@ -3900,9 +3980,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
 
-        let err: Result<()> = db
-            .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
-            .await;
+        let err: Result<()> = db.run_blocking(|_db| Err(anyhow::anyhow!("boom"))).await;
         assert!(err.is_err());
     }
 
@@ -4092,7 +4170,10 @@ mod tests {
             v
         };
 
-        let video_exts = [".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm"];
+        let video_exts = [
+            ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb",
+            ".webm",
+        ];
         let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
         let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
         let meta_exts = [".nfo", ".xml", ".json", ".txt"];
@@ -4203,7 +4284,8 @@ mod tests {
         let drv_single = sample_drive("drv_single", "SingleDrive");
         db.upsert_drive(&drv_single).unwrap();
         let single_nodes_v1 = make_bulk_nodes("drv_single", "Alpha", 300);
-        db.replace_drive_tree(&drv_single, &single_nodes_v1).unwrap();
+        db.replace_drive_tree(&drv_single, &single_nodes_v1)
+            .unwrap();
         assert_fts5_triggers_present(&db);
         assert_fts5_integrity(&db);
         assert_eq!(
@@ -4215,7 +4297,8 @@ mod tests {
 
         // Replace again with new names (existing=301, incoming=300 -> bulk rebuild path)
         let single_nodes_v2 = make_bulk_nodes("drv_single", "Bravo", 300);
-        db.replace_drive_tree(&drv_single, &single_nodes_v2).unwrap();
+        db.replace_drive_tree(&drv_single, &single_nodes_v2)
+            .unwrap();
         assert_fts5_triggers_present(&db);
         assert_fts5_integrity(&db);
         assert!(db
@@ -4411,7 +4494,10 @@ mod tests {
         let db = Database::open(&tmp.path().join("search_parity.db"))
             .unwrap()
             .blocking();
-        assert!(db.inner.fts5_trigram_enabled, "bundled SQLite should support FTS5 trigram");
+        assert!(
+            db.inner.fts5_trigram_enabled,
+            "bundled SQLite should support FTS5 trigram"
+        );
 
         let drive = sample_drive("drv1", "MediaDrive");
         let other_drive = sample_drive("drv2", "OtherDrive");
@@ -4420,7 +4506,8 @@ mod tests {
 
         let mut trashed_dir = sample_node("d_trashed", "drv1", "drv1", "TrashedSeason", true);
         trashed_dir.trashed = true;
-        let mut trashed_file = sample_node("f_trashed", "drv1", "d_shows", "Episode_Trashed.mkv", false);
+        let mut trashed_file =
+            sample_node("f_trashed", "drv1", "d_shows", "Episode_Trashed.mkv", false);
         trashed_file.trashed = true;
 
         let nodes = vec![
@@ -4430,27 +4517,87 @@ mod tests {
             sample_node("d_cjk", "drv1", "drv1", "流浪地球合集", true),
             trashed_dir,
             // Under trashed ancestor (node itself is not trashed -> fallback /{name})
-            sample_node("f_under_trashed", "drv1", "d_trashed", "Episode_OrphanTrashed.mkv", false),
+            sample_node(
+                "f_under_trashed",
+                "drv1",
+                "d_trashed",
+                "Episode_OrphanTrashed.mkv",
+                false,
+            ),
             // Under missing ancestor -> fallback /{name}
-            sample_node("f_missing_parent", "drv1", "nonexistent_dir", "Episode_MissingParent.mkv", false),
+            sample_node(
+                "f_missing_parent",
+                "drv1",
+                "nonexistent_dir",
+                "Episode_MissingParent.mkv",
+                false,
+            ),
             // Cycle: cyc_a <-> cyc_b -> fallback /{name}
             sample_node("cyc_a", "drv1", "cyc_b", "CycleDirA", true),
             sample_node("cyc_b", "drv1", "cyc_a", "CycleDirB", true),
             sample_node("f_in_cycle", "drv1", "cyc_a", "Episode_Cycle.mkv", false),
             // Regular files covering all kinds, CJK, wildcards, special FTS5 chars, slash in name
             sample_node("f_ep1", "drv1", "d_ep_dir", "Episode 01 - Pilot.mkv", false),
-            sample_node("f_ep2", "drv1", "d_ep_dir", "episode 02 - sequel.MP4", false),
+            sample_node(
+                "f_ep2",
+                "drv1",
+                "d_ep_dir",
+                "episode 02 - sequel.MP4",
+                false,
+            ),
             sample_node("f_ep_sub", "drv1", "d_ep_dir", "Episode 01.zh.srt", false),
-            sample_node("f_ep_img", "drv1", "d_ep_dir", "Episode 01-thumb.jpg", false),
+            sample_node(
+                "f_ep_img",
+                "drv1",
+                "d_ep_dir",
+                "Episode 01-thumb.jpg",
+                false,
+            ),
             sample_node("f_ep_nfo", "drv1", "d_ep_dir", "Episode 01.nfo", false),
-            sample_node("f_slash_file", "drv1", "d_slash", "Part 1/2 Episode.mkv", false),
+            sample_node(
+                "f_slash_file",
+                "drv1",
+                "d_slash",
+                "Part 1/2 Episode.mkv",
+                false,
+            ),
             sample_node("f_cjk_vid", "drv1", "d_cjk", "流浪地球2.2023.mkv", false),
-            sample_node("f_cjk_sub", "drv1", "d_cjk", "流浪地球2.中文字幕.ass", false),
-            sample_node("f_wild_pct", "drv1", "d_shows", "100% Pure Episode.mkv", false),
+            sample_node(
+                "f_cjk_sub",
+                "drv1",
+                "d_cjk",
+                "流浪地球2.中文字幕.ass",
+                false,
+            ),
+            sample_node(
+                "f_wild_pct",
+                "drv1",
+                "d_shows",
+                "100% Pure Episode.mkv",
+                false,
+            ),
             sample_node("f_wild_und", "drv1", "d_shows", "foo_bar_baz.mkv", false),
-            sample_node("f_wild_both", "drv1", "d_shows", "100%_test_file.txt", false),
-            sample_node("f_wild_bs", "drv1", "d_shows", r"path\with\slash.txt", false),
-            sample_node("f_quote", "drv1", "d_shows", "Director\"Cut\" (2024) [S01-E02].mkv", false),
+            sample_node(
+                "f_wild_both",
+                "drv1",
+                "d_shows",
+                "100%_test_file.txt",
+                false,
+            ),
+            sample_node(
+                "f_wild_bs",
+                "drv1",
+                "d_shows",
+                r"path\with\slash.txt",
+                false,
+            ),
+            sample_node(
+                "f_quote",
+                "drv1",
+                "d_shows",
+                "Director\"Cut\" (2024) [S01-E02].mkv",
+                false,
+            ),
             sample_node("f_star", "drv1", "d_shows", "Star*Wars Re:Zero.mp4", false),
             sample_node("f_short_a", "drv1", "d_shows", "A.mkv", false),
             sample_node("f_short_ab", "drv1", "d_shows", "AB.srt", false),
@@ -4459,7 +4606,13 @@ mod tests {
         db.replace_drive_tree(&drive, &nodes).unwrap();
         db.replace_drive_tree(
             &other_drive,
-            &[sample_node("other_ep", "drv2", "drv2", "Episode 99 Other.mkv", false)],
+            &[sample_node(
+                "other_ep",
+                "drv2",
+                "drv2",
+                "Episode 99 Other.mkv",
+                false,
+            )],
         )
         .unwrap();
 
@@ -4498,10 +4651,14 @@ mod tests {
                 for &lim in &limits {
                     let expected = reference_baseline_search(&db, "drv1", q, kind, lim).unwrap();
                     let actual = db.search_drive_nodes("drv1", q, kind, lim).unwrap();
-                    let exp_pairs: Vec<(&str, &str)> =
-                        expected.iter().map(|(n, p)| (n.id.as_str(), p.as_str())).collect();
-                    let act_pairs: Vec<(&str, &str)> =
-                        actual.iter().map(|(n, p)| (n.id.as_str(), p.as_str())).collect();
+                    let exp_pairs: Vec<(&str, &str)> = expected
+                        .iter()
+                        .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                        .collect();
+                    let act_pairs: Vec<(&str, &str)> = actual
+                        .iter()
+                        .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                        .collect();
                     assert_eq!(
                         act_pairs, exp_pairs,
                         "mismatch for query={:?}, kind={:?}, limit={}",
@@ -4512,7 +4669,9 @@ mod tests {
         }
 
         // Verify specific edge-case path expectations directly.
-        let slash_res = db.search_drive_nodes("drv1", "Part 1/2", "all", 10).unwrap();
+        let slash_res = db
+            .search_drive_nodes("drv1", "Part 1/2", "all", 10)
+            .unwrap();
         assert_eq!(slash_res.len(), 1);
         assert_eq!(
             slash_res[0].1,
@@ -4569,7 +4728,9 @@ mod tests {
 
         let db = Database::open(&db_path).unwrap().blocking();
         assert!(db.inner.fts5_trigram_enabled);
-        let backfilled = db.search_drive_nodes("drv1", "LegacyEpisode", "all", 10).unwrap();
+        let backfilled = db
+            .search_drive_nodes("drv1", "LegacyEpisode", "all", 10)
+            .unwrap();
         assert_eq!(backfilled.len(), 1);
         assert_eq!(backfilled[0].0.id, "legacy1");
         assert_fts5_integrity(&db);
@@ -4591,52 +4752,122 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(db.search_drive_nodes("drv1", "LegacyEpisode", "all", 10).unwrap().is_empty());
-        assert_eq!(db.search_drive_nodes("drv1", "AlphaEpisode", "all", 10).unwrap().len(), 1);
+        assert!(db
+            .search_drive_nodes("drv1", "LegacyEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_drive_nodes("drv1", "AlphaEpisode", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_fts5_integrity(&db);
 
         // 3. upsert_node (insert new + replace existing with renamed title)
-        db.upsert_node(&sample_node("f3", "drv1", "dir_a", "GammaEpisode.mkv", false))
-            .unwrap();
-        assert_eq!(db.search_drive_nodes("drv1", "GammaEpisode", "all", 10).unwrap().len(), 1);
+        db.upsert_node(&sample_node(
+            "f3",
+            "drv1",
+            "dir_a",
+            "GammaEpisode.mkv",
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            db.search_drive_nodes("drv1", "GammaEpisode", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_fts5_integrity(&db);
 
-        db.upsert_node(&sample_node("f3", "drv1", "dir_a", "DeltaEpisode.mkv", false))
-            .unwrap();
-        assert!(db.search_drive_nodes("drv1", "GammaEpisode", "all", 10).unwrap().is_empty());
-        assert_eq!(db.search_drive_nodes("drv1", "DeltaEpisode", "all", 10).unwrap().len(), 1);
+        db.upsert_node(&sample_node(
+            "f3",
+            "drv1",
+            "dir_a",
+            "DeltaEpisode.mkv",
+            false,
+        ))
+        .unwrap();
+        assert!(db
+            .search_drive_nodes("drv1", "GammaEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_drive_nodes("drv1", "DeltaEpisode", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_fts5_integrity(&db);
 
         // 4. update_node_name
         db.update_node_name("f1", "RenamedAlpha.mkv").unwrap();
-        assert!(db.search_drive_nodes("drv1", "AlphaEpisode", "all", 10).unwrap().is_empty());
-        assert_eq!(db.search_drive_nodes("drv1", "RenamedAlpha", "all", 10).unwrap().len(), 1);
+        assert!(db
+            .search_drive_nodes("drv1", "AlphaEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_drive_nodes("drv1", "RenamedAlpha", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_fts5_integrity(&db);
 
         // 5. delete_single_node
         db.delete_single_node("f2").unwrap();
-        assert!(db.search_drive_nodes("drv1", "BetaEpisode", "all", 10).unwrap().is_empty());
+        assert!(db
+            .search_drive_nodes("drv1", "BetaEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
         assert_fts5_integrity(&db);
 
         // 6. delete_node_subtree
         db.upsert_node(&sample_node("dir_sub", "drv1", "drv1", "SubFolder", true))
             .unwrap();
-        db.upsert_node(&sample_node("f_sub", "drv1", "dir_sub", "SubtreeEpisode.mkv", false))
-            .unwrap();
-        assert_eq!(db.search_drive_nodes("drv1", "SubtreeEpisode", "all", 10).unwrap().len(), 1);
+        db.upsert_node(&sample_node(
+            "f_sub",
+            "drv1",
+            "dir_sub",
+            "SubtreeEpisode.mkv",
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            db.search_drive_nodes("drv1", "SubtreeEpisode", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
         db.delete_node_subtree("dir_sub").unwrap();
-        assert!(db.search_drive_nodes("drv1", "SubtreeEpisode", "all", 10).unwrap().is_empty());
+        assert!(db
+            .search_drive_nodes("drv1", "SubtreeEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
         assert_fts5_integrity(&db);
 
         // 7. commit_incremental_batch (upserts + subtree delete + single delete in one tx)
         db.upsert_node(&sample_node("dir_del", "drv1", "drv1", "DropMe", true))
             .unwrap();
-        db.upsert_node(&sample_node("f_del_sub", "drv1", "dir_del", "BatchDropSub.mkv", false))
-            .unwrap();
+        db.upsert_node(&sample_node(
+            "f_del_sub",
+            "drv1",
+            "dir_del",
+            "BatchDropSub.mkv",
+            false,
+        ))
+        .unwrap();
         db.commit_incremental_batch(
             "drv1",
             &[
-                sample_node("f_inc_new", "drv1", "dir_a", "IncrementalEpisode.mkv", false),
+                sample_node(
+                    "f_inc_new",
+                    "drv1",
+                    "dir_a",
+                    "IncrementalEpisode.mkv",
+                    false,
+                ),
                 sample_node("f3", "drv1", "dir_a", "EpsilonEpisode.mkv", false),
             ],
             &["dir_del".to_string()],
@@ -4656,9 +4887,18 @@ mod tests {
                 .len(),
             1
         );
-        assert!(db.search_drive_nodes("drv1", "DeltaEpisode", "all", 10).unwrap().is_empty());
-        assert!(db.search_drive_nodes("drv1", "RenamedAlpha", "all", 10).unwrap().is_empty());
-        assert!(db.search_drive_nodes("drv1", "BatchDropSub", "all", 10).unwrap().is_empty());
+        assert!(db
+            .search_drive_nodes("drv1", "DeltaEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .search_drive_nodes("drv1", "RenamedAlpha", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .search_drive_nodes("drv1", "BatchDropSub", "all", 10)
+            .unwrap()
+            .is_empty());
         assert_fts5_integrity(&db);
     }
 
@@ -4698,11 +4938,7 @@ mod tests {
         db.replace_drive_tree(&drive, &nodes).unwrap();
 
         // Verify each shared ancestor is queried at most once across 30 matched siblings.
-        let matched: Vec<CloudNode> = nodes
-            .iter()
-            .filter(|n| !n.is_dir)
-            .cloned()
-            .collect();
+        let matched: Vec<CloudNode> = nodes.iter().filter(|n| !n.is_dir).cloned().collect();
         let mut fetch_counts: HashMap<String, usize> = HashMap::new();
         {
             let conn = db.read_conn();
@@ -4712,7 +4948,8 @@ mod tests {
                 )
                 .unwrap();
             let mut cache: HashMap<String, Option<String>> = HashMap::new();
-            let mut fetch_node = |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
+            type NodeAncestorRow = (String, String, String, String, bool);
+            let mut fetch_node = |id: &str| -> Result<Option<NodeAncestorRow>> {
                 *fetch_counts.entry(id.to_string()).or_insert(0) += 1;
                 stmt.query_row(params![id], |r| {
                     Ok((
@@ -4730,13 +4967,23 @@ mod tests {
             let mut resolved = Vec::new();
             for n in &matched {
                 resolved.push(
-                    BlockingReadDb::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
-                        .unwrap(),
+                    BlockingReadDb::resolve_matched_node_path_cached(
+                        n,
+                        &mut cache,
+                        &mut fetch_node,
+                    )
+                    .unwrap(),
                 );
             }
             assert_eq!(resolved.len(), 30);
-            assert_eq!(resolved[0], "/MediaRoot/Library/MyShow/Season 1/Episode 00.mkv");
-            assert_eq!(resolved[20], "/MediaRoot/Library/MyShow/Season 2/Episode 20.mkv");
+            assert_eq!(
+                resolved[0],
+                "/MediaRoot/Library/MyShow/Season 1/Episode 00.mkv"
+            );
+            assert_eq!(
+                resolved[20],
+                "/MediaRoot/Library/MyShow/Season 2/Episode 20.mkv"
+            );
         }
 
         // Every shared ancestor directory must be fetched at most once.
@@ -4924,7 +5171,13 @@ mod tests {
             &small_drive,
             &[
                 sample_node("sd_dir", "small_drive", "small_drive", "Episodes", true),
-                sample_node("sd_f1", "small_drive", "sd_dir", "Pilot.Episode.01.mkv", false),
+                sample_node(
+                    "sd_f1",
+                    "small_drive",
+                    "sd_dir",
+                    "Pilot.Episode.01.mkv",
+                    false,
+                ),
                 sample_node("sd_f2", "small_drive", "sd_dir", "Bonus.mkv", false),
             ],
         )
@@ -5067,8 +5320,11 @@ mod tests {
         let db = db_handle.blocking();
 
         for i in 0..5 {
-            db.upsert_drive(&sample_drive(&format!("drv_{}", i), &format!("Drive {}", i)))
-                .unwrap();
+            db.upsert_drive(&sample_drive(
+                &format!("drv_{}", i),
+                &format!("Drive {}", i),
+            ))
+            .unwrap();
         }
 
         db_handle.reset_query_stats();
@@ -5160,7 +5416,8 @@ mod tests {
         let db = db_handle.blocking();
 
         // Healthy DB passes health_check.
-        db.health_check().expect("healthy DB must pass health_check");
+        db.health_check()
+            .expect("healthy DB must pass health_check");
 
         // Write data so WAL contains frames, then checkpoint with TRUNCATE.
         let mut cfg = db_handle.load_config().unwrap();
@@ -5240,12 +5497,14 @@ mod tests {
                 let mut d = sample_drive("drv_sat", "SatDrive");
                 d.start_page_token = format!("tok_{}", i);
                 db_w.upsert_drive(&d).unwrap();
-                db_w.set_kv("reader_sat_marker", &format!("v{}", i)).unwrap();
+                db_w.set_kv("reader_sat_marker", &format!("v{}", i))
+                    .unwrap();
             }
         }));
 
         for h in handles {
-            h.join().expect("reader/writer thread must complete cleanly without deadlock");
+            h.join()
+                .expect("reader/writer thread must complete cleanly without deadlock");
         }
         assert_eq!(
             db.get_kv("reader_sat_marker").unwrap().as_deref(),
@@ -5292,10 +5551,10 @@ mod tests {
         for _round in 0..8 {
             let barrier = Arc::new(std::sync::Barrier::new(worker_count));
             let mut handles = Vec::with_capacity(worker_count);
-            for w in 0..worker_count {
+            for set in sets.iter().take(worker_count) {
                 let db_w = db.clone();
                 let bar = barrier.clone();
-                let children = sets[w].clone();
+                let children = set.clone();
                 handles.push(std::thread::spawn(move || {
                     bar.wait();
                     db_w.replace_folder_direct_children("drv_rep", "dir_p", &children)
@@ -5338,14 +5597,20 @@ mod tests {
         let err = db.set_kv("config", "{not valid app config json");
         assert!(err.is_err(), "set_kv must reject invalid AppConfig JSON");
         assert_eq!(db.load_config().unwrap().logging.log_level, "debug");
-        assert_eq!(db.get_kv("config").unwrap().as_deref(), Some(before_raw.as_str()));
+        assert_eq!(
+            db.get_kv("config").unwrap().as_deref(),
+            Some(before_raw.as_str())
+        );
 
         // Valid config JSON must update both app_kv and config_cache atomically.
         cfg.logging.log_level = "quiet".to_string();
         let valid_json = serde_json::to_string(&cfg).unwrap();
         db.set_kv("config", &valid_json).unwrap();
         assert_eq!(db.load_config().unwrap().logging.log_level, "quiet");
-        assert_eq!(db.get_kv("config").unwrap().as_deref(), Some(valid_json.as_str()));
+        assert_eq!(
+            db.get_kv("config").unwrap().as_deref(),
+            Some(valid_json.as_str())
+        );
     }
 
     #[test]
@@ -5434,7 +5699,10 @@ mod tests {
         db.delete_account("acc_tx_1").unwrap();
         assert!(db.get_account("acc_tx_1").unwrap().is_none());
         assert!(db.list_account_drive_roles().unwrap().is_empty());
-        assert_eq!(db.get_drive("drv_tx").unwrap().unwrap().watch_account_id, "");
+        assert_eq!(
+            db.get_drive("drv_tx").unwrap().unwrap().watch_account_id,
+            ""
+        );
         assert_eq!(
             db.get_pool("pool_tx_1").unwrap().unwrap().account_ids,
             vec!["acc_other".to_string()]
@@ -5637,7 +5905,10 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while !entered.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "timed out waiting for writer0 to enter");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for writer0 to enter"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(db.writer_available_permits(), 0);
@@ -5670,7 +5941,10 @@ mod tests {
             "pending writers must suspend on writer_sem without occupying extra spawn_blocking threads"
         );
         for h in &pending {
-            assert!(!h.is_finished(), "pending writer should still be awaiting semaphore");
+            assert!(
+                !h.is_finished(),
+                "pending writer should still be awaiting semaphore"
+            );
         }
 
         // Release writer0 and verify all writers finish sequentially and persist their data.
@@ -5687,10 +5961,16 @@ mod tests {
         );
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
         assert_eq!(db.writer_available_permits(), 1);
-        assert_eq!(db.get_kv("writer_test_0").await.unwrap().as_deref(), Some("held"));
+        assert_eq!(
+            db.get_kv("writer_test_0").await.unwrap().as_deref(),
+            Some("held")
+        );
         for i in 1..=4usize {
             assert_eq!(
-                db.get_kv(&format!("writer_test_{}", i)).await.unwrap().as_deref(),
+                db.get_kv(&format!("writer_test_{}", i))
+                    .await
+                    .unwrap()
+                    .as_deref(),
                 Some("ok")
             );
         }
@@ -5751,7 +6031,10 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while entered.load(Ordering::SeqCst) < held_count {
-            assert!(Instant::now() < deadline, "timed out waiting for metric readers");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for metric readers"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
@@ -5843,9 +6126,27 @@ mod tests {
         let mut nodes: Vec<CloudNode> = Vec::new();
 
         // Top-level directories under root
-        nodes.push(sample_node("dir_movies", "drv_dup", "drv_dup", "Movies", true));
-        nodes.push(sample_node("dir_empty_parent", "drv_dup", "drv_dup", "EmptyParent", true));
-        nodes.push(sample_node("dir_empty_child", "drv_dup", "dir_empty_parent", "EmptyChild", true));
+        nodes.push(sample_node(
+            "dir_movies",
+            "drv_dup",
+            "drv_dup",
+            "Movies",
+            true,
+        ));
+        nodes.push(sample_node(
+            "dir_empty_parent",
+            "drv_dup",
+            "drv_dup",
+            "EmptyParent",
+            true,
+        ));
+        nodes.push(sample_node(
+            "dir_empty_child",
+            "drv_dup",
+            "dir_empty_parent",
+            "EmptyChild",
+            true,
+        ));
 
         // 1. Duplicate directories under /MediaDrive/Movies:
         //    dup_dir_b has 2 direct children, dup_dir_a has 1 direct child, dup_dir_c has 1 direct child + newer mtime
@@ -5860,12 +6161,37 @@ mod tests {
         nodes.push(dup_dir_c);
 
         // Children of duplicate directories (making all 3 non-empty, plus testing direct_child_count)
-        nodes.push(sample_node("f_b1", "drv_dup", "dup_dir_b", "ep1.mkv", false));
-        nodes.push(sample_node("f_b2", "drv_dup", "dup_dir_b", "ep2.mkv", false));
-        nodes.push(sample_node("f_a1", "drv_dup", "dup_dir_a", "ep1.mkv", false));
-        nodes.push(sample_node("f_c1", "drv_dup", "dup_dir_c", "ep1.mkv", false));
+        nodes.push(sample_node(
+            "f_b1",
+            "drv_dup",
+            "dup_dir_b",
+            "ep1.mkv",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_b2",
+            "drv_dup",
+            "dup_dir_b",
+            "ep2.mkv",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_a1",
+            "drv_dup",
+            "dup_dir_a",
+            "ep1.mkv",
+            false,
+        ));
+        nodes.push(sample_node(
+            "f_c1",
+            "drv_dup",
+            "dup_dir_c",
+            "ep1.mkv",
+            false,
+        ));
         // Trashed child of dup_dir_a must NOT count toward direct_child_count
-        let mut trashed_child = sample_node("f_a_trashed", "drv_dup", "dup_dir_a", "old.mkv", false);
+        let mut trashed_child =
+            sample_node("f_a_trashed", "drv_dup", "dup_dir_a", "old.mkv", false);
         trashed_child.trashed = true;
         nodes.push(trashed_child);
 
@@ -5951,7 +6277,9 @@ mod tests {
         )
         .unwrap();
 
-        let summary = db.inspect_duplicate_siblings_summary("drv_dup", true).unwrap();
+        let summary = db
+            .inspect_duplicate_siblings_summary("drv_dup", true)
+            .unwrap();
         assert!(summary.account_read_only);
         assert_eq!(summary.total_duplicate_groups, 6);
         assert_eq!(summary.duplicate_dir_groups, 1);
@@ -5965,7 +6293,13 @@ mod tests {
         let kinds_and_names: Vec<(&str, &str, &str)> = summary
             .groups
             .iter()
-            .map(|g| (g.conflict_kind.as_str(), g.parent_path.as_str(), g.name.as_str()))
+            .map(|g| {
+                (
+                    g.conflict_kind.as_str(),
+                    g.parent_path.as_str(),
+                    g.name.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             kinds_and_names,
@@ -5981,7 +6315,10 @@ mod tests {
 
         // Verify duplicate dir member sorting: direct_child_count DESC, modified_time DESC, id ASC
         let dir_grp = &summary.groups[0];
-        assert_eq!(dir_grp.node_ids, vec!["dup_dir_b", "dup_dir_c", "dup_dir_a"]);
+        assert_eq!(
+            dir_grp.node_ids,
+            vec!["dup_dir_b", "dup_dir_c", "dup_dir_a"]
+        );
         assert_eq!(dir_grp.nodes[0].child_count, 2);
         assert_eq!(dir_grp.nodes[1].child_count, 1);
         assert_eq!(dir_grp.nodes[2].child_count, 1);
@@ -6027,14 +6364,22 @@ mod tests {
             sample_node("ghost_f2", "drv_cyc", "ghost_parent", "Orphan.mkv", false),
             // Trashed ancestor -> active child dir with duplicate files
             trashed_anc,
-            sample_node("under_trashed", "drv_cyc", "trashed_anc", "UnderTrashed", true),
+            sample_node(
+                "under_trashed",
+                "drv_cyc",
+                "trashed_anc",
+                "UnderTrashed",
+                true,
+            ),
             sample_node("ut_f1", "drv_cyc", "under_trashed", "Clip.mkv", false),
             sample_node("ut_f2", "drv_cyc", "under_trashed", "Clip.mkv", false),
         ];
 
         db.replace_drive_tree(&drive, &nodes).unwrap();
 
-        let summary = db.inspect_duplicate_siblings_summary("drv_cyc", false).unwrap();
+        let summary = db
+            .inspect_duplicate_siblings_summary("drv_cyc", false)
+            .unwrap();
         assert!(!summary.account_read_only);
         // Empty dirs: cyc_a, cyc_b, cyc_dup_1, cyc_dup_2, self_empty = 5
         assert_eq!(summary.empty_dirs, 5);
@@ -6046,15 +6391,21 @@ mod tests {
             .map(|g| ((g.parent_id.clone(), g.name.clone()), g.parent_path.clone()))
             .collect();
         assert_eq!(
-            paths.get(&("cyc_a".to_string(), "DupInCyc".to_string())).map(String::as_str),
+            paths
+                .get(&("cyc_a".to_string(), "DupInCyc".to_string()))
+                .map(String::as_str),
             Some("/_unresolved/cyc_a")
         );
         assert_eq!(
-            paths.get(&("ghost_parent".to_string(), "Orphan.mkv".to_string())).map(String::as_str),
+            paths
+                .get(&("ghost_parent".to_string(), "Orphan.mkv".to_string()))
+                .map(String::as_str),
             Some("/_unresolved/ghost_parent")
         );
         assert_eq!(
-            paths.get(&("under_trashed".to_string(), "Clip.mkv".to_string())).map(String::as_str),
+            paths
+                .get(&("under_trashed".to_string(), "Clip.mkv".to_string()))
+                .map(String::as_str),
             Some("/_unresolved/under_trashed")
         );
     }
@@ -6077,8 +6428,20 @@ mod tests {
         // 10 dir_duplicate groups (prio 0)
         for i in 0..10usize {
             let name = format!("DupDir_{:03}", i);
-            nodes.push(sample_node(&format!("dd_{}_1", i), "drv_500", "dir_a", &name, true));
-            nodes.push(sample_node(&format!("dd_{}_2", i), "drv_500", "dir_a", &name, true));
+            nodes.push(sample_node(
+                &format!("dd_{}_1", i),
+                "drv_500",
+                "dir_a",
+                &name,
+                true,
+            ));
+            nodes.push(sample_node(
+                &format!("dd_{}_2", i),
+                "drv_500",
+                "dir_a",
+                &name,
+                true,
+            ));
         }
         // 15 file_size_mismatch groups (prio 1)
         for i in 0..15usize {
@@ -6115,13 +6478,27 @@ mod tests {
         for i in 0..510usize {
             let parent = if i % 2 == 0 { "dir_a" } else { "dir_b" };
             let name = format!("Ident2_{:03}.mkv", i);
-            nodes.push(sample_node(&format!("id2_{}_1", i), "drv_500", parent, &name, false));
-            nodes.push(sample_node(&format!("id2_{}_2", i), "drv_500", parent, &name, false));
+            nodes.push(sample_node(
+                &format!("id2_{}_1", i),
+                "drv_500",
+                parent,
+                &name,
+                false,
+            ));
+            nodes.push(sample_node(
+                &format!("id2_{}_2", i),
+                "drv_500",
+                parent,
+                &name,
+                false,
+            ));
         }
 
         db.replace_drive_tree(&drive, &nodes).unwrap();
 
-        let summary = db.inspect_duplicate_siblings_summary("drv_500", false).unwrap();
+        let summary = db
+            .inspect_duplicate_siblings_summary("drv_500", false)
+            .unwrap();
         assert_eq!(summary.total_duplicate_groups, 560);
         assert_eq!(summary.duplicate_dir_groups, 10);
         assert_eq!(summary.duplicate_file_mismatch_groups, 15);
@@ -6130,11 +6507,17 @@ mod tests {
         assert_eq!(summary.groups.len(), 500);
 
         // First 10 must be dir_duplicate
-        assert!(summary.groups[..10].iter().all(|g| g.conflict_kind == "dir_duplicate"));
+        assert!(summary.groups[..10]
+            .iter()
+            .all(|g| g.conflict_kind == "dir_duplicate"));
         // Next 15 must be file_size_mismatch
-        assert!(summary.groups[10..25].iter().all(|g| g.conflict_kind == "file_size_mismatch"));
+        assert!(summary.groups[10..25]
+            .iter()
+            .all(|g| g.conflict_kind == "file_size_mismatch"));
         // Next 20 must be file_has_zero_byte
-        assert!(summary.groups[25..45].iter().all(|g| g.conflict_kind == "file_has_zero_byte"));
+        assert!(summary.groups[25..45]
+            .iter()
+            .all(|g| g.conflict_kind == "file_has_zero_byte"));
         // Next 5 must be the count=3 file_identical groups
         assert!(summary.groups[45..50]
             .iter()
@@ -6175,7 +6558,9 @@ mod tests {
         let conn = db.read_conn();
 
         let explain = |sql: &str| -> Vec<String> {
-            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", sql)).unwrap();
+            let mut stmt = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {}", sql))
+                .unwrap();
             stmt.query_map(params!["drv_eqp"], |r| r.get::<_, String>(3))
                 .unwrap()
                 .map(|r| r.unwrap())
@@ -6238,7 +6623,8 @@ mod tests {
             .collect();
         let child_plan_joined = child_plan.join(" | ");
         assert!(
-            child_plan_joined.contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
+            child_plan_joined
+                .contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
             "direct child count should use covering partial index; plan was: {}",
             child_plan_joined
         );
@@ -6274,8 +6660,8 @@ mod tests {
         );
         let non_empty_plan_joined = non_empty_plan.join(" | ");
         let scan_ne_pos = non_empty_plan_joined.find("SCAN ne");
-        let search_g_pk_pos = non_empty_plan_joined
-            .find("SEARCH g USING INDEX sqlite_autoindex_gd_nodes_1 (id=?)");
+        let search_g_pk_pos =
+            non_empty_plan_joined.find("SEARCH g USING INDEX sqlite_autoindex_gd_nodes_1 (id=?)");
         assert!(
             matches!((scan_ne_pos, search_g_pk_pos), (Some(a), Some(b)) if a < b),
             "recursive non_empty CTE must SCAN ne before seeking g by primary key; plan was: {}",
@@ -6393,7 +6779,13 @@ mod tests {
         let drive = sample_drive("drv_conc", "ConcDrive");
         db.upsert_drive(&drive).await.unwrap();
 
-        let mut nodes = vec![sample_node("dir_root_c", "drv_conc", "drv_conc", "Media", true)];
+        let mut nodes = vec![sample_node(
+            "dir_root_c",
+            "drv_conc",
+            "drv_conc",
+            "Media",
+            true,
+        )];
         for i in 0..50usize {
             nodes.push(sample_node(
                 &format!("unique_{}", i),
@@ -6403,8 +6795,20 @@ mod tests {
                 false,
             ));
         }
-        nodes.push(sample_node("dup_1", "drv_conc", "dir_root_c", "Clash.mkv", false));
-        nodes.push(sample_node("dup_2", "drv_conc", "dir_root_c", "Clash.mkv", false));
+        nodes.push(sample_node(
+            "dup_1",
+            "drv_conc",
+            "dir_root_c",
+            "Clash.mkv",
+            false,
+        ));
+        nodes.push(sample_node(
+            "dup_2",
+            "drv_conc",
+            "dir_root_c",
+            "Clash.mkv",
+            false,
+        ));
         db.replace_drive_tree(&drive, &nodes).await.unwrap();
 
         let concurrency = READER_POOL_SIZE * 3; // 18 concurrent requests > 6 reader pool connections

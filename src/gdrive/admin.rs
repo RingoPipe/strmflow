@@ -26,7 +26,13 @@ impl GoogleDriveHub {
             s = s.replace("--", "-");
         }
         s = s.trim_matches('-').to_string();
-        if s.is_empty() || !s.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+        if s.is_empty()
+            || !s
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false)
+        {
             s = format!("sf-{}", s.trim_matches('-'));
             s = s.trim_matches('-').to_string();
         }
@@ -311,7 +317,9 @@ impl GoogleDriveHub {
             "https://serviceusage.googleapis.com/v1/projects/{}/services/{}:enable",
             project_id, service_name
         );
-        let op = self.post_json_with_retry(acc, &url, &[], &json!({})).await?;
+        let op = self
+            .post_json_with_retry(acc, &url, &[], &json!({}))
+            .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Ok(());
         }
@@ -434,10 +442,7 @@ impl GoogleDriveHub {
         let em = sa_email.trim();
         let pid = project_id.trim();
         if pid.is_empty() || !Self::is_user_managed_sa_email(em) {
-            bail!(
-                "安全拦截：拒绝删除非用户自建的 Service Account（{}）",
-                em
-            );
+            bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em);
         }
         let encoded_em: String = url::form_urlencoded::byte_serialize(em.as_bytes()).collect();
         let url = format!(

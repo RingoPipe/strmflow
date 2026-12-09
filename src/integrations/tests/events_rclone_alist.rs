@@ -367,7 +367,11 @@ async fn test_notify_rclone_concurrent_bounded_and_deterministic_order() {
     assert_eq!(hits.load(Ordering::SeqCst), target_count);
     assert_eq!(logs.len(), target_count);
     let peak = max_in_flight.load(Ordering::SeqCst);
-    assert!(peak > 1, "expected concurrent target dispatch, peak={}", peak);
+    assert!(
+        peak > 1,
+        "expected concurrent target dispatch, peak={}",
+        peak
+    );
     assert!(
         peak <= IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS,
         "peak concurrency {} exceeded cap {}",
@@ -455,7 +459,11 @@ async fn test_notify_alist_concurrent_bounded_and_deterministic_order() {
     assert_eq!(hits.load(Ordering::SeqCst), target_count);
     assert_eq!(logs.len(), target_count);
     let peak = max_in_flight.load(Ordering::SeqCst);
-    assert!(peak > 1, "expected concurrent alist dispatch, peak={}", peak);
+    assert!(
+        peak > 1,
+        "expected concurrent alist dispatch, peak={}",
+        peak
+    );
     assert!(
         peak <= IntegrationDispatcher::MAX_CONCURRENT_ALIST_TARGETS,
         "peak concurrency {} exceeded cap {}",
@@ -570,9 +578,17 @@ async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
             line
         );
         if i == 1 {
-            assert!(line.contains("失败"), "expected failure log for target 1: {}", line);
+            assert!(
+                line.contains("失败"),
+                "expected failure log for target 1: {}",
+                line
+            );
         } else {
-            assert!(line.contains("已触发全盘强制刷新"), "expected success log: {}", line);
+            assert!(
+                line.contains("已触发全盘强制刷新"),
+                "expected success log: {}",
+                line
+            );
         }
     }
 }

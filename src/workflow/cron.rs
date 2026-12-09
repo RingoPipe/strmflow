@@ -26,7 +26,11 @@ fn parse_cron_step(part: &str) -> Result<(&str, u32)> {
 
 fn normalize_dow(val: u32, is_dow: bool, is_range_end: bool) -> u32 {
     if is_dow && val == 7 {
-        if is_range_end { 6 } else { 0 }
+        if is_range_end {
+            6
+        } else {
+            0
+        }
     } else {
         val
     }
@@ -55,7 +59,12 @@ fn parse_cron_range(
         let a = normalize_dow(raw_a, is_dow, false);
         let b = normalize_dow(raw_b, is_dow, true);
         if a < min_val || b > max_val || a > b {
-            bail!("Cron 范围超出允许区间（{}~{}）：'{}'", min_val, max_val, part);
+            bail!(
+                "Cron 范围超出允许区间（{}~{}）：'{}'",
+                min_val,
+                max_val,
+                part
+            );
         }
         return Ok((a, b));
     }
@@ -64,7 +73,12 @@ fn parse_cron_range(
         .map_err(|_| anyhow!("Cron 数值格式无效：'{}'", part))?;
     let v = normalize_dow(raw_v, is_dow, false);
     if v < min_val || v > max_val {
-        bail!("Cron 数值超出允许区间（{}~{}）：'{}'", min_val, max_val, part);
+        bail!(
+            "Cron 数值超出允许区间（{}~{}）：'{}'",
+            min_val,
+            max_val,
+            part
+        );
     }
     Ok(if step == 1 { (v, v) } else { (v, max_val) })
 }

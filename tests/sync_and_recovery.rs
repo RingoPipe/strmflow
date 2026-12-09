@@ -85,7 +85,11 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
     .await
     .unwrap();
     let alpha_strm = h.strm_dir.join("Alpha.strm");
-    std::fs::write(&alpha_strm, "http://127.0.0.1:5244/d/MediaDrive/Movies/Alpha.mkv").unwrap();
+    std::fs::write(
+        &alpha_strm,
+        "http://127.0.0.1:5244/d/MediaDrive/Movies/Alpha.mkv",
+    )
+    .unwrap();
 
     // Script incremental batch 1: create Beta.mkv + rename Alpha.mkv -> Alpha_Renamed.mkv.
     h.mock.push_changes(MockResponse::ok(json!({
@@ -110,12 +114,18 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
         .await
         .expect("incremental sync batch 1 should succeed");
     assert_eq!(results.len(), 1);
-    assert!(h.strm_dir.join("Beta.strm").exists(), "Beta.strm must be created");
+    assert!(
+        h.strm_dir.join("Beta.strm").exists(),
+        "Beta.strm must be created"
+    );
     assert!(
         h.strm_dir.join("Alpha_Renamed.strm").exists(),
         "Alpha_Renamed.strm must be created"
     );
-    assert!(!alpha_strm.exists(), "Old Alpha.strm must be removed on rename");
+    assert!(
+        !alpha_strm.exists(),
+        "Old Alpha.strm must be removed on rename"
+    );
 
     let drv = h.db.get_drive("drv1").await.unwrap().unwrap();
     assert_eq!(drv.start_page_token, "tok_2");
@@ -165,7 +175,8 @@ async fn test_incremental_backlog_overflow_triggers_full_tree_rebuild_and_reconc
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     let drv_ovf = h.seed_drive("drv_ovf", "acc1", "tok_old").await;
-    h.seed_task("task_ovf", "drv_ovf", "/MediaDrive/Movies").await;
+    h.seed_task("task_ovf", "drv_ovf", "/MediaDrive/Movies")
+        .await;
 
     // Seed stale local tree + stale STRM file that should be reconciled away after full rebuild.
     h.db.replace_drive_tree(
@@ -204,7 +215,11 @@ async fn test_incremental_backlog_overflow_triggers_full_tree_rebuild_and_reconc
     .await
     .unwrap();
     let stale_strm = h.strm_dir.join("Stale.strm");
-    std::fs::write(&stale_strm, "http://127.0.0.1:5244/d/MediaDrive/Movies/Stale.mkv").unwrap();
+    std::fs::write(
+        &stale_strm,
+        "http://127.0.0.1:5244/d/MediaDrive/Movies/Stale.mkv",
+    )
+    .unwrap();
 
     // Script 21 pages of changes (exceeding max_inc_pages = 20) to trigger INCREMENTAL_BACKLOG_OVERFLOW.
     for p in 1..=21 {
@@ -327,7 +342,11 @@ async fn test_expired_page_token_http_400_and_410_triggers_full_tree_rebuild_and
             .await
             .unwrap();
         let old_strm = sub_strm_dir.join("Old.strm");
-        std::fs::write(&old_strm, "http://127.0.0.1:5244/d/MediaDrive/Movies/Old.mkv").unwrap();
+        std::fs::write(
+            &old_strm,
+            "http://127.0.0.1:5244/d/MediaDrive/Movies/Old.mkv",
+        )
+        .unwrap();
 
         // PreTreeSyncCatchup hits expired pageToken error (410 or 400).
         h.mock.push_changes(MockResponse::err(
@@ -357,15 +376,19 @@ async fn test_expired_page_token_http_400_and_410_triggers_full_tree_rebuild_and
             .await
             .unwrap_or_else(|e| panic!("{} fallback failed: {}", label, e));
 
-        assert_eq!(stats.strm_created, 1, "{}: should create healed STRM", label);
+        assert_eq!(
+            stats.strm_created, 1,
+            "{}: should create healed STRM",
+            label
+        );
         assert_eq!(stats.strm_deleted, 1, "{}: should delete stale STRM", label);
         assert!(
             h.mock.count_requests("/drive/v3/files") >= 1,
             "{}: must trigger full tree rebuild via /drive/v3/files",
             label
         );
-        let expected_strm = sub_strm_dir
-            .join(movie_name.trim_end_matches(".mkv").to_string() + ".strm");
+        let expected_strm =
+            sub_strm_dir.join(movie_name.trim_end_matches(".mkv").to_string() + ".strm");
         assert!(expected_strm.exists(), "{}: healed STRM must exist", label);
         assert!(!old_strm.exists(), "{}: stale STRM must be removed", label);
         let drv = h.db.get_drive(drive_id).await.unwrap().unwrap();

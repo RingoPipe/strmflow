@@ -13,9 +13,7 @@ use strmflow::api::{
     SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
 use strmflow::engine::renew_expiring_watch_channels;
-use strmflow::models::{
-    WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode,
-};
+use strmflow::models::{WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode};
 use strmflow::workflow::{dispatch_internal_event, execute_workflow, tick_cron_workflows};
 
 #[tokio::test]
@@ -122,7 +120,14 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
     // Wait for debounce window (1s) + sync completion.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if h.db.get_drive("drv_wh").await.unwrap().unwrap().start_page_token == "tok_burst" {
+            if h.db
+                .get_drive("drv_wh")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token
+                == "tok_burst"
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -178,7 +183,14 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
     // Wait for dirty re-loop (sync #3) to complete and persist `tok_reloop_2`.
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
-            if h.db.get_drive("drv_wh").await.unwrap().unwrap().start_page_token == "tok_reloop_2" {
+            if h.db
+                .get_drive("drv_wh")
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token
+                == "tok_reloop_2"
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
