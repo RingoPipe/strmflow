@@ -4167,16 +4167,24 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
     let dir = PathBuf::from(&cfg.logging.log_dir);
-    let mut removed = 0usize;
-    if dir.exists() {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
-                    removed += 1;
+    st.coord.flush_and_close_log_writer().await;
+    let removed = tokio::task::spawn_blocking(move || {
+        let mut removed = 0usize;
+        if dir.exists() {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
+                        removed += 1;
+                    }
                 }
             }
         }
-    }
+        removed
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("log cleanup task failed: {}", e)))?;
+    // Close any handle that a concurrent emit_log may have reopened during remove_file
+    st.coord.flush_and_close_log_writer().await;
     st.coord.emit_log(
         "INFO",
         "LogCleanup",
@@ -4645,7 +4653,11 @@ async fn fm_search(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmSearchQuery>,
 ) -> ApiResult<filemanager::FmSearchResp> {
-    let resp = filemanager::search_files(&st.coord, &q).map_err(internal_err)?;
+    let coord = st.coord.clone();
+    let resp = tokio::task::spawn_blocking(move || filemanager::search_files(&coord, &q))
+        .await
+        .map_err(|e| internal_err(anyhow::anyhow!("文件搜索任务异常: {}", e)))?
+        .map_err(internal_err)?;
     Ok(Json(resp))
 }
 
@@ -4768,7 +4780,13 @@ async fn fm_compare_strm(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmCompareStrmReq>,
 ) -> ApiResult<filemanager::FmCompareStrmResp> {
-    let resp = filemanager::compare_cloud_vs_local_strm(&st.coord, &req).map_err(internal_err)?;
+    let coord = st.coord.clone();
+    let resp = tokio::task::spawn_blocking(move || {
+        filemanager::compare_cloud_vs_local_strm(&coord, &req)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("STRM 对账任务异常: {}", e)))?
+    .map_err(internal_err)?;
     Ok(Json(resp))
 }
 
@@ -4785,7 +4803,10 @@ async fn fm_notify_refresh(
 async fn fm_local_organize(
     Json(req): Json<filemanager::FmLocalOrganizeReq>,
 ) -> ApiResult<filemanager::FmLocalOrganizeResp> {
-    let resp = filemanager::organize_local_dir(&req).map_err(internal_err)?;
+    let resp = tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&req))
+        .await
+        .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
+        .map_err(internal_err)?;
     Ok(Json(resp))
 }
 
@@ -6712,6 +6733,77 @@ mod tests {
             !data_dir.join("valid_snapshot.db-shm").exists(),
             "read-only import must not create SHM sidecar"
         );
+    }
+
+    #[tokio::test]
+    async fn test_clear_file_logs_flushes_and_recreates_today_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        let db = crate::db::Database::open(&tmp.path().join("clear_logs.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = true;
+        cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let state = ApiState {
+            coord: coord.clone(),
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        };
+
+        coord.emit_log("INFO", "ClearLogsTest", "before-clear-entry");
+        let today_file =
+            log_dir.join(format!("strmflow-{}.log", chrono::Utc::now().format("%Y-%m-%d")));
+        let mut initial = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("before-clear-entry") {
+                    initial = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(initial.contains("before-clear-entry"));
+
+        let Json(resp) = clear_file_logs(State(state)).await.unwrap();
+        assert_eq!(resp["removed_files"].as_u64(), Some(1));
+
+        coord.emit_log("INFO", "ClearLogsTest", "after-clear-entry");
+        let mut after = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("after-clear-entry") {
+                    after = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            after.contains("after-clear-entry"),
+            "expected recreated today log file to contain after-clear-entry, got: {}",
+            after
+        );
+        assert!(
+            !after.contains("before-clear-entry"),
+            "expected old log content to be cleared, got: {}",
+            after
+        );
+
+        coord.shutdown_log_writer().await;
     }
 
     async fn send_oauth_callback_request(state: ApiState, uri: &str) -> StatusCode {
