@@ -28,7 +28,11 @@ import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
 import { api, setStoredToken } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
 import { syncSseConnection } from './stores/sseLogStore';
-import { domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
+import {
+  type AppDomainKey,
+  domainsForCompletedJobs,
+  useAppDomains,
+} from './hooks/useAppDomains';
 import { SseStatusBadge } from './components/SseStatusBadge';
 import {
   Modal,
@@ -177,7 +181,7 @@ export function App() {
     [refreshDomains]
   );
   const refreshDrivesDomain = useCallback(
-    () => refreshDomains(['drives', 'overview']),
+    (extra: AppDomainKey[] = []) => refreshDomains(['drives', 'overview', ...extra]),
     [refreshDomains]
   );
   const refreshFilesDomain = useCallback(

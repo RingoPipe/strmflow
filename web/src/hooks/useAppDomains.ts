@@ -31,6 +31,7 @@ export function domainsForCompletedJobs(jobKinds: Iterable<string>): AppDomainKe
       domains.add('drives');
       if (kind === 'drive_inc') {
         domains.add('tasks');
+        domains.add('approvals');
       }
     } else if (kind.startsWith('sa_') || kind.startsWith('pool_') || kind.startsWith('account_')) {
       domains.add('accounts');

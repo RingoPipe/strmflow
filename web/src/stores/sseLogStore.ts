@@ -61,7 +61,11 @@ export function syncSseConnection(enabled: boolean) {
   const token = getStoredToken();
   const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
 
-  if (activeEventSource && activeUrl === url) {
+  if (
+    activeEventSource &&
+    activeUrl === url &&
+    activeEventSource.readyState !== EventSource.CLOSED
+  ) {
     return;
   }
 
@@ -72,9 +76,17 @@ export function syncSseConnection(enabled: boolean) {
 
   activeUrl = url;
   const es = new EventSource(url);
-  es.onopen = () => setConnected(true);
-  es.onerror = () => setConnected(false);
+  activeEventSource = es;
+  es.onopen = () => {
+    if (activeEventSource !== es) return;
+    setConnected(true);
+  };
+  es.onerror = () => {
+    if (activeEventSource !== es) return;
+    setConnected(false);
+  };
   es.onmessage = (ev) => {
+    if (activeEventSource !== es) return;
     try {
       const parsed = JSON.parse(ev.data) as RealtimeLogEvent;
       appendLog(parsed);
@@ -82,7 +94,6 @@ export function syncSseConnection(enabled: boolean) {
       // heartbeat
     }
   };
-  activeEventSource = es;
 }
 
 function subscribeLogs(listener: () => void) {

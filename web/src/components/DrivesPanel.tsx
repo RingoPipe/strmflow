@@ -12,6 +12,7 @@ import {
   btnPrimaryCls,
   btnSecondaryCls,
 } from './UiPrimitives';
+import type { AppDomainKey } from '../hooks/useAppDomains';
 import { DedupeModal } from './drives/DedupeModal';
 import { DirectoryTreeBrowser } from './drives/DirectoryTreeBrowser';
 import { DriveAddImportModals } from './drives/DriveAddImportModals';
@@ -42,7 +43,7 @@ export function DrivesPanel({
   jobsFetchedAt?: number;
   presetDupDriveId?: string;
   onClearPresetDupDriveId?: () => void;
-  onRefreshAll: () => Promise<void>;
+  onRefreshAll: (extraDomains?: AppDomainKey[]) => Promise<void>;
   onTriggerJobPoll: () => void;
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;

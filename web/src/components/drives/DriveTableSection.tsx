@@ -449,7 +449,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                   try {
                                     const res = await api.runDriveIncremental(d.drive_id, false);
                                     notify('success', `增量完成，触发 ${res.length} 个任务`);
-                                    await onRefreshAll();
+                                    await onRefreshAll(['tasks', 'approvals']);
                                   } catch (e: any) {
                                     notify('error', e.message);
                                   } finally {
@@ -578,7 +578,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                 onClick={async () => {
                                   if (!confirm(`确认移除网盘「${d.drive_name}」？`)) return;
                                   await api.deleteDrive(d.drive_id);
-                                  await onRefreshAll();
+                                  await onRefreshAll(['accounts']);
                                 }}
                                 className={btnDangerCls}
                               >
