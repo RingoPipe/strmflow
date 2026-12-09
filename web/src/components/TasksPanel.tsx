@@ -220,7 +220,6 @@ export function TasksPanel({
           onRunTask={runTask}
         />
       )}
-
       {editing && (
         <TaskConfiguratorModal
           editing={editing}
