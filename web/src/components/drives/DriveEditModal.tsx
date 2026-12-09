@@ -4,6 +4,8 @@ import { formatNodeScale } from '../../utils/formatters';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../StreamPolicyField';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   Modal,
   btnPrimaryCls,
@@ -78,7 +80,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
             </>
           }
         >
-          <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加">
+          <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加" group>
             <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 px-3 py-2 text-xs">
               <span className="font-mono text-slate-600 dark:text-zinc-300 break-all">
                 {editDrive.original.drive_id}
@@ -93,7 +95,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
             required
             tip="切换账号保留目录树；写入操作需可写账号"
           >
-            <select
+            <FieldSelect
               value={editDrive.account_id}
               onChange={(e) => setEditDrive({ ...editDrive, account_id: e.target.value })}
               className={selectCls}
@@ -104,13 +106,13 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
                   {a.name} ({a.read_only_lock ? '只读锁' : '可读写'})
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow
             label="Webhook / 增量通知账号"
             tip="可选，指定推送监听与增量拉取专用账号"
           >
-            <select
+            <FieldSelect
               value={editDrive.watch_account_id}
               onChange={(e) => setEditDrive({ ...editDrive, watch_account_id: e.target.value })}
               className={selectCls}
@@ -122,7 +124,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
                   {a.name} ({a.read_only_lock ? '只读锁' : '可读写'})
                 </option>
               ))}
-            </select>
+            </FieldSelect>
             {(() => {
               const oldEff = editDrive.original.watch_account_id || editDrive.original.account_id;
               const newEff = editDrive.watch_account_id || editDrive.account_id;
@@ -140,7 +142,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
             label="绑定并发读号池"
             tip="可选，绑定号池用于并发拉树与多号分摊"
           >
-            <select
+            <FieldSelect
               value={editDrive.pool_id}
               onChange={(e) => setEditDrive({ ...editDrive, pool_id: e.target.value })}
               className={selectCls}
@@ -151,7 +153,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
                   {p.name}（{p.account_ids.length} 个账号）
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
 
           {editDrive.original.is_team_drive && editDrive.original.drive_id !== 'root' && (
@@ -270,7 +272,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
             required
             tip="作目录树根节点名，修改后请核对任务路径"
           >
-            <input
+            <FieldInput
               value={editDrive.drive_name}
               onChange={(e) => setEditDrive({ ...editDrive, drive_name: e.target.value })}
               className={inputCls}
@@ -283,7 +285,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
             )}
           </FormRow>
           <FormRow label="备注说明">
-            <input
+            <FieldInput
               value={editDrive.remark}
               onChange={(e) => setEditDrive({ ...editDrive, remark: e.target.value })}
               className={inputCls}

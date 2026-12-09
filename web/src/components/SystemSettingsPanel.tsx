@@ -3,6 +3,8 @@ import { Download, Save, Trash2, Upload } from 'lucide-react';
 import type { AppConfig, CloudLinkType, StrmDefaultsConfig, StrmMode } from '../types';
 import { api } from '../api';
 import {
+  FieldInput,
+  FieldSelect,
   CopyButton,
   FormRow,
   Panel,
@@ -126,7 +128,7 @@ export function SystemSettingsPanel({
                 </div>
               </FormRow>
               <FormRow label="管理员账号">
-                <input
+                <FieldInput
                   value={draft.auth.username}
                   onChange={(e) =>
                     setDraft({ ...draft, auth: { ...draft.auth, username: e.target.value } })
@@ -194,7 +196,7 @@ export function SystemSettingsPanel({
               {draft.server.ssl_enabled && (
                 <>
                   <FormRow label="SSL 证书路径">
-                    <input
+                    <FieldInput
                       value={draft.server.ssl_cert_path || ''}
                       onChange={(e) =>
                         setDraft({
@@ -206,7 +208,7 @@ export function SystemSettingsPanel({
                     />
                   </FormRow>
                   <FormRow label="SSL 私钥路径">
-                    <input
+                    <FieldInput
                       value={draft.server.ssl_key_path || ''}
                       onChange={(e) =>
                         setDraft({
@@ -225,7 +227,7 @@ export function SystemSettingsPanel({
           {sec === 'network' && (
             <div className="max-w-2xl space-y-1">
               <FormRow label="代理服务器" tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram">
-                <input
+                <FieldInput
                   value={draft.google.proxy_url}
                   onChange={(e) =>
                     setDraft({
@@ -238,7 +240,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="Google API 速率 (QPS)">
-                <input
+                <FieldInput
                   type="number"
                   step="0.5"
                   min={0.5}
@@ -254,7 +256,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="分页请求延迟 (ms)">
-                <input
+                <FieldInput
                   type="number"
                   min={0}
                   value={draft.google.list_delay_ms ?? 250}
@@ -268,7 +270,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="个人云端硬盘名称">
-                <input
+                <FieldInput
                   value={draft.google.personal_drive_alias}
                   onChange={(e) =>
                     setDraft({
@@ -285,7 +287,7 @@ export function SystemSettingsPanel({
           {sec === 'webhook' && (
             <div className="max-w-2xl space-y-1">
               <FormRow label="公网 HTTPS 域名" tip="向 Google 注册实时 Watch 通道必填">
-                <input
+                <FieldInput
                   value={draft.server.public_url}
                   onChange={(e) =>
                     setDraft({
@@ -298,7 +300,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="接收路径">
-                <input
+                <FieldInput
                   value={draft.server.gd_webhook_path}
                   onChange={(e) =>
                     setDraft({
@@ -322,7 +324,7 @@ export function SystemSettingsPanel({
               </FormRow>
               <FormRow label="完整回调 URL">
                 <div className="flex gap-1.5">
-                  <input
+                  <FieldInput
                     readOnly
                     value={gdCallback}
                     className={`${inputCls} font-mono text-xs bg-slate-50 dark:bg-zinc-950 flex-1`}
@@ -331,7 +333,7 @@ export function SystemSettingsPanel({
                 </div>
               </FormRow>
               <FormRow label="聚批防抖窗口 (秒)">
-                <input
+                <FieldInput
                   type="number"
                   min={1}
                   value={draft.server.debounce_seconds}
@@ -348,7 +350,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="Rclone 刷新后等待 (秒)">
-                <input
+                <FieldInput
                   type="number"
                   min={0}
                   value={draft.server.rclone_wait_seconds ?? 5}
@@ -365,7 +367,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="定时轮询间隔 (分钟)">
-                <input
+                <FieldInput
                   type="number"
                   min={1}
                   value={draft.server.fallback_poll_minutes}
@@ -387,24 +389,24 @@ export function SystemSettingsPanel({
           {sec === 'defaults' && (
             <div className="max-w-2xl space-y-1">
               <FormRow label="默认输出根目录" tip="新建同步任务时自动填入的输出根目录">
-                <input
+                <FieldInput
                   value={defs.default_strm_output_root}
                   onChange={(e) => setDefs({ default_strm_output_root: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}
                 />
               </FormRow>
               <FormRow label="默认 STRM 模式">
-                <select
+                <FieldSelect
                   value={defs.default_strm_mode}
                   onChange={(e) => setDefs({ default_strm_mode: e.target.value as StrmMode })}
                   className={selectCls}
                 >
                   <option value="cloud">远程直链 URL</option>
                   <option value="local">本地挂载路径</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow label="默认直链协议">
-                <select
+                <FieldSelect
                   value={defs.default_cloud_link_type}
                   onChange={(e) =>
                     setDefs({ default_cloud_link_type: e.target.value as CloudLinkType })
@@ -415,38 +417,38 @@ export function SystemSettingsPanel({
                   <option value="alist">Alist / OpenList</option>
                   <option value="fastemby_redia">FastEmby / Redia</option>
                   <option value="custom">自定义</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow label="默认直链 Base URL">
-                <input
+                <FieldInput
                   value={defs.default_cloud_base_url}
                   onChange={(e) => setDefs({ default_cloud_base_url: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}
                 />
               </FormRow>
               <FormRow label="默认视频扩展名">
-                <input
+                <FieldInput
                   value={defs.default_strm_exts}
                   onChange={(e) => setDefs({ default_strm_exts: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}
                 />
               </FormRow>
               <FormRow label="默认元数据扩展名">
-                <input
+                <FieldInput
                   value={defs.default_meta_exts}
                   onChange={(e) => setDefs({ default_meta_exts: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}
                 />
               </FormRow>
               <FormRow label="默认排除关键词">
-                <input
+                <FieldInput
                   value={defs.default_exclude_keywords}
                   onChange={(e) => setDefs({ default_exclude_keywords: e.target.value })}
                   className={inputCls}
                 />
               </FormRow>
               <FormRow label="默认最小体积 (MB)">
-                <input
+                <FieldInput
                   type="number"
                   value={defs.default_min_video_size_mb}
                   onChange={(e) =>
@@ -461,7 +463,7 @@ export function SystemSettingsPanel({
           {sec === 'logging' && (
             <div className="max-w-2xl space-y-1">
               <FormRow label="日志级别">
-                <select
+                <FieldSelect
                   value={draft.logging.log_level}
                   onChange={(e) =>
                     setDraft({
@@ -474,7 +476,7 @@ export function SystemSettingsPanel({
                   <option value="quiet">quiet (仅告警与错误)</option>
                   <option value="info">info (标准)</option>
                   <option value="debug">debug (调试)</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow label="写入磁盘日志">
                 <div className="pt-1">
@@ -490,7 +492,7 @@ export function SystemSettingsPanel({
                 </div>
               </FormRow>
               <FormRow label="日志存储目录">
-                <input
+                <FieldInput
                   value={draft.logging.log_dir}
                   onChange={(e) =>
                     setDraft({
@@ -502,7 +504,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="单文件上限 (MB)">
-                <input
+                <FieldInput
                   type="number"
                   value={draft.logging.log_max_size_mb}
                   onChange={(e) =>
@@ -531,7 +533,7 @@ export function SystemSettingsPanel({
                 </div>
               </FormRow>
               <FormRow label="保留天数">
-                <input
+                <FieldInput
                   type="number"
                   value={draft.logging.retention_days}
                   onChange={(e) =>
@@ -547,7 +549,7 @@ export function SystemSettingsPanel({
                 />
               </FormRow>
               <FormRow label="清理 Cron">
-                <input
+                <FieldInput
                   value={draft.logging.cleanup_cron}
                   onChange={(e) =>
                     setDraft({
@@ -558,7 +560,7 @@ export function SystemSettingsPanel({
                   className={`${inputCls} font-mono text-xs w-40`}
                 />
               </FormRow>
-              <FormRow label="磁盘清理">
+              <FormRow label="磁盘清理" group>
                 <button
                   type="button"
                   onClick={async () => {
@@ -599,7 +601,7 @@ export function SystemSettingsPanel({
                   e.target.value = '';
                 }}
               />
-              <FormRow label="导出配置">
+              <FormRow label="导出配置" group>
                 <button
                   type="button"
                   onClick={() => {
@@ -618,7 +620,7 @@ export function SystemSettingsPanel({
                   <Download className="h-3.5 w-3.5" /> 导出 JSON 配置文件
                 </button>
               </FormRow>
-              <FormRow label="导入恢复">
+              <FormRow label="导入恢复" group>
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}

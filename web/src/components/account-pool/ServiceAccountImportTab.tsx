@@ -3,6 +3,8 @@ import { FolderUp, Loader2, ShieldCheck } from 'lucide-react';
 import type { AccountPool } from '../../types';
 import { api } from '../../api';
 import {
+  FieldInput,
+  FieldTextarea,
   FormRow,
   Panel,
   Switch,
@@ -96,6 +98,7 @@ export function ServiceAccountImportTab({
         <FormRow
           label="选择 JSON 文件"
           tip="可按住 Ctrl/Shift 一次多选整个 SA 目录下的所有 .json 文件，前端在本地合并后一次性提交"
+          group
         >
           <div className="flex flex-wrap items-center gap-2.5">
             <label className={`${btnSecondaryCls} cursor-pointer`}>
@@ -122,7 +125,7 @@ export function ServiceAccountImportTab({
           required
           tip="支持单个对象、JSON 数组或多段拼接，导入前自动校验私钥格式"
         >
-          <textarea
+          <FieldTextarea
             rows={7}
             value={saText}
             onChange={(e) => setSaText(e.target.value)}
@@ -132,7 +135,7 @@ export function ServiceAccountImportTab({
         </FormRow>
 
         <FormRow label="账号备注前缀">
-          <input
+          <FieldInput
             value={namePrefix}
             onChange={(e) => setNamePrefix(e.target.value)}
             placeholder="留空自动使用邮箱前缀 + Project ID"
@@ -144,7 +147,7 @@ export function ServiceAccountImportTab({
           label="单号 QPS 上限"
           tip="每个账号拥有独立令牌桶；留空则继承「系统设置」中的全局 Google QPS"
         >
-          <input
+          <FieldInput
             type="number"
             step="0.5"
             min="0.5"
@@ -166,7 +169,7 @@ export function ServiceAccountImportTab({
           </div>
         </FormRow>
 
-        <FormRow label="自动加入号池">
+        <FormRow label="自动加入号池" group>
           <div className="space-y-2">
             <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300 pt-1">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -206,6 +209,7 @@ export function ServiceAccountImportTab({
                 value={newPoolName}
                 onChange={(e) => setNewPoolName(e.target.value)}
                 placeholder="新号池名称"
+                aria-label="新号池名称"
                 className={inputCls}
               />
             )}
@@ -213,6 +217,7 @@ export function ServiceAccountImportTab({
               <select
                 value={targetPoolId}
                 onChange={(e) => setTargetPoolId(e.target.value)}
+                aria-label="选择目标号池"
                 className={selectCls}
               >
                 {pools.map((p) => (
