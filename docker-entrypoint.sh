@@ -44,12 +44,17 @@ if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
     validate_id "PGID" "$TARGET_GID"
 
     if [ "$TARGET_UID" -eq 0 ] && [ "$TARGET_GID" -eq 0 ]; then
+        mkdir -p -- "$DATA_DIR"
         exec "$@"
     fi
 
     chown "$TARGET_UID:$TARGET_GID" /app 2>/dev/null || true
-    mkdir -p "$DATA_DIR"
+    mkdir -p -- "$DATA_DIR"
     find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} +
+
+    if [ -d /app/logs ]; then
+        find /app/logs \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null || true
+    fi
 
     # Only chown /Media non-recursively if it is an empty directory (e.g. freshly
     # auto-created by Docker daemon on `docker compose up`). Never recurse into /Media
@@ -61,6 +66,7 @@ if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
     fi
 
     export HOME=/app
+    # Replace shell with target process as PID 1 so SIGTERM/SIGINT are delivered directly.
     exec setpriv --reuid="$TARGET_UID" --regid="$TARGET_GID" --clear-groups -- "$@"
 fi
 
@@ -69,7 +75,7 @@ fi
 # writable by it; otherwise keep root for backwards compatibility with existing
 # root-owned bind mounts (./data, ./media, and nested FUSE :rslave mounts) and
 # fresh `docker compose up` bind mounts created by the Docker daemon as root:root.
-mkdir -p "$DATA_DIR"
+mkdir -p -- "$DATA_DIR"
 
 CAN_DROP=1
 if ! can_write_as "$DEFAULT_UID" "$DEFAULT_GID" "$DATA_DIR"; then

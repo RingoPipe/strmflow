@@ -83,6 +83,7 @@ WantedBy=multi-user.target
 ```bash
 docker compose up -d --build
 ```
+`docker-compose.yml` 已默认启用内置健康检查（`strmflow --healthcheck` 探测 `/readyz`）、`stop_grace_period: 30s`（配合应用 25 秒优雅停机排空）以及 `security_opt: [no-new-privileges:true]`；更多环境变量（如 `PUID`/`PGID`、`STRMFLOW_METRICS_*`、`STRMFLOW_ALLOWED_LOCAL_ROOTS`、`STRMFLOW_BLOCK_PRIVATE_OUTBOUND`）与完整说明请参阅 [USAGE.md](USAGE.md)。
 
 ### 2. 或直接使用 `docker run`
 ```bash
@@ -91,6 +92,8 @@ docker build -t strmflow:latest .
 docker run -d \
   --name strmflow \
   --restart unless-stopped \
+  --stop-timeout 30 \
+  --security-opt no-new-privileges:true \
   -p 8686:8686 \
   -e TZ=Asia/Shanghai \
   -e STRMFLOW_LISTEN=0.0.0.0:8686 \
@@ -102,6 +105,42 @@ docker run -d \
 ```
 
 启动后浏览器访问 `http://<服务器IP>:8686` 即可进入可视化控制台。
+
+---
+
+## 可观测性端点
+
+- **`GET /healthz`**：存活探针（Liveness），无需鉴权，进程存活即返回 `200 OK`（`{"status":"ok"}`）。
+- **`GET /readyz`**：就绪探针（Readiness），无需鉴权；SQLite 健康时返回 `200 OK`（`{"status":"ready"}`），收到停机信号排空期间返回 `503`（`{"status":"draining"}`），数据库异常时返回 `503`（`{"status":"unready"}`）。容器内可直接运行 `strmflow --healthcheck` 探测该端点。
+- **`GET /metrics`**：Prometheus 指标端点（`text/plain; version=0.0.4`），默认开启且仅允许回环地址（`127.0.0.1` / `::1`）抓取；可通过 `STRMFLOW_METRICS_ENABLED`、`STRMFLOW_METRICS_LOOPBACK_ONLY`、`STRMFLOW_METRICS_TOKEN` 覆盖配置（未配置专用令牌且已启用面板鉴权时，自动要求 `Authorization: Bearer <auth.api_token>`）。涵盖 HTTP、Google Drive API、同步与工作流执行、活跃任务、SQLite 读写等待与 WAL 体积等指标。
+
+---
+
+## 安全加固特性
+
+- **鉴权与会话保护**：二进制默认仅监听 `127.0.0.1:8686`；开启鉴权后支持密码登录（HttpOnly 会话 Cookie + 状态变更请求 Same-Origin CSRF 校验 + 登录速率与并发限制）与 `Authorization: Bearer <token>` API 访问；首次初始化未设置 `STRMFLOW_ADMIN_PASSWORD` 时自动生成随机密码并在启动日志中打印一次。
+- **敏感凭据脱敏**：配置与工作流读取接口及 HTTP/运行日志均自动脱敏密码、API/Webhook 密钥、OAuth 凭据、代理账密与敏感请求头；表单留空提交时保留已存储密钥。
+- **出站 URL 与 SSRF 防护**：默认仅放行 `http`/`https`（代理支持 `socks5`/`socks5h`），拒绝常规 URL 内嵌凭据与云元数据地址（如 `169.254.169.254`、`metadata.google.internal`），并限制重定向最多 5 跳；可通过 `STRMFLOW_BLOCK_PRIVATE_OUTBOUND=true` 开启私网/回环严格拦截，并配合 `STRMFLOW_OUTBOUND_ALLOWLIST` 放行受信任内网主机或 CIDR。
+- **本地路径与日志目录隔离**：全局拒绝 `..` 路径穿越与符号链接逃逸，默认拦截受保护系统目录及 `--data-dir`；可通过 `--allowed-local-roots` / `STRMFLOW_ALLOWED_LOCAL_ROOTS` 显式收紧文件管理、同步任务、挂载检测（`sign_file`）与自定义日志目录（默认 `./logs` 始终允许）的可访问范围。
+
+---
+
+## 本地开发与测试
+
+```bash
+# 后端测试、静态检查与构建
+cargo test --locked
+cargo clippy --all-targets --locked
+cargo build --locked
+
+# 前端依赖安装、类型检查、Lint、格式化检查与单测
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web run check      # 依次运行 typecheck / lint / format:check / test
+pnpm --dir web run build      # 构建嵌入二进制的前端产物
+
+# 文档与部署一致性检查（与 CI docs-drift 作业一致）
+sh scripts/check-docs-drift.sh
+```
 
 ---
 
