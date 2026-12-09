@@ -467,7 +467,7 @@ fn metadata_pairing_stem_boundary_tech_cache_and_shared_prefix() {
 
 #[test]
 fn regex_and_prefix_mapping_rules_combined_and_edge_cases() {
-    let shared_regex = vec![
+    let shared_regex = [
         // Empty and invalid regex rules must be skipped safely without panicking
         RegexMappingRule {
             regex: "   ".to_string(),
@@ -482,11 +482,11 @@ fn regex_and_prefix_mapping_rules_combined_and_edge_cases() {
             replacement: "/Pool/$1/".to_string(),
         },
     ];
-    let own_regex = vec![RegexMappingRule {
+    let own_regex = [RegexMappingRule {
         regex: r"(?i)/season\s+(\d+)/".to_string(),
         replacement: "/S$1/".to_string(),
     }];
-    let prefix_rules = vec![PathRule {
+    let prefix_rules = [PathRule {
         from_prefix: "/Pool/Anime".to_string(),
         to_prefix: "/Media/Anime/".to_string(),
     }];
@@ -647,7 +647,7 @@ fn auth_and_logging_config_roundtrip_and_password_compat() {
     let auth = AuthConfig {
         enabled: true,
         username: "operator".to_string(),
-        password: hashed.clone(),
+        password: hashed,
         api_token: "tok-fixed-123".to_string(),
     };
     let auth_rt: AuthConfig =
