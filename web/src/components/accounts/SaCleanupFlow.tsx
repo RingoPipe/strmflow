@@ -350,7 +350,7 @@ export function SaCleanupFlow({
 
   const content = isPoolMode ? (
     <div className="space-y-3">
-      <div className="text-xs text-slate-500 dark:text-zinc-400">
+      <div className="text-xs text-ink-muted">
         按共享盘、域名群组、GCP 云端 SA、本地记录顺序清理；需先执行 Dry-Run 预览核对清单，不删个人管理员或 GCP 项目。
       </div>
 
@@ -549,7 +549,7 @@ export function SaCleanupFlow({
             },
             children: deleteGcpSas ? (
               <div className="space-y-2">
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="text-[11px] text-ink-muted">
                   云端 SA 删除后本地私钥立即失效，建议同时勾选阶段 4 清理本地记录。
                 </div>
                 <FormRow label="GCP 建号账号 (角色 A)" required>
@@ -682,7 +682,7 @@ export function SaCleanupFlow({
               已耗时 {elapsedSec}s
             </span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+          <div className="text-[11px] text-ink-muted">
             {activeJob?.phase
               ? `当前进度：${activeJob.phase}`
               : busy === 'execute'
@@ -699,7 +699,7 @@ export function SaCleanupFlow({
                   }}
                 />
               </div>
-              <div className="flex justify-between font-mono text-[10px] text-slate-500 dark:text-zinc-400">
+              <div className="flex justify-between font-mono text-[10px] text-ink-muted">
                 <span>
                   已完成 {activeJob.processed} / {activeJob.total}
                 </span>
@@ -726,7 +726,7 @@ export function SaCleanupFlow({
           <div className="font-semibold text-slate-800 dark:text-zinc-100">
             待清理目标：{selectedSas.length} 个 Service Account
             {affectedPools.length > 0 && (
-              <span className="ml-2 font-normal text-slate-500 dark:text-zinc-400">
+              <span className="ml-2 font-normal text-ink-muted">
                 （将同步从号池「{affectedPools.map((p) => p.name).join('、')}」自动移出）
               </span>
             )}
@@ -941,7 +941,7 @@ export function SaCleanupFlow({
               )}
               {report.dry_run ? '干跑预览结果（尚未改动任何云端或本地数据）' : '联动清理已执行完成'}
             </span>
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-[11px] text-ink-muted">
               耗时 {report.duration_ms} ms
             </span>
           </div>
@@ -1145,7 +1145,7 @@ function PoolCleanupDetailedReport({
                   <td className={`${cleanupTdCls} whitespace-nowrap font-medium`}>
                     {it.drive_name}
                   </td>
-                  <td className={`${cleanupTdCls} whitespace-nowrap text-slate-500`}>
+                  <td className={`${cleanupTdCls} whitespace-nowrap text-ink-muted`}>
                     {it.perm_type}
                   </td>
                   <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{it.email}</td>
@@ -1238,7 +1238,7 @@ function PoolCleanupDetailedReport({
                         <span>已删除</span>
                       </span>
                     ) : !g.exists_in_gcp ? (
-                      <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-slate-500">
+                      <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-ink-muted">
                         云端已不存在
                       </span>
                     ) : g.error ? (

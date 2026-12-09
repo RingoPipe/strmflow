@@ -471,7 +471,7 @@ export function App() {
               <div className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
                 StrmFlow 登录
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+              <div className="text-[11px] text-ink-muted">
                 请输入管理员凭据以继续
               </div>
             </div>
@@ -591,7 +591,7 @@ export function App() {
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/80 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
+          <span className="rounded-md border border-border-badge bg-surface-badge px-2 py-0.5 font-mono text-[11px] leading-tight text-ink-badge">
             v0.2.0
           </span>
           {onSelectTab && (
@@ -599,7 +599,7 @@ export function App() {
               <button
                 type="button"
                 aria-label="关闭导航菜单"
-                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
+                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -611,7 +611,7 @@ export function App() {
       <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-5">
         {navGroups.map((grp) => (
           <div key={grp.group}>
-            <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-slate-400/90 dark:text-zinc-500 uppercase">
+            <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
               {grp.group}
             </div>
             <div className="space-y-0.5">
@@ -630,7 +630,7 @@ export function App() {
                     className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
                       active
                         ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
-                        : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-zinc-100 font-medium'
+                        : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
                     }`}
                   >
                     {active && (
@@ -644,7 +644,7 @@ export function App() {
                         className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
                           active
                             ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-slate-400 dark:text-zinc-500 group-hover:text-slate-600 dark:group-hover:text-zinc-300'
+                            : 'text-ink-muted group-hover:text-ink-secondary'
                         }`}
                       />
                       <span className="truncate">{item.label}</span>
@@ -654,7 +654,7 @@ export function App() {
                         className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                           active
                             ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                            : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
                         }`}
                       >
                         {item.badge}
@@ -671,12 +671,12 @@ export function App() {
       <div className="shrink-0 px-4 py-3.5 border-t border-slate-200/80 dark:border-zinc-800/90 surface-subtle space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <SseStatusBadge />
-          <span className="rounded bg-slate-200/60 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-500 dark:text-zinc-400">
+          <span className="rounded border border-border-badge/70 bg-surface-badge px-1.5 py-0.5 font-mono text-[10.5px] text-ink-badge">
             SQLite
           </span>
         </div>
-        <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
-          <Database className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+        <div className="flex items-center gap-1.5 text-[11px] leading-none text-ink-muted font-mono tabular-nums">
+          <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           <span className="truncate">
             已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
           </span>
@@ -773,10 +773,10 @@ export function App() {
               >
                 <Layers className="h-4 w-4" />
               </div>
-              <span className="hidden lg:inline text-slate-400 dark:text-zinc-500">
+              <span className="hidden lg:inline text-ink-muted">
                 {activeNav?.group}
               </span>
-              <span className="hidden lg:inline text-slate-300 dark:text-zinc-700">/</span>
+              <span aria-hidden="true" className="hidden lg:inline text-ink-subtle">/</span>
               <h1 className="text-[15px] lg:text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
                 {activeNav?.label}
               </h1>
@@ -799,20 +799,20 @@ export function App() {
               </button>
             )}
 
-            <div className="hidden md:flex items-center gap-3 rounded-lg surface-subtle border border-slate-200/80 dark:border-zinc-800 px-3 py-1.5 text-xs leading-none text-slate-500 dark:text-zinc-400 tabular-nums">
+            <div className="hidden md:flex items-center gap-3 rounded-lg surface-subtle border border-slate-200/80 dark:border-zinc-800 px-3 py-1.5 text-xs leading-none text-ink-muted tabular-nums">
               <span>
-                网盘 <b className="font-mono text-slate-700 dark:text-zinc-200">{drives.length}</b>
+                网盘 <b className="font-mono text-slate-800 dark:text-zinc-100">{drives.length}</b>
               </span>
-              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span aria-hidden="true" className="text-ink-subtle">|</span>
               <span>
                 任务{' '}
-                <b className="font-mono text-slate-700 dark:text-zinc-200">
+                <b className="font-mono text-slate-800 dark:text-zinc-100">
                   {overview?.enabled_tasks ?? 0}/{tasks.length}
                 </b>
               </span>
-              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span aria-hidden="true" className="text-ink-subtle">|</span>
               <span>
-                运行 <b className="font-mono text-slate-700 dark:text-zinc-200">{overview?.uptime_display || '-'}</b>
+                运行 <b className="font-mono text-slate-800 dark:text-zinc-100">{overview?.uptime_display || '-'}</b>
               </span>
             </div>
 
@@ -822,7 +822,7 @@ export function App() {
               aria-label={dark ? '切换浅色主题' : '切换深色主题'}
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-xl lg:rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150"
             >
-              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-slate-500" />}
+              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-ink-muted" />}
               <span>{dark ? '浅色' : '深色'}</span>
             </button>
 
@@ -913,7 +913,7 @@ export function App() {
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                       初始化加载失败
                     </h2>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                    <p className="mt-1 text-xs text-ink-muted leading-relaxed">
                       未能从后端获取应用配置，可能是服务正在重启、反向代理异常或网络连接中断。
                     </p>
                   </div>
@@ -1080,7 +1080,7 @@ export function App() {
         onClose={() => !approvalBusyId && setShowApprovalsModal(false)}
           footer={
             <div className="flex w-full items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-ink-muted">
                 仅在净删除量触发保护阈值时挂起；确认无误可放行，误报可直接忽略。
               </span>
               <div className="flex items-center gap-2">
@@ -1121,7 +1121,7 @@ export function App() {
           }
         >
           {approvals.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">暂无待确认的删除批次</div>
+            <div className="py-8 text-center text-xs text-ink-muted">暂无待确认的删除批次</div>
           ) : (
             <div className="space-y-3 max-h-[60vh] overflow-y-auto">
               {approvals.map((b) => {
@@ -1185,8 +1185,8 @@ export function App() {
                       </div>
                     </div>
                     {allPaths.length > 0 && (
-                      <details className="text-[11px] text-slate-500 dark:text-zinc-400">
-                        <summary className="cursor-pointer hover:text-slate-700 dark:hover:text-zinc-200">
+                      <details className="text-[11px] text-ink-muted">
+                        <summary className="cursor-pointer hover:text-ink-primary">
                           查看拟删除路径明细 ({allPaths.length} 项)
                         </summary>
                         <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-2 font-mono text-[11px] space-y-0.5">
@@ -1196,7 +1196,7 @@ export function App() {
                             </div>
                           ))}
                           {allPaths.length > 100 && (
-                            <div className="text-slate-400">... 其余 {allPaths.length - 100} 项已省略</div>
+                            <div className="text-ink-muted">... 其余 {allPaths.length - 100} 项已省略</div>
                           )}
                         </div>
                       </details>

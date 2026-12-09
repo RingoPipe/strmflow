@@ -67,7 +67,7 @@ export function PoolDeleteModal({
               <div className="font-medium text-slate-800 dark:text-zinc-100">
                 仅删除号池分组（保留池内账号记录）
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+              <div className="text-[11px] text-ink-muted">
                 账号仍保留在「Google 账号」列表里，后续可编入其他号池。
               </div>
             </div>
@@ -84,7 +84,7 @@ export function PoolDeleteModal({
               <div className="font-medium text-slate-800 dark:text-zinc-100">
                 删除号池 + 同步删除池内本地 SA 记录（仅删本地，不动云端）
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+              <div className="text-[11px] text-ink-muted">
                 仅删除本池独享的 Service Account 本地记录（绝不删个人 OAuth 账号或被其他号池/网盘引用的账号）。
               </div>
             </div>
