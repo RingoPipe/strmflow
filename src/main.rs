@@ -35,7 +35,7 @@ use tracing_subscriber::EnvFilter;
 )]
 struct CliArgs {
     /// HTTP listen address (Web UI + REST API + GD Webhook)
-    #[arg(long, env = "STRMFLOW_LISTEN", default_value = "0.0.0.0:8686")]
+    #[arg(long, env = "STRMFLOW_LISTEN", default_value = "127.0.0.1:8686")]
     listen: String,
 
     /// Data directory storing SQLite database (`strmflow.db`)
