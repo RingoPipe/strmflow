@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../../api';
+import { confirmAction } from '../../utils/confirmAction';
 import {
   recommendedTreeStreamCap,
   resolveCarrierSummary,
@@ -30,14 +31,15 @@ import {
 import { DriveJobClock } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
-export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
+export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
   const {
     drives,
     accounts,
     pools,
     jobsFetchedAt,
     onRefreshAll,
-    onTriggerJobPoll,
+    triggerJobPoll,
+    scheduleJobPoll,
     notify,
     setSubTab,
     pendingJobs,
@@ -445,7 +447,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                     ...prev,
                                     [d.drive_id]: { label: '增量同步', startedAt: Date.now() },
                                   }));
-                                  setTimeout(onTriggerJobPoll, 150);
+                                  scheduleJobPoll(150);
                                   try {
                                     const res = await api.runDriveIncremental(d.drive_id, false);
                                     notify('success', `增量完成，触发 ${res.length} 个任务`);
@@ -458,7 +460,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                       delete next[d.drive_id];
                                       return next;
                                     });
-                                    onTriggerJobPoll();
+                                    triggerJobPoll();
                                   }
                                 }}
                                 className={btnGhostCls}
@@ -506,7 +508,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                   type="button"
                                   disabled={isDriveBusy}
                                   onClick={async () => {
-                                    if (!confirm(`确认全量重新拉取「${d.drive_name}」目录树？`)) return;
+                                    if (!confirmAction(`确认全量重新拉取「${d.drive_name}」目录树？`)) return;
                                     setPendingJobs((prev) => ({
                                       ...prev,
                                       [d.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
@@ -514,8 +516,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                     try {
                                       const res = await api.pullTree(d.drive_id);
                                       notify('info', res.message);
-                                      setTimeout(onTriggerJobPoll, 150);
-                                      setTimeout(onTriggerJobPoll, 800);
+                                      scheduleJobPoll(150, 800);
                                     } catch (e: any) {
                                       setPendingJobs((prev) => {
                                         const next = { ...prev };
@@ -576,7 +577,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                 disabled={isDriveBusy}
                                 title="移除网盘"
                                 onClick={async () => {
-                                  if (!confirm(`确认移除网盘「${d.drive_name}」？`)) return;
+                                  if (!confirmAction(`确认移除网盘「${d.drive_name}」？`)) return;
                                   await api.deleteDrive(d.drive_id);
                                   await onRefreshAll(['accounts']);
                                 }}

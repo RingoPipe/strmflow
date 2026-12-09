@@ -15,12 +15,12 @@ import {
 } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
 
-export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
+export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
   const {
     accounts,
     pools,
     onRefreshAll,
-    onTriggerJobPoll,
+    scheduleJobPoll,
     notify,
     editDrive,
     setEditDrive,
@@ -232,7 +232,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
                   setEditDrive(null);
                   notify('info', res.message);
                   await onRefreshAll();
-                  setTimeout(onTriggerJobPoll, 200);
+                  scheduleJobPoll(200);
                 } catch (e: any) {
                   notify('error', e.message);
                 } finally {
@@ -258,7 +258,7 @@ export function DriveEditModal({ ctrl }: { ctrl: DriveTreeController }) {
                   setEditDrive(null);
                   notify('info', res.message);
                   await onRefreshAll();
-                  setTimeout(onTriggerJobPoll, 200);
+                  scheduleJobPoll(200);
                 } catch (e: any) {
                   notify('error', e.message);
                 } finally {
