@@ -1344,6 +1344,7 @@ impl IntegrationDispatcher {
             "image/png" => Ok("image/png"),
             "image/webp" => Ok("image/webp"),
             "image/gif" => Ok("image/gif"),
+            "image/avif" => Ok("image/avif"),
             _ => bail!("不支持的 Emby 海报 Content-Type: {}", value),
         }
     }
@@ -2199,6 +2200,10 @@ mod tests {
             "image/gif"
         );
         assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/avif")).unwrap(),
+            "image/avif"
+        );
+        assert_eq!(
             IntegrationDispatcher::validate_poster_content_type(Some(
                 "IMAGE/JPEG; charset=binary"
             ))
@@ -2257,6 +2262,8 @@ mod tests {
                 )
                     .into_response(),
                 "gif" => ([(header::CONTENT_TYPE, "image/gif")], b"gif-bytes".to_vec())
+                    .into_response(),
+                "avif" => ([(header::CONTENT_TYPE, "image/avif")], b"avif-bytes".to_vec())
                     .into_response(),
                 "html" => (
                     [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -2331,6 +2338,7 @@ mod tests {
             ("png", "image/png", b"png-bytes".as_slice()),
             ("webp", "image/webp", b"webp-bytes".as_slice()),
             ("gif", "image/gif", b"gif-bytes".as_slice()),
+            ("avif", "image/avif", b"avif-bytes".as_slice()),
         ] {
             let (body, ctype) = dispatcher
                 .proxy_emby_poster(&srv, item_id)

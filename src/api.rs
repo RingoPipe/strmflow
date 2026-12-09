@@ -5568,6 +5568,8 @@ mod tests {
                     .into_response(),
                 "gif" => ([(header::CONTENT_TYPE, "image/gif")], b"fake-gif".to_vec())
                     .into_response(),
+                "avif" => ([(header::CONTENT_TYPE, "image/avif")], b"fake-avif".to_vec())
+                    .into_response(),
                 "canary123" => (
                     [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
                     r#"<div data-marker="inert">canary</div>"#,
@@ -5636,6 +5638,7 @@ mod tests {
             ("png", "image/png", b"fake-png".as_slice()),
             ("webp", "image/webp", b"fake-webp".as_slice()),
             ("gif", "image/gif", b"fake-gif".as_slice()),
+            ("avif", "image/avif", b"fake-avif".as_slice()),
         ] {
             let resp = app
                 .clone()
