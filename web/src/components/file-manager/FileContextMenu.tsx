@@ -62,7 +62,7 @@ export function FileContextMenu({ ctrl }: { ctrl: FilePaneController }) {
           <div
             ref={ctxMenuRef}
             style={{ left: ctxMenu.x, top: ctxMenu.y }}
-            className="fixed z-[90] w-52 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none"
+            className="fixed z-[90] w-52 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated shadow-popover py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none animate-popover-in"
           >
             {ctxMenu.kind === 'item' && ctxMenu.targetEntry ? (
               <>
