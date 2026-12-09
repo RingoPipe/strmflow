@@ -64,6 +64,8 @@ export const stickyActionTdCls =
   'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-white dark:bg-[#121216] group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
 
 export function Toolbar({
+  title,
+  count,
   left,
   right,
 }: {
@@ -74,7 +76,23 @@ export function Toolbar({
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-2.5">{left}</div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        {(title !== undefined || count !== undefined) && (
+          <div className="flex items-center gap-2 mr-1">
+            {title && (
+              <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+                {title}
+              </h2>
+            )}
+            {count !== undefined && (
+              <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-zinc-300 tabular-nums">
+                {count} 条
+              </span>
+            )}
+          </div>
+        )}
+        {left}
+      </div>
       {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
