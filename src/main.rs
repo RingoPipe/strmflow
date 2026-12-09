@@ -6,6 +6,7 @@ mod gdrive;
 mod integrations;
 mod metadata;
 mod models;
+mod outbound;
 mod strm;
 mod workflow;
 
@@ -65,7 +66,10 @@ async fn main() -> Result<()> {
     let cfg = db.load_config()?;
 
     let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, cfg.google.qps_limit)?;
-    let dispatcher = IntegrationDispatcher::new()?;
+    let dispatcher = IntegrationDispatcher::new_with_policy(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    )?;
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
