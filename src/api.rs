@@ -6711,9 +6711,7 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7223,9 +7221,7 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7429,9 +7425,7 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root: import_root2,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7508,9 +7502,7 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
             metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
@@ -8531,9 +8523,7 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -10903,9 +10893,7 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root: tmp.path().to_path_buf(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11000,9 +10988,7 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root: data_dir.clone(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11177,9 +11163,7 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root: rel_data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11260,9 +11244,7 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             import_root: data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -12460,9 +12442,7 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12601,9 +12581,7 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12706,9 +12684,7 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                LOGIN_VERIFY_CONCURRENCY,
-            )),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),

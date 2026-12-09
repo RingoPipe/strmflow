@@ -6155,8 +6155,8 @@ mod tests {
         );
         let non_empty_plan_joined = non_empty_plan.join(" | ");
         let scan_ne_pos = non_empty_plan_joined.find("SCAN ne");
-        let search_g_pk_pos = non_empty_plan_joined
-            .find("SEARCH g USING INDEX sqlite_autoindex_gd_nodes_1 (id=?)");
+        let search_g_pk_pos =
+            non_empty_plan_joined.find("SEARCH g USING INDEX sqlite_autoindex_gd_nodes_1 (id=?)");
         assert!(
             matches!((scan_ne_pos, search_g_pk_pos), (Some(a), Some(b)) if a < b),
             "recursive non_empty CTE must SCAN ne before seeking g by primary key; plan was: {}",
