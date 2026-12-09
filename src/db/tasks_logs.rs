@@ -1,0 +1,526 @@
+use super::{BlockingReadDb, BlockingWriteDb, Database};
+use crate::models::*;
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use rusqlite::{params, OptionalExtension};
+
+fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
+    let date = now.date_naive();
+    let start_naive = date.and_hms_opt(0, 0, 0).expect("valid UTC midnight");
+    let end_naive = (date + chrono::Days::new(1))
+        .and_hms_opt(0, 0, 0)
+        .expect("valid next UTC midnight");
+    let start = DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc);
+    let end = DateTime::<Utc>::from_naive_utc_and_offset(end_naive, Utc);
+    (start.to_rfc3339(), end.to_rfc3339())
+}
+
+impl BlockingReadDb {
+    pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(t) = serde_json::from_str::<SyncTask>(&r?) {
+                out.push(t);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
+        let conn = self.read_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM sync_tasks WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+}
+
+impl BlockingWriteDb {
+    pub fn upsert_task(&self, task: &SyncTask) -> Result<()> {
+        let s = serde_json::to_string(task)?;
+        let conn = self.lock_writer();
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_tasks (id, json) VALUES (?1, ?2)",
+            params![task.id, s],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<()> {
+        let conn = self.lock_writer();
+        conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
+        let mut norm_strms = batch.delete_strm_paths.clone();
+        norm_strms.sort();
+        let mut norm_dirs = batch.delete_folder_paths.clone();
+        norm_dirs.sort();
+        let s = serde_json::to_string(batch)?;
+
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction()?;
+        // Deduplicate identical pending batches for the same task and paths
+        let mut duplicate_ids: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, json FROM pending_approvals")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows.flatten() {
+                if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
+                    if existing.task_id == batch.task_id {
+                        let mut ex_strms = existing.delete_strm_paths;
+                        ex_strms.sort();
+                        let mut ex_dirs = existing.delete_folder_paths;
+                        ex_dirs.sort();
+                        if ex_strms == norm_strms && ex_dirs == norm_dirs {
+                            duplicate_ids.push(row.0);
+                        }
+                    }
+                }
+            }
+        }
+        for old_id in duplicate_ids {
+            tx.execute(
+                "DELETE FROM pending_approvals WHERE id = ?1",
+                params![old_id],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params![batch.id, s],
+        )?;
+        tx.commit()?;
+        let pending_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
+            .unwrap_or(0);
+        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        Ok(())
+    }
+}
+
+impl BlockingReadDb {
+    pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare("SELECT json FROM pending_approvals ORDER BY rowid DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(b) = serde_json::from_str::<PendingApprovalBatch>(&r?) {
+                out.push(b);
+            }
+        }
+        Ok(out)
+    }
+    pub fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let conn = self.read_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM pending_approvals WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+}
+
+impl BlockingWriteDb {
+    pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let conn = self.lock_writer();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM pending_approvals WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if raw.is_some() {
+            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
+            let pending_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
+                .unwrap_or(0);
+            crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        }
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
+        let s = serde_json::to_string(stats)?;
+        let conn = self.lock_writer();
+        conn.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            params![Utc::now().to_rfc3339(), stats.task_id, s],
+        )?;
+        conn.execute(
+            "DELETE FROM sync_history WHERE id NOT IN (
+                SELECT id FROM sync_history ORDER BY id DESC LIMIT 500
+            )",
+            [],
+        )?;
+        Ok(())
+    }
+}
+
+impl BlockingReadDb {
+    pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
+        self.count_completed_runs_at(Utc::now())
+    }
+
+    pub(crate) fn count_completed_runs_at(&self, now: DateTime<Utc>) -> Result<(usize, usize)> {
+        let conn = self.read_conn();
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
+        let (day_start, next_day_start) = utc_day_bounds(now);
+        let today: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+            params![day_start, next_day_start],
+            |r| r.get(0),
+        )?;
+        Ok((today as usize, total as usize))
+    }
+
+    pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
+        let conn = self.read_conn();
+        let mut stmt =
+            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (ts, js) = r?;
+            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+                out.push((ts, st));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl BlockingWriteDb {
+    pub fn append_media_activities(&self, records: &[MediaActivityRecord]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO media_activity (
+                    created_at, task_id, task_name, action,
+                    media_title, episode_label, file_name, rel_path,
+                    file_size, meta_gc_count
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for rec in records {
+                stmt.execute(params![
+                    rec.created_at,
+                    rec.task_id,
+                    rec.task_name,
+                    rec.action,
+                    rec.media_title,
+                    rec.episode_label,
+                    rec.file_name,
+                    rec.rel_path,
+                    rec.file_size,
+                    rec.meta_gc_count as i64,
+                ])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM media_activity WHERE id NOT IN (
+                SELECT id FROM media_activity ORDER BY id DESC LIMIT 600
+            )",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl BlockingReadDb {
+    pub fn list_media_activities(
+        &self,
+        actions: &[&str],
+        limit: usize,
+    ) -> Result<Vec<MediaActivityRecord>> {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = actions.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT id, created_at, task_id, task_name, action,
+                    media_title, episode_label, file_name, rel_path,
+                    file_size, meta_gc_count
+             FROM media_activity
+             WHERE action IN ({})
+             ORDER BY id DESC LIMIT ?",
+            placeholders
+        );
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut param_vals: Vec<rusqlite::types::Value> = actions
+            .iter()
+            .map(|a| rusqlite::types::Value::Text((*a).to_string()))
+            .collect();
+        param_vals.push(rusqlite::types::Value::Integer(limit as i64));
+        let rows = stmt.query_map(rusqlite::params_from_iter(param_vals), |r| {
+            Ok(MediaActivityRecord {
+                id: r.get(0)?,
+                created_at: r.get(1)?,
+                task_id: r.get(2)?,
+                task_name: r.get(3)?,
+                action: r.get(4)?,
+                media_title: r.get(5)?,
+                episode_label: r.get(6)?,
+                file_name: r.get(7)?,
+                rel_path: r.get(8)?,
+                file_size: r.get(9)?,
+                meta_gc_count: r.get::<_, i64>(10)?.max(0) as usize,
+                poster_url: None,
+                emby_web_url: None,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn count_today_media_activities(&self) -> Result<(usize, usize)> {
+        self.count_today_media_activities_at(Utc::now())
+    }
+
+    pub(crate) fn count_today_media_activities_at(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<(usize, usize)> {
+        let conn = self.read_conn();
+        let (day_start, next_day_start) = utc_day_bounds(now);
+        let (added, deleted): (i64, i64) = conn.query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN action IN ('added', 'updated') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN action IN ('deleted', 'folder_deleted') THEN 1 ELSE 0 END), 0)
+             FROM media_activity
+             WHERE created_at >= ?1 AND created_at < ?2",
+            params![day_start, next_day_start],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((added as usize, deleted as usize))
+    }
+}
+
+#[allow(dead_code)]
+impl Database {
+    pub async fn list_tasks(&self) -> Result<Vec<SyncTask>> {
+        self.run_blocking(|db| db.list_tasks()).await
+    }
+
+    pub async fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_task(&id)).await
+    }
+
+    pub async fn upsert_task(&self, task: &SyncTask) -> Result<()> {
+        let task = task.clone();
+        self.run_blocking_write(move |db| db.upsert_task(&task))
+            .await
+    }
+
+    pub async fn delete_task(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_task(&id)).await
+    }
+
+    pub async fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
+        let batch = batch.clone();
+        self.run_blocking_write(move |db| db.save_pending_approval(&batch))
+            .await
+    }
+
+    pub async fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
+        self.run_blocking(|db| db.list_pending_approvals()).await
+    }
+
+    pub async fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_pending_approval(&id))
+            .await
+    }
+
+    pub async fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.take_pending_approval(&id))
+            .await
+    }
+
+    pub async fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
+        let stats = stats.clone();
+        self.run_blocking_write(move |db| db.append_history(&stats))
+            .await
+    }
+
+    pub async fn count_completed_runs(&self) -> Result<(usize, usize)> {
+        self.run_blocking(|db| db.count_completed_runs()).await
+    }
+
+    pub async fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
+        self.run_blocking(move |db| db.list_history(limit)).await
+    }
+
+    pub async fn append_media_activities(&self, records: &[MediaActivityRecord]) -> Result<()> {
+        let records = records.to_vec();
+        self.run_blocking_write(move |db| db.append_media_activities(&records))
+            .await
+    }
+
+    pub async fn list_media_activities(
+        &self,
+        actions: &[&str],
+        limit: usize,
+    ) -> Result<Vec<MediaActivityRecord>> {
+        let actions: Vec<String> = actions.iter().map(|s| (*s).to_string()).collect();
+        self.run_blocking(move |db| {
+            let refs: Vec<&str> = actions.iter().map(String::as_str).collect();
+            db.list_media_activities(&refs, limit)
+        })
+        .await
+    }
+
+    pub async fn count_today_media_activities(&self) -> Result<(usize, usize)> {
+        self.run_blocking(|db| db.count_today_media_activities())
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_daily_counters_utc_day_boundaries_and_explain_query_plan() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("daily_bounds.db")).unwrap();
+        let bdb = db.blocking();
+
+        {
+            let conn = bdb.lock_writer();
+            let history_rows = [
+                ("2026-06-14T23:59:59.999999999+00:00", "t1"),
+                ("2026-06-14T23:59:59.999Z", "t1"),
+                ("2026-06-15T00:00:00+00:00", "t1"),
+                ("2026-06-15T00:00:00Z", "t1"),
+                ("2026-06-15T00:00:00.000001+00:00", "t1"),
+                ("2026-06-15T12:34:56.789Z", "t1"),
+                ("2026-06-15T23:59:59.999999+00:00", "t1"),
+                ("2026-06-16T00:00:00+00:00", "t1"),
+                ("2026-06-16T00:00:00Z", "t1"),
+                ("2026-06-16T00:00:00.000001+00:00", "t1"),
+            ];
+            for (ts, tid) in history_rows {
+                conn.execute(
+                    "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, '{}')",
+                    params![ts, tid],
+                )
+                .unwrap();
+            }
+
+            let activity_rows = [
+                ("2026-06-14T23:59:59.999999+00:00", "added"),
+                ("2026-06-15T00:00:00+00:00", "added"),
+                ("2026-06-15T00:00:00Z", "updated"),
+                ("2026-06-15T00:00:00.000001+00:00", "deleted"),
+                ("2026-06-15T23:59:59.999999Z", "folder_deleted"),
+                ("2026-06-16T00:00:00+00:00", "added"),
+                ("2026-06-16T00:00:00Z", "deleted"),
+            ];
+            for (ts, action) in activity_rows {
+                conn.execute(
+                    "INSERT INTO media_activity (
+                        created_at, task_id, task_name, action, media_title
+                     ) VALUES (?1, 't1', 'Task', ?2, 'Show')",
+                    params![ts, action],
+                )
+                .unwrap();
+            }
+        }
+
+        let target_now = DateTime::parse_from_rfc3339("2026-06-15T15:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let (today_runs, total_runs) = bdb.count_completed_runs_at(target_now).unwrap();
+        assert_eq!(
+            today_runs, 5,
+            "exact 5 sync_history rows fall on 2026-06-15 UTC"
+        );
+        assert_eq!(total_runs, 10);
+
+        let (added, deleted) = bdb.count_today_media_activities_at(target_now).unwrap();
+        assert_eq!(
+            added, 2,
+            "exact 2 added/updated media_activity rows fall on 2026-06-15 UTC"
+        );
+        assert_eq!(
+            deleted, 2,
+            "exact 2 deleted/folder_deleted media_activity rows fall on 2026-06-15 UTC"
+        );
+
+        // Verify EXPLAIN QUERY PLAN uses idx_sync_history_created and idx_media_activity_created
+        let (day_start, next_day_start) = utc_day_bounds(target_now);
+        let conn = bdb.read_conn();
+
+        let mut hist_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+            )
+            .unwrap();
+        let hist_plan: Vec<String> = hist_stmt
+            .query_map(params![&day_start, &next_day_start], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let hist_plan_joined = hist_plan.join(" | ");
+        assert!(
+            hist_plan_joined.contains("idx_sync_history_created"),
+            "count_completed_runs must use idx_sync_history_created; plan was: {}",
+            hist_plan_joined
+        );
+
+        let mut act_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT
+                     COALESCE(SUM(CASE WHEN action IN ('added', 'updated') THEN 1 ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN action IN ('deleted', 'folder_deleted') THEN 1 ELSE 0 END), 0)
+                 FROM media_activity
+                 WHERE created_at >= ?1 AND created_at < ?2",
+            )
+            .unwrap();
+        let act_plan: Vec<String> = act_stmt
+            .query_map(params![&day_start, &next_day_start], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let act_plan_joined = act_plan.join(" | ");
+        assert!(
+            act_plan_joined.contains("idx_media_activity_created"),
+            "count_today_media_activities must use idx_media_activity_created; plan was: {}",
+            act_plan_joined
+        );
+    }
+}
