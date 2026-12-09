@@ -1,0 +1,118 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import { makeConfig } from '../../test/fixtures';
+import { BackupRestoreSection } from './BackupRestoreSection';
+
+describe('BackupRestoreSection', () => {
+  it('exports JSON backup with expected filename and revokes Blob URL', async () => {
+    const user = userEvent.setup();
+    const draft = makeConfig();
+    const onRestoreConfig = vi.fn(async () => {});
+    const notify = vi.fn();
+
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const createMock = vi.fn(() => 'blob:backup-url');
+    const revokeMock = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeMock,
+      configurable: true,
+      writable: true,
+    });
+
+    let clickedDownload = '';
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      clickedDownload = this.download;
+    });
+
+    try {
+      const { container } = render(
+        <BackupRestoreSection draft={draft} onRestoreConfig={onRestoreConfig} notify={notify} />
+      );
+
+      expect(screen.getByText('安全提示：导出配置不包含敏感密钥')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /导出 JSON 配置文件/ }));
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(clickedDownload).toMatch(/^strmflow-config-\d{4}-\d{2}-\d{2}\.json$/);
+      expect(revokeMock).toHaveBeenCalledWith('blob:backup-url');
+
+      const axeResults = await axe.run(
+        { include: [container], exclude: [['input[type="file"]']] },
+        {
+          rules: { 'color-contrast': { enabled: false } },
+        }
+      );
+      expect(axeResults.violations).toEqual([]);
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        value: origCreate,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        value: origRevoke,
+        configurable: true,
+        writable: true,
+      });
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('restores valid JSON backup, reports malformed JSON, and surfaces restore errors', async () => {
+    const user = userEvent.setup();
+    const onRestoreConfig = vi.fn(async () => {});
+    const notify = vi.fn();
+    const validPayload = makeConfig({
+      server: { ...makeConfig().server, public_url: 'https://restored.example.com' },
+    });
+
+    render(
+      <BackupRestoreSection
+        draft={makeConfig()}
+        onRestoreConfig={onRestoreConfig}
+        notify={notify}
+      />
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+
+    // Valid JSON upload
+    const validFile = new File([JSON.stringify(validPayload)], 'backup.json', {
+      type: 'application/json',
+    });
+    await user.upload(fileInput, validFile);
+    await waitFor(() => {
+      expect(onRestoreConfig).toHaveBeenCalledWith(validPayload);
+    });
+    expect(notify).toHaveBeenCalledWith('success', '配置已恢复');
+
+    // Malformed JSON upload
+    const badFile = new File(['{broken'], 'bad.json', { type: 'application/json' });
+    await user.upload(fileInput, badFile);
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', expect.any(String));
+    });
+    expect(onRestoreConfig).toHaveBeenCalledTimes(1);
+
+    // Restore rejection error
+    onRestoreConfig.mockRejectedValueOnce(new Error('校验失败'));
+    const validFile2 = new File([JSON.stringify(validPayload)], 'backup2.json', {
+      type: 'application/json',
+    });
+    await user.upload(fileInput, validFile2);
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', '校验失败');
+    });
+  });
+});

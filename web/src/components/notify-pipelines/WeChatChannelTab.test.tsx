@@ -1,0 +1,73 @@
+import { useState } from 'react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it } from 'vitest';
+import { makeConfig } from '../../test/fixtures';
+import { WeChatChannelTab } from './WeChatChannelTab';
+import type { WeChatConfig } from './types';
+
+describe('WeChatChannelTab', () => {
+  it('toggles enable, edits app mode fields, switches to webhook_bot mode, and toggles event switches', async () => {
+    const user = userEvent.setup();
+    let latest: WeChatConfig = makeConfig().wechat;
+
+    function Harness() {
+      const [value, setValue] = useState<WeChatConfig>(latest);
+      latest = value;
+      return <WeChatChannelTab value={value} onChange={setValue} />;
+    }
+
+    const { container } = render(<Harness />);
+
+    // Enable WeChat
+    const enableSwitch = screen.getAllByRole('switch')[0];
+    await user.click(enableSwitch);
+
+    // App mode fields visible by default
+    await user.type(screen.getByLabelText(/CorpID/), 'ww123456');
+    const appSecretInput = screen.getByPlaceholderText('留空保持不变');
+    expect(appSecretInput).toHaveAttribute('type', 'password');
+    await user.type(appSecretInput, 'corp-secret');
+    await user.type(screen.getByLabelText(/AgentId/), '1000002');
+    await user.type(screen.getByLabelText('接收成员'), '@all');
+    await user.type(screen.getByLabelText('API 代理地址'), 'https://qyapi.proxy.local');
+
+    expect(screen.queryByText('Webhook Key')).not.toBeInTheDocument();
+
+    // Switch to webhook_bot mode
+    await user.selectOptions(screen.getByLabelText('接入模式'), 'webhook_bot');
+    expect(screen.queryByLabelText(/CorpID/)).not.toBeInTheDocument();
+
+    const webhookKeyInput = screen.getByPlaceholderText('留空保持不变');
+    expect(webhookKeyInput).toHaveAttribute('type', 'password');
+    await user.type(webhookKeyInput, 'bot-key-xyz');
+
+    await user.click(screen.getByRole('switch', { name: '增量变更' }));
+    await user.click(screen.getByRole('switch', { name: '全量任务' }));
+    await user.click(screen.getByRole('switch', { name: '异常告警' }));
+    await user.click(screen.getByRole('switch', { name: 'Emby 入库' }));
+    await user.type(screen.getByLabelText('屏蔽词过滤'), 'preview');
+
+    expect(latest).toEqual({
+      enabled: true,
+      mode: 'webhook_bot',
+      corpid: 'ww123456',
+      appsecret: 'corp-secret',
+      agentid: '1000002',
+      touser: '@all',
+      proxy_url: 'https://qyapi.proxy.local',
+      bot_webhook_key: 'bot-key-xyz',
+      notify_realtime_strm: true,
+      notify_sync_task: true,
+      notify_circuit_breaker: true,
+      notify_emby_event: true,
+      filter_words: 'preview',
+    });
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+});
