@@ -4675,4 +4675,666 @@ mod tests {
 
         server_handle.abort();
     }
+
+    #[tokio::test]
+    async fn test_emby_server_info_libraries_and_error_handling() {
+        use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let seen_key = Arc::new(Mutex::new(String::new()));
+        let fail_info = Arc::new(AtomicBool::new(false));
+
+        let app = Router::new()
+            .route(
+                "/emby/System/Info",
+                get({
+                    let sk = seen_key.clone();
+                    let fi = fail_info.clone();
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        *sk.lock() = q.get("api_key").cloned().unwrap_or_default();
+                        if fi.load(Ordering::SeqCst) {
+                            return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "bad key" })));
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "ServerName": "LivingRoom-Emby",
+                                "Version": "4.8.10.0",
+                                "OperatingSystemDisplayName": "Linux"
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/emby/Library/VirtualFolders",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "Name": "Anime",
+                            "ItemId": "lib-anime",
+                            "Locations": ["/media/anime", "/media/anime2"]
+                        }
+                    ]))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let mut srv = EmbyServerConfig {
+            id: "e1".into(),
+            name: "Main".into(),
+            enabled: true,
+            host: format!("http://{}/", addr),
+            public_host: String::new(),
+            api_key: "secret-emby-key".into(),
+            time_delay: 0,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        };
+
+        let res = dispatcher.test_emby_server(&srv).await.unwrap();
+        assert_eq!(seen_key.lock().as_str(), "secret-emby-key");
+        assert_eq!(res.server_name, "LivingRoom-Emby");
+        assert_eq!(res.version, "4.8.10.0");
+        assert_eq!(res.operating_system, "Linux");
+        assert_eq!(res.libraries.len(), 1);
+        assert_eq!(res.libraries[0].name, "Anime");
+        assert_eq!(res.libraries[0].item_id, "lib-anime");
+        assert_eq!(
+            res.libraries[0].locations,
+            vec!["/media/anime", "/media/anime2"]
+        );
+
+        // Non-success HTTP status returns error
+        fail_info.store(true, Ordering::SeqCst);
+        let err = dispatcher.test_emby_server(&srv).await.unwrap_err();
+        assert!(err.to_string().contains("401"));
+
+        // Empty api_key is rejected before network call
+        srv.api_key.clear();
+        let empty_err = dispatcher.test_emby_server(&srv).await.unwrap_err();
+        assert!(empty_err.to_string().contains("API Key"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
+        use axum::{
+            extract::{Path as AxumPath, Query},
+            http::{header, StatusCode},
+            routing::{get, post},
+            Json, Router,
+        };
+
+        let updated_payloads = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let poster_queries = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+
+        let app = Router::new()
+            .route(
+                "/emby/Library/Media/Updated",
+                post({
+                    let up = updated_payloads.clone();
+                    move |Json(body): Json<serde_json::Value>| async move {
+                        up.lock().push(body);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/emby/Items",
+                get(|| async { Json(json!({ "Items": [] })) }),
+            )
+            .route(
+                "/emby/Items/:item_id/Images/Primary",
+                get({
+                    let pq = poster_queries.clone();
+                    move |AxumPath(_id): AxumPath<String>,
+                          Query(q): Query<HashMap<String, String>>| async move {
+                        pq.lock().push(q);
+                        ([(header::CONTENT_TYPE, "image/jpeg")], b"img-ok".to_vec())
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-a".into(),
+            name: "Emby-A".into(),
+            enabled: true,
+            host: format!("http://{}/", addr),
+            public_host: "https://emby.example.com/".into(),
+            api_key: "k-123".into(),
+            time_delay: 0,
+            refresh_on_strm: true,
+            refresh_on_metadata: false,
+            refresh_on_wash: true,
+            path_mappings: vec![PathRule {
+                from_prefix: "/local/strm".into(),
+                to_prefix: "/emby/media".into(),
+            }],
+        };
+
+        // 1. notify_emby_changes honors refresh_on_metadata=false, path_mappings, and UpdateType
+        let events = vec![
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Movies/A/a.mkv".into(),
+                local_path: "/local/strm/Movies/A/a.strm".into(),
+                file_size: 10,
+            },
+            DownstreamChangeEvent {
+                action: "delete".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Movies/B/b.mkv".into(),
+                local_path: "/local/strm/Movies/B/b.strm".into(),
+                file_size: 0,
+            },
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "metadata".into(),
+                is_dir: false,
+                cloud_rel_path: "/Movies/C/poster.jpg".into(),
+                local_path: "/local/strm/Movies/C/poster.jpg".into(),
+                file_size: 50,
+            },
+        ];
+        let logs = dispatcher
+            .notify_emby_changes(&[srv.clone()], &events, &["/local/strm/Movies".into()])
+            .await;
+        assert_eq!(logs.len(), 1);
+        assert!(logs[0].contains("2 条变更"));
+        {
+            let recorded = updated_payloads.lock();
+            assert_eq!(recorded.len(), 1);
+            let updates = recorded[0]["Updates"].as_array().unwrap();
+            assert_eq!(updates.len(), 2);
+            assert!(updates
+                .iter()
+                .any(|u| u["Path"] == "/emby/media/Movies/A/a.strm" && u["UpdateType"] == "Created"));
+            assert!(updates
+                .iter()
+                .any(|u| u["Path"] == "/emby/media/Movies/B/b.strm" && u["UpdateType"] == "Deleted"));
+        }
+
+        // 2. manual_force_refresh_emby falls back to /emby/Library/Media/Updated when Items is empty
+        let manual = dispatcher
+            .manual_force_refresh_emby(&[srv.clone()], Some("emby-a"), "/local/strm/Movies/A", true, true)
+            .await
+            .unwrap();
+        assert_eq!(manual.len(), 1);
+        assert!(manual[0].contains("/Library/Media/Updated"));
+        assert!(manual[0].contains("/emby/media/Movies/A"));
+
+        // Non-matching server_id returns error
+        assert!(dispatcher
+            .manual_force_refresh_emby(&[srv.clone()], Some("unknown-id"), "/local/strm/Movies/A", false, false)
+            .await
+            .is_err());
+
+        // 3. proxy_emby_poster rejects invalid item_id and sends maxWidth=340, quality=85, api_key
+        for bad_id in ["", "../etc/passwd", "foo/bar", "id with space", "a?b=c"] {
+            let err = dispatcher
+                .proxy_emby_poster(&srv, bad_id)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("非法 Emby ItemId"),
+                "expected invalid item_id error for {:?}, got {}",
+                bad_id,
+                err
+            );
+        }
+        let (bytes, ct) = dispatcher.proxy_emby_poster(&srv, "item_42-ok").await.unwrap();
+        assert_eq!(bytes, b"img-ok");
+        assert_eq!(ct, "image/jpeg");
+        {
+            let qs = poster_queries.lock();
+            assert_eq!(qs.len(), 1);
+            assert_eq!(qs[0].get("maxWidth").map(String::as_str), Some("340"));
+            assert_eq!(qs[0].get("quality").map(String::as_str), Some("85"));
+            assert_eq!(qs[0].get("api_key").map(String::as_str), Some("k-123"));
+        }
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_notify_outbound_webhooks_all_formats_chunking_headers_and_hmac() {
+        use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
+
+        #[derive(Clone)]
+        struct CapturedReq {
+            headers: HashMap<String, String>,
+            body: Vec<u8>,
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::<CapturedReq>::new()));
+        let app = Router::new().route(
+            "/hook",
+            post({
+                let cap = captured.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    let mut hmap = HashMap::new();
+                    for (k, v) in &headers {
+                        if let Ok(s) = v.to_str() {
+                            hmap.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+                        }
+                    }
+                    cap.lock().push(CapturedReq {
+                        headers: hmap,
+                        body: body.to_vec(),
+                    });
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let secret = "webhook-hmac-secret";
+        let mut custom_headers = HashMap::new();
+        custom_headers.insert("X-Custom-Token".into(), "tok-999".into());
+
+        // 1. NativeJson format + custom header + User-Agent + HMAC-SHA256
+        let native_hook = OutboundWebhookConfig {
+            id: "h-native".into(),
+            name: "NativeHook".into(),
+            enabled: true,
+            url: format!("http://{}/hook", addr),
+            format: WebhookFormat::NativeJson,
+            custom_body_template: String::new(),
+            secret: secret.into(),
+            clear_secret: false,
+            headers: custom_headers.clone(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            timeout_seconds: 10,
+        };
+        let single_ev = vec![DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Movies/Demo/demo.mkv".into(),
+            local_path: "/strm/Movies/Demo/demo.strm".into(),
+            file_size: 4096,
+        }];
+        let logs = dispatcher
+            .notify_outbound_webhooks(&[native_hook], "MyTask", "drv-1", &single_ev, &[])
+            .await;
+        assert_eq!(logs, vec!["下游管道 [NativeHook] 投递成功"]);
+        {
+            let reqs = captured.lock();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(
+                reqs[0].headers.get("user-agent").map(String::as_str),
+                Some("clouddrive2/0.9.8 StrmFlow/0.2.0")
+            );
+            assert_eq!(
+                reqs[0].headers.get("x-custom-token").map(String::as_str),
+                Some("tok-999")
+            );
+            let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+            mac.update(&reqs[0].body);
+            let expected_sig = format!(
+                "sha256={}",
+                mac.finalize()
+                    .into_bytes()
+                    .iter()
+                    .map(|b| format!("{:02x}", b))
+                    .collect::<String>()
+            );
+            assert_eq!(
+                reqs[0].headers.get("x-strmflow-signature").map(String::as_str),
+                Some(expected_sig.as_str())
+            );
+            let parsed: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+            assert_eq!(parsed["event"], "strmflow.file_changes");
+            assert_eq!(parsed["task_name"], "MyTask");
+            assert_eq!(parsed["drive_id"], "drv-1");
+            assert_eq!(parsed["changes"][0]["cloud_path"], "/Movies/Demo/demo.mkv");
+            assert_eq!(parsed["changes"][0]["file_size"], 4096);
+        }
+
+        // 2. Clouddrive2Compat chunking: 25 events -> 2 chunks (20 + 5)
+        captured.lock().clear();
+        let cd2_hook = OutboundWebhookConfig {
+            id: "h-cd2".into(),
+            name: "CD2Hook".into(),
+            enabled: true,
+            url: format!("http://{}/hook", addr),
+            format: WebhookFormat::Clouddrive2Compat,
+            custom_body_template: String::new(),
+            secret: String::new(),
+            clear_secret: false,
+            headers: HashMap::new(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            timeout_seconds: 10,
+        };
+        let chunk_events: Vec<DownstreamChangeEvent> = (1..=25)
+            .map(|i| DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/Movies/Show{}/ep.mkv", i),
+                local_path: format!("/strm/Movies/Show{}/ep.strm", i),
+                file_size: 100,
+            })
+            .collect();
+        let cd2_logs = dispatcher
+            .notify_outbound_webhooks(&[cd2_hook], "MyTask", "drv-1", &chunk_events, &[])
+            .await;
+        assert_eq!(cd2_logs.len(), 2);
+        assert!(cd2_logs[0].contains("(批次 1/2)"));
+        assert!(cd2_logs[1].contains("(批次 2/2)"));
+        {
+            let reqs = captured.lock();
+            assert_eq!(reqs.len(), 2);
+            let mut sizes: Vec<usize> = reqs
+                .iter()
+                .map(|r| {
+                    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                    v["data"].as_array().unwrap().len()
+                })
+                .collect();
+            sizes.sort();
+            assert_eq!(sizes, vec![5, 20]);
+        }
+
+        // 3. CustomTemplate placeholders & notify_unmatched=false filtering
+        captured.lock().clear();
+        let tpl_hook = OutboundWebhookConfig {
+            id: "h-tpl".into(),
+            name: "TplHook".into(),
+            enabled: true,
+            url: format!("http://{}/hook", addr),
+            format: WebhookFormat::CustomTemplate,
+            custom_body_template:
+                r#"{"act":"{{ACTION}}","cp":"{{FILE_PATH}}","lp":"{{LOCAL_PATH}}","dir":{{IS_DIR}},"sz":{{FILE_SIZE}},"t":"{{TASK_NAME}}"}"#
+                    .into(),
+            secret: String::new(),
+            clear_secret: false,
+            headers: HashMap::new(),
+            path_mappings: vec![PathRule {
+                from_prefix: "/Movies".into(),
+                to_prefix: "/MountedMovies".into(),
+            }],
+            regex_mappings: vec![],
+            notify_unmatched: false,
+            expand_folder_delete: false,
+            timeout_seconds: 10,
+        };
+        let mixed_events = vec![
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Movies/Demo/demo.mkv".into(),
+                local_path: "/strm/Movies/Demo/demo.strm".into(),
+                file_size: 4096,
+            },
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Other/Skip/skip.mkv".into(),
+                local_path: "/strm/Other/Skip/skip.strm".into(),
+                file_size: 512,
+            },
+        ];
+        let tpl_logs = dispatcher
+            .notify_outbound_webhooks(&[tpl_hook], "TplTask", "drv-1", &mixed_events, &[])
+            .await;
+        assert_eq!(tpl_logs, vec!["下游管道 [TplHook] 投递成功"]);
+        {
+            let reqs = captured.lock();
+            assert_eq!(reqs.len(), 1);
+            let parsed: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+            assert_eq!(parsed["act"], "create");
+            assert_eq!(parsed["cp"], "/MountedMovies/Demo/demo.mkv");
+            assert_eq!(parsed["lp"], "/strm/Movies/Demo/demo.strm");
+            assert_eq!(parsed["dir"], false);
+            assert_eq!(parsed["sz"], 4096);
+            assert_eq!(parsed["t"], "TplTask");
+        }
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_get_post() {
+        use axum::{
+            body::Bytes,
+            extract::Query,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Unit tests for hit_filter_words (regex + invalid-regex literal fallback)
+        assert!(IntegrationDispatcher::hit_filter_words(
+            "Episode 01 [Trailer] added",
+            "\\[Trailer\\]"
+        ));
+        assert!(IntegrationDispatcher::hit_filter_words(
+            "Contains [unclosed literal",
+            "[unclosed"
+        ));
+        assert!(!IntegrationDispatcher::hit_filter_words(
+            "Normal movie sync",
+            "Trailer\nSample"
+        ));
+
+        let tg_hits = Arc::new(AtomicUsize::new(0));
+        let bot_hits = Arc::new(AtomicUsize::new(0));
+        let last_bot_key = Arc::new(Mutex::new(String::new()));
+        let last_get_query = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+        let last_post_body = Arc::new(Mutex::new(String::new()));
+        let last_custom_header = Arc::new(Mutex::new(String::new()));
+
+        let app = Router::new()
+            .route(
+                "/botTG_TOK/sendMessage",
+                post({
+                    let h = tg_hits.clone();
+                    move || async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            )
+            .route(
+                "/cgi-bin/webhook/send",
+                post({
+                    let h = bot_hits.clone();
+                    let lk = last_bot_key.clone();
+                    move |Query(q): Query<HashMap<String, String>>, Json(body): Json<serde_json::Value>| async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        *lk.lock() = q.get("key").cloned().unwrap_or_default();
+                        assert_eq!(body["msgtype"], "text");
+                        Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                    }
+                }),
+            )
+            .route(
+                "/custom-get",
+                get({
+                    let lq = last_get_query.clone();
+                    let lh = last_custom_header.clone();
+                    move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                        *lq.lock() = q;
+                        *lh.lock() = headers
+                            .get("x-notify-auth")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/custom-post",
+                post({
+                    let lb = last_post_body.clone();
+                    let lh = last_custom_header.clone();
+                    move |headers: HeaderMap, body: Bytes| async move {
+                        *lb.lock() = String::from_utf8_lossy(&body).to_string();
+                        *lh.lock() = headers
+                            .get("x-notify-auth")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}/", addr);
+
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_telegram_api_base(base.clone());
+
+        let mut cfg = AppConfig::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.bot_token = "TG_TOK".into();
+        cfg.telegram.chat_id = "999".into();
+        cfg.telegram.notify_realtime_strm = false;
+        cfg.telegram.notify_sync_task = true;
+        cfg.telegram.filter_words = "IGNORE_ME".into();
+
+        cfg.wechat.enabled = true;
+        cfg.wechat.mode = "webhook_bot".into();
+        cfg.wechat.proxy_url = base.clone();
+        cfg.wechat.bot_webhook_key = "bot-key-xyz".into();
+        cfg.wechat.notify_realtime_strm = true;
+        cfg.wechat.notify_sync_task = false;
+        cfg.wechat.filter_words = "SKIP_WC".into();
+
+        // 1. Category gating: realtime_strm sends to WeChat bot only, not Telegram
+        let res_rt = dispatcher
+            .broadcast_notification(&cfg, &dispatcher.lan_client, "realtime_strm", "Sync", "New ep")
+            .await;
+        assert_eq!(res_rt, vec!["企业微信群机器人推送成功"]);
+        assert_eq!(tg_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(bot_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(last_bot_key.lock().as_str(), "bot-key-xyz");
+
+        // 2. Filter words suppress matching non-test notifications
+        let res_filtered = dispatcher
+            .broadcast_notification(
+                &cfg,
+                &dispatcher.lan_client,
+                "sync_task",
+                "Title",
+                "Contains IGNORE_ME token",
+            )
+            .await;
+        assert!(res_filtered.is_empty());
+        assert_eq!(tg_hits.load(Ordering::SeqCst), 0);
+
+        // 3. Category "test" bypasses enabled=false and filter_words
+        cfg.telegram.enabled = false;
+        cfg.wechat.enabled = false;
+        let res_test = dispatcher
+            .broadcast_notification(
+                &cfg,
+                &dispatcher.lan_client,
+                "test",
+                "Test",
+                "IGNORE_ME and SKIP_WC",
+            )
+            .await;
+        assert_eq!(
+            res_test,
+            vec![
+                "Telegram 消息推送成功".to_string(),
+                "企业微信群机器人推送成功".to_string(),
+            ]
+        );
+
+        // 4. Empty webhook_bot key returns error
+        let mut empty_bot = cfg.wechat.clone();
+        empty_bot.bot_webhook_key.clear();
+        assert!(dispatcher.send_wechat(&empty_bot, "hi").await.is_err());
+
+        // 5. send_custom_notify GET and POST paths
+        let mut hdrs = HashMap::new();
+        hdrs.insert("X-Notify-Auth".into(), "secret-hdr".into());
+        let custom_get = CustomMessageNotifyConfig {
+            enabled: true,
+            name: "BarkGet".into(),
+            url: format!("{}custom-get?t={{{{title}}}}&c={{{{content}}}}", base),
+            method: "GET".into(),
+            body_template: String::new(),
+            headers: hdrs.clone(),
+        };
+        let get_msg = dispatcher
+            .send_custom_notify(&custom_get, "Hello World", "Line 1&2")
+            .await
+            .unwrap();
+        assert_eq!(get_msg, "BarkGet 推送成功");
+        assert_eq!(
+            last_get_query.lock().get("t").map(String::as_str),
+            Some("Hello World")
+        );
+        assert_eq!(
+            last_get_query.lock().get("c").map(String::as_str),
+            Some("Line 1&2")
+        );
+        assert_eq!(last_custom_header.lock().as_str(), "secret-hdr");
+
+        let custom_post = CustomMessageNotifyConfig {
+            enabled: true,
+            name: "HookPost".into(),
+            url: format!("{}custom-post", base),
+            method: "POST".into(),
+            body_template: r#"{"title":"{{title}}","body":"{{content}}"}"#.into(),
+            headers: hdrs,
+        };
+        let post_msg = dispatcher
+            .send_custom_notify(&custom_post, "Say \"Hi\"", "Line1\nLine2")
+            .await
+            .unwrap();
+        assert_eq!(post_msg, "HookPost 推送成功");
+        let parsed_post: serde_json::Value =
+            serde_json::from_str(last_post_body.lock().as_str()).unwrap();
+        assert_eq!(parsed_post["title"], "Say \"Hi\"");
+        assert_eq!(parsed_post["body"], "Line1\nLine2");
+
+        handle.abort();
+    }
 }
