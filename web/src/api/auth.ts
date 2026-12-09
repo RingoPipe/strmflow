@@ -1,0 +1,32 @@
+import type { ActiveJob, DashboardMediaResp, OverviewResp } from '../types/common';
+import type { AppConfig } from '../types/config';
+import { type ApiRequestOptions, purgeLegacyStoredToken, req } from './client';
+
+export const authApi = {
+  authStatus: (opts?: ApiRequestOptions) =>
+    req<{ auth_enabled: boolean; username?: string }>('/api/auth/status', { signal: opts?.signal }),
+  login: (username: string, password: string) => {
+    purgeLegacyStoredToken();
+    return req<{ ok: boolean; username: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  },
+  logout: () => {
+    purgeLegacyStoredToken();
+    return req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
+  getOverview: (opts?: ApiRequestOptions) =>
+    req<OverviewResp>('/api/overview', { signal: opts?.signal }),
+  listActiveJobs: (opts?: ApiRequestOptions) =>
+    req<ActiveJob[]>('/api/jobs/active', { signal: opts?.signal }),
+  pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
+  resumeJob: (id: string) => req(`/api/jobs/${id}/resume`, { method: 'POST' }),
+  cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
+  getConfig: (opts?: ApiRequestOptions) =>
+    req<AppConfig>('/api/config', { signal: opts?.signal }),
+  saveConfig: (cfg: AppConfig) =>
+    req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getDashboardMedia: (opts?: ApiRequestOptions) =>
+    req<DashboardMediaResp>('/api/dashboard/media', { signal: opts?.signal }),
+};

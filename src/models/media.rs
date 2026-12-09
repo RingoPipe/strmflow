@@ -23,6 +23,13 @@ pub struct MediaActivityRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbyLibraryBrief {
+    pub name: String,
+    pub item_id: String,
+    pub locations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbyLibrarySummary {
     pub server_id: String,
     pub server_name: String,
@@ -31,7 +38,7 @@ pub struct EmbyLibrarySummary {
     pub movie_count: i64,
     pub series_count: i64,
     pub episode_count: i64,
-    pub libraries: Vec<crate::integrations::EmbyLibraryBrief>,
+    pub libraries: Vec<EmbyLibraryBrief>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

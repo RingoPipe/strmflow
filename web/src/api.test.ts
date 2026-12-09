@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { api, purgeLegacyStoredToken } from './api';
+import { ApiError, api, purgeLegacyStoredToken } from './api';
 import { fetchMock } from './test/setup';
 import { jsonResponse } from './test/fixtures';
 
@@ -25,9 +25,10 @@ describe('api legacy token cleanup', () => {
 
 describe('api req() wrapper', () => {
   it('sends same-origin credentials and no-store cache without Authorization header', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true, username: 'admin' }));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true }));
     const res = await api.authStatus();
-    expect(res).toEqual({ auth_enabled: true, username: 'admin' });
+    expect(res).toEqual({ auth_enabled: true });
+    expect(res.username).toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/auth/status');
     expect((init?.headers as Record<string, string>)['Authorization']).toBeUndefined();
@@ -53,5 +54,80 @@ describe('api req() wrapper', () => {
     fetchMock.mockResolvedValueOnce(new Response('', { status: 200 }));
     const result = await api.pauseJob('job-1');
     expect(result).toEqual({});
+  });
+
+  it('guards JSON.parse on non-JSON HTTP error responses with HTTP status', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>', {
+        status: 502,
+        statusText: 'Bad Gateway',
+        headers: { 'Content-Type': 'text/html' },
+      })
+    );
+    await expect(api.getOverview()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).not.toBeInstanceOf(SyntaxError);
+      expect((err as ApiError).status).toBe(502);
+      expect((err as ApiError).message).toContain('502');
+      return true;
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response('Upstream service unavailable', {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    );
+    await expect(api.getConfig()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(503);
+      expect((err as ApiError).message).toContain('HTTP 503');
+      expect((err as ApiError).message).toContain('Upstream service unavailable');
+      return true;
+    });
+  });
+
+  it('guards JSON.parse on non-JSON HTTP 200 responses with clear ApiError', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response('<html><title>Proxy Login</title></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      })
+    );
+    await expect(api.getOverview()).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).not.toBeInstanceOf(SyntaxError);
+      expect((err as ApiError).status).toBe(200);
+      expect((err as ApiError).message).toContain('HTTP 200');
+      expect((err as ApiError).message).toContain('Proxy Login');
+      return true;
+    });
+  });
+
+  it('aliases fmGenerateStrm to fmSync posting to /api/fm/sync', async () => {
+    expect(api.fmGenerateStrm).toBe(api.fmSync);
+    const payload = { drive_id: 'drv-1', item_ids: ['node-1'] };
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        dry_run: false,
+        output_dir: '/strm',
+        succeeded: 1,
+        failed: 0,
+        strm_created: 1,
+        strm_updated: 0,
+        meta_downloaded: 0,
+        meta_uploaded: 0,
+        skipped: 0,
+        messages: [],
+        errors: [],
+      })
+    );
+    const res = await api.fmGenerateStrm(payload);
+    expect(res.strm_created).toBe(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/fm/sync');
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBe(JSON.stringify(payload));
   });
 });

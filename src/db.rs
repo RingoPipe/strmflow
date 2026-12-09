@@ -2,7 +2,7 @@ use crate::models::*;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use parking_lot::{Condvar, Mutex, RwLock};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -14,12 +14,73 @@ use std::time::Instant;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const READER_POOL_SIZE: usize = 6;
+const SQLITE_IN_CHUNK_SIZE: usize = 500;
+
+fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
+    let date = now.date_naive();
+    let start_naive = date.and_hms_opt(0, 0, 0).expect("valid UTC midnight");
+    let end_naive = (date + chrono::Days::new(1))
+        .and_hms_opt(0, 0, 0)
+        .expect("valid next UTC midnight");
+    let start = DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc);
+    let end = DateTime::<Utc>::from_naive_utc_and_offset(end_naive, Utc);
+    (start.to_rfc3339(), end.to_rfc3339())
+}
 
 const DRIVE_SELECT_COLS: &str = "drive_id, account_id, drive_name, is_team_drive, start_page_token,
                     watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
                     last_full_sync_at, last_inc_sync_at, remark, pool_id,
                     pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
                     pull_stream_cap";
+
+const GD_NODES_FTS5_TRIGGERS_SQL: &str = "
+            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ai AFTER INSERT ON gd_nodes BEGIN
+                INSERT INTO gd_nodes_fts(rowid, name) VALUES (new.rowid, new.name);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ad AFTER DELETE ON gd_nodes BEGIN
+                INSERT INTO gd_nodes_fts(gd_nodes_fts, rowid, name) VALUES('delete', old.rowid, old.name);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_au AFTER UPDATE OF name ON gd_nodes
+            WHEN old.name != new.name BEGIN
+                INSERT INTO gd_nodes_fts(gd_nodes_fts, rowid, name) VALUES('delete', old.rowid, old.name);
+                INSERT INTO gd_nodes_fts(rowid, name) VALUES (new.rowid, new.name);
+            END;";
+
+const DROP_GD_NODES_FTS5_TRIGGERS_SQL: &str = "
+            DROP TRIGGER IF EXISTS gd_nodes_fts_ai;
+            DROP TRIGGER IF EXISTS gd_nodes_fts_ad;
+            DROP TRIGGER IF EXISTS gd_nodes_fts_au;";
+
+const FTS5_BULK_REBUILD_MIN_ROWS: usize = 256;
+
+fn should_use_bulk_fts5_rebuild_for_replace(
+    existing_drive_nodes: usize,
+    incoming_nodes: usize,
+    total_nodes: usize,
+) -> bool {
+    let changed_rows = existing_drive_nodes.saturating_add(incoming_nodes);
+    if changed_rows < FTS5_BULK_REBUILD_MIN_ROWS {
+        return false;
+    }
+    let remaining_nodes = total_nodes.saturating_sub(existing_drive_nodes);
+    let total_nodes_after = remaining_nodes
+        .saturating_add(incoming_nodes)
+        .saturating_add(1);
+    total_nodes_after <= changed_rows.saturating_mul(3)
+}
+
+fn should_use_bulk_fts5_rebuild_for_delete(
+    existing_drive_nodes: usize,
+    total_nodes: usize,
+) -> bool {
+    if existing_drive_nodes < FTS5_BULK_REBUILD_MIN_ROWS {
+        return false;
+    }
+    let remaining_nodes = total_nodes.saturating_sub(existing_drive_nodes);
+    remaining_nodes.saturating_mul(2) <= existing_drive_nodes
+}
 
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -524,6 +585,8 @@ impl Database {
                 remark TEXT NOT NULL DEFAULT '',
                 pool_id TEXT NOT NULL DEFAULT ''
             );
+            CREATE INDEX IF NOT EXISTS idx_drives_watch_channel
+                ON gd_drives(watch_channel_id);
 
             CREATE TABLE IF NOT EXISTS gd_nodes (
                 id TEXT PRIMARY KEY,
@@ -551,6 +614,9 @@ impl Database {
                 ON gd_nodes(parent_id);
             CREATE INDEX IF NOT EXISTS idx_nodes_drive_trashed_dir_name
                 ON gd_nodes(drive_id, trashed, is_dir DESC, name ASC);
+            CREATE INDEX IF NOT EXISTS idx_nodes_drive_parent_dir_name
+                ON gd_nodes(drive_id, parent_id, is_dir DESC, name ASC)
+                WHERE trashed = 0;
 
             CREATE TABLE IF NOT EXISTS sync_tasks (
                 id TEXT PRIMARY KEY,
@@ -574,6 +640,8 @@ impl Database {
                 task_id TEXT NOT NULL,
                 json TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_sync_history_created
+                ON sync_history(created_at);
 
             CREATE TABLE IF NOT EXISTS media_activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -715,28 +783,16 @@ impl Database {
             .unwrap_or(0)
             != 0;
 
-        let setup_res = conn.execute_batch(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS gd_nodes_fts USING fts5(
-                name,
-                content='gd_nodes',
-                content_rowid='rowid',
-                tokenize='trigram'
-            );
-
-            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ai AFTER INSERT ON gd_nodes BEGIN
-                INSERT INTO gd_nodes_fts(rowid, name) VALUES (new.rowid, new.name);
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ad AFTER DELETE ON gd_nodes BEGIN
-                INSERT INTO gd_nodes_fts(gd_nodes_fts, rowid, name) VALUES('delete', old.rowid, old.name);
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_au AFTER UPDATE OF name ON gd_nodes
-            WHEN old.name != new.name BEGIN
-                INSERT INTO gd_nodes_fts(gd_nodes_fts, rowid, name) VALUES('delete', old.rowid, old.name);
-                INSERT INTO gd_nodes_fts(rowid, name) VALUES (new.rowid, new.name);
-            END;",
-        );
+        let setup_res = conn
+            .execute_batch(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS gd_nodes_fts USING fts5(
+                    name,
+                    content='gd_nodes',
+                    content_rowid='rowid',
+                    tokenize='trigram'
+                );",
+            )
+            .and_then(|_| conn.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL));
 
         if let Err(err) = setup_res {
             tracing::warn!(
@@ -1279,10 +1335,18 @@ impl BlockingReadDb {
     }
 
     pub fn find_drive_by_channel(&self, channel_id: &str) -> Result<Option<DriveRecord>> {
-        Ok(self
-            .list_drives()?
-            .into_iter()
-            .find(|d| !d.watch_channel_id.is_empty() && d.watch_channel_id == channel_id))
+        if channel_id.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.read_conn();
+        let sql = format!(
+            "SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
+            DRIVE_SELECT_COLS
+        );
+        let row = conn
+            .query_row(&sql, params![channel_id], Self::drive_record_from_row)
+            .optional()?;
+        Ok(row)
     }
 }
 
@@ -1394,18 +1458,58 @@ impl BlockingWriteDb {
     }
 
     pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
-        let conn = self.lock_writer();
-        let tx = conn.unchecked_transaction()?;
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let use_bulk_fts5_rebuild = if self.inner.fts5_trigram_enabled {
+            let existing_drive_nodes: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1",
+                    params![drive_id],
+                    |r| r.get::<_, i64>(0),
+                )?
+                .max(0) as usize;
+            let total_nodes: usize = tx
+                .query_row("SELECT COUNT(*) FROM gd_nodes", [], |r| r.get::<_, i64>(0))?
+                .max(0) as usize;
+            should_use_bulk_fts5_rebuild_for_delete(existing_drive_nodes, total_nodes)
+        } else {
+            false
+        };
+        if use_bulk_fts5_rebuild {
+            tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
+        }
         tx.execute("DELETE FROM gd_nodes WHERE drive_id = ?1", params![drive_id])?;
         tx.execute("DELETE FROM gd_account_drive_roles WHERE drive_id = ?1", params![drive_id])?;
         tx.execute("DELETE FROM gd_drives WHERE drive_id = ?1", params![drive_id])?;
+        if use_bulk_fts5_rebuild {
+            tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
+            tx.execute("INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
 
     pub fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {
         let mut conn = self.lock_writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let use_bulk_fts5_rebuild = if self.inner.fts5_trigram_enabled {
+            let existing_drive_nodes: usize = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1",
+                    params![drive.drive_id],
+                    |r| r.get::<_, i64>(0),
+                )?
+                .max(0) as usize;
+            let total_nodes: usize = tx
+                .query_row("SELECT COUNT(*) FROM gd_nodes", [], |r| r.get::<_, i64>(0))?
+                .max(0) as usize;
+            should_use_bulk_fts5_rebuild_for_replace(existing_drive_nodes, nodes.len(), total_nodes)
+        } else {
+            false
+        };
+        if use_bulk_fts5_rebuild {
+            tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
+        }
         tx.execute(
             "DELETE FROM gd_nodes WHERE drive_id = ?1",
             params![drive.drive_id],
@@ -1456,6 +1560,10 @@ impl BlockingWriteDb {
                 Utc::now().to_rfc3339()
             ],
         )?;
+        if use_bulk_fts5_rebuild {
+            tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
+            tx.execute("INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1636,6 +1744,127 @@ impl BlockingReadDb {
             )?);
         }
         Ok(paths)
+    }
+
+    /// Batch-loads nodes and resolves their full paths on a single read connection.
+    ///
+    /// - Chunks `IN (...)` queries to at most `SQLITE_IN_CHUNK_SIZE` (500) IDs.
+    /// - Reuses `resolve_ancestor_path_cached` so shared ancestor chains are walked once.
+    /// - Matches exact `(get_node(id), resolve_node_path(id))` semantics (including `trashed` nodes
+    ///   returning `(node, None)`).
+    pub fn get_nodes_with_paths_batch(
+        &self,
+        file_ids: &[&str],
+    ) -> Result<HashMap<String, (CloudNode, Option<String>)>> {
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for &id in file_ids {
+            if !id.is_empty() && seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let conn = self.read_conn();
+        let mut nodes_by_id: HashMap<String, CloudNode> = HashMap::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE id IN ({})",
+                placeholders
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| {
+                Ok(CloudNode {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    name: r.get(3)?,
+                    mime_type: r.get(4)?,
+                    is_dir: r.get::<_, i64>(5)? != 0,
+                    size: r.get(6)?,
+                    md5_checksum: r.get(7)?,
+                    modified_time: r.get(8)?,
+                    shortcut_target_id: r.get(9)?,
+                    shortcut_target_mime: r.get(10)?,
+                    trashed: r.get::<_, i64>(11)? != 0,
+                })
+            })?;
+            for row in rows {
+                let node = row?;
+                nodes_by_id.insert(node.id.clone(), node);
+            }
+        }
+
+        if nodes_by_id.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut path_cache: HashMap<String, Option<String>> =
+            HashMap::with_capacity(nodes_by_id.len());
+        let mut anc_stmt = conn.prepare_cached(
+            "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
+        )?;
+        let mut fetch_node = |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
+            if let Some(n) = nodes_by_id.get(id) {
+                return Ok(Some((
+                    n.id.clone(),
+                    n.drive_id.clone(),
+                    n.parent_id.clone(),
+                    n.name.clone(),
+                    n.trashed,
+                )));
+            }
+            anc_stmt
+                .query_row(params![id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                })
+                .optional()
+                .map_err(Into::into)
+        };
+
+        let mut resolved_paths: HashMap<String, Option<String>> =
+            HashMap::with_capacity(nodes_by_id.len());
+        for (id, n) in &nodes_by_id {
+            let path = if n.trashed {
+                path_cache.insert(id.clone(), None);
+                None
+            } else {
+                let seg = Database::sanitize_drive_segment(&n.name);
+                let resolved = if n.parent_id.is_empty() || n.id == n.drive_id {
+                    Some(format!("/{}", seg))
+                } else if n.parent_id == n.id {
+                    None
+                } else {
+                    Self::resolve_ancestor_path_cached(&n.parent_id, &mut path_cache, &mut fetch_node)?
+                        .map(|parent_path| format!("{}/{}", parent_path, seg))
+                };
+                path_cache.insert(id.clone(), resolved.clone());
+                resolved
+            };
+            resolved_paths.insert(id.clone(), path);
+        }
+
+        let mut out = HashMap::with_capacity(nodes_by_id.len());
+        for (id, node) in nodes_by_id {
+            let path = resolved_paths.remove(&id).flatten();
+            out.insert(id, (node, path));
+        }
+        Ok(out)
     }
 }
 
@@ -2098,7 +2327,7 @@ impl BlockingReadDb {
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-             FROM gd_nodes
+             FROM gd_nodes INDEXED BY idx_nodes_drive_parent_dir_name
              WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0
              ORDER BY is_dir DESC, name ASC
              LIMIT 1000",
@@ -2259,33 +2488,38 @@ impl BlockingReadDb {
         } else {
             (cap * 4).min(2000)
         };
-        let use_fts5 =
-            self.inner.fts5_trigram_enabled && kw.chars().count() >= 3 && !kw.contains('\0');
+        const FTS5_BROAD_MATCH_THRESHOLD: i64 = 2000;
+        let use_fts5 = self.inner.fts5_trigram_enabled
+            && !dir_only
+            && kw.chars().count() >= 3
+            && !kw.contains('\0');
 
         let conn = self.read_conn();
-        let nodes: Vec<CloudNode> = if use_fts5 {
-            let fts_query = Self::escape_fts5_trigram_query(kw);
-            let sql = if dir_only {
-                "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
-                 FROM gd_nodes_fts f
-                 CROSS JOIN gd_nodes g ON g.rowid = f.rowid
-                 WHERE f.name MATCH ?1
-                   AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0 AND g.is_dir = 1
-                   AND g.name LIKE ?3 ESCAPE '\\'
-                 ORDER BY g.is_dir DESC, g.name ASC
-                 LIMIT ?4"
-            } else {
-                "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
-                 FROM gd_nodes_fts f
-                 CROSS JOIN gd_nodes g ON g.rowid = f.rowid
-                 WHERE f.name MATCH ?1
-                   AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
-                   AND g.name LIKE ?3 ESCAPE '\\'
-                 ORDER BY g.is_dir DESC, g.name ASC
-                 LIMIT ?4"
-            };
+        let fts_query = if use_fts5 {
+            let candidate = Self::escape_fts5_trigram_query(kw);
+            let mut probe_stmt = conn.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts WHERE name MATCH ?1 LIMIT 1 OFFSET ?2)",
+            )?;
+            let is_broad: bool = probe_stmt
+                .query_row(params![&candidate, FTS5_BROAD_MATCH_THRESHOLD], |r| {
+                    r.get::<_, i64>(0)
+                })?
+                != 0;
+            if is_broad { None } else { Some(candidate) }
+        } else {
+            None
+        };
+
+        let nodes: Vec<CloudNode> = if let Some(fts_query) = fts_query {
+            let sql = "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                              g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                       FROM gd_nodes_fts f
+                       CROSS JOIN gd_nodes g ON g.rowid = f.rowid
+                       WHERE f.name MATCH ?1
+                         AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
+                         AND g.name LIKE ?3 ESCAPE '\\'
+                       ORDER BY g.is_dir DESC, g.name ASC
+                       LIMIT ?4";
             let mut stmt = conn.prepare_cached(sql)?;
             let rows = stmt.query_map(
                 params![fts_query, drive_id, pattern, fetch_cap],
@@ -2756,6 +2990,54 @@ impl BlockingReadDb {
             .unwrap_or(false))
     }
 
+    /// Batch-loads stored MD5 checksums from `self_uploads` for the given `file_ids`
+    /// using chunked `IN (...)` queries (`<= 500` IDs per query).
+    pub fn get_self_upload_md5s_batch(&self, file_ids: &[&str]) -> Result<HashMap<String, String>> {
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for &id in file_ids {
+            if !id.is_empty() && seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let conn = self.read_conn();
+        let mut out = HashMap::new();
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT file_id, md5_checksum FROM self_uploads WHERE file_id IN ({})",
+                placeholders
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (fid, md5) = row?;
+                out.insert(fid, md5);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn is_self_upload_match(
+        stored_md5s: &HashMap<String, String>,
+        file_id: &str,
+        md5_checksum: &str,
+    ) -> bool {
+        stored_md5s
+            .get(file_id)
+            .map(|m| m == md5_checksum || md5_checksum.is_empty())
+            .unwrap_or(false)
+    }
+
     pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
@@ -2906,12 +3188,16 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
+        self.count_completed_runs_at(Utc::now())
+    }
+
+    pub(crate) fn count_completed_runs_at(&self, now: DateTime<Utc>) -> Result<(usize, usize)> {
         let conn = self.read_conn();
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
-        let today_prefix = Utc::now().format("%Y-%m-%d").to_string();
+        let (day_start, next_day_start) = utc_day_bounds(now);
         let today: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sync_history WHERE created_at LIKE ?1",
-            params![format!("{}%", today_prefix)],
+            "SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+            params![day_start, next_day_start],
             |r| r.get(0),
         )?;
         Ok((today as usize, total as usize))
@@ -3108,17 +3394,23 @@ impl BlockingReadDb {
     }
 
     pub fn count_today_media_activities(&self) -> Result<(usize, usize)> {
+        self.count_today_media_activities_at(Utc::now())
+    }
+
+    pub(crate) fn count_today_media_activities_at(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<(usize, usize)> {
         let conn = self.read_conn();
-        let today_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
-        let added: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('added', 'updated')",
-            params![today_prefix],
-            |r| r.get(0),
-        )?;
-        let deleted: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('deleted', 'folder_deleted')",
-            params![today_prefix],
-            |r| r.get(0),
+        let (day_start, next_day_start) = utc_day_bounds(now);
+        let (added, deleted): (i64, i64) = conn.query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN action IN ('added', 'updated') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN action IN ('deleted', 'folder_deleted') THEN 1 ELSE 0 END), 0)
+             FROM media_activity
+             WHERE created_at >= ?1 AND created_at < ?2",
+            params![day_start, next_day_start],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok((added as usize, deleted as usize))
     }
@@ -4041,6 +4333,281 @@ mod tests {
         .expect("FTS5 integrity-check must succeed");
     }
 
+    fn assert_fts5_triggers_present(db: &BlockingReadDb) {
+        let conn = db.inner.writer.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'trigger'
+                   AND name IN ('gd_nodes_fts_ai', 'gd_nodes_fts_ad', 'gd_nodes_fts_au')
+                 ORDER BY name ASC",
+            )
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["gd_nodes_fts_ad", "gd_nodes_fts_ai", "gd_nodes_fts_au"],
+            "all three FTS5 triggers must exist in sqlite_master"
+        );
+    }
+
+    fn make_bulk_nodes(drive_id: &str, prefix: &str, count: usize) -> Vec<CloudNode> {
+        let dir_id = format!("{}_dir", drive_id);
+        let mut nodes = Vec::with_capacity(count);
+        nodes.push(sample_node(&dir_id, drive_id, drive_id, "BulkSeason", true));
+        for i in 1..count {
+            nodes.push(sample_node(
+                &format!("{}_f_{}", drive_id, i),
+                drive_id,
+                &dir_id,
+                &format!("{}Episode_{:04}.mkv", prefix, i),
+                false,
+            ));
+        }
+        nodes
+    }
+
+    #[test]
+    fn test_fts5_bulk_rebuild_thresholds() {
+        // replace_drive_tree: requires existing + incoming >= 256 and total_after <= changed * 3
+        assert!(!should_use_bulk_fts5_rebuild_for_replace(0, 255, 0));
+        assert!(should_use_bulk_fts5_rebuild_for_replace(0, 256, 0));
+        assert!(should_use_bulk_fts5_rebuild_for_replace(128, 128, 128));
+        // Multi-drive: small drive (260 incoming, 0 existing) inside large library (1200 existing)
+        // total_after = 1200 + 260 + 1 = 1461 > 260 * 3 = 780 -> stay on active triggers
+        assert!(!should_use_bulk_fts5_rebuild_for_replace(0, 260, 1200));
+        // Multi-drive: dominant drive (1000 incoming, 0 existing) alongside 500 other nodes
+        // total_after = 500 + 1000 + 1 = 1501 <= 1000 * 3 = 3000 -> use bulk rebuild
+        assert!(should_use_bulk_fts5_rebuild_for_replace(0, 1000, 500));
+
+        // delete_drive: requires existing >= 256 and remaining * 2 <= existing
+        assert!(!should_use_bulk_fts5_rebuild_for_delete(255, 255));
+        assert!(should_use_bulk_fts5_rebuild_for_delete(256, 256));
+        // Multi-drive: deleting 260 nodes when 1200 remain -> 1200 * 2 > 260 -> stay on triggers
+        assert!(!should_use_bulk_fts5_rebuild_for_delete(260, 1460));
+        // Multi-drive: deleting 1000 nodes when 500 remain -> 500 * 2 <= 1000 -> use bulk rebuild
+        assert!(should_use_bulk_fts5_rebuild_for_delete(1000, 1500));
+        assert!(!should_use_bulk_fts5_rebuild_for_delete(1000, 1501));
+    }
+
+    #[test]
+    fn test_fts5_bulk_rebuild_replace_and_delete_single_and_multi_drive() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fts5_bulk_rebuild.db"))
+            .unwrap()
+            .blocking();
+        assert!(db.inner.fts5_trigram_enabled);
+
+        // 1. Single-drive bulk replace (>= 256 rows -> bulk rebuild path)
+        let drv_single = sample_drive("drv_single", "SingleDrive");
+        db.upsert_drive(&drv_single).unwrap();
+        let single_nodes_v1 = make_bulk_nodes("drv_single", "Alpha", 300);
+        db.replace_drive_tree(&drv_single, &single_nodes_v1).unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert_eq!(
+            db.search_drive_nodes("drv_single", "AlphaEpisode_0299", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Replace again with new names (existing=301, incoming=300 -> bulk rebuild path)
+        let single_nodes_v2 = make_bulk_nodes("drv_single", "Bravo", 300);
+        db.replace_drive_tree(&drv_single, &single_nodes_v2).unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert!(db
+            .search_drive_nodes("drv_single", "AlphaEpisode_0299", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_drive_nodes("drv_single", "BravoEpisode_0150", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Incremental mutation after bulk rebuild confirms recreated triggers are active.
+        db.upsert_node(&sample_node(
+            "drv_single_inc",
+            "drv_single",
+            "drv_single_dir",
+            "CharlieIncremental.mkv",
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            db.search_drive_nodes("drv_single", "CharlieIncremental", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_fts5_integrity(&db);
+
+        // Single-drive bulk delete (>= 256 rows, remaining=0 -> bulk rebuild path)
+        db.delete_drive("drv_single").unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert!(db
+            .search_drive_nodes("drv_single", "BravoEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+
+        // 2. Multi-drive fixture: large drive + small drive
+        let drv_big = sample_drive("drv_big", "BigDrive");
+        let drv_small = sample_drive("drv_small", "SmallDrive");
+        db.upsert_drive(&drv_big).unwrap();
+        db.upsert_drive(&drv_small).unwrap();
+
+        let big_nodes = make_bulk_nodes("drv_big", "BigShow", 1200);
+        db.replace_drive_tree(&drv_big, &big_nodes).unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+
+        // Small drive (>= 256 rows, but total_after=1462 > 260*3=780 -> keeps active triggers)
+        let small_nodes = make_bulk_nodes("drv_small", "SmallShow", 260);
+        db.replace_drive_tree(&drv_small, &small_nodes).unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert_eq!(
+            db.search_drive_nodes("drv_small", "SmallShowEpisode_0259", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.search_drive_nodes("drv_big", "BigShowEpisode_1199", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Deleting small drive while big drive remains (remaining*2 > existing -> active triggers)
+        db.delete_drive("drv_small").unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert!(db
+            .search_drive_nodes("drv_small", "SmallShowEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_drive_nodes("drv_big", "BigShowEpisode_0500", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Re-add small drive, then delete big drive (remaining=261, existing=1201, 522 <= 1201 -> bulk rebuild)
+        db.upsert_drive(&drv_small).unwrap();
+        db.replace_drive_tree(&drv_small, &small_nodes).unwrap();
+        db.delete_drive("drv_big").unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert!(db
+            .search_drive_nodes("drv_big", "BigShowEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.search_drive_nodes("drv_small", "SmallShowEpisode_0100", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_fts5_bulk_rebuild_rollback_restores_triggers_and_integrity() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("fts5_bulk_rollback.db"))
+            .unwrap()
+            .blocking();
+        assert!(db.inner.fts5_trigram_enabled);
+
+        let drive = sample_drive("drv_rb", "RollbackDrive");
+        db.upsert_drive(&drive).unwrap();
+        let initial_nodes = make_bulk_nodes("drv_rb", "Stable", 300);
+        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+
+        // 1. Force replace_drive_tree to fail AFTER DROP_GD_NODES_FTS5_TRIGGERS_SQL has run.
+        {
+            let conn = db.inner.writer.lock();
+            conn.execute_batch(
+                "CREATE TRIGGER test_abort_bulk_replace BEFORE INSERT ON gd_nodes
+                 WHEN new.id = 'boom_replace_node' BEGIN
+                     SELECT RAISE(ABORT, 'injected replace_drive_tree failure');
+                 END;",
+            )
+            .unwrap();
+        }
+        let mut failing_nodes = make_bulk_nodes("drv_rb", "Broken", 300);
+        failing_nodes.push(sample_node(
+            "boom_replace_node",
+            "drv_rb",
+            "drv_rb_dir",
+            "BoomNode.mkv",
+            false,
+        ));
+        let replace_err = db.replace_drive_tree(&drive, &failing_nodes);
+        assert!(
+            replace_err.is_err(),
+            "replace_drive_tree must fail when injected trigger aborts"
+        );
+        {
+            let conn = db.inner.writer.lock();
+            conn.execute_batch("DROP TRIGGER IF EXISTS test_abort_bulk_replace;")
+                .unwrap();
+        }
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert_eq!(
+            db.search_drive_nodes("drv_rb", "StableEpisode_0100", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(db
+            .search_drive_nodes("drv_rb", "BrokenEpisode", "all", 10)
+            .unwrap()
+            .is_empty());
+
+        // 2. Force delete_drive to fail AFTER DROP_GD_NODES_FTS5_TRIGGERS_SQL has run.
+        {
+            let conn = db.inner.writer.lock();
+            conn.execute_batch(
+                "CREATE TRIGGER test_abort_bulk_delete BEFORE DELETE ON gd_drives
+                 WHEN old.drive_id = 'drv_rb' BEGIN
+                     SELECT RAISE(ABORT, 'injected delete_drive failure');
+                 END;",
+            )
+            .unwrap();
+        }
+        let delete_err = db.delete_drive("drv_rb");
+        assert!(
+            delete_err.is_err(),
+            "delete_drive must fail when injected trigger aborts"
+        );
+        {
+            let conn = db.inner.writer.lock();
+            conn.execute_batch("DROP TRIGGER IF EXISTS test_abort_bulk_delete;")
+                .unwrap();
+        }
+        assert_fts5_triggers_present(&db);
+        assert_fts5_integrity(&db);
+        assert_eq!(
+            db.search_drive_nodes("drv_rb", "StableEpisode_0250", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn test_search_drive_nodes_parity_across_queries_and_filters() {
         let tmp = TempDir::new().unwrap();
@@ -4504,6 +5071,127 @@ mod tests {
             "FTS5 + cached batch path resolution ({:.2} ms) should beat baseline ({:.2} ms)",
             opt_med_ms,
             base_med_ms
+        );
+    }
+
+    #[test]
+    fn test_search_drive_nodes_50k_broad_match_parity_and_latency() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("bench_50k_broad.db"))
+            .unwrap()
+            .blocking();
+        let drive = sample_drive("bench_broad_drive", "BenchBroadDrive");
+        db.upsert_drive(&drive).unwrap();
+
+        // Build a 50,000+ node tree where ~50,000 files match "Episode" (broad match).
+        let mut nodes = Vec::with_capacity(50_300);
+        let mut idx = 0usize;
+        for s in 0..50 {
+            let show_id = format!("show_{:03}", s);
+            nodes.push(sample_node(
+                &show_id,
+                "bench_broad_drive",
+                "bench_broad_drive",
+                &format!("Series {:03}", s),
+                true,
+            ));
+            for sea in 0..5 {
+                let sea_id = format!("show_{:03}_s{:02}", s, sea);
+                nodes.push(sample_node(
+                    &sea_id,
+                    "bench_broad_drive",
+                    &show_id,
+                    &format!("Season {:02}", sea + 1),
+                    true,
+                ));
+                for f in 0..200 {
+                    let name = format!("Show{:03}.S{:02}.Episode.{:03}.1080p.mkv", s, sea + 1, f);
+                    nodes.push(sample_node(
+                        &format!("f_{:05}", idx),
+                        "bench_broad_drive",
+                        &sea_id,
+                        &name,
+                        false,
+                    ));
+                    idx += 1;
+                }
+            }
+        }
+        assert!(nodes.len() >= 50_000);
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Also add a second small drive to verify multi-drive selectivity fallback parity.
+        let small_drive = sample_drive("small_drive", "SmallDrive");
+        db.upsert_drive(&small_drive).unwrap();
+        db.replace_drive_tree(
+            &small_drive,
+            &[
+                sample_node("sd_dir", "small_drive", "small_drive", "Episodes", true),
+                sample_node("sd_f1", "small_drive", "sd_dir", "Pilot.Episode.01.mkv", false),
+                sample_node("sd_f2", "small_drive", "sd_dir", "Bonus.mkv", false),
+            ],
+        )
+        .unwrap();
+
+        // Warmup + exact parity check against reference_baseline_search on broad drive.
+        for kind in ["all", "video", "dir"] {
+            let baseline_res =
+                reference_baseline_search(&db, "bench_broad_drive", "Episode", kind, 201).unwrap();
+            let optimized_res = db
+                .search_drive_nodes("bench_broad_drive", "Episode", kind, 201)
+                .unwrap();
+            let base_pairs: Vec<(&str, &str)> = baseline_res
+                .iter()
+                .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                .collect();
+            let opt_pairs: Vec<(&str, &str)> = optimized_res
+                .iter()
+                .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                .collect();
+            assert_eq!(
+                opt_pairs, base_pairs,
+                "broad-match parity mismatch for kind={}",
+                kind
+            );
+        }
+
+        // Verify parity on the second small drive even when global FTS5 matches exceed threshold.
+        let small_base =
+            reference_baseline_search(&db, "small_drive", "Episode", "all", 50).unwrap();
+        let small_opt = db
+            .search_drive_nodes("small_drive", "Episode", "all", 50)
+            .unwrap();
+        let small_base_pairs: Vec<(&str, &str)> = small_base
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        let small_opt_pairs: Vec<(&str, &str)> = small_opt
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(small_opt_pairs, small_base_pairs);
+        assert_eq!(small_opt.len(), 2);
+
+        let rounds = 11usize;
+        let mut optimized_us = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let t0 = std::time::Instant::now();
+            let r = db
+                .search_drive_nodes("bench_broad_drive", "Episode", "all", 201)
+                .unwrap();
+            assert_eq!(r.len(), 201);
+            optimized_us.push(t0.elapsed().as_micros());
+        }
+        optimized_us.sort_unstable();
+        let opt_med_ms = optimized_us[rounds / 2] as f64 / 1000.0;
+        eprintln!(
+            "[50k broad search bench] selectivity-gated median = {:.2} ms",
+            opt_med_ms
+        );
+        assert!(
+            opt_med_ms < 20.0,
+            "broad 50k search median ({:.2} ms) should stay below 20 ms target",
+            opt_med_ms
         );
     }
 
@@ -5831,6 +6519,74 @@ mod tests {
             "dup_groups join must not create an automatic covering index; plan was: {}",
             dup_join_plan_joined
         );
+
+        // 6. browse_children must use parent-scoped partial index with no temporary B-tree
+        let mut browse_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes INDEXED BY idx_nodes_drive_parent_dir_name
+                 WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0
+                 ORDER BY is_dir DESC, name ASC
+                 LIMIT 1000",
+            )
+            .unwrap();
+        let browse_plan: Vec<String> = browse_stmt
+            .query_map(params!["drv_eqp", "p1"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let browse_plan_joined = browse_plan.join(" | ");
+        assert!(
+            browse_plan_joined.contains("USING INDEX idx_nodes_drive_parent_dir_name (drive_id=? AND parent_id=?)"),
+            "browse_children should use idx_nodes_drive_parent_dir_name with (drive_id=? AND parent_id=?); plan was: {}",
+            browse_plan_joined
+        );
+        assert!(
+            !browse_plan_joined.contains("USE TEMP B-TREE"),
+            "browse_children must avoid temporary B-tree; plan was: {}",
+            browse_plan_joined
+        );
+
+        // 7. list_subtree_files_with_rel_path must use parent-scoped partial index with no temporary B-tree
+        let mut subtree_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
+                                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
+                     SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                            g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                     FROM gd_nodes g
+                     WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
+                     UNION ALL
+                     SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
+                            c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
+                     FROM gd_nodes c
+                     JOIN sub s ON c.parent_id = s.id
+                     WHERE c.trashed = 0
+                 )
+                 SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM sub",
+            )
+            .unwrap();
+        let subtree_plan: Vec<String> = subtree_stmt
+            .query_map(params!["drv_eqp", "p1"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let subtree_plan_joined = subtree_plan.join(" | ");
+        assert!(
+            subtree_plan_joined.contains("USING INDEX idx_nodes_drive_parent_dir_name (drive_id=? AND parent_id=?)"),
+            "list_subtree_files_with_rel_path should use idx_nodes_drive_parent_dir_name with (drive_id=? AND parent_id=?); plan was: {}",
+            subtree_plan_joined
+        );
+        assert!(
+            !subtree_plan_joined.contains("USE TEMP B-TREE"),
+            "list_subtree_files_with_rel_path must avoid temporary B-tree; plan was: {}",
+            subtree_plan_joined
+        );
     }
 
     #[tokio::test]
@@ -5885,5 +6641,248 @@ mod tests {
         while let Some(res) = join_set.join_next().await {
             res.expect("concurrent duplicate inspection task must succeed");
         }
+    }
+
+    #[test]
+    fn test_get_drive_and_find_drive_by_channel_direct_select_and_index() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("drive_lookup.db")).unwrap();
+        let bdb = db.blocking();
+
+        let mut d1 = sample_drive("drv_1", "Alpha");
+        d1.watch_channel_id = "ch_alpha".into();
+        let mut d2 = sample_drive("drv_2", "Beta");
+        d2.watch_channel_id = String::new();
+        let mut d3 = sample_drive("drv_3", "Gamma");
+        d3.watch_channel_id = "ch_gamma".into();
+        bdb.upsert_drive(&d1).unwrap();
+        bdb.upsert_drive(&d2).unwrap();
+        bdb.upsert_drive(&d3).unwrap();
+
+        let list_before = db.inner.query_stats.list_drives_calls.load(Ordering::Relaxed);
+        assert_eq!(bdb.get_drive("drv_1").unwrap().unwrap().drive_name, "Alpha");
+        assert!(bdb.get_drive("drv_missing").unwrap().is_none());
+
+        assert_eq!(
+            bdb.find_drive_by_channel("ch_gamma").unwrap().unwrap().drive_id,
+            "drv_3"
+        );
+        assert!(bdb.find_drive_by_channel("ch_missing").unwrap().is_none());
+        assert!(
+            bdb.find_drive_by_channel("").unwrap().is_none(),
+            "empty channel_id must never match drives with empty watch_channel_id"
+        );
+        let list_after = db.inner.query_stats.list_drives_calls.load(Ordering::Relaxed);
+        assert_eq!(
+            list_before, list_after,
+            "get_drive and find_drive_by_channel must not call list_drives()"
+        );
+
+        let conn = bdb.read_conn();
+        let mut stmt = conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
+                DRIVE_SELECT_COLS
+            ))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["ch_gamma"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan_joined = plan.join(" | ");
+        assert!(
+            plan_joined.contains("USING INDEX idx_drives_watch_channel"),
+            "find_drive_by_channel must use idx_drives_watch_channel; plan was: {}",
+            plan_joined
+        );
+    }
+
+    #[test]
+    fn test_daily_counters_utc_day_boundaries_and_explain_query_plan() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("daily_bounds.db")).unwrap();
+        let bdb = db.blocking();
+
+        {
+            let conn = bdb.lock_writer();
+            let history_rows = [
+                ("2026-06-14T23:59:59.999999999+00:00", "t1"),
+                ("2026-06-14T23:59:59.999Z", "t1"),
+                ("2026-06-15T00:00:00+00:00", "t1"),
+                ("2026-06-15T00:00:00Z", "t1"),
+                ("2026-06-15T00:00:00.000001+00:00", "t1"),
+                ("2026-06-15T12:34:56.789Z", "t1"),
+                ("2026-06-15T23:59:59.999999+00:00", "t1"),
+                ("2026-06-16T00:00:00+00:00", "t1"),
+                ("2026-06-16T00:00:00Z", "t1"),
+                ("2026-06-16T00:00:00.000001+00:00", "t1"),
+            ];
+            for (ts, tid) in history_rows {
+                conn.execute(
+                    "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, '{}')",
+                    params![ts, tid],
+                )
+                .unwrap();
+            }
+
+            let activity_rows = [
+                ("2026-06-14T23:59:59.999999+00:00", "added"),
+                ("2026-06-15T00:00:00+00:00", "added"),
+                ("2026-06-15T00:00:00Z", "updated"),
+                ("2026-06-15T00:00:00.000001+00:00", "deleted"),
+                ("2026-06-15T23:59:59.999999Z", "folder_deleted"),
+                ("2026-06-16T00:00:00+00:00", "added"),
+                ("2026-06-16T00:00:00Z", "deleted"),
+            ];
+            for (ts, action) in activity_rows {
+                conn.execute(
+                    "INSERT INTO media_activity (
+                        created_at, task_id, task_name, action, media_title
+                     ) VALUES (?1, 't1', 'Task', ?2, 'Show')",
+                    params![ts, action],
+                )
+                .unwrap();
+            }
+        }
+
+        let target_now = DateTime::parse_from_rfc3339("2026-06-15T15:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let (today_runs, total_runs) = bdb.count_completed_runs_at(target_now).unwrap();
+        assert_eq!(today_runs, 5, "exact 5 sync_history rows fall on 2026-06-15 UTC");
+        assert_eq!(total_runs, 10);
+
+        let (added, deleted) = bdb.count_today_media_activities_at(target_now).unwrap();
+        assert_eq!(added, 2, "exact 2 added/updated media_activity rows fall on 2026-06-15 UTC");
+        assert_eq!(deleted, 2, "exact 2 deleted/folder_deleted media_activity rows fall on 2026-06-15 UTC");
+
+        // Verify EXPLAIN QUERY PLAN uses idx_sync_history_created and idx_media_activity_created
+        let (day_start, next_day_start) = utc_day_bounds(target_now);
+        let conn = bdb.read_conn();
+
+        let mut hist_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+            )
+            .unwrap();
+        let hist_plan: Vec<String> = hist_stmt
+            .query_map(params![&day_start, &next_day_start], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let hist_plan_joined = hist_plan.join(" | ");
+        assert!(
+            hist_plan_joined.contains("idx_sync_history_created"),
+            "count_completed_runs must use idx_sync_history_created; plan was: {}",
+            hist_plan_joined
+        );
+
+        let mut act_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT
+                     COALESCE(SUM(CASE WHEN action IN ('added', 'updated') THEN 1 ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN action IN ('deleted', 'folder_deleted') THEN 1 ELSE 0 END), 0)
+                 FROM media_activity
+                 WHERE created_at >= ?1 AND created_at < ?2",
+            )
+            .unwrap();
+        let act_plan: Vec<String> = act_stmt
+            .query_map(params![&day_start, &next_day_start], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let act_plan_joined = act_plan.join(" | ");
+        assert!(
+            act_plan_joined.contains("idx_media_activity_created"),
+            "count_today_media_activities must use idx_media_activity_created; plan was: {}",
+            act_plan_joined
+        );
+    }
+
+    #[test]
+    fn test_batched_self_uploads_and_nodes_with_paths_over_500_chunking() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("batch_lookup.db")).unwrap();
+        let bdb = db.blocking();
+
+        // Empty input handling
+        assert!(bdb.get_self_upload_md5s_batch(&[]).unwrap().is_empty());
+        assert!(bdb.get_nodes_with_paths_batch(&[]).unwrap().is_empty());
+
+        let drive = sample_drive("drv_batch", "BatchDrive");
+        bdb.upsert_drive(&drive).unwrap();
+
+        let mut nodes = vec![
+            sample_node("dir_movies", "drv_batch", "drv_batch", "Movies", true),
+            sample_node("dir_sub", "drv_batch", "dir_movies", "2026", true),
+        ];
+        // Insert 620 alive files (> 500 chunk boundary) + 1 trashed file + 1 orphan file
+        let mut query_ids: Vec<String> = Vec::new();
+        for i in 0..620usize {
+            let id = format!("file_{:04}", i);
+            let mut n = sample_node(&id, "drv_batch", "dir_sub", &format!("ep_{:04}.mkv", i), false);
+            n.md5_checksum = format!("md5_{:04}", i);
+            nodes.push(n);
+            query_ids.push(id.clone());
+            if i % 2 == 0 {
+                bdb.record_self_upload(&id, &format!("md5_{:04}", i)).unwrap();
+            }
+        }
+        let mut trashed_node = sample_node("file_trashed", "drv_batch", "dir_sub", "old.mkv", false);
+        trashed_node.trashed = true;
+        nodes.push(trashed_node);
+        nodes.push(sample_node(
+            "file_orphan",
+            "drv_batch",
+            "missing_parent",
+            "orphan.mkv",
+            false,
+        ));
+        bdb.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Include duplicates, root, trashed, orphan, and non-existent IDs
+        query_ids.push("file_0000".into());
+        query_ids.push("file_0619".into());
+        query_ids.push("drv_batch".into());
+        query_ids.push("file_trashed".into());
+        query_ids.push("file_orphan".into());
+        query_ids.push("does_not_exist".into());
+        let id_refs: Vec<&str> = query_ids.iter().map(|s| s.as_str()).collect();
+
+        // 1. Batched self_uploads parity
+        let stored_md5s = bdb.get_self_upload_md5s_batch(&id_refs).unwrap();
+        assert_eq!(stored_md5s.len(), 310);
+        assert!(BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0000", "md5_0000"));
+        assert!(BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0000", ""));
+        assert!(!BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0000", "wrong_md5"));
+        assert!(!BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0001", "md5_0001"));
+        assert!(BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0618", "md5_0618"));
+
+        // 2. Batched get_nodes_with_paths parity
+        let snapshots = bdb.get_nodes_with_paths_batch(&id_refs).unwrap();
+        assert_eq!(snapshots.len(), 623); // 620 alive + root + trashed + orphan
+        assert!(!snapshots.contains_key("does_not_exist"));
+
+        let (n0, p0) = snapshots.get("file_0000").unwrap();
+        assert_eq!(n0.name, "ep_0000.mkv");
+        assert_eq!(p0.as_deref(), Some("/BatchDrive/Movies/2026/ep_0000.mkv"));
+
+        let (n619, p619) = snapshots.get("file_0619").unwrap();
+        assert_eq!(n619.name, "ep_0619.mkv");
+        assert_eq!(p619.as_deref(), Some("/BatchDrive/Movies/2026/ep_0619.mkv"));
+
+        let (_, proot) = snapshots.get("drv_batch").unwrap();
+        assert_eq!(proot.as_deref(), Some("/BatchDrive"));
+
+        let (nt, pt) = snapshots.get("file_trashed").unwrap();
+        assert!(nt.trashed);
+        assert!(pt.is_none(), "trashed node must resolve to None path");
+
+        let (no, po) = snapshots.get("file_orphan").unwrap();
+        assert_eq!(no.parent_id, "missing_parent");
+        assert!(po.is_none(), "orphan node must resolve to None path");
     }
 }

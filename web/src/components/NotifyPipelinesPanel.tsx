@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Save, Send, Trash2 } from 'lucide-react';
 import type { AppConfig, OutboundWebhookConfig, WebhookFormat } from '../types';
 import { api } from '../api';
+import { useConfigArrayModal } from '../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
@@ -56,7 +57,17 @@ export function NotifyPipelinesPanel({
 
   useUnsavedChangesGuard(isDirty, { label: '消息与 Webhook' });
 
-  const [editWh, setEditWh] = useState<{ idx: number; item: OutboundWebhookConfig } | null>(null);
+  const {
+    editing: editWh,
+    setEditing: setEditWh,
+    save: saveWebhookModal,
+  } = useConfigArrayModal<OutboundWebhookConfig>({
+    items: draft.outbound_webhooks,
+    onSaveList: (list) => runSave(() => onSaveConfig({ ...draft, outbound_webhooks: list })),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: '下游 Webhook 已保存',
+  });
   const [testPath, setTestPath] = useState('/my-drive/动漫/S01E01.strm');
   const [testAction, setTestAction] = useState('create');
 
@@ -82,17 +93,6 @@ export function NotifyPipelinesPanel({
     } finally {
       setTesting('');
     }
-  };
-
-  const saveWebhookModal = async () => {
-    if (!editWh) return;
-    const list = [...draft.outbound_webhooks];
-    if (editWh.idx >= 0) list[editWh.idx] = editWh.item;
-    else list.push(editWh.item);
-    const next = { ...draft, outbound_webhooks: list };
-    await runSave(() => onSaveConfig(next));
-    setEditWh(null);
-    notify('success', '下游 Webhook 已保存');
   };
 
   return (

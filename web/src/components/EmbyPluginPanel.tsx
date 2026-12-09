@@ -7,6 +7,7 @@ import type {
   SyncTask,
 } from '../types';
 import { api } from '../api';
+import { useConfigArrayModal } from '../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
@@ -53,7 +54,23 @@ export function EmbyPluginPanel({
   const [tab, setTab] = useState<'servers' | 'refresh' | 'webhook'>('servers');
   const confirmDialog = useConfirm();
 
-  const [editSrv, setEditSrv] = useState<{ idx: number; item: EmbyServerConfig } | null>(null);
+  const {
+    editing: editSrv,
+    setEditing: setEditSrv,
+    save: saveServerInternal,
+  } = useConfigArrayModal<EmbyServerConfig>({
+    items: config.emby_servers,
+    onSaveList: (list) => onSaveConfig({ ...config, emby_servers: list }),
+    validate: (item, isEditing) =>
+      !item.name.trim() || !item.host.trim() || (!isEditing && !item.api_key.trim())
+        ? isEditing
+          ? '请填写名称与内网地址'
+          : '请填写名称、内网地址与 API Key'
+        : null,
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: 'Emby 服务器已保存',
+  });
   const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
   const [helperTaskId, setHelperTaskId] = useState(tasks[0]?.id || '');
   const [helperEmbyDir, setHelperEmbyDir] = useState('/mnt/strm');
@@ -91,26 +108,9 @@ export function EmbyPluginPanel({
   };
 
   const saveServer = async () => {
-    if (!editSrv) return;
-    const isEditing = editSrv.idx >= 0;
-    if (
-      !editSrv.item.name.trim() ||
-      !editSrv.item.host.trim() ||
-      (!isEditing && !editSrv.item.api_key.trim())
-    ) {
-      notify(
-        'error',
-        isEditing ? '请填写名称与内网地址' : '请填写名称、内网地址与 API Key'
-      );
-      return;
+    if (await saveServerInternal()) {
+      setTestInfo(null);
     }
-    const list = [...config.emby_servers];
-    if (editSrv.idx >= 0) list[editSrv.idx] = editSrv.item;
-    else list.push(editSrv.item);
-    await onSaveConfig({ ...config, emby_servers: list });
-    setEditSrv(null);
-    setTestInfo(null);
-    notify('success', 'Emby 服务器已保存');
   };
 
   const inboundBase = `${

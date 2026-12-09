@@ -1,44 +1,8 @@
 use crate::models::DownstreamChangeEvent;
+use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
 use std::collections::{HashMap, HashSet};
 
 const BULK_CREATE_COLLAPSE_THRESHOLD: usize = 3;
-
-pub fn norm_slash_path(p: &str) -> String {
-    let raw = p.trim().replace('\\', "/");
-    if raw.is_empty() {
-        return String::new();
-    }
-    let trimmed = raw.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub fn parent_slash_path(p: &str) -> String {
-    let norm = norm_slash_path(p);
-    if norm.is_empty() || norm == "/" {
-        return "/".to_string();
-    }
-    match norm.rfind('/') {
-        Some(0) => "/".to_string(),
-        Some(idx) => norm[..idx].to_string(),
-        None => String::new(),
-    }
-}
-
-pub fn is_strict_descendant_path(child: &str, ancestor: &str) -> bool {
-    let c = norm_slash_path(child);
-    let a = norm_slash_path(ancestor);
-    if c.is_empty() || a.is_empty() || c == a {
-        return false;
-    }
-    if a == "/" {
-        return c.starts_with('/') && c.len() > 1;
-    }
-    c.starts_with(&format!("{}/", a))
-}
 
 fn build_protected_set(protected_roots: &[String]) -> HashSet<String> {
     let mut protected_set: HashSet<String> = HashSet::new();
