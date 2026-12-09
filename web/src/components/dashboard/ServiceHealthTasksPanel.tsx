@@ -1,0 +1,150 @@
+import { HardDrive } from 'lucide-react';
+import type {
+  AppConfig,
+  DashboardMediaResp,
+  DriveRecord,
+  ModuleTabKey,
+  OverviewResp,
+  SyncTask,
+} from '../../types';
+import { Panel, StatusDot, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import { resolveTaskPaths } from './dashboardHelpers';
+
+interface ServiceHealthTasksPanelProps {
+  overview: OverviewResp | null;
+  config: AppConfig;
+  mediaData: DashboardMediaResp | null;
+  drives: DriveRecord[];
+  tasks: SyncTask[];
+  onNavigate: (tab: ModuleTabKey) => void;
+}
+
+export function ServiceHealthTasksPanel({
+  overview,
+  config,
+  mediaData,
+  drives,
+  tasks,
+  onNavigate,
+}: ServiceHealthTasksPanelProps) {
+  return (
+    <Panel
+      title="同步任务与服务健康状态"
+      noPad
+      right={
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('accounts')}
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+          >
+            <StatusDot
+              on={(overview?.total_accounts ?? 0) > 0}
+              label={`Google ${overview?.total_accounts ?? 0}`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('storage')}
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+          >
+            <StatusDot
+              on={config.mount_checks.some((m) => m.enabled)}
+              label={`哨兵 ${config.mount_checks.filter((m) => m.enabled).length}`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('storage')}
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+          >
+            <StatusDot
+              on={config.rclone_targets.some((r) => r.enabled)}
+              label={`Rclone ${config.rclone_targets.filter((r) => r.enabled).length}`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('emby')}
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+          >
+            <StatusDot
+              on={!!mediaData?.emby_connected}
+              label={`Emby ${config.emby_servers.filter((e) => e.enabled).length}`}
+            />
+          </button>
+          <button type="button" onClick={() => onNavigate('logs')} className={btnGhostCls}>
+            <HardDrive className="h-3.5 w-3.5" /> 运行日志
+          </button>
+        </div>
+      }
+    >
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse">
+          <thead>
+            <tr>
+              <th className={tableThCls}>任务名称</th>
+              <th className={tableThCls}>模式</th>
+              <th className={tableThCls}>网盘目录 → 本地输出</th>
+              <th className={tableThCls}>源网盘 / 节点</th>
+              <th className={tableThCls}>最近状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tasks.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="py-8 text-center text-sm text-ink-muted">
+                  暂未配置同步任务
+                </td>
+              </tr>
+            ) : (
+              tasks.map((t) => {
+                const drv = drives.find((d) => d.drive_id === t.drive_id);
+                const { srcPath, dstPath } = resolveTaskPaths(t);
+                return (
+                  <tr
+                    key={t.id}
+                    onClick={() => onNavigate('tasks')}
+                    className="cursor-pointer hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors duration-150"
+                  >
+                    <td className={`${tableTdCls} font-medium whitespace-nowrap`}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate('tasks');
+                        }}
+                        className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                      >
+                        <StatusDot on={t.enabled} />
+                        <span>{t.name}</span>
+                      </button>
+                    </td>
+                    <td className={`${tableTdCls} whitespace-nowrap`}>
+                      <span className="rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 font-mono text-xs font-medium text-blue-600 dark:text-blue-400 uppercase">
+                        {t.strm_mode === 'local' ? 'LOCAL 挂载' : t.cloud_link_type}
+                      </span>
+                    </td>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
+                      {srcPath} → {dstPath}
+                    </td>
+                    <td
+                      className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
+                    >
+                      {drv ? `${drv.drive_name} · ${drv.total_nodes.toLocaleString()}` : t.drive_id}
+                    </td>
+                    <td
+                      className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
+                    >
+                      {t.last_status || '就绪'}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
