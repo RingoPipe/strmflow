@@ -6158,12 +6158,17 @@ async fn fm_add_root(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmAddRootReq>,
 ) -> ApiResult<FileManagerRoot> {
-    let raw_path = req.path.trim();
+    let raw_path = req.path.trim().to_string();
     if raw_path.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    let canon = filemanager::validate_configured_local_root(&st.coord, raw_path, true)
-        .map_err(fm_err)?;
+    let coord = st.coord.clone();
+    let canon = tokio::task::spawn_blocking(move || {
+        filemanager::validate_configured_local_root(&coord, &raw_path, true)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("校验本地根目录任务异常: {}", e)))?
+    .map_err(fm_err)?;
 
     let norm_path = filemanager::path_to_display_slash(&canon);
     let label = if req.name.trim().is_empty() {
@@ -6346,8 +6351,8 @@ async fn fm_raw_file(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmPreviewQuery>,
 ) -> Response {
-    match filemanager::read_raw_bytes(&st.coord, &q).await {
-        Ok((bytes, ctype)) => {
+    match filemanager::open_raw_stream(&st.coord, &q).await {
+        Ok((body, ctype)) => {
             let is_raster = is_safe_raster_image_content_type(&ctype);
             let mut resp = (
                 [
@@ -6356,7 +6361,7 @@ async fn fm_raw_file(
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                     (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
                 ],
-                bytes,
+                body,
             )
                 .into_response();
             if !is_raster {
