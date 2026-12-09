@@ -64,6 +64,17 @@ pub enum PoolErrorKind {
     Fatal,
 }
 
+pub(super) struct PooledCallOptions<'a> {
+    pub pool_key: &'a str,
+    pub strategy: PoolScheduleStrategy,
+    pub cooldown_base_secs: u64,
+    pub drive_id: &'a str,
+    pub max_attempt_cap: usize,
+    pub require_writable: bool,
+    pub empty_pool_msg: &'a str,
+    pub download_quota_file_id: Option<&'a str>,
+}
+
 
 impl GoogleDriveHub {
     // ========================================================================
@@ -249,6 +260,73 @@ impl GoogleDriveHub {
         Some(chosen)
     }
 
+    pub(super) async fn execute_pooled<T, F, Fut>(
+        &self,
+        candidates: &[GoogleAccount],
+        opts: PooledCallOptions<'_>,
+        mut op: F,
+    ) -> Result<T>
+    where
+        F: FnMut(GoogleAccount) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let mut tried = HashSet::new();
+        let mut download_quota_hits = 0usize;
+        let max_attempts = candidates.len().clamp(1, opts.max_attempt_cap.max(1));
+        let mut last_err = anyhow!("{}", opts.empty_pool_msg);
+
+        for _ in 0..max_attempts {
+            let Some(acc) = self.select_from_pool(
+                opts.pool_key,
+                opts.strategy,
+                candidates,
+                opts.drive_id,
+                &tried,
+                opts.require_writable,
+            ) else {
+                break;
+            };
+            tried.insert(acc.id.clone());
+            let guard = self.begin_account_call(&acc.id);
+            match op(acc.clone()).await {
+                Ok(val) => {
+                    guard.mark_success();
+                    return Ok(val);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let kind = Self::classify_error(&msg);
+                    guard.mark_error();
+                    self.record_pool_error(
+                        &acc.id,
+                        opts.drive_id,
+                        kind,
+                        opts.cooldown_base_secs,
+                        &msg,
+                    );
+                    last_err = e;
+                    if let Some(file_id) = opts.download_quota_file_id {
+                        if kind == PoolErrorKind::DownloadQuota {
+                            download_quota_hits += 1;
+                            if download_quota_hits >= 2 {
+                                bail!(
+                                    "文件 {} 触发单文件下载配额限制（已由 2 个账号确认）: {}",
+                                    file_id,
+                                    msg
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    if kind == PoolErrorKind::Fatal {
+                        return Err(last_err);
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
     pub async fn download_file_bytes_pooled(
         &self,
         candidates: &[GoogleAccount],
@@ -258,42 +336,21 @@ impl GoogleDriveHub {
         drive_id: &str,
         file_id: &str,
     ) -> Result<Vec<u8>> {
-        let mut tried = HashSet::new();
-        let mut download_quota_hits = 0usize;
-        let max_attempts = candidates.len().clamp(1, 5);
-        let mut last_err = anyhow!("号池内无可用账号");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, false)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self.download_file_bytes(&acc, file_id).await {
-                Ok(bytes) => {
-                    guard.mark_success();
-                    return Ok(bytes);
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::DownloadQuota {
-                        download_quota_hits += 1;
-                        if download_quota_hits >= 2 {
-                            bail!("文件 {} 触发单文件下载配额限制（已由 2 个账号确认）: {}", file_id, msg);
-                        }
-                    } else if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: false,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: Some(file_id),
+            },
+            |acc| async move { self.download_file_bytes(&acc, file_id).await },
+        )
+        .await
     }
 
     pub async fn list_live_folder_children_pooled(
@@ -306,41 +363,25 @@ impl GoogleDriveHub {
         is_team_drive: bool,
         folder_id: &str,
     ) -> Result<Vec<CloudNode>> {
-        let mut tried = HashSet::new();
-        let max_attempts = candidates.len().clamp(1, 4);
-        let mut last_err = anyhow!("号池内无可用账号");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, false)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self
-                .list_live_folder_children(&acc, drive_id, is_team_drive, folder_id)
-                .await
-            {
-                Ok(nodes) => {
-                    guard.mark_success();
-                    return Ok(nodes);
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 4,
+                require_writable: false,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.list_live_folder_children(&acc, drive_id, is_team_drive, folder_id)
+                    .await
+            },
+        )
+        .await
     }
-
 
     pub async fn has_any_live_child_pooled(
         &self,
@@ -352,39 +393,24 @@ impl GoogleDriveHub {
         is_team_drive: bool,
         folder_id: &str,
     ) -> Result<bool> {
-        let mut tried = HashSet::new();
-        let max_attempts = candidates.len().clamp(1, 4);
-        let mut last_err = anyhow!("号池内无可用账号");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, false)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self
-                .has_any_live_child(&acc, drive_id, is_team_drive, folder_id)
-                .await
-            {
-                Ok(v) => {
-                    guard.mark_success();
-                    return Ok(v);
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 4,
+                require_writable: false,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.has_any_live_child(&acc, drive_id, is_team_drive, folder_id)
+                    .await
+            },
+        )
+        .await
     }
 
     pub async fn trash_file_pooled(
@@ -396,36 +422,21 @@ impl GoogleDriveHub {
         drive_id: &str,
         file_id: &str,
     ) -> Result<()> {
-        let mut tried = HashSet::new();
-        let max_attempts = candidates.len().clamp(1, 5);
-        let mut last_err = anyhow!("无可用可写账号执行回收操作");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, true)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self.trash_file(&acc, file_id).await {
-                Ok(()) => {
-                    guard.mark_success();
-                    return Ok(());
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行回收操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move { self.trash_file(&acc, file_id).await },
+        )
+        .await
     }
 
     pub async fn rename_file_pooled(
@@ -438,36 +449,21 @@ impl GoogleDriveHub {
         file_id: &str,
         new_name: &str,
     ) -> Result<()> {
-        let mut tried = HashSet::new();
-        let max_attempts = candidates.len().clamp(1, 5);
-        let mut last_err = anyhow!("无可用可写账号执行改名操作");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, true)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self.rename_file(&acc, file_id, new_name).await {
-                Ok(()) => {
-                    guard.mark_success();
-                    return Ok(());
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行改名操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move { self.rename_file(&acc, file_id, new_name).await },
+        )
+        .await
     }
 
     pub async fn move_file_parent_pooled(
@@ -481,41 +477,27 @@ impl GoogleDriveHub {
         old_parent_id: &str,
         new_parent_id: &str,
     ) -> Result<()> {
-        let mut tried = HashSet::new();
-        let max_attempts = candidates.len().clamp(1, 5);
-        let mut last_err = anyhow!("无可用可写账号执行移动操作");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, true)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self
-                .move_file_parent(&acc, file_id, old_parent_id, new_parent_id)
-                .await
-            {
-                Ok(()) => {
-                    guard.mark_success();
-                    return Ok(());
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行移动操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.move_file_parent(&acc, file_id, old_parent_id, new_parent_id)
+                    .await
+            },
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn upload_metadata_file_pooled(
         &self,
         candidates: &[GoogleAccount],
@@ -528,40 +510,23 @@ impl GoogleDriveHub {
         file_name: &str,
         bytes: &[u8],
     ) -> Result<CloudNode> {
-        let mut tried = HashSet::new();
-        let max_attempts = candidates.len().clamp(1, 5);
-        let mut last_err = anyhow!("无可用可写账号执行元数据上传");
-
-        for _ in 0..max_attempts {
-            let Some(acc) =
-                self.select_from_pool(pool_key, strategy, candidates, drive_id, &tried, true)
-            else {
-                break;
-            };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match self
-                .upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
-                .await
-            {
-                Ok(node) => {
-                    guard.mark_success();
-                    return Ok(node);
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let kind = Self::classify_error(&msg);
-                    guard.mark_error();
-                    self.record_pool_error(&acc.id, drive_id, kind, cooldown_base_secs, &msg);
-                    last_err = e;
-                    if kind == PoolErrorKind::Fatal {
-                        return Err(last_err);
-                    }
-                }
-            }
-        }
-        Err(last_err)
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行元数据上传",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
+                    .await
+            },
+        )
+        .await
     }
-
-
 }

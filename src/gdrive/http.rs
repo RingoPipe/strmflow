@@ -2,9 +2,29 @@ use super::{AbortReason, ControlledJsonOutcome, GoogleDriveHub, RequestAbortCtx}
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
 use rand::Rng;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use std::time::{Duration, Instant};
+
+pub(super) enum RetryResponseMode {
+    /// Expect HTTP 200 OK and strictly parse JSON body.
+    StrictJsonOk,
+    /// Accept any 2xx status; empty or non-JSON body falls back to `{}`.
+    LenientJsonSuccess,
+    /// Accept any 2xx status or HTTP 404 Not Found; ignore body and return `{}`.
+    EmptyOrNotFoundSuccess,
+}
+
+pub(super) struct RetryRequestSpec<'a> {
+    pub method: Method,
+    pub url: &'a str,
+    pub query: &'a [(&'a str, String)],
+    pub json_body: Option<&'a serde_json::Value>,
+    pub max_attempts: u32,
+    pub response_mode: RetryResponseMode,
+    pub exhaust_label: &'a str,
+    pub abort_ctx: Option<RequestAbortCtx<'a>>,
+}
 
 impl GoogleDriveHub {
     pub(super) async fn acquire_rate_slot_for(&self, acc: &GoogleAccount) {
@@ -21,33 +41,179 @@ impl GoogleDriveHub {
                 return Err(reason);
             }
         }
-        let wait_dur = {
+        let wait = {
             let mut guard = self.state.lock();
-            let qps = acc.qps_limit.unwrap_or(guard.qps_limit).clamp(0.2, 50.0);
-            let interval = Duration::from_secs_f64(1.0 / qps);
+            let qps = acc
+                .qps_limit
+                .unwrap_or(guard.qps_limit)
+                .clamp(0.2, 500.0);
+            let min_interval = Duration::from_secs_f64(1.0 / qps);
             let now = Instant::now();
-            let slot = guard.account_slots.entry(acc.id.clone()).or_insert(now);
-            if *slot <= now {
-                *slot = now + interval;
+            let next_slot = guard
+                .account_slots
+                .get(&acc.id)
+                .copied()
+                .unwrap_or(now);
+            if next_slot <= now {
+                guard
+                    .account_slots
+                    .insert(acc.id.clone(), now + min_interval);
                 Duration::ZERO
             } else {
-                let wait = *slot - now;
-                *slot += interval;
-                wait
+                let d = next_slot.duration_since(now);
+                guard
+                    .account_slots
+                    .insert(acc.id.clone(), next_slot + min_interval);
+                d
             }
         };
-        if !wait_dur.is_zero() {
+        if !wait.is_zero() {
             if let Some(ctx) = abort_ctx {
-                if let Some(reason) = ctx.sleep_interruptible(wait_dur).await {
+                if let Some(reason) = ctx.sleep_interruptible(wait).await {
                     return Err(reason);
                 }
             } else {
-                tokio::time::sleep(wait_dur).await;
+                tokio::time::sleep(wait).await;
             }
         }
         Ok(())
     }
 
+    fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
+        #[cfg(test)]
+        if let Some(override_ms) = self.state.lock().retry_backoff_override_ms {
+            return Duration::from_millis(override_ms);
+        }
+        Duration::from_millis(default_ms)
+    }
+
+    async fn sleep_retry_backoff(
+        &self,
+        dur: Duration,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Option<AbortReason> {
+        if let Some(ctx) = abort_ctx {
+            ctx.sleep_interruptible(dur).await
+        } else {
+            tokio::time::sleep(dur).await;
+            None
+        }
+    }
+
+    /// Unified HTTP retry engine for all Google Drive, GCP IAM, and Org Group JSON requests.
+    /// Handles per-account rate-slot pacing, 401 token refresh (`attempt < 2`), 429/403 rate-limit
+    /// and 5xx exponential backoff with jitter, transport error retries, and interruptible aborts.
+    pub(super) async fn execute_json_request_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        spec: RetryRequestSpec<'_>,
+    ) -> Result<ControlledJsonOutcome> {
+        let client = self.get_client();
+        let max_attempts = spec.max_attempts.max(1);
+
+        for attempt in 0..max_attempts {
+            if let Some(ctx) = spec.abort_ctx {
+                if let Some(reason) = ctx.check_aborted() {
+                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                }
+            }
+            if let Err(reason) = self
+                .acquire_rate_slot_for_controlled(acc, spec.abort_ctx)
+                .await
+            {
+                return Ok(ControlledJsonOutcome::Aborted(reason));
+            }
+            let token = self.get_access_token(acc, false).await?;
+
+            let mut req_builder = client
+                .request(spec.method.clone(), spec.url)
+                .bearer_auth(&token)
+                .query(spec.query);
+            if let Some(body) = spec.json_body {
+                req_builder = req_builder.json(body);
+            }
+            let req_fut = req_builder.send();
+            let res = if let Some(ctx) = spec.abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => return Ok(ControlledJsonOutcome::Aborted(reason)),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
+
+            match res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    match spec.response_mode {
+                        RetryResponseMode::StrictJsonOk if status == StatusCode::OK => {
+                            let json_val: serde_json::Value = resp.json().await?;
+                            return Ok(ControlledJsonOutcome::Value(json_val));
+                        }
+                        RetryResponseMode::LenientJsonSuccess if status.is_success() => {
+                            let txt = resp.text().await.unwrap_or_default();
+                            let val = if txt.trim().is_empty() {
+                                json!({})
+                            } else {
+                                serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
+                            };
+                            return Ok(ControlledJsonOutcome::Value(val));
+                        }
+                        RetryResponseMode::EmptyOrNotFoundSuccess
+                            if status.is_success() || status == StatusCode::NOT_FOUND =>
+                        {
+                            return Ok(ControlledJsonOutcome::Value(json!({})));
+                        }
+                        _ => {}
+                    }
+
+                    let err_text = resp.text().await.unwrap_or_default();
+                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
+                        let _ = self.get_access_token(acc, true).await;
+                        continue;
+                    }
+                    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
+                        && (err_text.contains("rateLimitExceeded")
+                            || err_text.contains("userRateLimitExceeded")
+                            || status == StatusCode::TOO_MANY_REQUESTS)
+                    {
+                        let jitter = rand::thread_rng().gen_range(200..850);
+                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
+                        let dur = self.compute_backoff_duration(backoff_ms);
+                        if let Some(reason) = self.sleep_retry_backoff(dur, spec.abort_ctx).await {
+                            return Ok(ControlledJsonOutcome::Aborted(reason));
+                        }
+                        continue;
+                    }
+                    if status.is_server_error() {
+                        let jitter = rand::thread_rng().gen_range(200..700);
+                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
+                        let dur = self.compute_backoff_duration(backoff_ms);
+                        if let Some(reason) = self.sleep_retry_backoff(dur, spec.abort_ctx).await {
+                            return Ok(ControlledJsonOutcome::Aborted(reason));
+                        }
+                        continue;
+                    }
+                    // Hard permission / 404 Drive Not Found errors MUST fail loudly (Circuit Breaker safe!)
+                    bail!(
+                        "{}",
+                        Self::format_google_api_hard_error(spec.url, status.as_u16(), &err_text)
+                    );
+                }
+                Err(e) => {
+                    if attempt + 1 >= max_attempts {
+                        return Err(e.into());
+                    }
+                    let dur = self.compute_backoff_duration(1000 * (attempt as u64 + 1));
+                    if let Some(reason) = self.sleep_retry_backoff(dur, spec.abort_ctx).await {
+                        return Ok(ControlledJsonOutcome::Aborted(reason));
+                    }
+                }
+            }
+        }
+        bail!("{} max retries exceeded for {}", spec.exhaust_label, spec.url)
+    }
 
     pub(super) async fn get_json_with_retry(
         &self,
@@ -71,92 +237,155 @@ impl GoogleDriveHub {
         query: &[(&str, String)],
         abort_ctx: Option<RequestAbortCtx<'_>>,
     ) -> Result<ControlledJsonOutcome> {
-        let client = self.get_client();
-        for attempt in 0..7u32 {
-            if let Some(ctx) = abort_ctx {
-                if let Some(reason) = ctx.check_aborted() {
-                    return Ok(ControlledJsonOutcome::Aborted(reason));
-                }
-            }
-            if let Err(reason) = self.acquire_rate_slot_for_controlled(acc, abort_ctx).await {
-                return Ok(ControlledJsonOutcome::Aborted(reason));
-            }
-            let token = self.get_access_token(acc, false).await?;
-            let req_fut = client.get(url).bearer_auth(&token).query(query).send();
-            let res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
-                tokio::select! {
-                    biased;
-                    reason = ctx.wait_aborted() => return Ok(ControlledJsonOutcome::Aborted(reason)),
-                    r = req_fut => r,
-                }
-            } else {
-                req_fut.await
-            };
+        self.execute_json_request_with_retry(
+            acc,
+            RetryRequestSpec {
+                method: Method::GET,
+                url,
+                query,
+                json_body: None,
+                max_attempts: 7,
+                response_mode: RetryResponseMode::StrictJsonOk,
+                exhaust_label: "Google API",
+                abort_ctx,
+            },
+        )
+        .await
+    }
 
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status == StatusCode::OK {
-                        let json_val: serde_json::Value = resp.json().await?;
-                        return Ok(ControlledJsonOutcome::Value(json_val));
-                    }
-                    let err_text = resp.text().await.unwrap_or_default();
-                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
-                        let _ = self.get_access_token(acc, true).await;
-                        continue;
-                    }
-                    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
-                        && (err_text.contains("rateLimitExceeded")
-                            || err_text.contains("userRateLimitExceeded")
-                            || status == StatusCode::TOO_MANY_REQUESTS)
-                    {
-                        let jitter = rand::thread_rng().gen_range(200..850);
-                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        let dur = Duration::from_millis(backoff_ms);
-                        if let Some(ctx) = abort_ctx {
-                            if let Some(reason) = ctx.sleep_interruptible(dur).await {
-                                return Ok(ControlledJsonOutcome::Aborted(reason));
-                            }
-                        } else {
-                            tokio::time::sleep(dur).await;
-                        }
-                        continue;
-                    }
-                    if status.is_server_error() {
-                        let jitter = rand::thread_rng().gen_range(200..700);
-                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        let dur = Duration::from_millis(backoff_ms);
-                        if let Some(ctx) = abort_ctx {
-                            if let Some(reason) = ctx.sleep_interruptible(dur).await {
-                                return Ok(ControlledJsonOutcome::Aborted(reason));
-                            }
-                        } else {
-                            tokio::time::sleep(dur).await;
-                        }
-                        continue;
-                    }
-                    // Hard permission / 404 Drive Not Found errors MUST fail loudly (Circuit Breaker safe!)
-                    bail!(
-                        "{}",
-                        Self::format_google_api_hard_error(url, status.as_u16(), &err_text)
-                    );
-                }
-                Err(e) => {
-                    if attempt == 6 {
-                        return Err(e.into());
-                    }
-                    let dur = Duration::from_millis(1000 * (attempt as u64 + 1));
-                    if let Some(ctx) = abort_ctx {
-                        if let Some(reason) = ctx.sleep_interruptible(dur).await {
-                            return Ok(ControlledJsonOutcome::Aborted(reason));
-                        }
-                    } else {
-                        tokio::time::sleep(dur).await;
-                    }
-                }
+    /// Guarded PATCH helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
+    /// Strictly refuses execution when `acc.read_only_lock` is enabled.
+    pub(super) async fn patch_json_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        if acc.read_only_lock {
+            bail!(
+                "账号 '{}' 已开启只读保护锁 (read_only_lock)，禁止向 Google Drive 写入或移动文件。请先在账号管理中关闭只读锁或换绑读写账号。",
+                acc.name
+            );
+        }
+        match self
+            .execute_json_request_with_retry(
+                acc,
+                RetryRequestSpec {
+                    method: Method::PATCH,
+                    url,
+                    query,
+                    json_body: Some(body),
+                    max_attempts: 7,
+                    response_mode: RetryResponseMode::LenientJsonSuccess,
+                    exhaust_label: "Google Drive PATCH",
+                    abort_ctx: None,
+                },
+            )
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => Ok(v),
+            ControlledJsonOutcome::Aborted(_) => {
+                bail!("Google Drive PATCH request aborted for {}", url)
             }
         }
-        bail!("Google API max retries exceeded for {}", url)
+    }
+
+    /// Guarded POST helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
+    pub(super) async fn post_json_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        // Drive `read_only_lock` ONLY guards Google Drive write endpoints; never block GCP IAM or Org Group APIs.
+        if acc.read_only_lock && url.starts_with("https://www.googleapis.com/drive/") {
+            bail!(
+                "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或修改权限。请先在账号管理中关闭只读保护或换绑读写账号。",
+                acc.name
+            );
+        }
+        match self
+            .execute_json_request_with_retry(
+                acc,
+                RetryRequestSpec {
+                    method: Method::POST,
+                    url,
+                    query,
+                    json_body: Some(body),
+                    max_attempts: 7,
+                    response_mode: RetryResponseMode::LenientJsonSuccess,
+                    exhaust_label: "Google API POST",
+                    abort_ctx: None,
+                },
+            )
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => Ok(v),
+            ControlledJsonOutcome::Aborted(_) => {
+                bail!("Google API POST request aborted for {}", url)
+            }
+        }
+    }
+
+    pub(super) async fn patch_json_generic_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        match self
+            .execute_json_request_with_retry(
+                acc,
+                RetryRequestSpec {
+                    method: Method::PATCH,
+                    url,
+                    query,
+                    json_body: Some(body),
+                    max_attempts: 6,
+                    response_mode: RetryResponseMode::LenientJsonSuccess,
+                    exhaust_label: "Google API PATCH",
+                    abort_ctx: None,
+                },
+            )
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => Ok(v),
+            ControlledJsonOutcome::Aborted(_) => {
+                bail!("Google API PATCH request aborted for {}", url)
+            }
+        }
+    }
+
+    pub(super) async fn delete_generic_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+    ) -> Result<()> {
+        match self
+            .execute_json_request_with_retry(
+                acc,
+                RetryRequestSpec {
+                    method: Method::DELETE,
+                    url,
+                    query,
+                    json_body: None,
+                    max_attempts: 6,
+                    response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
+                    exhaust_label: "Google API DELETE",
+                    abort_ctx: None,
+                },
+            )
+            .await?
+        {
+            ControlledJsonOutcome::Value(_) => Ok(()),
+            ControlledJsonOutcome::Aborted(_) => {
+                bail!("Google API DELETE request aborted for {}", url)
+            }
+        }
     }
 
     pub fn format_google_api_hard_error(url: &str, status: u16, err_text: &str) -> String {
@@ -219,283 +448,4 @@ impl GoogleDriveHub {
             err_text.chars().take(320).collect::<String>()
         )
     }
-
-    /// Guarded PATCH helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
-    /// Strictly refuses execution when `acc.read_only_lock` is enabled.
-    pub(super) async fn patch_json_with_retry(
-        &self,
-        acc: &GoogleAccount,
-        url: &str,
-        query: &[(&str, String)],
-        body: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        if acc.read_only_lock {
-            bail!(
-                "账号 '{}' 已开启只读保护锁 (read_only_lock)，禁止向 Google Drive 写入或移动文件。请先在账号管理中关闭只读锁或换绑读写账号。",
-                acc.name
-            );
-        }
-        let client = self.get_client();
-        for attempt in 0..7u32 {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
-            let res = client
-                .patch(url)
-                .bearer_auth(&token)
-                .query(query)
-                .json(body)
-                .send()
-                .await;
-
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let txt = resp.text().await.unwrap_or_default();
-                        let val = if txt.trim().is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
-                        };
-                        return Ok(val);
-                    }
-                    let err_text = resp.text().await.unwrap_or_default();
-                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
-                        let _ = self.get_access_token(acc, true).await;
-                        continue;
-                    }
-                    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
-                        && (err_text.contains("rateLimitExceeded")
-                            || err_text.contains("userRateLimitExceeded")
-                            || status == StatusCode::TOO_MANY_REQUESTS)
-                    {
-                        let jitter = rand::thread_rng().gen_range(200..850);
-                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    if status.is_server_error() {
-                        let jitter = rand::thread_rng().gen_range(200..700);
-                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    bail!(
-                        "Google Drive PATCH error HTTP {}: {}",
-                        status.as_u16(),
-                        err_text.chars().take(320).collect::<String>()
-                    );
-                }
-                Err(e) => {
-                    if attempt == 6 {
-                        return Err(e.into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
-                }
-            }
-        }
-        bail!("Google Drive PATCH max retries exceeded for {}", url)
-    }
-
-    /// Guarded POST helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
-    pub(super) async fn post_json_with_retry(
-        &self,
-        acc: &GoogleAccount,
-        url: &str,
-        query: &[(&str, String)],
-        body: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        // Drive `read_only_lock` ONLY guards Google Drive write endpoints; never block GCP IAM or Org Group APIs.
-        if acc.read_only_lock && url.starts_with("https://www.googleapis.com/drive/") {
-            bail!(
-                "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或修改权限。请先在账号管理中关闭只读保护或换绑读写账号。",
-                acc.name
-            );
-        }
-        let client = self.get_client();
-        for attempt in 0..7u32 {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
-            let res = client
-                .post(url)
-                .bearer_auth(&token)
-                .query(query)
-                .json(body)
-                .send()
-                .await;
-
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let txt = resp.text().await.unwrap_or_default();
-                        let val = if txt.trim().is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
-                        };
-                        return Ok(val);
-                    }
-                    let err_text = resp.text().await.unwrap_or_default();
-                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
-                        let _ = self.get_access_token(acc, true).await;
-                        continue;
-                    }
-                    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
-                        && (err_text.contains("rateLimitExceeded")
-                            || err_text.contains("userRateLimitExceeded")
-                            || status == StatusCode::TOO_MANY_REQUESTS)
-                    {
-                        let jitter = rand::thread_rng().gen_range(200..850);
-                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    if status.is_server_error() {
-                        let jitter = rand::thread_rng().gen_range(200..700);
-                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    bail!(
-                        "{}",
-                        Self::format_google_api_hard_error(url, status.as_u16(), &err_text)
-                    );
-                }
-                Err(e) => {
-                    if attempt == 6 {
-                        return Err(e.into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
-                }
-            }
-        }
-        bail!("Google API POST max retries exceeded for {}", url)
-    }
-
-    pub(super) async fn patch_json_generic_with_retry(
-        &self,
-        acc: &GoogleAccount,
-        url: &str,
-        query: &[(&str, String)],
-        body: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let client = self.get_client();
-        for attempt in 0..6u32 {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
-            let res = client
-                .patch(url)
-                .bearer_auth(&token)
-                .query(query)
-                .json(body)
-                .send()
-                .await;
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let txt = resp.text().await.unwrap_or_default();
-                        return Ok(if txt.trim().is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
-                        });
-                    }
-                    let err_text = resp.text().await.unwrap_or_default();
-                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
-                        let _ = self.get_access_token(acc, true).await;
-                        continue;
-                    }
-                    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
-                        && (err_text.contains("rateLimitExceeded")
-                            || err_text.contains("userRateLimitExceeded")
-                            || status == StatusCode::TOO_MANY_REQUESTS)
-                    {
-                        let jitter = rand::thread_rng().gen_range(250..900);
-                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    if status.is_server_error() {
-                        let jitter = rand::thread_rng().gen_range(250..750);
-                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    bail!(
-                        "{}",
-                        Self::format_google_api_hard_error(url, status.as_u16(), &err_text)
-                    );
-                }
-                Err(e) => {
-                    if attempt == 5 {
-                        return Err(e.into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
-                }
-            }
-        }
-        bail!("Google API PATCH max retries exceeded for {}", url)
-    }
-
-    pub(super) async fn delete_generic_with_retry(
-        &self,
-        acc: &GoogleAccount,
-        url: &str,
-        query: &[(&str, String)],
-    ) -> Result<()> {
-        let client = self.get_client();
-        for attempt in 0..6u32 {
-            self.acquire_rate_slot_for(acc).await;
-            let token = self.get_access_token(acc, false).await?;
-            let res = client
-                .delete(url)
-                .bearer_auth(&token)
-                .query(query)
-                .send()
-                .await;
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() || status == StatusCode::NOT_FOUND {
-                        return Ok(());
-                    }
-                    let err_text = resp.text().await.unwrap_or_default();
-                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
-                        let _ = self.get_access_token(acc, true).await;
-                        continue;
-                    }
-                    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
-                        && (err_text.contains("rateLimitExceeded")
-                            || err_text.contains("userRateLimitExceeded")
-                            || status == StatusCode::TOO_MANY_REQUESTS)
-                    {
-                        let jitter = rand::thread_rng().gen_range(250..900);
-                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    if status.is_server_error() {
-                        let jitter = rand::thread_rng().gen_range(250..750);
-                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        continue;
-                    }
-                    bail!(
-                        "{}",
-                        Self::format_google_api_hard_error(url, status.as_u16(), &err_text)
-                    );
-                }
-                Err(e) => {
-                    if attempt == 5 {
-                        return Err(e.into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
-                }
-            }
-        }
-        bail!("Google API DELETE max retries exceeded for {}", url)
-    }
-
 }

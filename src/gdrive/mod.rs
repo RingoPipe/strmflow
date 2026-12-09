@@ -65,6 +65,8 @@ struct HubInner {
     sa_signing_keys: HashMap<String, CachedSigningKey>,
     health: HashMap<String, AccountRuntimeState>,
     rr_cursors: HashMap<String, usize>,
+    #[cfg(test)]
+    retry_backoff_override_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +212,8 @@ impl GoogleDriveHub {
                 sa_signing_keys: HashMap::new(),
                 health: HashMap::new(),
                 rr_cursors: HashMap::new(),
+                #[cfg(test)]
+                retry_backoff_override_ms: None,
             })),
         })
     }
@@ -330,6 +334,11 @@ impl GoogleDriveHub {
 
     pub fn get_client(&self) -> Client {
         self.state.lock().client.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_retry_backoff_ms(&self, ms: u64) {
+        self.state.lock().retry_backoff_override_ms = Some(ms);
     }
 }
 
@@ -1585,5 +1594,222 @@ mod tests {
             .await
             .expect_err("read-only account must be skipped for upload_metadata_file_pooled");
         assert!(upload_err.to_string().contains("无可用可写账号执行元数据上传"));
+    }
+
+    #[tokio::test]
+    async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::{get, patch};
+
+        let rl_hits = Arc::new(AtomicUsize::new(0));
+        let rl_srv = rl_hits.clone();
+        let err5xx_hits = Arc::new(AtomicUsize::new(0));
+        let err5xx_srv = err5xx_hits.clone();
+        let del_5xx_hits = Arc::new(AtomicUsize::new(0));
+        let del_5xx_srv = del_5xx_hits.clone();
+
+        let router = axum::Router::new()
+            .route(
+                "/always-429",
+                get(move || {
+                    let c = rl_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (
+                            AxumStatus::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/always-503",
+                get(move || {
+                    let c = err5xx_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (AxumStatus::SERVICE_UNAVAILABLE, "unavailable")
+                    }
+                })
+                .delete(move || {
+                    let c = del_5xx_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (AxumStatus::BAD_GATEWAY, "bad gateway")
+                    }
+                }),
+            )
+            .route(
+                "/patch-hard-err",
+                patch(|| async { (AxumStatus::FORBIDDEN, "insufficientFilePermissions") }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 500.0).unwrap();
+        hub.set_test_retry_backoff_ms(1);
+        let mut acc = make_acc("exh-1", false);
+        acc.qps_limit = Some(500.0);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        // 1. GET 429 exhaustion after 7 attempts
+        let err_429 = hub
+            .get_json_with_retry(&acc, &format!("{}/always-429", base_url), &[])
+            .await
+            .expect_err("persistent 429 must exhaust retries");
+        assert!(err_429.to_string().contains("max retries exceeded"));
+        assert_eq!(rl_hits.load(Ordering::SeqCst), 7);
+
+        // 2. GET 503 exhaustion after 7 attempts
+        let err_503 = hub
+            .get_json_with_retry(&acc, &format!("{}/always-503", base_url), &[])
+            .await
+            .expect_err("persistent 503 must exhaust retries");
+        assert!(err_503.to_string().contains("max retries exceeded"));
+        assert_eq!(err5xx_hits.load(Ordering::SeqCst), 7);
+
+        // 3. DELETE 502 exhaustion after 6 attempts (generic retry cap preserved)
+        let err_del = hub
+            .delete_generic_with_retry(&acc, &format!("{}/always-503", base_url), &[])
+            .await
+            .expect_err("persistent DELETE 502 must exhaust retries");
+        assert!(err_del.to_string().contains("Google API DELETE max retries exceeded"));
+        assert_eq!(del_5xx_hits.load(Ordering::SeqCst), 6);
+
+        // 4. patch_json_with_retry now uses unified format_google_api_hard_error
+        let err_patch = hub
+            .patch_json_with_retry(
+                &acc,
+                &format!("{}/patch-hard-err", base_url),
+                &[],
+                &json!({"name": "x"}),
+            )
+            .await
+            .expect_err("403 non-rate-limit PATCH should fail loudly");
+        assert!(
+            err_patch
+                .to_string()
+                .starts_with("Google Drive API hard error HTTP 403:"),
+            "unexpected patch hard error format: {}",
+            err_patch
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirmation() {
+        use super::pool::PooledCallOptions;
+
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let a1 = make_acc("p-a1", false);
+        let a2 = make_acc("p-a2", false);
+        let a3 = make_acc("p-a3", false);
+        let candidates = vec![a1.clone(), a2.clone(), a3.clone()];
+
+        // 1. RateLimited on a1 puts a1 on cooldown and fails over to a2
+        let tried_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+        let tried_clone = tried_ids.clone();
+        let res = hub
+            .execute_pooled(
+                &candidates,
+                PooledCallOptions {
+                    pool_key: "test-rl",
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 30,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable: false,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: None,
+                },
+                move |acc| {
+                    let tried = tried_clone.clone();
+                    async move {
+                        tried.lock().push(acc.id.clone());
+                        if acc.id == "p-a1" {
+                            Err(anyhow!("Google Drive API hard error HTTP 429: rateLimitExceeded"))
+                        } else {
+                            Ok(acc.id)
+                        }
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res, "p-a2");
+        assert_eq!(*tried_ids.lock(), vec!["p-a1".to_string(), "p-a2".to_string()]);
+        let snaps = hub.get_account_health_snapshots(&candidates);
+        let snap_a1 = snaps.iter().find(|s| s.account_id == "p-a1").unwrap();
+        assert_eq!(snap_a1.status, "cooling", "a1 must be cooling down after RateLimited");
+        assert!(snap_a1.cooldown_remaining_secs > 0);
+
+        // 2. Fatal fast-fails on first account without trying second account
+        hub.reset_accounts_health(&["p-a1".into(), "p-a2".into(), "p-a3".into()]);
+        let fatal_tried = Arc::new(Mutex::new(Vec::<String>::new()));
+        let fatal_clone = fatal_tried.clone();
+        let fatal_err = hub
+            .execute_pooled::<String, _, _>(
+                &candidates,
+                PooledCallOptions {
+                    pool_key: "test-fatal",
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 30,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable: false,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: None,
+                },
+                move |acc| {
+                    let tried = fatal_clone.clone();
+                    async move {
+                        tried.lock().push(acc.id.clone());
+                        Err(anyhow!("unexpected fatal parse error"))
+                    }
+                },
+            )
+            .await
+            .expect_err("Fatal error should fast-fail");
+        assert!(fatal_err.to_string().contains("unexpected fatal parse error"));
+        assert_eq!(fatal_tried.lock().len(), 1, "Fatal must not fail over to other accounts");
+
+        // 3. DownloadQuota stops after 2 accounts confirm (does NOT try 3rd account)
+        hub.reset_accounts_health(&["p-a1".into(), "p-a2".into(), "p-a3".into()]);
+        let dq_tried = Arc::new(Mutex::new(Vec::<String>::new()));
+        let dq_clone = dq_tried.clone();
+        let dq_err = hub
+            .execute_pooled::<Vec<u8>, _, _>(
+                &candidates,
+                PooledCallOptions {
+                    pool_key: "test-dq",
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 30,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable: false,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: Some("file-999"),
+                },
+                move |acc| {
+                    let tried = dq_clone.clone();
+                    async move {
+                        tried.lock().push(acc.id.clone());
+                        Err(anyhow!("HTTP 403 downloadQuotaExceeded"))
+                    }
+                },
+            )
+            .await
+            .expect_err("DownloadQuota confirmed by 2 accounts must bail");
+        assert!(dq_err.to_string().contains("file-999"));
+        assert!(dq_err.to_string().contains("已由 2 个账号确认"));
+        assert_eq!(
+            dq_tried.lock().len(),
+            2,
+            "DownloadQuota threshold must stop after 2 accounts without trying 3rd"
+        );
     }
 }
