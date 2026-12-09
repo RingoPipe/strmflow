@@ -195,6 +195,10 @@ async fn main() -> Result<()> {
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(crate::api::LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::LOGIN_VERIFY_CONCURRENCY,
+        )),
         metrics_handle,
         metrics_overrides: MetricsRuntimeOverrides {
             enabled: args.metrics_enabled,
@@ -865,6 +869,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(crate::api::LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::api::LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
