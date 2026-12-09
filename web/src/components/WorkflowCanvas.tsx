@@ -1,6 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clock,
   FolderSync,
   FolderTree,
@@ -314,8 +318,19 @@ export function WorkflowCanvas({
   onAutoLayout: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const edgeRefs = useRef<Record<string, SVGGElement | null>>({});
+  const suppressNextPortClickRef = useRef(false);
+
   const [pan, setPan] = useState({ x: 48, y: 48 });
   const [zoom, setZoom] = useState(1);
+  const [liveMessage, setLiveMessage] = useState('');
+  const [focusedEdgeId, setFocusedEdgeId] = useState<string | null>(null);
+
+  const [pendingConnection, setPendingConnection] = useState<{
+    sourceId: string;
+    sourcePort: string;
+  } | null>(null);
 
   const [draggingNode, setDraggingNode] = useState<{
     id: string;
@@ -335,17 +350,31 @@ export function WorkflowCanvas({
   const [wiring, setWiring] = useState<{
     sourceId: string;
     sourcePort: string;
+    startClientX: number;
+    startClientY: number;
     startX: number;
     startY: number;
     curX: number;
     curY: number;
+    hasDragged: boolean;
   } | null>(null);
+
+  const announce = useCallback((msg: string) => {
+    setLiveMessage('');
+    requestAnimationFrame(() => setLiveMessage(msg));
+  }, []);
 
   const nodeById = useMemo(() => {
     const m: Record<string, WorkflowNode> = {};
     for (const n of nodes) m[n.id] = n;
     return m;
   }, [nodes]);
+
+  useEffect(() => {
+    if (pendingConnection && !nodeById[pendingConnection.sourceId]) {
+      setPendingConnection(null);
+    }
+  }, [pendingConnection, nodeById]);
 
   const toCanvasCoords = (clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -370,15 +399,31 @@ export function WorkflowCanvas({
           y: panning.origPanY + (e.clientY - panning.startClientY),
         });
       } else if (wiring) {
-        const pt = toCanvasCoords(e.clientX, e.clientY);
-        setWiring((prev) => (prev ? { ...prev, curX: pt.x, curY: pt.y } : null));
+        const dist = Math.hypot(
+          e.clientX - wiring.startClientX,
+          e.clientY - wiring.startClientY
+        );
+        if (wiring.hasDragged || dist > 4) {
+          const pt = toCanvasCoords(e.clientX, e.clientY);
+          setWiring((prev) =>
+            prev ? { ...prev, curX: pt.x, curY: pt.y, hasDragged: true } : null
+          );
+        }
       }
     };
 
     const onUp = () => {
       if (draggingNode) setDraggingNode(null);
       if (panning) setPanning(null);
-      if (wiring) setWiring(null);
+      if (wiring) {
+        if (wiring.hasDragged) {
+          suppressNextPortClickRef.current = true;
+          setTimeout(() => {
+            suppressNextPortClickRef.current = false;
+          }, 0);
+        }
+        setWiring(null);
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -389,11 +434,30 @@ export function WorkflowCanvas({
     };
   }, [draggingNode, panning, wiring, zoom, pan, onMoveNode]);
 
-  const fitView = () => {
+  const panBy = useCallback(
+    (dx: number, dy: number, directionLabel: string) => {
+      const next = { x: pan.x + dx, y: pan.y + dy };
+      setPan(next);
+      announce(`${directionLabel}，当前偏移 (${Math.round(next.x)}, ${Math.round(next.y)})`);
+    },
+    [pan, announce]
+  );
+
+  const zoomBy = useCallback(
+    (delta: number) => {
+      const next = Math.max(0.45, Math.min(1.6, Number((zoom + delta).toFixed(2))));
+      setZoom(next);
+      announce(`画布缩放 ${Math.round(next * 100)}%`);
+    },
+    [zoom, announce]
+  );
+
+  const fitView = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect || nodes.length === 0) {
       setPan({ x: 48, y: 48 });
       setZoom(1);
+      announce('已重置画布视野');
       return;
     }
     const minX = Math.min(...nodes.map((n) => n.x));
@@ -408,16 +472,168 @@ export function WorkflowCanvas({
       x: Math.round((rect.width - (maxX - minX) * nextZoom) / 2 - minX * nextZoom),
       y: Math.round((rect.height - (maxY - minY) * nextZoom) / 2 - minY * nextZoom),
     });
+    announce(`已适配画布视野，缩放 ${Math.round(nextZoom * 100)}%`);
+  }, [nodes, announce]);
+
+  const formatPortLabel = (port: string) => {
+    if (port === 'true') return 'True 分支';
+    if (port === 'false') return 'False 分支';
+    return '输出端口';
   };
+
+  const togglePendingConnection = useCallback(
+    (sourceNode: WorkflowNode, sourcePort: string) => {
+      if (
+        pendingConnection &&
+        pendingConnection.sourceId === sourceNode.id &&
+        pendingConnection.sourcePort === sourcePort
+      ) {
+        setPendingConnection(null);
+        announce(`已取消从「${sourceNode.label}」连线`);
+        return;
+      }
+      setPendingConnection({ sourceId: sourceNode.id, sourcePort });
+      announce(
+        `正在从「${sourceNode.label}」${formatPortLabel(sourcePort)}连线，请选择目标节点左侧输入端口或按 Esc 取消`
+      );
+    },
+    [pendingConnection, announce]
+  );
+
+  const completeConnection = useCallback(
+    (sourceId: string, sourcePort: string, targetNode: WorkflowNode) => {
+      if (sourceId === targetNode.id) {
+        announce('不能将节点连接到自身');
+        return false;
+      }
+      if (isTriggerNode(targetNode.kind)) {
+        announce('不能将连线指向触发器节点');
+        return false;
+      }
+      const exists = edges.some(
+        (e) =>
+          e.source === sourceId && e.source_port === sourcePort && e.target === targetNode.id
+      );
+      if (exists) {
+        announce('该连线已存在');
+        return false;
+      }
+      const srcLabel = nodeById[sourceId]?.label || sourceId;
+      onConnect(sourceId, sourcePort, targetNode.id);
+      setPendingConnection(null);
+      announce(`已连接「${srcLabel}」到「${targetNode.label}」`);
+      return true;
+    },
+    [edges, nodeById, onConnect, announce]
+  );
+
+  const handleDeleteNode = useCallback(
+    (id: string) => {
+      const idx = nodes.findIndex((n) => n.id === id);
+      const label = nodeById[id]?.label || id;
+      const nextFocusNode = nodes[idx + 1] || nodes[idx - 1] || null;
+      if (pendingConnection?.sourceId === id) {
+        setPendingConnection(null);
+      }
+      onDeleteNode(id);
+      announce(`已删除节点「${label}」`);
+      requestAnimationFrame(() => {
+        if (nextFocusNode && nodeRefs.current[nextFocusNode.id]) {
+          nodeRefs.current[nextFocusNode.id]?.focus();
+        } else {
+          containerRef.current?.focus();
+        }
+      });
+    },
+    [nodes, nodeById, pendingConnection, onDeleteNode, announce]
+  );
+
+  const handleDeleteEdge = useCallback(
+    (id: string) => {
+      const idx = edges.findIndex((e) => e.id === id);
+      const edge = edges[idx];
+      const nextFocusEdge = edges[idx + 1] || edges[idx - 1] || null;
+      const srcLabel = edge ? nodeById[edge.source]?.label || edge.source : '';
+      const dstLabel = edge ? nodeById[edge.target]?.label || edge.target : '';
+      onDeleteEdge(id);
+      announce(srcLabel && dstLabel ? `已删除「${srcLabel}」到「${dstLabel}」的连线` : '已删除连线');
+      requestAnimationFrame(() => {
+        if (nextFocusEdge && edgeRefs.current[nextFocusEdge.id]) {
+          edgeRefs.current[nextFocusEdge.id]?.focus();
+        } else {
+          containerRef.current?.focus();
+        }
+      });
+    },
+    [edges, nodeById, onDeleteEdge, announce]
+  );
 
   const makeBezier = (x1: number, y1: number, x2: number, y2: number) => {
     const delta = Math.max(55, Math.abs(x2 - x1) * 0.45);
     return `M ${x1} ${y1} C ${x1 + delta} ${y1}, ${x2 - delta} ${y2}, ${x2} ${y2}`;
   };
 
+  const pendingSourceNode = pendingConnection ? nodeById[pendingConnection.sourceId] : null;
+  const selectedEdgeMeta = useMemo(() => {
+    if (!selectedEdgeId) return null;
+    const edge = edges.find((e) => e.id === selectedEdgeId);
+    if (!edge) return null;
+    const src = nodeById[edge.source];
+    const dst = nodeById[edge.target];
+    if (!src || !dst) return null;
+    const outOff = getOutputPortOffset(src.kind, edge.source_port);
+    const x1 = src.x + outOff.dx;
+    const y1 = src.y + outOff.dy;
+    const x2 = dst.x;
+    const y2 = dst.y + NODE_H * 0.5;
+    return {
+      edge,
+      src,
+      dst,
+      mx: (x1 + x2) / 2,
+      my: (y1 + y2) / 2,
+    };
+  }, [selectedEdgeId, edges, nodeById]);
+
   return (
     <div
       ref={containerRef}
+      tabIndex={0}
+      role="region"
+      aria-label="工作流画布"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && pendingConnection) {
+          e.preventDefault();
+          e.stopPropagation();
+          setPendingConnection(null);
+          announce('已取消连线');
+          return;
+        }
+        if (e.target !== e.currentTarget) return;
+        const step = e.shiftKey ? 120 : 40;
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          panBy(0, step, '向上平移画布');
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          panBy(0, -step, '向下平移画布');
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          panBy(step, 0, '向左平移画布');
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          panBy(-step, 0, '向右平移画布');
+        } else if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          zoomBy(0.1);
+        } else if (e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          zoomBy(-0.1);
+        } else if (e.key === '0') {
+          e.preventDefault();
+          fitView();
+        }
+      }}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.canvasBg === '1') {
           onSelectNode(null);
@@ -437,7 +653,7 @@ export function WorkflowCanvas({
           setZoom((z) => Math.max(0.45, Math.min(1.6, Number((z * factor).toFixed(2)))));
         }
       }}
-      className="relative h-full w-full overflow-hidden select-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing"
+      className="relative h-full w-full overflow-hidden select-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset"
       style={{
         backgroundImage:
           'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',
@@ -445,13 +661,22 @@ export function WorkflowCanvas({
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
     >
+      {/* Screen reader live status announcements */}
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {liveMessage}
+      </div>
+
       {/* Top-right floating canvas controls */}
-      <div className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 px-1.5 py-1 shadow-sm text-xs">
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 px-1.5 py-1 shadow-sm text-xs backdrop-blur-sm"
+      >
         <button
           type="button"
           title="缩小"
-          onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
-          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          aria-label="缩小画布"
+          onClick={() => zoomBy(-0.1)}
+          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
@@ -461,8 +686,9 @@ export function WorkflowCanvas({
         <button
           type="button"
           title="放大"
-          onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(2))))}
-          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          aria-label="放大画布"
+          onClick={() => zoomBy(0.1)}
+          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <ZoomIn className="h-3.5 w-3.5" />
         </button>
@@ -470,28 +696,98 @@ export function WorkflowCanvas({
         <button
           type="button"
           title="适配画布视野"
+          aria-label="适配画布视野"
           onClick={fitView}
-          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="自动排版"
+          aria-label="自动排版"
           onClick={() => {
             onAutoLayout();
             setTimeout(fitView, 40);
           }}
-          className="inline-flex items-center gap-1 px-1.5 py-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
+          className="inline-flex items-center gap-1 px-1.5 py-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <LayoutGrid className="h-3.5 w-3.5" />
           <span>排版</span>
         </button>
+        <span className="h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
+        <div className="flex items-center gap-0.5" role="group" aria-label="画布平移控制">
+          <button
+            type="button"
+            title="向上平移画布"
+            aria-label="向上平移画布"
+            onClick={(e) => panBy(0, e.shiftKey ? 120 : 40, '向上平移画布')}
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="向下平移画布"
+            aria-label="向下平移画布"
+            onClick={(e) => panBy(0, -(e.shiftKey ? 120 : 40), '向下平移画布')}
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="向左平移画布"
+            aria-label="向左平移画布"
+            onClick={(e) => panBy(e.shiftKey ? 120 : 40, 0, '向左平移画布')}
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="向右平移画布"
+            aria-label="向右平移画布"
+            onClick={(e) => panBy(-(e.shiftKey ? 120 : 40), 0, '向右平移画布')}
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
+      {/* Active click-to-connect status banner (placed cleanly below toolbar to avoid overlap) */}
+      {pendingConnection && pendingSourceNode && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-14 left-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/95 dark:bg-blue-950/95 px-3 py-1.5 text-xs text-blue-700 dark:text-blue-200 shadow-sm backdrop-blur-sm"
+        >
+          <span className="h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400 animate-pulse shrink-0" />
+          <span>
+            正在从「{pendingSourceNode.label}」
+            {pendingConnection.sourcePort === 'true'
+              ? ' (True 分支)'
+              : pendingConnection.sourcePort === 'false'
+              ? ' (False 分支)'
+              : ''}
+            连线 · 请点击目标节点左侧端口或按 Esc 取消
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPendingConnection(null);
+              announce('已取消连线');
+            }}
+            className="rounded border border-blue-200 dark:border-blue-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
       {/* Bottom-left quick usage hint */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/85 dark:bg-zinc-900/85 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-slate-500 dark:text-zinc-400">
-        拖拽节点移动 · 从右侧圆点拖线连接到目标节点左侧圆点 · 点击连线可删除
+      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-slate-500 dark:text-zinc-400 shadow-sm backdrop-blur-sm">
+        方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 
       {/* Transformed infinite layer */}
@@ -531,24 +827,66 @@ export function WorkflowCanvas({
             const y2 = dst.y + NODE_H * 0.5;
             const d = makeBezier(x1, y1, x2, y2);
             const selected = selectedEdgeId === e.id;
-            const stroke = selected
+            const focused = focusedEdgeId === e.id;
+            const highlighted = selected || focused;
+            const stroke = highlighted
               ? '#2563eb'
               : e.source_port === 'true'
               ? '#10b981'
               : e.source_port === 'false'
               ? '#f59e0b'
               : '#94a3b8';
-            const marker = selected
+            const marker = highlighted
               ? 'url(#wf-arrow-blue)'
               : e.source_port === 'true'
               ? 'url(#wf-arrow-green)'
               : e.source_port === 'false'
               ? 'url(#wf-arrow-amber)'
               : 'url(#wf-arrow-slate)';
-            const mx = (x1 + x2) / 2;
-            const my = (y1 + y2) / 2;
+            const branchSuffix =
+              e.source_port === 'true'
+                ? ' (True 分支)'
+                : e.source_port === 'false'
+                ? ' (False 分支)'
+                : '';
             return (
-              <g key={e.id} className="pointer-events-auto cursor-pointer">
+              <g
+                key={e.id}
+                ref={(el) => {
+                  edgeRefs.current[e.id] = el;
+                }}
+                tabIndex={0}
+                role="button"
+                aria-pressed={selected}
+                aria-label={`连线：${src.label}${branchSuffix} 到 ${dst.label}，按 Delete 删除`}
+                onFocus={() => setFocusedEdgeId(e.id)}
+                onBlur={() => setFocusedEdgeId((cur) => (cur === e.id ? null : cur))}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    onSelectNode(null);
+                    onSelectEdge(e.id);
+                    announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+                  } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    handleDeleteEdge(e.id);
+                  }
+                }}
+                className="pointer-events-auto cursor-pointer focus:outline-none"
+              >
+                {/* Explicit focus/selection halo for cross-browser SVG focus visibility */}
+                {highlighted && (
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke="#3b82f6"
+                    strokeOpacity={0.28}
+                    strokeWidth={8}
+                    className="pointer-events-none"
+                  />
+                )}
                 {/* Wide transparent hit area */}
                 <path
                   d={d}
@@ -559,37 +897,27 @@ export function WorkflowCanvas({
                     ev.stopPropagation();
                     onSelectNode(null);
                     onSelectEdge(e.id);
+                    announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
                   }}
                 />
                 <path
                   d={d}
                   fill="none"
                   stroke={stroke}
-                  strokeWidth={selected ? 2.6 : 2}
+                  strokeWidth={highlighted ? 2.6 : 2}
                   markerEnd={marker}
                   onClick={(ev) => {
                     ev.stopPropagation();
                     onSelectNode(null);
                     onSelectEdge(e.id);
+                    announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
                   }}
                 />
-                {selected && (
-                  <g
-                    transform={`translate(${mx}, ${my})`}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onDeleteEdge(e.id);
-                    }}
-                  >
-                    <circle r={10} fill="#ef4444" />
-                    <path d="M-3.5,-3.5 L3.5,3.5 M3.5,-3.5 L-3.5,3.5" stroke="#fff" strokeWidth={1.8} />
-                  </g>
-                )}
               </g>
             );
           })}
 
-          {wiring && (
+          {wiring && wiring.hasDragged && (
             <path
               d={makeBezier(wiring.startX, wiring.startY, wiring.curX, wiring.curY)}
               fill="none"
@@ -605,6 +933,27 @@ export function WorkflowCanvas({
             />
           )}
         </svg>
+
+        {/* Focusable selected edge delete button positioned at edge midpoint */}
+        {selectedEdgeMeta && (
+          <button
+            type="button"
+            title="删除连线"
+            aria-label={`删除连线：${selectedEdgeMeta.src.label} 到 ${selectedEdgeMeta.dst.label}`}
+            style={{
+              left: selectedEdgeMeta.mx,
+              top: selectedEdgeMeta.my,
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDeleteEdge(selectedEdgeMeta.edge.id);
+            }}
+            className="absolute z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-rose-500 hover:bg-rose-600 text-white shadow-sm flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
 
         {/* HTML Nodes Layer */}
         {nodes.map((node) => {
@@ -624,14 +973,60 @@ export function WorkflowCanvas({
               ? 'opacity-65'
               : '';
 
+          const isPendingTarget = Boolean(
+            pendingConnection && !isTrigger && pendingConnection.sourceId !== node.id
+          );
+          const isPendingOut =
+            pendingConnection?.sourceId === node.id && pendingConnection.sourcePort === 'out';
+          const isPendingTrue =
+            pendingConnection?.sourceId === node.id && pendingConnection.sourcePort === 'true';
+          const isPendingFalse =
+            pendingConnection?.sourceId === node.id && pendingConnection.sourcePort === 'false';
+
           return (
             <div
               key={node.id}
+              ref={(el) => {
+                nodeRefs.current[node.id] = el;
+              }}
+              tabIndex={0}
+              role="button"
+              aria-pressed={isSelected}
+              aria-label={`节点：${node.label}，${meta.label}，坐标 (${node.x}, ${node.y})`}
               style={{
                 left: node.x,
                 top: node.y,
                 width: NODE_W,
                 height: NODE_H,
+              }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSelectEdge(null);
+                  onSelectNode(node.id);
+                  announce(`已选中节点「${node.label}」`);
+                } else if (
+                  e.key === 'ArrowUp' ||
+                  e.key === 'ArrowDown' ||
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight'
+                ) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const step = e.shiftKey ? 50 : 10;
+                  const nx =
+                    node.x + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0);
+                  const ny =
+                    node.y + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0);
+                  onMoveNode(node.id, nx, ny);
+                  announce(`已移动节点「${node.label}」至 (${nx}, ${ny})`);
+                } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleDeleteNode(node.id);
+                }
               }}
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -646,13 +1041,13 @@ export function WorkflowCanvas({
                 });
               }}
               onPointerUp={(e) => {
-                if (wiring && !isTrigger && wiring.sourceId !== node.id) {
+                if (wiring && wiring.hasDragged && !isTrigger && wiring.sourceId !== node.id) {
                   e.stopPropagation();
-                  onConnect(wiring.sourceId, wiring.sourcePort, node.id);
+                  completeConnection(wiring.sourceId, wiring.sourcePort, node);
                   setWiring(null);
                 }
               }}
-              className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move ${
+              className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950 ${
                 isSelected
                   ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
                   : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
@@ -663,19 +1058,32 @@ export function WorkflowCanvas({
 
               {/* Input port (left) */}
               {!isTrigger && (
-                <div
-                  title="拖入连线到此节点"
+                <button
+                  type="button"
+                  title={isPendingTarget ? '点击完成连线到此节点' : '拖入连线到此节点'}
+                  aria-label={`连接到 ${node.label} 输入端口`}
+                  onPointerDown={(e) => e.stopPropagation()}
                   onPointerUp={(e) => {
-                    if (wiring && wiring.sourceId !== node.id) {
+                    if (wiring && wiring.hasDragged && wiring.sourceId !== node.id) {
                       e.stopPropagation();
-                      onConnect(wiring.sourceId, wiring.sourcePort, node.id);
+                      completeConnection(wiring.sourceId, wiring.sourcePort, node);
                       setWiring(null);
                     }
                   }}
-                  className={`absolute -left-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform ${
-                    wiring && wiring.sourceId !== node.id
-                      ? 'bg-blue-500 scale-125'
-                      : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500'
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (pendingConnection) {
+                      completeConnection(
+                        pendingConnection.sourceId,
+                        pendingConnection.sourcePort,
+                        node
+                      );
+                    }
+                  }}
+                  className={`absolute -left-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 ${
+                    (wiring && wiring.hasDragged && wiring.sourceId !== node.id) || isPendingTarget
+                      ? 'bg-blue-500 scale-125 ring-4 ring-blue-400/30 cursor-pointer'
+                      : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500 cursor-pointer'
                   }`}
                 />
               )}
@@ -694,12 +1102,15 @@ export function WorkflowCanvas({
                   <button
                     type="button"
                     title="删除节点"
+                    aria-label={`删除节点 ${node.label}`}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onDeleteNode(node.id);
+                      handleDeleteNode(node.id);
                     }}
-                    className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-opacity"
+                    className={`${
+                      isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -735,41 +1146,71 @@ export function WorkflowCanvas({
                 <>
                   <button
                     type="button"
-                    title="拖拽 True 分支连线"
+                    title="拖拽或点击从 True 分支连线"
+                    aria-label={`从 ${node.label} 的 True 分支连线`}
+                    aria-pressed={isPendingTrue}
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       const off = getOutputPortOffset(node.kind, 'true');
                       setWiring({
                         sourceId: node.id,
                         sourcePort: 'true',
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
                         startX: node.x + off.dx,
                         startY: node.y + off.dy,
                         curX: node.x + off.dx,
                         curY: node.y + off.dy,
+                        hasDragged: false,
                       });
                     }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (suppressNextPortClickRef.current) {
+                        suppressNextPortClickRef.current = false;
+                        return;
+                      }
+                      togglePendingConnection(node, 'true');
+                    }}
                     style={{ top: '30%' }}
-                    className="absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-emerald-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair"
+                    className={`absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-emerald-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 ${
+                      isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
+                    }`}
                   >
                     T
                   </button>
                   <button
                     type="button"
-                    title="拖拽 False 分支连线"
+                    title="拖拽或点击从 False 分支连线"
+                    aria-label={`从 ${node.label} 的 False 分支连线`}
+                    aria-pressed={isPendingFalse}
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       const off = getOutputPortOffset(node.kind, 'false');
                       setWiring({
                         sourceId: node.id,
                         sourcePort: 'false',
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
                         startX: node.x + off.dx,
                         startY: node.y + off.dy,
                         curX: node.x + off.dx,
                         curY: node.y + off.dy,
+                        hasDragged: false,
                       });
                     }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (suppressNextPortClickRef.current) {
+                        suppressNextPortClickRef.current = false;
+                        return;
+                      }
+                      togglePendingConnection(node, 'false');
+                    }}
                     style={{ top: '72%' }}
-                    className="absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-amber-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair"
+                    className={`absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-amber-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1 ${
+                      isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
+                    }`}
                   >
                     F
                   </button>
@@ -777,20 +1218,35 @@ export function WorkflowCanvas({
               ) : (
                 <button
                   type="button"
-                  title="拖拽输出连线"
+                  title="拖拽或点击输出端口连线"
+                  aria-label={`从 ${node.label} 输出端口连线`}
+                  aria-pressed={isPendingOut}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     const off = getOutputPortOffset(node.kind, 'out');
                     setWiring({
                       sourceId: node.id,
                       sourcePort: 'out',
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
                       startX: node.x + off.dx,
                       startY: node.y + off.dy,
                       curX: node.x + off.dx,
                       curY: node.y + off.dy,
+                      hasDragged: false,
                     });
                   }}
-                  className="absolute -right-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 hover:scale-125 transition-transform cursor-crosshair"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (suppressNextPortClickRef.current) {
+                      suppressNextPortClickRef.current = false;
+                      return;
+                    }
+                    togglePendingConnection(node, 'out');
+                  }}
+                  className={`absolute -right-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 ${
+                    isPendingOut ? 'scale-125 ring-4 ring-blue-400/50 animate-pulse' : ''
+                  }`}
                 />
               )}
             </div>
