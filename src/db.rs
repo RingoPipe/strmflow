@@ -2598,6 +2598,18 @@ impl Database {
         Ok(out)
     }
 
+    pub fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let conn = self.read_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM pending_approvals WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
     pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
         let conn = self.lock_writer();
         let raw: Option<String> = conn

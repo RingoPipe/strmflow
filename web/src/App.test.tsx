@@ -14,6 +14,7 @@ import {
   makeDrive,
   makeOverview,
   makeTask,
+  makeWorkflow,
 } from './test/fixtures';
 
 function buildBootstrapRoutes(overrides: Record<string, any> = {}) {
@@ -317,6 +318,50 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     await user.click(resumeBtn);
     await waitFor(() => {
       expect(jobAnnouncer).toHaveTextContent('后台任务「Movies Sync」增量同步已完成');
+    });
+  });
+
+  it('guards sidebar tab navigation with confirmation dialog when workflow draft is dirty', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-guard', name: 'Guarded Flow' });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } }),
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-guard/runs': () => [],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Navigate to Workflows tab
+    const workflowsNavBtn = await screen.findByRole('button', { name: /工作流编排/ });
+    await user.click(workflowsNavBtn);
+
+    // Make workflow dirty by editing its name
+    const nameInput = await screen.findByLabelText('工作流名称');
+    await user.type(nameInput, ' v2');
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+
+    // Attempt to switch to Dashboard tab -> confirmation dialog appears
+    await user.click(screen.getByRole('button', { name: /仪表盘/ }));
+    expect(await screen.findByText('离开工作流编排')).toBeInTheDocument();
+
+    // Decline confirmation -> stays on Workflows tab
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByLabelText('工作流名称')).toBeInTheDocument();
+
+    // Attempt again and confirm -> navigates to Dashboard
+    await user.click(screen.getByRole('button', { name: /仪表盘/ }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改并离开' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
     });
   });
 });
