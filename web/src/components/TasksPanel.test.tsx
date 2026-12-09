@@ -3,13 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { TasksPanel } from './TasksPanel';
 import { ConfirmProvider } from './UiPrimitives';
-import {
-  installFetchRouter,
-  makeAccount,
-  makeConfig,
-  makeDrive,
-  makeTask,
-} from '../test/fixtures';
+import { installFetchRouter, makeAccount, makeConfig, makeDrive, makeTask } from '../test/fixtures';
 
 describe('TasksPanel interactive flows', () => {
   it('populates creation defaults, validates required fields, updates folder mappings, and creates a task', async () => {

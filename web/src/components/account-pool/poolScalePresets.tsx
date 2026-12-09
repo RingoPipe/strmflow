@@ -1,10 +1,6 @@
-import type {
-  AccountHealthSnapshot,
-  PoolScheduleStrategy,
-} from '../../types';
+import type { AccountHealthSnapshot, PoolScheduleStrategy } from '../../types';
 export { formatNodeScale } from '../../utils/formatters';
 export { DriveRoleBadge, driveRoleMeta } from '../accounts/DriveRoleBadge';
-
 
 export interface PoolScalePreset {
   key: string;
@@ -75,7 +71,6 @@ export const POOL_SCALE_PRESETS: PoolScalePreset[] = [
     eta: '2.5～8 分钟',
   },
 ];
-
 
 export function recommendPoolSizing(nodes: number): {
   preset: PoolScalePreset;

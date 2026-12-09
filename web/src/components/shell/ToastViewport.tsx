@@ -11,8 +11,8 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
         toast.type === 'error'
           ? 'bg-red-50/95 dark:bg-red-950/90 border-red-200/90 dark:border-red-800/80 text-red-700 dark:text-red-200'
           : toast.type === 'success'
-          ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
-          : 'bg-white/95 dark:bg-zinc-900/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
+            ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
+            : 'bg-white/95 dark:bg-zinc-900/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
       }`}
     >
       {toast.type === 'error' ? (

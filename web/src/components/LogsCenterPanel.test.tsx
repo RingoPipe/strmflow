@@ -201,7 +201,11 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     const logRegion = screen.getByRole('log', { name: '实时运行日志' });
     Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 2000 });
     Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
-    Object.defineProperty(logRegion, 'scrollTop', { configurable: true, writable: true, value: 100 });
+    Object.defineProperty(logRegion, 'scrollTop', {
+      configurable: true,
+      writable: true,
+      value: 100,
+    });
     fireEvent.scroll(logRegion);
     expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
 

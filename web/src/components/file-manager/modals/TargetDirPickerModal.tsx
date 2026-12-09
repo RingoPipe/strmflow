@@ -2,12 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { api } from '../../../api';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, selectCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
@@ -23,7 +18,12 @@ export function TargetDirPickerModal({
   media: FmStorageMedium[];
   initialMediumId?: string;
   onClose: () => void;
-  onConfirm: (target: { medium: string; drive_id: string; path: string; folder_id: string }) => Promise<void>;
+  onConfirm: (target: {
+    medium: string;
+    drive_id: string;
+    path: string;
+    folder_id: string;
+  }) => Promise<void>;
 }) {
   const writableMedia = useMemo(() => media.filter((m) => !m.read_only), [media]);
   const [selectedMediumId, setSelectedMediumId] = useState(
@@ -96,7 +96,12 @@ export function TargetDirPickerModal({
             目标：{listing?.current_path || '-'}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button type="button" onClick={onClose} disabled={submitting} className={btnSecondaryCls}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className={btnSecondaryCls}
+            >
               取消
             </button>
             <button
@@ -114,7 +119,9 @@ export function TargetDirPickerModal({
     >
       <div className="space-y-3">
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">目标存储介质</label>
+          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+            目标存储介质
+          </label>
           <select
             value={selectedMediumId}
             onChange={(e) => setSelectedMediumId(e.target.value)}
@@ -152,7 +159,9 @@ export function TargetDirPickerModal({
           {loading ? (
             <div className="py-10 text-center text-xs text-ink-muted">加载目录中...</div>
           ) : dirs.length === 0 ? (
-            <div className="py-10 text-center text-xs text-ink-muted">当前目录下没有子文件夹，可直接放到这里</div>
+            <div className="py-10 text-center text-xs text-ink-muted">
+              当前目录下没有子文件夹，可直接放到这里
+            </div>
           ) : (
             dirs.map((d) => (
               <button
@@ -163,7 +172,9 @@ export function TargetDirPickerModal({
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Folder className="h-4 w-4 text-amber-500 shrink-0" />
-                  <span className="truncate font-medium text-slate-800 dark:text-zinc-200">{d.name}</span>
+                  <span className="truncate font-medium text-slate-800 dark:text-zinc-200">
+                    {d.name}
+                  </span>
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
               </button>

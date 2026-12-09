@@ -51,10 +51,7 @@ export function useFilePaneLoader({
   }, []);
 
   const loadDirectory = useCallback(
-    async (
-      m: FmStorageMedium,
-      opts?: { path?: string; folderId?: string; live?: boolean }
-    ) => {
+    async (m: FmStorageMedium, opts?: { path?: string; folderId?: string; live?: boolean }) => {
       loadDirAbortRef.current?.abort();
       setGlobalResults(null);
       onResetSelection();
@@ -79,8 +76,8 @@ export function useFilePaneLoader({
           {
             medium: m.medium,
             drive_id: m.drive_id,
-            path: m.medium === 'local' ? opts?.path ?? m.root_path : '',
-            folder_id: m.medium === 'gdrive' ? opts?.folderId ?? '' : '',
+            path: m.medium === 'local' ? (opts?.path ?? m.root_path) : '',
+            folder_id: m.medium === 'gdrive' ? (opts?.folderId ?? '') : '',
             live: useLive,
           },
           { signal: ctrl.signal }

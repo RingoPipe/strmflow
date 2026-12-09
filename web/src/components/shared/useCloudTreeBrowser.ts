@@ -62,7 +62,12 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
   }, []);
 
   const browse = useCallback(
-    async (nextRootId: string, rootLabel: string, folderId = '', folderLabel = ''): Promise<boolean> => {
+    async (
+      nextRootId: string,
+      rootLabel: string,
+      folderId = '',
+      folderLabel = ''
+    ): Promise<boolean> => {
       if (!nextRootId) return false;
       abortRef.current?.abort();
       const ctrl = new AbortController();

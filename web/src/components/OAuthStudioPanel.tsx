@@ -282,7 +282,8 @@ export function OAuthStudioPanel({
           <Toolbar
             left={
               <span className="text-xs text-ink-muted">
-                已绑定 <b>{accounts.length}</b> 个 Google 授权凭证（支持 OAuth 与 Service Account 混编号池）
+                已绑定 <b>{accounts.length}</b> 个 Google 授权凭证（支持 OAuth 与 Service Account
+                混编号池）
               </span>
             }
             right={
@@ -405,7 +406,8 @@ export function OAuthStudioPanel({
             {liveSelectedSas.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/70 px-4 py-2 text-xs">
                 <span className="text-slate-700 dark:text-zinc-200">
-                  已勾选 <b>{liveSelectedSas.length}</b> 个 SA，可直接发起联动清理（共享盘 / 群组 / 云端 SA / 本地记录）
+                  已勾选 <b>{liveSelectedSas.length}</b> 个 SA，可直接发起联动清理（共享盘 / 群组 /
+                  云端 SA / 本地记录）
                 </span>
                 <div className="inline-flex items-center gap-2">
                   <button
@@ -442,7 +444,9 @@ export function OAuthStudioPanel({
                         }
                         onChange={(e) => {
                           if (e.target.checked) {
-                            setSelectedSaIds((prev) => Array.from(new Set([...prev, ...pagedSaIds])));
+                            setSelectedSaIds((prev) =>
+                              Array.from(new Set([...prev, ...pagedSaIds]))
+                            );
                           } else {
                             const drop = new Set(pagedSaIds);
                             setSelectedSaIds((prev) => prev.filter((id) => !drop.has(id)));
@@ -514,9 +518,7 @@ export function OAuthStudioPanel({
                                 className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                               />
                             ) : (
-                              <span className="text-[10px] text-ink-subtle select-none">
-                                —
-                              </span>
+                              <span className="text-[10px] text-ink-subtle select-none">—</span>
                             )}
                           </td>
                           <td className={`${tableTdCls} font-semibold whitespace-nowrap`}>
@@ -713,9 +715,7 @@ export function OAuthStudioPanel({
                   条，共{' '}
                   <b className="text-slate-700 dark:text-zinc-200">{filteredAccounts.length}</b> 条
                   {filteredAccounts.length !== accounts.length && (
-                    <span className="ml-1 text-ink-muted">
-                      （全部 {accounts.length} 条）
-                    </span>
+                    <span className="ml-1 text-ink-muted">（全部 {accounts.length} 条）</span>
                   )}
                 </div>
 
@@ -750,10 +750,7 @@ export function OAuthStudioPanel({
 
                     {visiblePageNumbers.map((item, idx) =>
                       item === 'ellipsis' ? (
-                        <span
-                          key={`el-${idx}`}
-                          className="px-1.5 text-ink-muted select-none"
-                        >
+                        <span key={`el-${idx}`} className="px-1.5 text-ink-muted select-none">
                           …
                         </span>
                       ) : (

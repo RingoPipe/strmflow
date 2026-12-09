@@ -18,7 +18,8 @@ export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
   return (
     <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 divide-y divide-slate-200/80 dark:divide-zinc-800">
       {stages.map((stage) => {
-        const hasToggle = typeof stage.checked === 'boolean' && typeof stage.onToggle === 'function';
+        const hasToggle =
+          typeof stage.checked === 'boolean' && typeof stage.onToggle === 'function';
         return (
           <div key={stage.id} className="px-3.5 py-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -37,16 +38,10 @@ export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
                   {stage.title}
                 </div>
               )}
-              {stage.badge && (
-                <span className="text-[11px] text-ink-muted">
-                  {stage.badge}
-                </span>
-              )}
+              {stage.badge && <span className="text-[11px] text-ink-muted">{stage.badge}</span>}
             </div>
             {stage.description && (
-              <div className="text-[11px] text-ink-muted leading-relaxed">
-                {stage.description}
-              </div>
+              <div className="text-[11px] text-ink-muted leading-relaxed">{stage.description}</div>
             )}
             {stage.children && (
               <div className={hasToggle ? 'pl-5 pt-0.5 space-y-2' : 'pt-0.5 space-y-2'}>
@@ -77,9 +72,7 @@ export function CleanupStepRows({
         <div
           key={idx}
           className={`flex items-start gap-1.5 text-[11px] ${
-            s.ok
-              ? 'text-slate-600 dark:text-zinc-400'
-              : 'text-red-600 dark:text-red-400'
+            s.ok ? 'text-slate-600 dark:text-zinc-400' : 'text-red-600 dark:text-red-400'
           }`}
         >
           {s.ok ? (

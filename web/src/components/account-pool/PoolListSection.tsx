@@ -72,7 +72,9 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
               暂未配置号池分组
             </div>
             <p className="text-xs text-ink-muted max-w-md mx-auto">
-              可将多个 OAuth 或 Service Account 账号编入同一个号池并绑定到共享盘，实现单号独立限流、全量拉树时间分片并发加速及 429/403 自动故障切换。
+              可将多个 OAuth 或 Service Account
+              账号编入同一个号池并绑定到共享盘，实现单号独立限流、全量拉树时间分片并发加速及 429/403
+              自动故障切换。
             </p>
             <div className="pt-2">
               <button type="button" onClick={openNewPool} className={btnPrimaryCls}>
@@ -175,14 +177,10 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                       </span>
                     )}
                     {isCollapsed && (
-                      <span className="text-[11px] font-normal text-ink-muted">
-                        已折叠
-                      </span>
+                      <span className="text-[11px] font-normal text-ink-muted">已折叠</span>
                     )}
                     {!isCollapsed && pool.description && (
-                      <span className="text-xs font-normal text-ink-muted">
-                        {pool.description}
-                      </span>
+                      <span className="text-xs font-normal text-ink-muted">{pool.description}</span>
                     )}
                   </span>
                 }
@@ -293,9 +291,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                 {selectableDrives.length > 0 && members.length > 0 && (
                   <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-zinc-900/50 border-b border-slate-200/80 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-medium text-ink-muted">
-                        权限视图：
-                      </span>
+                      <span className="text-[11px] font-medium text-ink-muted">权限视图：</span>
                       <select
                         value={activeRoleDriveId}
                         onChange={(e) =>
@@ -355,12 +351,18 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                       {writableUnlocked > 0 ? (
                         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
                           <Check className="h-3.5 w-3.5 shrink-0" />
-                          <span>{writableUnlocked} 个可写账号就绪（支持拉树 / 拉元数据 / 云端去重与回传）</span>
+                          <span>
+                            {writableUnlocked} 个可写账号就绪（支持拉树 / 拉元数据 /
+                            云端去重与回传）
+                          </span>
                         </span>
                       ) : cloudWritableLocked > 0 ? (
                         <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-medium">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          <span>有 {cloudWritableLocked} 个云端内容管理员，但均开启了本地只读锁（关闭只读锁即可写入/去重）</span>
+                          <span>
+                            有 {cloudWritableLocked}{' '}
+                            个云端内容管理员，但均开启了本地只读锁（关闭只读锁即可写入/去重）
+                          </span>
                         </span>
                       ) : roleViewer > 0 && roleUnknown === 0 ? (
                         <span className="text-indigo-700 dark:text-indigo-300">
@@ -368,7 +370,8 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                         </span>
                       ) : (
                         <span className="text-ink-muted">
-                          点击右上角「检测网盘权限」识别各成员在「{activeRoleDrive?.drive_name || '目标盘'}」中的真实角色
+                          点击右上角「检测网盘权限」识别各成员在「
+                          {activeRoleDrive?.drive_name || '目标盘'}」中的真实角色
                         </span>
                       )}
                     </div>
@@ -462,10 +465,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                                 </div>
                               </td>
                               <td className={`${tableTdCls} whitespace-nowrap`}>
-                                <DriveRoleBadge
-                                  role={roleRec}
-                                  readOnlyLock={m.read_only_lock}
-                                />
+                                <DriveRoleBadge role={roleRec} readOnlyLock={m.read_only_lock} />
                               </td>
                               <td className={`${tableTdCls} whitespace-nowrap`}>
                                 <HealthBadge health={h} />

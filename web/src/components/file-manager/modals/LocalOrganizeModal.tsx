@@ -2,11 +2,7 @@ import { useEffect, useState } from 'react';
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmLocalOrganizeResp } from '../../../types';
 import { api } from '../../../api';
-import {
-  Modal,
-  btnDangerCls,
-  btnSecondaryCls,
-} from '../../UiPrimitives';
+import { Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({
@@ -55,7 +51,8 @@ export function LocalOrganizeModal({
     void runScan(true);
   }, []);
 
-  const totalFound = (report?.empty_dirs || 0) + (report?.orphan_metas || 0) + (report?.zero_files || 0);
+  const totalFound =
+    (report?.empty_dirs || 0) + (report?.orphan_metas || 0) + (report?.zero_files || 0);
 
   return (
     <Modal
@@ -75,7 +72,11 @@ export function LocalOrganizeModal({
               onClick={() => void runScan(true)}
               className={btnSecondaryCls}
             >
-              {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              {loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
               重新预演
             </button>
             <button
@@ -84,7 +85,11 @@ export function LocalOrganizeModal({
               onClick={() => void runScan(false)}
               className={`${btnDangerCls} lg:h-9 px-3.5 text-[13px]`}
             >
-              {executing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+              {executing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
               确认清理 ({totalFound})
             </button>
           </div>
@@ -127,15 +132,21 @@ export function LocalOrganizeModal({
             <div className="grid grid-cols-3 gap-3 text-center">
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
                 <div className="text-[11px] text-ink-muted">空目录</div>
-                <div className="text-lg font-bold text-slate-800 dark:text-zinc-100">{report.empty_dirs}</div>
+                <div className="text-lg font-bold text-slate-800 dark:text-zinc-100">
+                  {report.empty_dirs}
+                </div>
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
                 <div className="text-[11px] text-ink-muted">孤儿元数据</div>
-                <div className="text-lg font-bold text-amber-600 dark:text-amber-400">{report.orphan_metas}</div>
+                <div className="text-lg font-bold text-amber-600 dark:text-amber-400">
+                  {report.orphan_metas}
+                </div>
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
                 <div className="text-[11px] text-ink-muted">0 字节文件</div>
-                <div className="text-lg font-bold text-red-600 dark:text-red-400">{report.zero_files}</div>
+                <div className="text-lg font-bold text-red-600 dark:text-red-400">
+                  {report.zero_files}
+                </div>
               </div>
             </div>
 
@@ -147,11 +158,19 @@ export function LocalOrganizeModal({
 
             <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
               {report.items.length === 0 ? (
-                <div className="py-10 text-center text-xs text-ink-muted">当前目录非常干净，没有需要清理的项</div>
+                <div className="py-10 text-center text-xs text-ink-muted">
+                  当前目录非常干净，没有需要清理的项
+                </div>
               ) : (
                 report.items.map((it, idx) => (
-                  <div key={`${it.path}-${idx}`} className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
-                    <span className="truncate font-mono text-slate-700 dark:text-zinc-300" title={it.path}>
+                  <div
+                    key={`${it.path}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                  >
+                    <span
+                      className="truncate font-mono text-slate-700 dark:text-zinc-300"
+                      title={it.path}
+                    >
                       {it.path}
                     </span>
                     <span

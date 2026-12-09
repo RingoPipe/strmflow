@@ -72,7 +72,9 @@ export function useVisibilityPolling({
     try {
       const result = onPollRef.current(ctrl.signal);
       if (result && typeof (result as PromiseLike<void>).then === 'function') {
-        void Promise.resolve(result).catch(() => {}).finally(finish);
+        void Promise.resolve(result)
+          .catch(() => {})
+          .finally(finish);
       } else {
         finish();
       }
@@ -87,9 +89,7 @@ export function useVisibilityPolling({
       return;
     }
     const rawInterval =
-      typeof intervalMsRef.current === 'function'
-        ? intervalMsRef.current()
-        : intervalMsRef.current;
+      typeof intervalMsRef.current === 'function' ? intervalMsRef.current() : intervalMsRef.current;
     const delay = Math.max(0, rawInterval);
     timerRef.current = setTimeout(() => {
       timerRef.current = null;

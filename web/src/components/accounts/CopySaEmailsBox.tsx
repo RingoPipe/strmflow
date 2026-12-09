@@ -59,20 +59,19 @@ export function CopySaEmailsBox({
   };
 
   if (emails.length === 0) {
-    return (
-      <div className="text-xs text-ink-muted py-2">
-        暂无可复制的 Service Account 邮箱。
-      </div>
-    );
+    return <div className="text-xs text-ink-muted py-2">暂无可复制的 Service Account 邮箱。</div>;
   }
 
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-slate-600 dark:text-zinc-300">
-          共 <span className="font-semibold text-slate-900 dark:text-zinc-100">{emails.length}</span>{' '}
+          共{' '}
+          <span className="font-semibold text-slate-900 dark:text-zinc-100">{emails.length}</span>{' '}
           个 SA 邮箱，已按 Google 免费群组单次上限拆分为{' '}
-          <span className="font-semibold text-indigo-600 dark:text-indigo-400">{chunks.length}</span>{' '}
+          <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+            {chunks.length}
+          </span>{' '}
           批（每批最多 10 个，英文逗号分隔，可直接粘贴至添加成员框）。
         </div>
         <div className="flex items-center gap-2">
@@ -110,7 +109,11 @@ export function CopySaEmailsBox({
             onClick={() => void copyText('group', groupEmail, '群组邮箱')}
             className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
           >
-            {copiedKey === 'group' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+            {copiedKey === 'group' ? (
+              <Check className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
             复制群组邮箱
           </button>
         </div>
@@ -133,7 +136,9 @@ export function CopySaEmailsBox({
                 </span>
                 <button
                   type="button"
-                  onClick={() => void copyText(key, joined, `第 ${idx + 1} 批 (${chunk.length} 个)`)}
+                  onClick={() =>
+                    void copyText(key, joined, `第 ${idx + 1} 批 (${chunk.length} 个)`)
+                  }
                   className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:border-indigo-400"
                 >
                   {copiedKey === key ? (

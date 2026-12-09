@@ -60,7 +60,11 @@ export function useFilePaneState(props: FilePaneProps) {
   useEffect(() => {
     if (!selectedMediumId && media.length > 0) {
       setSelectedMediumId(initialMediumId || media[0].id);
-    } else if (selectedMediumId && media.length > 0 && !media.some((m) => m.id === selectedMediumId)) {
+    } else if (
+      selectedMediumId &&
+      media.length > 0 &&
+      !media.some((m) => m.id === selectedMediumId)
+    ) {
       setSelectedMediumId(media[0].id);
     }
   }, [media, selectedMediumId, initialMediumId]);
@@ -89,13 +93,13 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const anyModalOpen = Boolean(
     showMkdir ||
-      renameTarget ||
-      previewTarget ||
-      showBatchRename ||
-      transferAction ||
-      showSyncModal ||
-      showCompareStrm ||
-      showLocalOrganize
+    renameTarget ||
+    previewTarget ||
+    showBatchRename ||
+    transferAction ||
+    showSyncModal ||
+    showCompareStrm ||
+    showLocalOrganize
   );
 
   const resetSelectionRef = useRef<() => void>(() => {});
@@ -117,7 +121,10 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const displayedEntries = useMemo(() => {
     const raw = loader.globalResults ? loader.globalResults.entries : loader.listing?.entries || [];
-    const q = !loader.globalResults && loader.searchMode === 'local' ? deferredSearchInput.trim().toLowerCase() : '';
+    const q =
+      !loader.globalResults && loader.searchMode === 'local'
+        ? deferredSearchInput.trim().toLowerCase()
+        : '';
     const filtered = raw.filter((it) => {
       if (kindFilter !== 'all' && it.media_kind !== kindFilter) return false;
       if (q && !it.name.toLowerCase().includes(q) && !it.path.toLowerCase().includes(q)) {
@@ -126,7 +133,15 @@ export function useFilePaneState(props: FilePaneProps) {
       return true;
     });
     return [...filtered].sort((a, b) => compareFmEntries(a, b, sortKey, sortAsc));
-  }, [loader.globalResults, loader.listing, loader.searchMode, deferredSearchInput, kindFilter, sortKey, sortAsc]);
+  }, [
+    loader.globalResults,
+    loader.listing,
+    loader.searchMode,
+    deferredSearchInput,
+    kindFilter,
+    sortKey,
+    sortAsc,
+  ]);
 
   const displayedEntriesRef = useRef<FmEntry[]>(displayedEntries);
   displayedEntriesRef.current = displayedEntries;
@@ -269,13 +284,13 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const canTransferToPeer = Boolean(
     peerLocation &&
-      !peerLocation.readOnly &&
-      selectedItems.length > 0 &&
-      !(
-        peerLocation.medium === activeMedium?.medium &&
-        peerLocation.driveId === activeMedium?.drive_id &&
-        peerLocation.path === loader.listing?.current_path
-      )
+    !peerLocation.readOnly &&
+    selectedItems.length > 0 &&
+    !(
+      peerLocation.medium === activeMedium?.medium &&
+      peerLocation.driveId === activeMedium?.drive_id &&
+      peerLocation.path === loader.listing?.current_path
+    )
   );
 
   // Determine default output dir for SyncCloudModal if peer pane is local

@@ -23,8 +23,7 @@ export const authApi = {
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
   resumeJob: (id: string) => req(`/api/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
-  getConfig: (opts?: ApiRequestOptions) =>
-    req<AppConfig>('/api/config', { signal: opts?.signal }),
+  getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
   saveConfig: (cfg: AppConfig) =>
     req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   getDashboardMedia: (opts?: ApiRequestOptions) =>

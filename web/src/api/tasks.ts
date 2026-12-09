@@ -8,8 +8,7 @@ import type {
 import { type ApiRequestOptions, req } from './client';
 
 export const tasksApi = {
-  listTasks: (opts?: ApiRequestOptions) =>
-    req<SyncTask[]>('/api/tasks', { signal: opts?.signal }),
+  listTasks: (opts?: ApiRequestOptions) => req<SyncTask[]>('/api/tasks', { signal: opts?.signal }),
   createTask: (t: SyncTask) =>
     req<SyncTask>('/api/tasks', { method: 'POST', body: JSON.stringify(t) }),
   updateTask: (id: string, t: SyncTask) =>

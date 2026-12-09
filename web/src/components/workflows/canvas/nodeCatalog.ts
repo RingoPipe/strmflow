@@ -28,7 +28,7 @@ export interface NodeMeta {
   accent: string;
   badgeCls: string;
   icon: React.ComponentType<{ className?: string }>;
-  defaultConfig: Record<string, any>;
+  defaultConfig: Record<string, unknown>;
 }
 
 export const WORKFLOW_NODE_CATALOG: NodeMeta[] = [

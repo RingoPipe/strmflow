@@ -81,10 +81,7 @@ export function useSaCleanupState({
         : rwAdminAccounts[0]?.id || oauthAccounts[0]?.id || '',
     [isPoolMode, accounts, rwAdminAccounts, oauthAccounts]
   );
-  const sharedDrives = useMemo(
-    () => filterSharedDrives(drives, isPoolMode),
-    [drives, isPoolMode]
-  );
+  const sharedDrives = useMemo(() => filterSharedDrives(drives, isPoolMode), [drives, isPoolMode]);
 
   const affectedPools = useMemo(() => {
     if (isPoolMode) return [];
@@ -190,7 +187,11 @@ export function useSaCleanupState({
   }, [groupEmail]);
 
   const saEmailsText = useMemo(
-    () => selectedSas.map((s) => s.email).filter(Boolean).join('\n'),
+    () =>
+      selectedSas
+        .map((s) => s.email)
+        .filter(Boolean)
+        .join('\n'),
     [selectedSas]
   );
 

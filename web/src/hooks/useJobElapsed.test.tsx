@@ -14,10 +14,7 @@ describe('useJobElapsed', () => {
 
     const { result, rerender } = renderHook(
       ({ state }) =>
-        useJobElapsed(
-          { state, elapsed_seconds: 10, started_at: '2026-06-01T00:00:00Z' },
-          baseTime
-        ),
+        useJobElapsed({ state, elapsed_seconds: 10, started_at: '2026-06-01T00:00:00Z' }, baseTime),
       { initialProps: { state: 'running' } }
     );
 

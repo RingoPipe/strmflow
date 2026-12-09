@@ -192,9 +192,7 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
 
-    const { rerender } = render(
-      <SecretInput value="" onChange={onChange} ariaLabel="API 密钥" />
-    );
+    const { rerender } = render(<SecretInput value="" onChange={onChange} ariaLabel="API 密钥" />);
 
     const emptyInput = screen.getByLabelText('API 密钥');
     expect(emptyInput).toHaveClass('lg:pr-10');
@@ -354,9 +352,7 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
     document.execCommand = vi.fn().mockReturnValue(true);
     const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
 
-    const { unmount } = render(
-      <CopyButton text="http://192.168.1.10:8686/api/webhook/emby" />
-    );
+    const { unmount } = render(<CopyButton text="http://192.168.1.10:8686/api/webhook/emby" />);
 
     const btn = screen.getByRole('button', { name: '复制' });
     await act(async () => {

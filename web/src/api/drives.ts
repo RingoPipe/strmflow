@@ -60,10 +60,8 @@ export const drivesApi = {
     req<SyncExecutionStats[]>(`/api/drives/${id}/incremental?dry_run=${dryRun}`, {
       method: 'POST',
     }),
-  registerWatch: (id: string) =>
-    req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'POST' }),
-  stopWatch: (id: string) =>
-    req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'DELETE' }),
+  registerWatch: (id: string) => req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'POST' }),
+  stopWatch: (id: string) => req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'DELETE' }),
   browseTree: (driveId: string, parentId = '', opts?: ApiRequestOptions) =>
     req<{ parent_id: string; current_path: string; items: CloudNode[] }>(
       `/api/drives/${driveId}/browse?parent_id=${encodeURIComponent(parentId)}`,

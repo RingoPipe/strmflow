@@ -44,10 +44,9 @@ describe('useConfigDraft', () => {
 
   it('syncs incoming source updates when clean but preserves local edits when dirty', () => {
     const onSync = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ source }) => useConfigDraft(source, { onSync }),
-      { initialProps: { source: baseConfig } }
-    );
+    const { result, rerender } = renderHook(({ source }) => useConfigDraft(source, { onSync }), {
+      initialProps: { source: baseConfig },
+    });
 
     // Clean external update syncs into draft
     const updated1: SampleConfig = {
@@ -88,10 +87,9 @@ describe('useConfigDraft', () => {
 
   it('resyncs draft on successful runSave (including masked responses) and keeps edits on failed save', async () => {
     const onSync = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ source }) => useConfigDraft(source, { onSync }),
-      { initialProps: { source: baseConfig } }
-    );
+    const { result, rerender } = renderHook(({ source }) => useConfigDraft(source, { onSync }), {
+      initialProps: { source: baseConfig },
+    });
 
     // Edit password (server masks password back to '' on save)
     act(() => {

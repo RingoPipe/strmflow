@@ -78,7 +78,9 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
     }
     if (!message) {
       const snippet = summarizeNonJsonBody(text);
-      const statusLabel = res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status}`;
+      const statusLabel = res.statusText
+        ? `HTTP ${res.status} ${res.statusText}`
+        : `HTTP ${res.status}`;
       message =
         snippet && !snippet.toLowerCase().includes(String(res.status))
           ? `${statusLabel}: ${snippet}`

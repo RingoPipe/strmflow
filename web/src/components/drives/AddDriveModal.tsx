@@ -14,15 +14,8 @@ import type { DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 
 export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
-  const {
-    accounts,
-    onRefreshAll,
-    notify,
-    showAddModal,
-    setShowAddModal,
-    newDrive,
-    setNewDrive,
-  } = ctrl;
+  const { accounts, onRefreshAll, notify, showAddModal, setShowAddModal, newDrive, setNewDrive } =
+    ctrl;
 
   if (!showAddModal) return null;
 
@@ -33,11 +26,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       onClose={() => setShowAddModal(false)}
       footer={
         <>
-          <button
-            type="button"
-            onClick={() => setShowAddModal(false)}
-            className={btnSecondaryCls}
-          >
+          <button type="button" onClick={() => setShowAddModal(false)} className={btnSecondaryCls}>
             取消
           </button>
           <button
@@ -74,10 +63,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           ))}
         </FieldSelect>
       </FormRow>
-      <FormRow
-        label="Webhook / 增量通知账号"
-        tip="可选，指定推送监听与增量拉取专用账号"
-      >
+      <FormRow label="Webhook / 增量通知账号" tip="可选，指定推送监听与增量拉取专用账号">
         <FieldSelect
           value={newDrive.watch_account_id}
           onChange={(e) => setNewDrive({ ...newDrive, watch_account_id: e.target.value })}

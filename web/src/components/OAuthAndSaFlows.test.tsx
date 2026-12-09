@@ -6,13 +6,7 @@ import { AccountPoolTab } from './AccountPoolTab';
 import { SaAutoProvisionTab } from './SaAutoProvisionTab';
 import { ConfirmProvider } from './UiPrimitives';
 import { openMock } from '../test/setup';
-import {
-  installFetchRouter,
-  makeAccount,
-  makeConfig,
-  makeDrive,
-  makePool,
-} from '../test/fixtures';
+import { installFetchRouter, makeAccount, makeConfig, makeDrive, makePool } from '../test/fixtures';
 
 describe('OAuthStudioPanel authorization & rclone import flows', () => {
   it('generates OAuth URL, exchanges callback code, and imports rclone.conf', async () => {
