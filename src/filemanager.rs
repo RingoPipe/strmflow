@@ -693,8 +693,8 @@ pub fn is_protected_system_path(p: &Path) -> bool {
     false
 }
 
-pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
-    let Some(data_dir) = coord.db.data_dir() else {
+fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
+    let Some(data_dir) = data_dir else {
         return false;
     };
     let clean_p = strip_windows_verbatim_prefix(p);
@@ -708,6 +708,10 @@ pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
         }
     }
     false
+}
+
+pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
+    is_in_data_dir_path(coord.db.data_dir(), p)
 }
 
 pub fn has_operator_allowed_local_roots(coord: &SyncCoordinator) -> bool {
@@ -1042,11 +1046,11 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
     validate_local_root_inner(coord, trimmed, false, default_log_dir.as_deref())
 }
 
-fn collect_allowed_local_roots_with_config(
+async fn collect_allowed_local_roots_with_config(
     coord: &SyncCoordinator,
     cfg: &crate::models::AppConfig,
 ) -> Result<Vec<PathBuf>> {
-    let tasks = coord.db.list_tasks()?;
+    let tasks = coord.db.list_tasks().await?;
 
     let mut candidates: Vec<String> = Vec::new();
     for r in &cfg.file_manager_roots {
@@ -1082,18 +1086,18 @@ fn collect_allowed_local_roots_with_config(
     Ok(roots)
 }
 
-pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
+pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
     let cfg = coord.db.load_config()?;
-    collect_allowed_local_roots_with_config(coord, &cfg)
+    collect_allowed_local_roots_with_config(coord, &cfg).await
 }
 
-pub fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
+pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         bail!("目录路径不能为空");
     }
     let resolved = validate_configured_local_root(coord, trimmed, false)?;
-    let allowed = collect_allowed_local_roots(coord)?;
+    let allowed = collect_allowed_local_roots(coord).await?;
     if !allowed.iter().any(|root| root == &resolved) {
         bail!(
             "{}仅允许初始化已配置的本地根目录: '{}'",
@@ -1105,20 +1109,28 @@ pub fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String
     Ok(path_to_display_slash(&resolved))
 }
 
-fn is_path_within_allowed_roots(
-    coord: &SyncCoordinator,
+fn is_path_within_allowed_roots_for_data_dir(
+    data_dir: Option<&Path>,
     canonical_path: &Path,
     allowed_roots: &[PathBuf],
 ) -> bool {
     !is_protected_system_path(canonical_path)
-        && !is_in_data_dir(coord, canonical_path)
+        && !is_in_data_dir_path(data_dir, canonical_path)
         && allowed_roots
             .iter()
             .any(|root| canonical_path.starts_with(root))
 }
 
-fn resolve_allowed_existing_path_with_roots(
+fn is_path_within_allowed_roots(
     coord: &SyncCoordinator,
+    canonical_path: &Path,
+    allowed_roots: &[PathBuf],
+) -> bool {
+    is_path_within_allowed_roots_for_data_dir(coord.db.data_dir(), canonical_path, allowed_roots)
+}
+
+fn resolve_allowed_existing_path_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
     raw_path: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
@@ -1138,14 +1150,15 @@ fn resolve_allowed_existing_path_with_roots(
             }
             // Check whether the non-existent path would even fall inside an allowed root
             // so outside probes always receive an access-denied error instead of NotFound.
-            let _ = resolve_allowed_target_path_with_roots(coord, trimmed, allowed_roots)?;
+            let _ =
+                resolve_allowed_target_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
             bail!("本地路径 '{}' 不存在", trimmed);
         }
     };
     if is_protected_system_path(&canon) {
         bail!("{}禁止访问受保护的系统路径 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
-    if is_in_data_dir(coord, &canon) {
+    if is_in_data_dir_path(data_dir, &canon) {
         bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
     if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
@@ -1158,13 +1171,25 @@ fn resolve_allowed_existing_path_with_roots(
     Ok(canon)
 }
 
-pub fn resolve_allowed_existing_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
-    let allowed_roots = collect_allowed_local_roots(coord)?;
+fn resolve_allowed_existing_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_existing_path_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
+pub async fn resolve_allowed_existing_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+    let allowed_roots = collect_allowed_local_roots(coord).await?;
     resolve_allowed_existing_path_with_roots(coord, raw_path, &allowed_roots)
 }
 
-fn resolve_allowed_target_path_with_roots(
-    coord: &SyncCoordinator,
+fn resolve_allowed_target_path_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
     raw_path: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
@@ -1181,7 +1206,7 @@ fn resolve_allowed_target_path_with_roots(
                 trimmed
             )
         })?;
-        if !is_path_within_allowed_roots(coord, &canon, allowed_roots) {
+        if !is_path_within_allowed_roots_for_data_dir(data_dir, &canon, allowed_roots) {
             bail!(
                 "{}路径 '{}' 不在允许的本地根目录范围内",
                 ACCESS_DENIED_PREFIX,
@@ -1192,14 +1217,14 @@ fn resolve_allowed_target_path_with_roots(
     }
 
     let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor(trimmed)?;
-    if is_in_data_dir(coord, &canon_ancestor) {
+    if is_in_data_dir_path(data_dir, &canon_ancestor) {
         bail!(
             "{}禁止访问应用数据目录 '{}'",
             ACCESS_DENIED_PREFIX,
             trimmed
         );
     }
-    if !is_path_within_allowed_roots(coord, &resolved, allowed_roots) {
+    if !is_path_within_allowed_roots_for_data_dir(data_dir, &resolved, allowed_roots) {
         bail!(
             "{}目标路径 '{}' 不在允许的本地根目录范围内",
             ACCESS_DENIED_PREFIX,
@@ -1209,22 +1234,34 @@ fn resolve_allowed_target_path_with_roots(
     Ok(resolved)
 }
 
-pub fn resolve_allowed_target_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
-    let allowed_roots = collect_allowed_local_roots(coord)?;
+fn resolve_allowed_target_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_target_path_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
+pub async fn resolve_allowed_target_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+    let allowed_roots = collect_allowed_local_roots(coord).await?;
     resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
 }
 
-pub fn resolve_allowed_target_path_for_config(
+pub async fn resolve_allowed_target_path_for_config(
     coord: &SyncCoordinator,
     cfg: &crate::models::AppConfig,
     raw_path: &str,
 ) -> Result<PathBuf> {
-    let allowed_roots = collect_allowed_local_roots_with_config(coord, cfg)?;
+    let allowed_roots = collect_allowed_local_roots_with_config(coord, cfg).await?;
     resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
 }
 
-fn check_symlink_confined(
-    coord: &SyncCoordinator,
+fn check_symlink_confined_for_data_dir(
+    data_dir: Option<&Path>,
     p: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<bool> {
@@ -1237,7 +1274,7 @@ fn check_symlink_confined(
                 p.display()
             )
         })?;
-        if !is_path_within_allowed_roots(coord, &canon, allowed_roots) {
+        if !is_path_within_allowed_roots_for_data_dir(data_dir, &canon, allowed_roots) {
             bail!(
                 "{}拒绝跟随指向允许根目录之外的符号链接 '{}'",
                 ACCESS_DENIED_PREFIX,
@@ -1247,6 +1284,14 @@ fn check_symlink_confined(
         return Ok(true);
     }
     Ok(false)
+}
+
+fn check_symlink_confined(
+    coord: &SyncCoordinator,
+    p: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<bool> {
+    check_symlink_confined_for_data_dir(coord.db.data_dir(), p, allowed_roots)
 }
 
 fn ensure_tree_has_no_escaping_symlinks(
@@ -1490,7 +1535,7 @@ struct FmDriveCarrierMeta {
     write_stream_summary: String,
 }
 
-fn describe_drive_carrier(
+async fn describe_drive_carrier(
     coord: &SyncCoordinator,
     drive: &DriveRecord,
     primary_acc: Option<&GoogleAccount>,
@@ -1515,13 +1560,14 @@ fn describe_drive_carrier(
         };
     };
 
-    let (read_accts, _, _, _, _) = coord.resolve_drive_read_pool(drive, acc);
+    let (read_accts, _, _, _, _) = coord.resolve_drive_read_pool(drive, acc).await;
     let pool_size = read_accts.len().max(1);
     let pool_projects = crate::gdrive::count_distinct_projects(&read_accts);
     let pool_name = if !drive.pool_id.trim().is_empty() {
         coord
             .db
             .get_pool(drive.pool_id.trim())
+            .await
             .ok()
             .flatten()
             .map(|p| p.name)
@@ -1544,7 +1590,7 @@ fn describe_drive_carrier(
         )
     };
 
-    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(drive, acc, None, true);
+    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(drive, acc, None, true).await;
     let write_n = write_accts.len();
     let effective_ro = acc.read_only_lock && write_n == 0;
     let write_stream_summary = if effective_ro {
@@ -1571,11 +1617,17 @@ fn describe_drive_carrier(
     }
 }
 
-pub fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium>> {
+pub async fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium>> {
     let cfg = coord.db.load_config()?;
-    let drives = coord.db.list_drives()?;
-    let accounts = coord.db.list_accounts()?;
-    let tasks = coord.db.list_tasks()?;
+    let (drives, accounts, tasks) = coord
+        .db
+        .run_blocking(move |db| {
+            let drives = db.list_drives()?;
+            let accounts = db.list_accounts()?;
+            let tasks = db.list_tasks()?;
+            Ok((drives, accounts, tasks))
+        })
+        .await?;
 
     let mut media: Vec<FmStorageMedium> = Vec::new();
     let mut seen_local: HashSet<String> = HashSet::new();
@@ -1668,7 +1720,7 @@ pub fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium
     // 5. All Google Drive instances
     for d in drives {
         let acc = accounts.iter().find(|a| a.id == d.account_id);
-        let meta = describe_drive_carrier(coord, &d, acc);
+        let meta = describe_drive_carrier(coord, &d, acc).await;
         let carrier_tag = if !meta.pool_name.is_empty() && meta.pool_size > 1 {
             format!("{} ({}号)", meta.pool_name, meta.pool_size)
         } else {
@@ -1753,7 +1805,7 @@ fn read_strm_first_line(p: &Path) -> Option<String> {
 
 pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<FmListResp> {
     if q.medium == "local" {
-        let allowed_roots = collect_allowed_local_roots(coord)?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
         let target = if q.path.trim().is_empty() {
             let media_canon = canonicalize_clean(Path::new("/Media")).ok();
             if let Some(mc) = media_canon.filter(|m| allowed_roots.iter().any(|r| r == m)) {
@@ -1842,47 +1894,78 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
     }
 
     // Google Drive medium (tree-first + live API option)
-    let drive = coord
+    let drive_id_q = q.drive_id.trim().to_string();
+    let (drive, acc) = coord
         .db
-        .get_drive(q.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘 '{}' 不存在", q.drive_id))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_q))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            Ok((drive, acc))
+        })
+        .await?;
     let fid = if q.folder_id.trim().is_empty() {
         drive.drive_id.clone()
     } else {
         q.folder_id.trim().to_string()
     };
 
-    let (nodes, source) = if q.live || drive.total_nodes == 0 {
+    let (nodes, source, crumbs) = if q.live || drive.total_nodes == 0 {
         let live_nodes = coord
             .list_live_folder_children_for_drive(&drive, &acc, &fid)
             .await?;
-        let _ = coord
+        let drive_id_w = drive.drive_id.clone();
+        let fid_w = fid.clone();
+        let live_for_db = live_nodes.clone();
+        let crumbs = coord
             .db
-            .replace_folder_direct_children(&drive.drive_id, &fid, &live_nodes);
-        (live_nodes, "live_api")
+            .run_blocking_write(move |db| {
+                let _ = db.replace_folder_direct_children(&drive_id_w, &fid_w, &live_for_db);
+                let mut crumbs = Vec::new();
+                let mut walk_id = fid_w;
+                let mut guard = 0usize;
+                while !walk_id.is_empty() && walk_id != drive_id_w && guard < 64 {
+                    guard += 1;
+                    if let Some(node) = db.get_node(&walk_id)? {
+                        crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
+                        walk_id = node.parent_id;
+                    } else {
+                        break;
+                    }
+                }
+                crumbs.reverse();
+                Ok(crumbs)
+            })
+            .await?;
+        (live_nodes, "live_api", crumbs)
     } else {
-        let cached = coord.db.browse_children(&drive.drive_id, &fid)?;
-        (cached, "tree")
+        let drive_id_r = drive.drive_id.clone();
+        let fid_r = fid.clone();
+        let (cached, crumbs) = coord
+            .db
+            .run_blocking(move |db| {
+                let cached = db.browse_children(&drive_id_r, &fid_r)?;
+                let mut crumbs = Vec::new();
+                let mut walk_id = fid_r;
+                let mut guard = 0usize;
+                while !walk_id.is_empty() && walk_id != drive_id_r && guard < 64 {
+                    guard += 1;
+                    if let Some(node) = db.get_node(&walk_id)? {
+                        crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
+                        walk_id = node.parent_id;
+                    } else {
+                        break;
+                    }
+                }
+                crumbs.reverse();
+                Ok((cached, crumbs))
+            })
+            .await?;
+        (cached, "tree", crumbs)
     };
-
-    // Build breadcrumbs by walking up parent_id in SQLite
-    let mut crumbs = Vec::new();
-    let mut walk_id = fid.clone();
-    let mut guard = 0usize;
-    while !walk_id.is_empty() && walk_id != drive.drive_id && guard < 64 {
-        guard += 1;
-        if let Some(node) = coord.db.get_node(&walk_id)? {
-            crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
-            walk_id = node.parent_id;
-        } else {
-            break;
-        }
-    }
-    crumbs.reverse();
     let mut breadcrumbs = vec![FmBreadcrumb {
         id: drive.drive_id.clone(),
         name: drive.drive_name.clone(),
@@ -1918,7 +2001,7 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
         });
     }
 
-    let carrier = describe_drive_carrier(coord, &drive, Some(&acc));
+    let carrier = describe_drive_carrier(coord, &drive, Some(&acc)).await;
     Ok(FmListResp {
         medium: "gdrive".into(),
         drive_id: drive.drive_id,
@@ -1938,9 +2021,9 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
     })
 }
 
-pub fn search_files(coord: &SyncCoordinator, q: &FmSearchQuery) -> Result<FmSearchResp> {
+pub async fn search_files(coord: &SyncCoordinator, q: &FmSearchQuery) -> Result<FmSearchResp> {
     if q.medium == "local" && !q.root_path.trim().is_empty() {
-        let _ = resolve_allowed_existing_path(coord, q.root_path.trim())?;
+        let _ = resolve_allowed_existing_path(coord, q.root_path.trim()).await?;
     }
     let kw = q.q.trim();
     if kw.is_empty() {
@@ -1954,109 +2037,128 @@ pub fn search_files(coord: &SyncCoordinator, q: &FmSearchQuery) -> Result<FmSear
     let limit = q.limit.clamp(1, 300);
 
     if q.medium == "local" {
-        let allowed_roots = collect_allowed_local_roots(coord)?;
-        let root = resolve_allowed_existing_path_with_roots(coord, q.root_path.trim(), &allowed_roots)?;
-        if !root.is_dir() {
-            bail!("搜索根目录 '{}' 不是目录", q.root_path);
-        }
-        let kw_low = kw.to_lowercase();
-        let mut entries = Vec::new();
-        let mut scanned = 0usize;
-        let mut truncated = false;
-        for entry in WalkDir::new(&root)
-            .follow_links(false)
-            .max_depth(12)
-            .into_iter()
-            .flatten()
-        {
-            if entry.depth() == 0 {
-                continue;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
+        let data_dir = coord.db.data_dir().map(Path::to_path_buf);
+        let root_path = q.root_path.clone();
+        let kw_owned = kw.to_string();
+        let kind = q.kind.clone();
+        return tokio::task::spawn_blocking(move || {
+            let root = resolve_allowed_existing_path_with_roots_for_data_dir(
+                data_dir.as_deref(),
+                root_path.trim(),
+                &allowed_roots,
+            )?;
+            if !root.is_dir() {
+                bail!("搜索根目录 '{}' 不是目录", root_path);
             }
-            let p = entry.path();
-            if check_symlink_confined(coord, p, &allowed_roots).is_err() {
-                continue;
-            }
-            if let Ok(canon_p) = canonicalize_clean(p) {
-                if !is_path_within_allowed_roots(coord, &canon_p, &allowed_roots) {
+            let kw_low = kw_owned.to_lowercase();
+            let mut entries = Vec::new();
+            let mut scanned = 0usize;
+            let mut truncated = false;
+            for entry in WalkDir::new(&root)
+                .follow_links(false)
+                .max_depth(12)
+                .into_iter()
+                .flatten()
+            {
+                if entry.depth() == 0 {
                     continue;
                 }
-            } else {
-                continue;
+                let p = entry.path();
+                if check_symlink_confined_for_data_dir(data_dir.as_deref(), p, &allowed_roots)
+                    .is_err()
+                {
+                    continue;
+                }
+                if let Ok(canon_p) = canonicalize_clean(p) {
+                    if !is_path_within_allowed_roots_for_data_dir(
+                        data_dir.as_deref(),
+                        &canon_p,
+                        &allowed_roots,
+                    ) {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+                scanned += 1;
+                if scanned > 40_000 {
+                    truncated = true;
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.to_lowercase().contains(&kw_low) {
+                    continue;
+                }
+                let is_dir = entry.file_type().is_dir();
+                let (ext, media_kind) = classify_media_kind(&name, is_dir);
+                let keep = match kind.as_str() {
+                    "dir" => is_dir,
+                    "video" => media_kind == "video",
+                    "strm" => media_kind == "strm",
+                    "subtitle" => media_kind == "subtitle",
+                    "image" => media_kind == "image",
+                    "meta" => matches!(ext.as_str(), ".nfo" | ".xml" | ".json" | ".txt"),
+                    _ => true,
+                };
+                if !keep {
+                    continue;
+                }
+                let meta = entry.metadata().ok();
+                let size = if is_dir {
+                    0
+                } else {
+                    meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
+                };
+                let modified_time = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let full_s = p.to_string_lossy().replace('\\', "/");
+                let parent_s = p
+                    .parent()
+                    .map(|x| x.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let strm_target = if media_kind == "strm" {
+                    read_strm_first_line(p)
+                } else {
+                    None
+                };
+                entries.push(FmEntry {
+                    id: full_s.clone(),
+                    name,
+                    path: full_s,
+                    parent_id: parent_s,
+                    is_dir,
+                    size,
+                    modified_time,
+                    ext,
+                    media_kind,
+                    strm_target,
+                });
+                if entries.len() >= limit {
+                    truncated = true;
+                    break;
+                }
             }
-            scanned += 1;
-            if scanned > 40_000 {
-                truncated = true;
-                break;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.to_lowercase().contains(&kw_low) {
-                continue;
-            }
-            let is_dir = entry.file_type().is_dir();
-            let (ext, media_kind) = classify_media_kind(&name, is_dir);
-            let keep = match q.kind.as_str() {
-                "dir" => is_dir,
-                "video" => media_kind == "video",
-                "strm" => media_kind == "strm",
-                "subtitle" => media_kind == "subtitle",
-                "image" => media_kind == "image",
-                "meta" => matches!(ext.as_str(), ".nfo" | ".xml" | ".json" | ".txt"),
-                _ => true,
-            };
-            if !keep {
-                continue;
-            }
-            let meta = entry.metadata().ok();
-            let size = if is_dir {
-                0
-            } else {
-                meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
-            };
-            let modified_time = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let full_s = p.to_string_lossy().replace('\\', "/");
-            let parent_s = p
-                .parent()
-                .map(|x| x.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let strm_target = if media_kind == "strm" {
-                read_strm_first_line(p)
-            } else {
-                None
-            };
-            entries.push(FmEntry {
-                id: full_s.clone(),
-                name,
-                path: full_s,
-                parent_id: parent_s,
-                is_dir,
-                size,
-                modified_time,
-                ext,
-                media_kind,
-                strm_target,
-            });
-            if entries.len() >= limit {
-                truncated = true;
-                break;
-            }
-        }
-        return Ok(FmSearchResp {
-            medium: "local".into(),
-            query: kw.to_string(),
-            truncated,
-            entries,
-        });
+            Ok(FmSearchResp {
+                medium: "local".into(),
+                query: kw_owned,
+                truncated,
+                entries,
+            })
+        })
+        .await
+        .map_err(|e| anyhow!("local search task failed: {}", e))?;
     }
 
     // GDrive indexed SQLite search
     let rows = coord
         .db
-        .search_drive_nodes(q.drive_id.trim(), kw, q.kind.as_str(), limit + 1)?;
+        .search_drive_nodes(q.drive_id.trim(), kw, q.kind.as_str(), limit + 1)
+        .await?;
     let truncated = rows.len() > limit;
     let entries = rows
         .into_iter()
@@ -2100,15 +2202,16 @@ async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHi
     }
 }
 
-fn resolve_drive_writable_pool_or_err(
+async fn resolve_drive_writable_pool_or_err(
     coord: &SyncCoordinator,
     drive: &DriveRecord,
     primary_acc: &GoogleAccount,
     require_trash_move: bool,
     action_desc: &str,
 ) -> Result<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
-    let (accts, pkey, strat, cd) =
-        coord.resolve_drive_write_pool(drive, primary_acc, None, require_trash_move);
+    let (accts, pkey, strat, cd) = coord
+        .resolve_drive_write_pool(drive, primary_acc, None, require_trash_move)
+        .await;
     if accts.is_empty() {
         bail!(
             "{}目标网盘「{}」无可用可写账号（主账号已开启只读保护或权限不足且号池无可用可写账号），禁止{}",
@@ -2123,12 +2226,18 @@ fn resolve_drive_writable_pool_or_err(
 pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry> {
     let name = validate_single_name(&req.name)?;
     if req.medium == "local" {
-        let parent = resolve_allowed_existing_path(coord, req.parent_path.trim())?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
+        let parent =
+            resolve_allowed_existing_path_with_roots(coord, req.parent_path.trim(), &allowed_roots)?;
         if !parent.is_dir() {
             bail!("父目录 '{}' 不是目录", req.parent_path);
         }
         let raw_target = parent.join(&name);
-        let target = resolve_allowed_target_path(coord, &raw_target.to_string_lossy())?;
+        let target = resolve_allowed_target_path_with_roots(
+            coord,
+            &raw_target.to_string_lossy(),
+            &allowed_roots,
+        )?;
         if std::fs::symlink_metadata(&target).is_ok() {
             bail!("目标文件夹 '{}' 已存在", name);
         }
@@ -2149,16 +2258,21 @@ pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry>
         });
     }
 
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let (drive, acc) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            Ok((drive, acc))
+        })
+        .await?;
     let (write_accts, _, _, _) =
-        resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "创建云端文件夹")?;
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "创建云端文件夹").await?;
     let write_acc = &write_accts[0];
     let pid = if req.parent_id.trim().is_empty() {
         drive.drive_id.clone()
@@ -2169,9 +2283,17 @@ pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry>
         .gdrive
         .create_folder(write_acc, &drive.drive_id, &pid, &name)
         .await?;
-    coord.db.upsert_node(&node)?;
-    let _ = coord.db.refresh_drive_node_count(&drive.drive_id);
-    if let Ok(Some(full_p)) = coord.db.resolve_node_path(&node.id) {
+    let node_for_db = node.clone();
+    let drive_id_w = drive.drive_id.clone();
+    let full_p_opt = coord
+        .db
+        .run_blocking_write(move |db| {
+            db.upsert_node(&node_for_db)?;
+            let _ = db.refresh_drive_node_count(&drive_id_w);
+            Ok(db.resolve_node_path(&node_for_db.id).ok().flatten())
+        })
+        .await?;
+    if let Some(full_p) = full_p_opt {
         notify_rclone_paths(
             coord,
             vec![RcloneRefreshHint {
@@ -2211,13 +2333,19 @@ pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry>
 pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<()> {
     let new_name = validate_single_name(&req.new_name)?;
     if req.medium == "local" {
-        let src = resolve_allowed_existing_path(coord, req.item_id.trim())?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
+        let src =
+            resolve_allowed_existing_path_with_roots(coord, req.item_id.trim(), &allowed_roots)?;
         if is_protected_system_path(&src) {
             bail!("{}禁止重命名受保护的系统路径", ACCESS_DENIED_PREFIX);
         }
         let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
         let raw_dst = parent.join(&new_name);
-        let dst = resolve_allowed_target_path(coord, &raw_dst.to_string_lossy())?;
+        let dst = resolve_allowed_target_path_with_roots(
+            coord,
+            &raw_dst.to_string_lossy(),
+            &allowed_roots,
+        )?;
         if dst == src {
             return Ok(());
         }
@@ -2228,27 +2356,40 @@ pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<(
         return Ok(());
     }
 
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let item_id_q = req.item_id.trim().to_string();
+    let (drive, acc, is_dir, old_path) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let node = db.get_node(&item_id_q)?;
+            let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
+            let old_path = db.resolve_node_path(&item_id_q).ok().flatten();
+            Ok((drive, acc, is_dir, old_path))
+        })
+        .await?;
     let (write_accts, _, _, _) =
-        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "重命名云端文件")?;
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "重命名云端文件").await?;
     let write_acc = &write_accts[0];
-    let node = coord.db.get_node(req.item_id.trim())?;
-    let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
-    let old_path = coord.db.resolve_node_path(req.item_id.trim()).ok().flatten();
 
     coord
         .gdrive
         .rename_file(write_acc, req.item_id.trim(), &new_name)
         .await?;
-    coord.db.update_node_name(req.item_id.trim(), &new_name)?;
-    let new_path = coord.db.resolve_node_path(req.item_id.trim()).ok().flatten();
+    let item_id_w = req.item_id.trim().to_string();
+    let new_name_w = new_name.clone();
+    let new_path = coord
+        .db
+        .run_blocking_write(move |db| {
+            db.update_node_name(&item_id_w, &new_name_w)?;
+            Ok(db.resolve_node_path(&item_id_w).ok().flatten())
+        })
+        .await?;
 
     let mut hints = Vec::new();
     if let Some(op) = old_path {
@@ -2269,7 +2410,7 @@ pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<(
     Ok(())
 }
 
-pub fn preview_batch_rename(
+pub async fn preview_batch_rename(
     coord: &SyncCoordinator,
     req: &FmBatchRenamePreviewReq,
 ) -> Result<Vec<FmBatchRenamePreviewRow>> {
@@ -2280,13 +2421,18 @@ pub fn preview_batch_rename(
     }
 
     if req.medium == "local" {
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
         for it in &req.items {
             if !it.id.trim().is_empty() {
-                let _ = resolve_allowed_existing_path(coord, it.id.trim())?;
+                let _ = resolve_allowed_existing_path_with_roots(
+                    coord,
+                    it.id.trim(),
+                    &allowed_roots,
+                )?;
             }
         }
         for pid in parent_ids {
-            let p = resolve_allowed_existing_path(coord, &pid)?;
+            let p = resolve_allowed_existing_path_with_roots(coord, &pid, &allowed_roots)?;
             let mut set = HashSet::new();
             if let Ok(rd) = std::fs::read_dir(&p) {
                 for ent in rd.flatten() {
@@ -2296,15 +2442,23 @@ pub fn preview_batch_rename(
             siblings_by_parent.insert(pid, set);
         }
     } else {
-        for pid in parent_ids {
-            let mut set = HashSet::new();
-            if let Ok(children) = coord.db.browse_children(req.drive_id.trim(), &pid) {
-                for ch in children {
-                    set.insert(ch.name);
+        let drive_id_q = req.drive_id.trim().to_string();
+        siblings_by_parent = coord
+            .db
+            .run_blocking(move |db| {
+                let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+                for pid in parent_ids {
+                    let mut set = HashSet::new();
+                    if let Ok(children) = db.browse_children(&drive_id_q, &pid) {
+                        for ch in children {
+                            set.insert(ch.name);
+                        }
+                    }
+                    map.insert(pid, set);
                 }
-            }
-            siblings_by_parent.insert(pid, set);
-        }
+                Ok(map)
+            })
+            .await?;
     }
 
     compute_batch_rename_preview(&req.items, &req.rule, &siblings_by_parent)
@@ -2330,23 +2484,25 @@ pub async fn execute_batch_rename(
     }
 
     if req.medium == "local" {
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
         // Validate every item upfront before performing any filesystem mutation
         let mut validated: Vec<(PathBuf, PathBuf, PathBuf, String, String)> = Vec::new();
         for row in &req.items {
-            let _ = resolve_allowed_existing_path(coord, &row.id)?;
+            let _ = resolve_allowed_existing_path_with_roots(coord, &row.id, &allowed_roots)?;
         }
         for row in &active {
-            let src = resolve_allowed_existing_path(coord, &row.id)?;
+            let src = resolve_allowed_existing_path_with_roots(coord, &row.id, &allowed_roots)?;
             if is_protected_system_path(&src) {
                 bail!("{}禁止重命名受保护的系统路径 '{}'", ACCESS_DENIED_PREFIX, row.old_name);
             }
             let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
             let clean_new = validate_single_name(&row.new_name)?;
-            let final_dst = resolve_allowed_target_path(
+            let final_dst = resolve_allowed_target_path_with_roots(
                 coord,
                 &parent.join(&clean_new).to_string_lossy(),
+                &allowed_roots,
             )?;
-            let tmp = resolve_allowed_target_path(
+            let tmp = resolve_allowed_target_path_with_roots(
                 coord,
                 &parent
                     .join(format!(
@@ -2355,6 +2511,7 @@ pub async fn execute_batch_rename(
                         clean_new
                     ))
                     .to_string_lossy(),
+                &allowed_roots,
             )?;
             validated.push((src, tmp, final_dst, row.old_name.clone(), clean_new));
         }
@@ -2414,38 +2571,53 @@ pub async fn execute_batch_rename(
         return Ok(out);
     }
 
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let (drive, acc) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            Ok((drive, acc))
+        })
+        .await?;
     let (write_pool, _, _, _) =
-        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "批量重命名云端文件")?;
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "批量重命名云端文件")
+            .await?;
     let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
         .min(active.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
     let write_pool = Arc::new(write_pool);
 
-    let mut prepared = Vec::new();
+    let mut valid_rows = Vec::new();
     for (idx, row) in active.iter().enumerate() {
         let Ok(clean_new) = validate_single_name(&row.new_name) else {
             out.failed += 1;
             out.errors.push(format!("非法文件名 '{}'", row.new_name));
             continue;
         };
-        let is_dir = coord
-            .db
-            .get_node(&row.id)
-            .ok()
-            .flatten()
-            .map(|n| n.is_dir)
-            .unwrap_or(false);
-        let old_p = coord.db.resolve_node_path(&row.id).ok().flatten();
-        prepared.push((idx, row.id.clone(), row.old_name.clone(), clean_new, is_dir, old_p));
+        valid_rows.push((idx, row.id.clone(), row.old_name.clone(), clean_new));
     }
+    let prepared = coord
+        .db
+        .run_blocking(move |db| {
+            let mut prepared = Vec::with_capacity(valid_rows.len());
+            for (idx, id, old_name, clean_new) in valid_rows {
+                let is_dir = db
+                    .get_node(&id)
+                    .ok()
+                    .flatten()
+                    .map(|n| n.is_dir)
+                    .unwrap_or(false);
+                let old_p = db.resolve_node_path(&id).ok().flatten();
+                prepared.push((idx, id, old_name, clean_new, is_dir, old_p));
+            }
+            Ok(prepared)
+        })
+        .await?;
 
     let mut handles = Vec::with_capacity(prepared.len());
     for (idx, id, old_name, clean_new, is_dir, old_p) in prepared {
@@ -2457,8 +2629,16 @@ pub async fn execute_batch_rename(
             let _permit = permit;
             match gdrive.rename_file(&w_acc, &id, &clean_new).await {
                 Ok(_) => {
-                    let _ = db.update_node_name(&id, &clean_new);
-                    let new_p = db.resolve_node_path(&id).ok().flatten();
+                    let id_w = id.clone();
+                    let name_w = clean_new.clone();
+                    let new_p = db
+                        .run_blocking_write(move |db| {
+                            let _ = db.update_node_name(&id_w, &name_w);
+                            Ok(db.resolve_node_path(&id_w).ok().flatten())
+                        })
+                        .await
+                        .ok()
+                        .flatten();
                     Ok((old_name, clean_new, is_dir, old_p, new_p))
                 }
                 Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
@@ -2509,7 +2689,7 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
         errors: Vec::new(),
     };
     if req.medium == "local" {
-        let allowed_roots = collect_allowed_local_roots(coord)?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
         // Validate every target upfront before deleting anything
         let mut to_delete: Vec<(String, PathBuf, bool)> = Vec::new();
         for raw in &req.item_ids {
@@ -2522,19 +2702,30 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
                 Ok(meta) => {
                     if meta.file_type().is_symlink() {
                         // Reject symlinks that resolve outside allowed roots or are dangling
-                        let _ = resolve_allowed_existing_path(coord, trimmed)?;
+                        let _ = resolve_allowed_existing_path_with_roots(
+                            coord,
+                            trimmed,
+                            &allowed_roots,
+                        )?;
                         let parent = raw_path
                             .parent()
                             .ok_or_else(|| anyhow!("{}无法解析符号链接父目录", ACCESS_DENIED_PREFIX))?;
-                        let canon_parent =
-                            resolve_allowed_existing_path(coord, &parent.to_string_lossy())?;
+                        let canon_parent = resolve_allowed_existing_path_with_roots(
+                            coord,
+                            &parent.to_string_lossy(),
+                            &allowed_roots,
+                        )?;
                         let fname = raw_path
                             .file_name()
                             .ok_or_else(|| anyhow!("{}非法符号链接名称", ACCESS_DENIED_PREFIX))?;
                         let link_path = canon_parent.join(fname);
                         to_delete.push((raw.clone(), link_path, false));
                     } else {
-                        let canon = resolve_allowed_existing_path(coord, trimmed)?;
+                        let canon = resolve_allowed_existing_path_with_roots(
+                            coord,
+                            trimmed,
+                            &allowed_roots,
+                        )?;
                         if is_protected_system_path(&canon) {
                             bail!("{}拒绝删除受保护的系统目录 '{}'", ACCESS_DENIED_PREFIX, raw);
                         }
@@ -2571,39 +2762,48 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
         return Ok(out);
     }
 
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let item_ids_q = req.item_ids.clone();
+    let (drive, acc, item_meta) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let mut item_meta = Vec::with_capacity(item_ids_q.len());
+            for id in item_ids_q {
+                let node = db.get_node(&id)?;
+                let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
+                let old_p = db.resolve_node_path(&id).ok().flatten();
+                item_meta.push((id, is_dir, old_p));
+            }
+            Ok((drive, acc, item_meta))
+        })
+        .await?;
     let (write_pool, _, _, _) =
-        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "删除云端文件")?;
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "删除云端文件").await?;
     let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
-        .min(req.item_ids.len().max(1));
+        .min(item_meta.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
     let write_pool = Arc::new(write_pool);
 
-    let mut handles = Vec::with_capacity(req.item_ids.len());
-    for (idx, id) in req.item_ids.iter().enumerate() {
-        let node = coord.db.get_node(id)?;
-        let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
-        let old_p = coord.db.resolve_node_path(id).ok().flatten();
+    let mut handles = Vec::with_capacity(item_meta.len());
+    for (idx, (id_owned, is_dir, old_p)) in item_meta.into_iter().enumerate() {
         let permit = sem.clone().acquire_owned().await?;
         let gdrive = coord.gdrive.clone();
         let db = coord.db.clone();
         let w_acc = write_pool[idx % write_pool.len()].clone();
-        let id_owned = id.clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
             match gdrive.trash_file(&w_acc, &id_owned).await {
                 Ok(_) => {
                     if is_dir {
-                        let _ = db.delete_node_subtree(&id_owned);
+                        let _ = db.delete_node_subtree(&id_owned).await;
                     } else {
-                        let _ = db.delete_single_node(&id_owned);
+                        let _ = db.delete_single_node(&id_owned).await;
                     }
                     Ok((id_owned, is_dir, old_p))
                 }
@@ -2638,7 +2838,7 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
             }
         }
     }
-    let _ = coord.db.refresh_drive_node_count(&drive.drive_id);
+    let _ = coord.db.refresh_drive_node_count(&drive.drive_id).await;
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }
@@ -2702,15 +2902,17 @@ pub async fn transfer_items(
 
     // Case 1: Local -> Local
     if req.src_medium == "local" && req.dst_medium == "local" {
-        let allowed_roots = collect_allowed_local_roots(coord)?;
-        let dst_dir = resolve_allowed_existing_path(coord, req.dst_path.trim())?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
+        let dst_dir =
+            resolve_allowed_existing_path_with_roots(coord, req.dst_path.trim(), &allowed_roots)?;
         if !dst_dir.is_dir() {
             bail!("目标本地目录 '{}' 不是目录", req.dst_path);
         }
         // Upfront validate every source and target path before mutating anything
         let mut plan: Vec<(String, PathBuf, PathBuf, OsString)> = Vec::new();
         for raw in &req.item_ids {
-            let src = resolve_allowed_existing_path(coord, raw.trim())?;
+            let src =
+                resolve_allowed_existing_path_with_roots(coord, raw.trim(), &allowed_roots)?;
             if is_move && is_protected_system_path(&src) {
                 bail!("{}禁止移动受保护目录 '{}'", ACCESS_DENIED_PREFIX, raw);
             }
@@ -2801,14 +3003,33 @@ pub async fn transfer_items(
                 ACCESS_DENIED_PREFIX
             );
         }
-        let dst_drive = coord
+        let dst_drive_id_q = dst_drive_id.to_string();
+        let src_drive_id_q = src_drive_id.to_string();
+        let (dst_drive, dst_acc, src_pair) = coord
             .db
-            .get_drive(dst_drive_id)?
-            .ok_or_else(|| anyhow!("目标网盘不存在"))?;
-        let dst_acc = coord
-            .db
-            .get_account(&dst_drive.account_id)?
-            .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+            .run_blocking(move |db| {
+                let dst_drive = db
+                    .get_drive(&dst_drive_id_q)?
+                    .ok_or_else(|| anyhow!("目标网盘不存在"))?;
+                let dst_acc = db
+                    .get_account(&dst_drive.account_id)?
+                    .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+                let same_drive =
+                    !src_drive_id_q.is_empty() && src_drive_id_q == dst_drive.drive_id;
+                let src_pair = if mutates_source && !same_drive {
+                    let src_drive = db
+                        .get_drive(&src_drive_id_q)?
+                        .ok_or_else(|| anyhow!("源网盘不存在"))?;
+                    let src_acc = db
+                        .get_account(&src_drive.account_id)?
+                        .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
+                    Some((src_drive, src_acc))
+                } else {
+                    None
+                };
+                Ok((dst_drive, dst_acc, src_pair))
+            })
+            .await?;
         let same_drive = !src_drive_id.is_empty() && src_drive_id == dst_drive.drive_id;
         let dst_require_trash_move = mutates_source && same_drive;
         let (dst_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
@@ -2821,27 +3042,23 @@ pub async fn transfer_items(
             } else {
                 "复制云端文件"
             },
-        )?;
+        )
+        .await?;
         let dst_write_acc = dst_write_accts[0].clone();
         let src_trash_acc = if mutates_source {
             if same_drive {
                 Some(dst_write_acc.clone())
             } else {
-                let src_drive = coord
-                    .db
-                    .get_drive(src_drive_id)?
-                    .ok_or_else(|| anyhow!("源网盘不存在"))?;
-                let src_acc = coord
-                    .db
-                    .get_account(&src_drive.account_id)?
-                    .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
+                let (src_drive, src_acc) =
+                    src_pair.ok_or_else(|| anyhow!("源网盘不存在"))?;
                 let (src_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
                     coord,
                     &src_drive,
                     &src_acc,
                     true,
                     "删除源云端文件",
-                )?;
+                )
+                .await?;
                 Some(src_write_accts[0].clone())
             }
         } else {
@@ -2856,24 +3073,32 @@ pub async fn transfer_items(
         // Upfront verify every existing source node belongs to the authorized source drive
         // so an empty or spoofed src_drive_id cannot bypass another drive's read_only_lock.
         if !src_drive_id.is_empty() {
-            for id in &req.item_ids {
-                if let Some(node) = coord.db.get_node(id)? {
-                    if node.drive_id != src_drive_id {
-                        bail!(
-                            "{}源云端节点 '{}' 属于网盘 '{}'，与请求源网盘 '{}' 不匹配",
-                            ACCESS_DENIED_PREFIX,
-                            node.id,
-                            node.drive_id,
-                            src_drive_id
-                        );
+            let item_ids_check = req.item_ids.clone();
+            let src_drive_id_check = src_drive_id.to_string();
+            coord
+                .db
+                .run_blocking(move |db| {
+                    for id in &item_ids_check {
+                        if let Some(node) = db.get_node(id)? {
+                            if node.drive_id != src_drive_id_check {
+                                bail!(
+                                    "{}源云端节点 '{}' 属于网盘 '{}'，与请求源网盘 '{}' 不匹配",
+                                    ACCESS_DENIED_PREFIX,
+                                    node.id,
+                                    node.drive_id,
+                                    src_drive_id_check
+                                );
+                            }
+                        }
                     }
-                }
-            }
+                    Ok(())
+                })
+                .await?;
         }
         let mut hints = Vec::new();
 
         for id in &req.item_ids {
-            let Some(node) = coord.db.get_node(id)? else {
+            let Some(node) = coord.db.get_node(id).await? else {
                 out.failed += 1;
                 out.errors.push(format!("未找到云端节点 {}", id));
                 continue;
@@ -2882,15 +3107,24 @@ pub async fn transfer_items(
                 if node.parent_id == dst_fid || node.id == dst_fid {
                     continue;
                 }
-                let old_p = coord.db.resolve_node_path(&node.id).ok().flatten();
+                let old_p = coord.db.resolve_node_path(&node.id).await.ok().flatten();
                 match coord
                     .gdrive
                     .move_file_parent(&dst_write_acc, &node.id, &node.parent_id, &dst_fid)
                     .await
                 {
                     Ok(_) => {
-                        let _ = coord.db.update_node_parent(&node.id, &dst_fid);
-                        let new_p = coord.db.resolve_node_path(&node.id).ok().flatten();
+                        let nid_w = node.id.clone();
+                        let dfid_w = dst_fid.clone();
+                        let new_p = coord
+                            .db
+                            .run_blocking_write(move |db| {
+                                let _ = db.update_node_parent(&nid_w, &dfid_w);
+                                Ok(db.resolve_node_path(&nid_w).ok().flatten())
+                            })
+                            .await
+                            .ok()
+                            .flatten();
                         if let Some(op) = old_p {
                             hints.push(RcloneRefreshHint {
                                 path: op,
@@ -2927,7 +3161,7 @@ pub async fn transfer_items(
                     .await
                     {
                         Ok((copied_cnt, new_root)) => {
-                            if let Ok(Some(np)) = coord.db.resolve_node_path(&new_root.id) {
+                            if let Ok(Some(np)) = coord.db.resolve_node_path(&new_root.id).await {
                                 hints.push(RcloneRefreshHint {
                                     path: np,
                                     is_dir: true,
@@ -2939,7 +3173,7 @@ pub async fn transfer_items(
                                 .push(format!("已复制目录 {} ({} 项)", node.name, copied_cnt));
                             if let Some(ref trash_acc) = src_trash_acc {
                                 let _ = coord.gdrive.trash_file(trash_acc, &node.id).await;
-                                let _ = coord.db.delete_node_subtree(&node.id);
+                                let _ = coord.db.delete_node_subtree(&node.id).await;
                             }
                         }
                         Err(e) => {
@@ -2960,8 +3194,17 @@ pub async fn transfer_items(
                         .await
                     {
                         Ok(copied) => {
-                            let _ = coord.db.upsert_node(&copied);
-                            if let Ok(Some(np)) = coord.db.resolve_node_path(&copied.id) {
+                            let copied_for_db = copied.clone();
+                            let np_opt = coord
+                                .db
+                                .run_blocking_write(move |db| {
+                                    let _ = db.upsert_node(&copied_for_db);
+                                    Ok(db.resolve_node_path(&copied_for_db.id).ok().flatten())
+                                })
+                                .await
+                                .ok()
+                                .flatten();
+                            if let Some(np) = np_opt {
                                 hints.push(RcloneRefreshHint {
                                     path: np,
                                     is_dir: false,
@@ -2970,7 +3213,7 @@ pub async fn transfer_items(
                             }
                             if let Some(ref trash_acc) = src_trash_acc {
                                 let _ = coord.gdrive.trash_file(trash_acc, &node.id).await;
-                                let _ = coord.db.delete_single_node(&node.id);
+                                let _ = coord.db.delete_single_node(&node.id).await;
                             }
                             out.succeeded += 1;
                             out.messages.push(format!("已复制 {}", node.name));
@@ -2983,25 +3226,32 @@ pub async fn transfer_items(
                 }
             }
         }
-        let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id);
+        let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id).await;
         notify_rclone_paths(coord, hints).await;
         return Ok(out);
     }
 
     // Case 3: GDrive -> Local (Stream-concurrent Download via Drive read carrier)
     if req.src_medium == "gdrive" && req.dst_medium == "local" {
-        let src_drive = coord
+        let src_drive_id_q = req.src_drive_id.trim().to_string();
+        let (src_drive, src_acc) = coord
             .db
-            .get_drive(req.src_drive_id.trim())?
-            .ok_or_else(|| anyhow!("源网盘不存在"))?;
-        let src_acc = coord
-            .db
-            .get_account(&src_drive.account_id)?
-            .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
-        let dst_dir = resolve_allowed_target_path(coord, req.dst_path.trim())?;
+            .run_blocking(move |db| {
+                let src_drive = db
+                    .get_drive(&src_drive_id_q)?
+                    .ok_or_else(|| anyhow!("源网盘不存在"))?;
+                let src_acc = db
+                    .get_account(&src_drive.account_id)?
+                    .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
+                Ok((src_drive, src_acc))
+            })
+            .await?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
+        let dst_dir =
+            resolve_allowed_target_path_with_roots(coord, req.dst_path.trim(), &allowed_roots)?;
         std::fs::create_dir_all(&dst_dir)?;
 
-        let (read_accts, _, _, _, _) = coord.resolve_drive_read_pool(&src_drive, &src_acc);
+        let (read_accts, _, _, _, _) = coord.resolve_drive_read_pool(&src_drive, &src_acc).await;
         let read_n = read_accts.len().max(1);
         let read_p = crate::gdrive::count_distinct_projects(&read_accts);
         let base_dl_streams = crate::gdrive::auto_meta_download_streams(read_n, read_p, 0);
@@ -3017,18 +3267,23 @@ pub async fn transfer_items(
         let mut jobs: Vec<PendingFmDownload> = Vec::new();
 
         for id in &req.item_ids {
-            let Some(node) = coord.db.get_node(id)? else {
+            let Some(node) = coord.db.get_node(id).await? else {
                 out.failed += 1;
                 continue;
             };
             if node.is_dir {
                 let sub = coord
                     .db
-                    .list_subtree_files_with_rel_path(&src_drive.drive_id, &node.id)?;
+                    .list_subtree_files_with_rel_path(&src_drive.drive_id, &node.id)
+                    .await?;
                 let folder_seg = Database::sanitize_drive_segment(&node.name);
-                let folder_dst = match safe_join_under_root(&dst_dir, &folder_seg)
-                    .and_then(|p| resolve_allowed_target_path(coord, &p.to_string_lossy()))
-                {
+                let folder_dst = match safe_join_under_root(&dst_dir, &folder_seg).and_then(|p| {
+                    resolve_allowed_target_path_with_roots(
+                        coord,
+                        &p.to_string_lossy(),
+                        &allowed_roots,
+                    )
+                }) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(
@@ -3055,9 +3310,13 @@ pub async fn transfer_items(
                         out.errors.push("单次目录下载上限 200 个文件，已截断".into());
                         break;
                     }
-                    let target = match safe_join_under_root(&folder_dst, &rel)
-                        .and_then(|p| resolve_allowed_target_path(coord, &p.to_string_lossy()))
-                    {
+                    let target = match safe_join_under_root(&folder_dst, &rel).and_then(|p| {
+                        resolve_allowed_target_path_with_roots(
+                            coord,
+                            &p.to_string_lossy(),
+                            &allowed_roots,
+                        )
+                    }) {
                         Ok(p) => p,
                         Err(e) => {
                             tracing::warn!(
@@ -3086,9 +3345,13 @@ pub async fn transfer_items(
                 }
             } else {
                 let file_seg = Database::sanitize_drive_segment(&node.name);
-                let target = match safe_join_under_root(&dst_dir, &file_seg)
-                    .and_then(|p| resolve_allowed_target_path(coord, &p.to_string_lossy()))
-                {
+                let target = match safe_join_under_root(&dst_dir, &file_seg).and_then(|p| {
+                    resolve_allowed_target_path_with_roots(
+                        coord,
+                        &p.to_string_lossy(),
+                        &allowed_roots,
+                    )
+                }) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(
@@ -3179,24 +3442,32 @@ pub async fn transfer_items(
 
     // Case 4: Local -> GDrive (Stream-concurrent Upload via writable carrier)
     if req.src_medium == "local" && req.dst_medium == "gdrive" {
-        let dst_drive = coord
+        let dst_drive_id_q = req.dst_drive_id.trim().to_string();
+        let (dst_drive, dst_acc) = coord
             .db
-            .get_drive(req.dst_drive_id.trim())?
-            .ok_or_else(|| anyhow!("目标网盘不存在"))?;
-        let dst_acc = coord
-            .db
-            .get_account(&dst_drive.account_id)?
-            .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+            .run_blocking(move |db| {
+                let dst_drive = db
+                    .get_drive(&dst_drive_id_q)?
+                    .ok_or_else(|| anyhow!("目标网盘不存在"))?;
+                let dst_acc = db
+                    .get_account(&dst_drive.account_id)?
+                    .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+                Ok((dst_drive, dst_acc))
+            })
+            .await?;
         let (w_accts, w_pkey, w_strat, w_cd) =
-            resolve_drive_writable_pool_or_err(coord, &dst_drive, &dst_acc, false, "上传文件")?;
+            resolve_drive_writable_pool_or_err(coord, &dst_drive, &dst_acc, false, "上传文件")
+                .await?;
         let dst_fid = if req.dst_folder_id.trim().is_empty() {
             dst_drive.drive_id.clone()
         } else {
             req.dst_folder_id.trim().to_string()
         };
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
         let mut upload_jobs: Vec<(PathBuf, String)> = Vec::new();
         for raw in &req.item_ids {
-            let src = resolve_allowed_existing_path(coord, raw.trim())?;
+            let src =
+                resolve_allowed_existing_path_with_roots(coord, raw.trim(), &allowed_roots)?;
             if src.is_dir() {
                 out.failed += 1;
                 out.errors.push(format!(
@@ -3241,9 +3512,18 @@ pub async fn transfer_items(
                         .await
                     {
                         Ok(uploaded) => {
-                            let _ = db.record_self_upload(&uploaded.id, &uploaded.md5_checksum);
-                            let _ = db.upsert_node(&uploaded);
-                            let np = db.resolve_node_path(&uploaded.id).ok().flatten();
+                            let np = db
+                                .run_blocking_write(move |db| {
+                                    let _ = db.record_self_upload(
+                                        &uploaded.id,
+                                        &uploaded.md5_checksum,
+                                    );
+                                    let _ = db.upsert_node(&uploaded);
+                                    Ok(db.resolve_node_path(&uploaded.id).ok().flatten())
+                                })
+                                .await
+                                .ok()
+                                .flatten();
                             if is_move {
                                 let _ = std::fs::remove_file(&src);
                             }
@@ -3277,7 +3557,7 @@ pub async fn transfer_items(
                 }
             }
         }
-        let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id);
+        let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id).await;
         notify_rclone_paths(coord, hints).await;
         return Ok(out);
     }
@@ -3294,8 +3574,9 @@ async fn copy_cloud_folder_recursive(
 ) -> Result<(usize, CloudNode)> {
     use futures::stream::{self, StreamExt};
 
-    let (w_accts, w_pkey, w_strat, w_cd) =
-        coord.resolve_drive_write_pool(dst_drive, dst_acc, None, false);
+    let (w_accts, w_pkey, w_strat, w_cd) = coord
+        .resolve_drive_write_pool(dst_drive, dst_acc, None, false)
+        .await;
     if w_accts.is_empty() {
         bail!("目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法复制目录");
     }
@@ -3303,7 +3584,8 @@ async fn copy_cloud_folder_recursive(
 
     let sub = coord
         .db
-        .list_subtree_files_with_rel_path(&src_folder.drive_id, &src_folder.id)?;
+        .list_subtree_files_with_rel_path(&src_folder.drive_id, &src_folder.id)
+        .await?;
     let mut dirs: Vec<CloudNode> = Vec::new();
     let mut files: Vec<CloudNode> = Vec::new();
     for (n, _) in sub {
@@ -3320,6 +3602,7 @@ async fn copy_cloud_folder_recursive(
         let src_role_map = coord
             .db
             .list_account_drive_roles_for_drive(&src_folder.drive_id)
+            .await
             .unwrap_or_default();
         w_accts
             .iter()
@@ -3354,7 +3637,7 @@ async fn copy_cloud_folder_recursive(
             &src_folder.name,
         )
         .await?;
-    coord.db.upsert_node(&new_root)?;
+    coord.db.upsert_node(&new_root).await?;
 
     let mut id_map: HashMap<String, String> = HashMap::new();
     id_map.insert(src_folder.id.clone(), new_root.id.clone());
@@ -3406,7 +3689,7 @@ async fn copy_cloud_folder_recursive(
         while let Some(res) = level_stream.next().await {
             match res {
                 Ok((src_id, created)) => {
-                    if let Err(e) = coord.db.upsert_node(&created) {
+                    if let Err(e) = coord.db.upsert_node(&created).await {
                         if first_err.is_none() {
                             first_err = Some(e);
                         }
@@ -3466,7 +3749,7 @@ async fn copy_cloud_folder_recursive(
         while let Some(res) = file_stream.next().await {
             match res {
                 Ok(cf) => {
-                    if let Err(e) = coord.db.upsert_node(&cf) {
+                    if let Err(e) = coord.db.upsert_node(&cf).await {
                         if first_err.is_none() {
                             first_err = Some(e);
                         }
@@ -3492,7 +3775,9 @@ async fn copy_cloud_folder_recursive(
 pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result<FmPreviewResp> {
     const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
     if q.medium == "local" {
-        let p = resolve_allowed_existing_path(coord, q.item_id.trim())?;
+        let allowed_roots = collect_allowed_local_roots(coord).await?;
+        let p =
+            resolve_allowed_existing_path_with_roots(coord, q.item_id.trim(), &allowed_roots)?;
         if !p.is_file() {
             bail!("文件 '{}' 不存在或不是普通文件", q.item_id);
         }
@@ -3530,13 +3815,16 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
                 if first.starts_with("http://") || first.starts_with("https://") {
                     (None, Some("云端直链 URL（无需检测本地挂载路径）".into()))
                 } else if !first.is_empty() {
-                    if resolve_allowed_target_path(coord, first).is_err() {
+                    if resolve_allowed_target_path_with_roots(coord, first, &allowed_roots).is_err()
+                    {
                         (
                             None,
                             Some("指向的本地路径不在允许的根目录范围内，已跳过存在性检测".into()),
                         )
                     } else {
-                        let exists = resolve_allowed_existing_path(coord, first).is_ok();
+                        let exists =
+                            resolve_allowed_existing_path_with_roots(coord, first, &allowed_roots)
+                                .is_ok();
                         (
                             Some(exists),
                             Some(if exists {
@@ -3578,22 +3866,26 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
     }
 
     // Google Drive preview
-    let drive = coord
+    let drive_id_q = q.drive_id.trim().to_string();
+    let item_id_q = q.item_id.trim().to_string();
+    let (drive, acc, node, full_p) = coord
         .db
-        .get_drive(q.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-    let node = coord
-        .db
-        .get_node(q.item_id.trim())?
-        .ok_or_else(|| anyhow!("云端文件不存在"))?;
-    let full_p = coord
-        .db
-        .resolve_node_path(&node.id)?
-        .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let node = db
+                .get_node(&item_id_q)?
+                .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            let full_p = db
+                .resolve_node_path(&node.id)?
+                .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
+            Ok((drive, acc, node, full_p))
+        })
+        .await?;
     let (ext, media_kind) = classify_media_kind(&node.name, node.is_dir);
 
     if media_kind == "image" && ext != ".svg" {
@@ -3616,6 +3908,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
         let content = String::from_utf8_lossy(&bytes).to_string();
         let editable = !coord
             .resolve_drive_write_pool(&drive, &acc, None, false)
+            .await
             .0
             .is_empty();
         return Ok(FmPreviewResp {
@@ -3646,7 +3939,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
 
 pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) -> Result<()> {
     if req.medium == "local" {
-        let p = resolve_allowed_target_path(coord, req.item_id.trim())?;
+        let p = resolve_allowed_target_path(coord, req.item_id.trim()).await?;
         if is_protected_system_path(&p) {
             bail!("{}禁止写入受保护系统路径", ACCESS_DENIED_PREFIX);
         }
@@ -3660,21 +3953,26 @@ pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) 
         return Ok(());
     }
 
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let item_id_q = req.item_id.trim().to_string();
+    let (drive, acc, node) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let node = db
+                .get_node(&item_id_q)?
+                .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            Ok((drive, acc, node))
+        })
+        .await?;
     let (write_accts, _, _, _) =
-        resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "编辑云端文件")?;
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "编辑云端文件").await?;
     let write_acc = &write_accts[0];
-    let node = coord
-        .db
-        .get_node(req.item_id.trim())?
-        .ok_or_else(|| anyhow!("云端文件不存在"))?;
     let updated = coord
         .gdrive
         .upload_metadata_file(
@@ -3686,11 +3984,17 @@ pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) 
             req.content.as_bytes(),
         )
         .await?;
-    let _ = coord
+    let np_opt = coord
         .db
-        .record_self_upload(&updated.id, &updated.md5_checksum);
-    let _ = coord.db.upsert_node(&updated);
-    if let Ok(Some(np)) = coord.db.resolve_node_path(&updated.id) {
+        .run_blocking_write(move |db| {
+            let _ = db.record_self_upload(&updated.id, &updated.md5_checksum);
+            let _ = db.upsert_node(&updated);
+            Ok(db.resolve_node_path(&updated.id).ok().flatten())
+        })
+        .await
+        .ok()
+        .flatten();
+    if let Some(np) = np_opt {
         notify_rclone_paths(
             coord,
             vec![RcloneRefreshHint {
@@ -3720,7 +4024,7 @@ pub async fn read_raw_bytes(
     };
 
     if q.medium == "local" {
-        let p = resolve_allowed_existing_path(coord, q.item_id.trim())?;
+        let p = resolve_allowed_existing_path(coord, q.item_id.trim()).await?;
         if !p.is_file() {
             bail!("文件不存在或不是普通文件");
         }
@@ -3735,18 +4039,23 @@ pub async fn read_raw_bytes(
         return Ok((std::fs::read(&p)?, guess_ct(&name)));
     }
 
-    let drive = coord
+    let drive_id_q = q.drive_id.trim().to_string();
+    let item_id_q = q.item_id.trim().to_string();
+    let (drive, acc, node) = coord
         .db
-        .get_drive(q.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-    let node = coord
-        .db
-        .get_node(q.item_id.trim())?
-        .ok_or_else(|| anyhow!("云端文件不存在"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let node = db
+                .get_node(&item_id_q)?
+                .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            Ok((drive, acc, node))
+        })
+        .await?;
     if node.size > 32 * 1024 * 1024 {
         bail!("云端文件超过 32MB 预览上限");
     }
@@ -3815,28 +4124,38 @@ pub async fn sync_selected_from_cloud(
     coord: &SyncCoordinator,
     req: &FmSyncSelectedReq,
 ) -> Result<FmSyncSelectedResp> {
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let task_id_q = req.task_id.trim().to_string();
+    let first_item_id = req.item_ids.first().cloned();
+    let (drive, acc, maybe_task, first_node_path) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let acc = coord
-        .db
-        .get_account(&drive.account_id)?
-        .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let maybe_task = if !task_id_q.is_empty() {
+                Some(
+                    db.get_task(&task_id_q)?
+                        .ok_or_else(|| anyhow!("同步任务不存在"))?,
+                )
+            } else {
+                None
+            };
+            let first_node_path = first_item_id
+                .as_deref()
+                .and_then(|id| db.resolve_node_path(id).ok().flatten())
+                .unwrap_or_default();
+            Ok((drive, acc, maybe_task, first_node_path))
+        })
+        .await?;
     let cfg = coord.db.load_config()?;
 
-    let (mut base_task, out_root, monitor_prefix) = if !req.task_id.trim().is_empty() {
-        let t = coord
-            .db
-            .get_task(req.task_id.trim())?
-            .ok_or_else(|| anyhow!("同步任务不存在"))?;
+    let (mut base_task, out_root, monitor_prefix) = if let Some(t) = maybe_task {
         let mappings = t.effective_mappings();
         // Pick mapping whose cloud_path best matches the first selected node, or fallback to first mapping
-        let first_node_path = req
-            .item_ids
-            .first()
-            .and_then(|id| coord.db.resolve_node_path(id).ok().flatten())
-            .unwrap_or_default();
         let chosen = mappings
             .iter()
             .find(|m| {
@@ -3919,7 +4238,7 @@ pub async fn sync_selected_from_cloud(
 
     apply_sync_overrides(&mut base_task, req);
 
-    let allowed_roots = Arc::new(collect_allowed_local_roots(coord)?);
+    let allowed_roots = Arc::new(collect_allowed_local_roots(coord).await?);
     let out_root = resolve_allowed_target_path_with_roots(
         coord,
         &out_root.to_string_lossy(),
@@ -3960,56 +4279,62 @@ pub async fn sync_selected_from_cloud(
         errors: Vec::new(),
     };
     let mut events = Vec::new();
-    let mut rclone_hints = Vec::new();
-
-    // Collect candidate (CloudNode, full_cloud_path)
-    let mut candidates: Vec<(CloudNode, String)> = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for id in &req.item_ids {
-        let Some(node) = coord.db.get_node(id)? else {
-            continue;
-        };
-        if node.is_dir {
-            let folder_full = coord
-                .db
-                .resolve_node_path(&node.id)?
-                .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
-            if req.notify_rclone {
-                rclone_hints.push(RcloneRefreshHint {
-                    path: folder_full.clone(),
-                    is_dir: true,
-                    is_deleted: false,
-                });
-            }
-            let sub = coord
-                .db
-                .list_subtree_files_with_rel_path(&drive.drive_id, &node.id)?;
-            for (child, rel) in sub {
-                if !child.is_dir && seen_ids.insert(child.id.clone()) {
-                    candidates.push((
-                        child,
-                        format!("{}/{}", folder_full.trim_end_matches('/'), rel),
-                    ));
+    // Collect candidate (CloudNode, full_cloud_path) in one batched DB read
+    let item_ids_q = req.item_ids.clone();
+    let drive_id_q = drive.drive_id.clone();
+    let drive_name_q = drive.drive_name.clone();
+    let notify_rclone_q = req.notify_rclone;
+    let (candidates, rclone_hints) = coord
+        .db
+        .run_blocking(move |db| {
+            let mut candidates: Vec<(CloudNode, String)> = Vec::new();
+            let mut rclone_hints = Vec::new();
+            let mut seen_ids = HashSet::new();
+            for id in &item_ids_q {
+                let Some(node) = db.get_node(id)? else {
+                    continue;
+                };
+                if node.is_dir {
+                    let folder_full = db
+                        .resolve_node_path(&node.id)?
+                        .unwrap_or_else(|| format!("/{}/{}", drive_name_q, node.name));
+                    if notify_rclone_q {
+                        rclone_hints.push(RcloneRefreshHint {
+                            path: folder_full.clone(),
+                            is_dir: true,
+                            is_deleted: false,
+                        });
+                    }
+                    let sub = db.list_subtree_files_with_rel_path(&drive_id_q, &node.id)?;
+                    for (child, rel) in sub {
+                        if !child.is_dir && seen_ids.insert(child.id.clone()) {
+                            candidates.push((
+                                child,
+                                format!("{}/{}", folder_full.trim_end_matches('/'), rel),
+                            ));
+                        }
+                    }
+                } else if seen_ids.insert(node.id.clone()) {
+                    let full = db.resolve_node_path(&node.id)?.unwrap_or_else(|| {
+                        format!(
+                            "/{}/{}",
+                            Database::sanitize_drive_segment(&drive_name_q),
+                            Database::sanitize_drive_segment(&node.name)
+                        )
+                    });
+                    if notify_rclone_q {
+                        rclone_hints.push(RcloneRefreshHint {
+                            path: full.clone(),
+                            is_dir: false,
+                            is_deleted: false,
+                        });
+                    }
+                    candidates.push((node, full));
                 }
             }
-        } else if seen_ids.insert(node.id.clone()) {
-            let full = coord.db.resolve_node_path(&node.id)?.unwrap_or_else(|| {
-                format!(
-                    "/{}/{}",
-                    Database::sanitize_drive_segment(&drive.drive_name),
-                    Database::sanitize_drive_segment(&node.name)
-                )
-            });
-            if req.notify_rclone {
-                rclone_hints.push(RcloneRefreshHint {
-                    path: full.clone(),
-                    is_dir: false,
-                    is_deleted: false,
-                });
-            }
-            candidates.push((node, full));
-        }
-    }
+            Ok((candidates, rclone_hints))
+        })
+        .await?;
 
     struct FmPendingDl {
         node: CloudNode,
@@ -4223,7 +4548,7 @@ pub async fn sync_selected_from_cloud(
     // Concurrent SA-pooled metadata downloads for selected items
     if !req.dry_run && !pending_dls.is_empty() {
         let (read_accts, read_pkey, read_strat, _pc, read_cd) =
-            coord.resolve_drive_read_pool(&drive, &acc);
+            coord.resolve_drive_read_pool(&drive, &acc).await;
         let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
         let desired_conc = req
             .concurrency
@@ -4342,8 +4667,9 @@ pub async fn sync_selected_from_cloud(
 
     // Gentle concurrent metadata uploads for selected items
     if !req.dry_run && !pending_ups.is_empty() {
-        let (w_accts, w_pkey, w_strat, w_cd) =
-            coord.resolve_drive_write_pool(&drive, &acc, None, false);
+        let (w_accts, w_pkey, w_strat, w_cd) = coord
+            .resolve_drive_write_pool(&drive, &acc, None, false)
+            .await;
         if w_accts.is_empty() {
             for item in pending_ups {
                 out.failed += 1;
@@ -4389,8 +4715,16 @@ pub async fn sync_selected_from_cloud(
                         .await
                     {
                         Ok(updated) => {
-                            let _ = db.record_self_upload(&updated.id, &updated.md5_checksum);
-                            let _ = db.upsert_node(&updated);
+                            let _ = db
+                                .run_blocking_write(move |db| {
+                                    let _ = db.record_self_upload(
+                                        &updated.id,
+                                        &updated.md5_checksum,
+                                    );
+                                    let _ = db.upsert_node(&updated);
+                                    Ok(())
+                                })
+                                .await;
                             (item.rel, Ok(()))
                         }
                         Err(e) => (item.rel, Err(format!("回传: {}", e))),
@@ -4444,33 +4778,44 @@ pub async fn sync_selected_from_cloud(
     Ok(out)
 }
 
-pub fn compare_cloud_vs_local_strm(
+pub async fn compare_cloud_vs_local_strm(
     coord: &SyncCoordinator,
     req: &FmCompareStrmReq,
 ) -> Result<FmCompareStrmResp> {
-    let drive = coord
+    let drive_id_q = req.drive_id.trim().to_string();
+    let folder_id_q = req.folder_id.trim().to_string();
+    let task_id_q = req.task_id.trim().to_string();
+    let (drive, cloud_path, maybe_task, sub) = coord
         .db
-        .get_drive(req.drive_id.trim())?
-        .ok_or_else(|| anyhow!("网盘不存在"))?;
-    let fid = if req.folder_id.trim().is_empty() {
-        drive.drive_id.clone()
-    } else {
-        req.folder_id.trim().to_string()
-    };
-    let cloud_path = if fid == drive.drive_id {
-        format!("/{}", drive.drive_name)
-    } else {
-        coord
-            .db
-            .resolve_node_path(&fid)?
-            .unwrap_or_else(|| format!("/{}", drive.drive_name))
-    };
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let fid = if folder_id_q.is_empty() {
+                drive.drive_id.clone()
+            } else {
+                folder_id_q
+            };
+            let cloud_path = if fid == drive.drive_id {
+                format!("/{}", drive.drive_name)
+            } else {
+                db.resolve_node_path(&fid)?
+                    .unwrap_or_else(|| format!("/{}", drive.drive_name))
+            };
+            let maybe_task = if !task_id_q.is_empty() {
+                Some(
+                    db.get_task(&task_id_q)?
+                        .ok_or_else(|| anyhow!("同步任务不存在"))?,
+                )
+            } else {
+                None
+            };
+            let sub = db.list_subtree_files_with_rel_path(&drive.drive_id, &fid)?;
+            Ok((drive, cloud_path, maybe_task, sub))
+        })
+        .await?;
 
-    let (local_strm_dir, strm_exts, min_bytes) = if !req.task_id.trim().is_empty() {
-        let t = coord
-            .db
-            .get_task(req.task_id.trim())?
-            .ok_or_else(|| anyhow!("同步任务不存在"))?;
+    let (local_strm_dir, strm_exts, min_bytes) = if let Some(t) = maybe_task {
         let m = t.effective_mappings().into_iter().next().unwrap();
         let base_strm = SyncCoordinator::resolve_mapping_strm_root(
             Path::new(&t.strm_output_dir),
@@ -4499,92 +4844,99 @@ pub fn compare_cloud_vs_local_strm(
         )
     };
 
-    let local_strm_dir = resolve_allowed_target_path(coord, &local_strm_dir.to_string_lossy())?;
-    let allowed_roots = collect_allowed_local_roots(coord)?;
+    let allowed_roots = collect_allowed_local_roots(coord).await?;
+    let data_dir = coord.db.data_dir().map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || {
+        let local_strm_dir = resolve_allowed_target_path_with_roots_for_data_dir(
+            data_dir.as_deref(),
+            &local_strm_dir.to_string_lossy(),
+            &allowed_roots,
+        )?;
+        let mut expected_rel_strms: HashSet<String> = HashSet::new();
+        let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
+        let mut matched_count = 0usize;
 
-    let sub = coord
-        .db
-        .list_subtree_files_with_rel_path(&drive.drive_id, &fid)?;
-    let mut expected_rel_strms: HashSet<String> = HashSet::new();
-    let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
-    let mut matched_count = 0usize;
+        for (node, rel_path) in sub {
+            if node.is_dir {
+                continue;
+            }
+            let ext = file_ext_lower(&node.name);
+            if !strm_exts.contains(&ext) {
+                continue;
+            }
+            if node.size > 0 && node.size < min_bytes {
+                continue;
+            }
+            let sp = match target_strm_file_path(&local_strm_dir, &rel_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %rel_path,
+                        error = %e,
+                        "Skipping unsafe STRM path during folder compare"
+                    );
+                    continue;
+                }
+            };
+            let strm_rel = sp
+                .strip_prefix(&local_strm_dir)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| rel_path.clone());
+            if !expected_rel_strms.insert(strm_rel) {
+                continue;
+            }
+            if sp.exists() {
+                matched_count += 1;
+            } else if missing_local.len() < 500 {
+                missing_local.push(FmCompareMissingItem {
+                    node_id: node.id,
+                    rel_path,
+                    size: node.size,
+                });
+            }
+        }
 
-    for (node, rel_path) in sub {
-        if node.is_dir {
-            continue;
-        }
-        let ext = file_ext_lower(&node.name);
-        if !strm_exts.contains(&ext) {
-            continue;
-        }
-        if node.size > 0 && node.size < min_bytes {
-            continue;
-        }
-        let sp = match target_strm_file_path(&local_strm_dir, &rel_path) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(
-                    rel = %rel_path,
-                    error = %e,
-                    "Skipping unsafe STRM path during folder compare"
-                );
-                continue;
-            }
-        };
-        let strm_rel = sp
-            .strip_prefix(&local_strm_dir)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| rel_path.clone());
-        if !expected_rel_strms.insert(strm_rel) {
-            continue;
-        }
-        if sp.exists() {
-            matched_count += 1;
-        } else if missing_local.len() < 500 {
-            missing_local.push(FmCompareMissingItem {
-                node_id: node.id,
-                rel_path,
-                size: node.size,
-            });
-        }
-    }
-
-    let mut orphan_local: Vec<FmCompareOrphanItem> = Vec::new();
-    if local_strm_dir.exists() {
-        for entry in WalkDir::new(&local_strm_dir)
-            .follow_links(false)
-            .into_iter()
-            .flatten()
-        {
-            let p = entry.path();
-            if check_symlink_confined(coord, p, &allowed_roots).is_err() {
-                continue;
-            }
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            if file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm" {
-                continue;
-            }
-            if let Ok(rel) = p.strip_prefix(&local_strm_dir) {
-                let rel_s = rel.to_string_lossy().replace('\\', "/");
-                if !expected_rel_strms.contains(&rel_s) && orphan_local.len() < 500 {
-                    orphan_local.push(FmCompareOrphanItem {
-                        local_path: p.to_string_lossy().replace('\\', "/"),
-                        rel_path: rel_s,
-                    });
+        let mut orphan_local: Vec<FmCompareOrphanItem> = Vec::new();
+        if local_strm_dir.exists() {
+            for entry in WalkDir::new(&local_strm_dir)
+                .follow_links(false)
+                .into_iter()
+                .flatten()
+            {
+                let p = entry.path();
+                if check_symlink_confined_for_data_dir(data_dir.as_deref(), p, &allowed_roots)
+                    .is_err()
+                {
+                    continue;
+                }
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                if file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm" {
+                    continue;
+                }
+                if let Ok(rel) = p.strip_prefix(&local_strm_dir) {
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    if !expected_rel_strms.contains(&rel_s) && orphan_local.len() < 500 {
+                        orphan_local.push(FmCompareOrphanItem {
+                            local_path: p.to_string_lossy().replace('\\', "/"),
+                            rel_path: rel_s,
+                        });
+                    }
                 }
             }
         }
-    }
 
-    Ok(FmCompareStrmResp {
-        cloud_path,
-        local_strm_dir: path_to_display_slash(&local_strm_dir),
-        matched_count,
-        missing_local,
-        orphan_local,
+        Ok(FmCompareStrmResp {
+            cloud_path,
+            local_strm_dir: path_to_display_slash(&local_strm_dir),
+            matched_count,
+            missing_local,
+            orphan_local,
+        })
     })
+    .await
+    .map_err(|e| anyhow!("compare strm task failed: {}", e))?
 }
 
 pub async fn notify_refresh_paths(
@@ -4605,7 +4957,8 @@ pub async fn notify_refresh_paths(
     let drive_prefix = if req.medium == "gdrive" && !req.drive_id.trim().is_empty() {
         coord
             .db
-            .get_drive(req.drive_id.trim())?
+            .get_drive(req.drive_id.trim())
+            .await?
             .map(|d| format!("/{}", d.drive_name.trim_matches('/')))
     } else {
         None
@@ -4684,81 +5037,142 @@ pub async fn notify_refresh_paths(
     Ok(out)
 }
 
-pub fn organize_local_dir(
+pub async fn organize_local_dir(
     coord: &SyncCoordinator,
     req: &FmLocalOrganizeReq,
 ) -> Result<FmLocalOrganizeResp> {
-    let allowed_roots = collect_allowed_local_roots(coord)?;
-    let root = resolve_allowed_existing_path(coord, req.root_path.trim())?;
-    if is_protected_system_path(&root) {
-        bail!("{}禁止对系统根目录执行整理", ACCESS_DENIED_PREFIX);
-    }
-    if !root.is_dir() {
-        bail!("本地目录 '{}' 不是目录", req.root_path);
-    }
+    let allowed_roots = collect_allowed_local_roots(coord).await?;
+    let data_dir = coord.db.data_dir().map(Path::to_path_buf);
+    let root_path = req.root_path.clone();
+    let dry_run = req.dry_run;
+    let clean_zero_files = req.clean_zero_files;
+    let clean_orphan_metas = req.clean_orphan_metas;
+    let clean_empty_dirs = req.clean_empty_dirs;
 
-    let mut resp = FmLocalOrganizeResp {
-        root_path: path_to_display_slash(&root),
-        dry_run: req.dry_run,
-        empty_dirs: 0,
-        orphan_metas: 0,
-        zero_files: 0,
-        deleted_total: 0,
-        items: Vec::new(),
-        errors: Vec::new(),
-    };
-
-    // Index which directories (and their ancestors) contain at least one video or .strm file
-    let mut dirs_with_media: HashSet<PathBuf> = HashSet::new();
-    let mut dirs_with_descendant_media: HashSet<PathBuf> = HashSet::new();
-    let mut all_files: Vec<PathBuf> = Vec::new();
-    let mut all_dirs: Vec<PathBuf> = Vec::new();
-
-    for entry in WalkDir::new(&root).follow_links(false).into_iter().flatten() {
-        let p = entry.path().to_path_buf();
-        if let Err(e) = check_symlink_confined(coord, &p, &allowed_roots) {
-            resp.errors.push(e.to_string());
-            continue;
+    tokio::task::spawn_blocking(move || {
+        let root = resolve_allowed_existing_path_with_roots_for_data_dir(
+            data_dir.as_deref(),
+            root_path.trim(),
+            &allowed_roots,
+        )?;
+        if is_protected_system_path(&root) {
+            bail!("{}禁止对系统根目录执行整理", ACCESS_DENIED_PREFIX);
         }
-        if entry.path_is_symlink() {
-            // Never follow or delete symlinks during local organize
-            continue;
+        if !root.is_dir() {
+            bail!("本地目录 '{}' 不是目录", root_path);
         }
-        if entry.file_type().is_dir() {
-            if p != root {
-                all_dirs.push(p);
+
+        let mut resp = FmLocalOrganizeResp {
+            root_path: path_to_display_slash(&root),
+            dry_run,
+            empty_dirs: 0,
+            orphan_metas: 0,
+            zero_files: 0,
+            deleted_total: 0,
+            items: Vec::new(),
+            errors: Vec::new(),
+        };
+
+        // Index which directories (and their ancestors) contain at least one video or .strm file
+        let mut dirs_with_media: HashSet<PathBuf> = HashSet::new();
+        let mut dirs_with_descendant_media: HashSet<PathBuf> = HashSet::new();
+        let mut all_files: Vec<PathBuf> = Vec::new();
+        let mut all_dirs: Vec<PathBuf> = Vec::new();
+
+        for entry in WalkDir::new(&root).follow_links(false).into_iter().flatten() {
+            let p = entry.path().to_path_buf();
+            if let Err(e) =
+                check_symlink_confined_for_data_dir(data_dir.as_deref(), &p, &allowed_roots)
+            {
+                resp.errors.push(e.to_string());
+                continue;
             }
-        } else if entry.file_type().is_file() {
-            let fname = entry.file_name().to_string_lossy();
-            let ext = file_ext_lower(&fname);
-            if ext == ".strm" || VIDEO_EXTS.contains(&ext.as_str()) {
-                if let Some(parent) = p.parent() {
-                    dirs_with_media.insert(parent.to_path_buf());
-                    let mut cur = parent.to_path_buf();
-                    while cur.starts_with(&root) {
-                        dirs_with_descendant_media.insert(cur.clone());
-                        match cur.parent() {
-                            Some(pp) if pp != cur => cur = pp.to_path_buf(),
-                            _ => break,
+            if entry.path_is_symlink() {
+                // Never follow or delete symlinks during local organize
+                continue;
+            }
+            if entry.file_type().is_dir() {
+                if p != root {
+                    all_dirs.push(p);
+                }
+            } else if entry.file_type().is_file() {
+                let fname = entry.file_name().to_string_lossy();
+                let ext = file_ext_lower(&fname);
+                if ext == ".strm" || VIDEO_EXTS.contains(&ext.as_str()) {
+                    if let Some(parent) = p.parent() {
+                        dirs_with_media.insert(parent.to_path_buf());
+                        let mut cur = parent.to_path_buf();
+                        while cur.starts_with(&root) {
+                            dirs_with_descendant_media.insert(cur.clone());
+                            match cur.parent() {
+                                Some(pp) if pp != cur => cur = pp.to_path_buf(),
+                                _ => break,
+                            }
                         }
                     }
                 }
+                all_files.push(p);
             }
-            all_files.push(p);
         }
-    }
 
-    let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
+        let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
 
-    // 1. 0-byte files
-    if req.clean_zero_files {
-        for f in &all_files {
-            if std::fs::symlink_metadata(f)
-                .map(|m| !m.file_type().is_symlink() && m.len() == 0)
-                .unwrap_or(false)
-            {
-                resp.zero_files += 1;
-                if !req.dry_run {
+        // 1. 0-byte files
+        if clean_zero_files {
+            for f in &all_files {
+                if std::fs::symlink_metadata(f)
+                    .map(|m| !m.file_type().is_symlink() && m.len() == 0)
+                    .unwrap_or(false)
+                {
+                    resp.zero_files += 1;
+                    if !dry_run {
+                        match std::fs::remove_file(f) {
+                            Ok(_) => {
+                                resp.deleted_total += 1;
+                                deleted_paths.insert(f.clone());
+                            }
+                            Err(e) => resp.errors.push(format!("{}: {}", f.display(), e)),
+                        }
+                    } else {
+                        deleted_paths.insert(f.clone());
+                    }
+                    if resp.items.len() < 300 {
+                        resp.items.push(FmLocalOrganizeItem {
+                            kind: "zero_file".into(),
+                            path: f.to_string_lossy().replace('\\', "/"),
+                            detail: "0 字节空文件".into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Orphan metadata files (NFO/images/subtitles in folders with no video/STRM)
+        if clean_orphan_metas {
+            for f in &all_files {
+                if deleted_paths.contains(f) {
+                    continue;
+                }
+                let fname = f
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let ext = file_ext_lower(&fname);
+                if !META_ORGANIZE_EXTS.contains(&ext.as_str()) {
+                    continue;
+                }
+                let Some(parent) = f.parent() else { continue };
+                if dirs_with_media.contains(parent) {
+                    continue;
+                }
+                // Protect show-root metadata if any child Season folder still has media
+                if SHOW_ROOT_META_NAMES.contains(&fname.as_str())
+                    && dirs_with_descendant_media.contains(parent)
+                {
+                    continue;
+                }
+                resp.orphan_metas += 1;
+                if !dry_run {
                     match std::fs::remove_file(f) {
                         Ok(_) => {
                             resp.deleted_total += 1;
@@ -4771,102 +5185,58 @@ pub fn organize_local_dir(
                 }
                 if resp.items.len() < 300 {
                     resp.items.push(FmLocalOrganizeItem {
-                        kind: "zero_file".into(),
+                        kind: "orphan_meta".into(),
                         path: f.to_string_lossy().replace('\\', "/"),
-                        detail: "0 字节空文件".into(),
+                        detail: "所在目录无对应视频或 STRM".into(),
                     });
                 }
             }
         }
-    }
 
-    // 2. Orphan metadata files (NFO/images/subtitles in folders with no video/STRM)
-    if req.clean_orphan_metas {
-        for f in &all_files {
-            if deleted_paths.contains(f) {
-                continue;
-            }
-            let fname = f
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let ext = file_ext_lower(&fname);
-            if !META_ORGANIZE_EXTS.contains(&ext.as_str()) {
-                continue;
-            }
-            let Some(parent) = f.parent() else { continue };
-            if dirs_with_media.contains(parent) {
-                continue;
-            }
-            // Protect show-root metadata if any child Season folder still has media
-            if SHOW_ROOT_META_NAMES.contains(&fname.as_str())
-                && dirs_with_descendant_media.contains(parent)
-            {
-                continue;
-            }
-            resp.orphan_metas += 1;
-            if !req.dry_run {
-                match std::fs::remove_file(f) {
-                    Ok(_) => {
-                        resp.deleted_total += 1;
-                        deleted_paths.insert(f.clone());
-                    }
-                    Err(e) => resp.errors.push(format!("{}: {}", f.display(), e)),
-                }
-            } else {
-                deleted_paths.insert(f.clone());
-            }
-            if resp.items.len() < 300 {
-                resp.items.push(FmLocalOrganizeItem {
-                    kind: "orphan_meta".into(),
-                    path: f.to_string_lossy().replace('\\', "/"),
-                    detail: "所在目录无对应视频或 STRM".into(),
-                });
-            }
-        }
-    }
-
-    // 3. Bottom-up empty directories
-    if req.clean_empty_dirs {
-        all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
-        for d in all_dirs {
-            let is_empty_after = if req.dry_run {
-                std::fs::read_dir(&d)
-                    .map(|rd| {
-                        rd.flatten()
-                            .all(|e| deleted_paths.contains(&e.path()))
-                    })
-                    .unwrap_or(false)
-            } else {
-                std::fs::read_dir(&d)
-                    .map(|mut rd| rd.next().is_none())
-                    .unwrap_or(false)
-            };
-            if is_empty_after {
-                resp.empty_dirs += 1;
-                if !req.dry_run {
-                    match std::fs::remove_dir(&d) {
-                        Ok(_) => {
-                            resp.deleted_total += 1;
-                            deleted_paths.insert(d.clone());
-                        }
-                        Err(e) => resp.errors.push(format!("{}: {}", d.display(), e)),
-                    }
+        // 3. Bottom-up empty directories
+        if clean_empty_dirs {
+            all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+            for d in all_dirs {
+                let is_empty_after = if dry_run {
+                    std::fs::read_dir(&d)
+                        .map(|rd| {
+                            rd.flatten()
+                                .all(|e| deleted_paths.contains(&e.path()))
+                        })
+                        .unwrap_or(false)
                 } else {
-                    deleted_paths.insert(d.clone());
-                }
-                if resp.items.len() < 300 {
-                    resp.items.push(FmLocalOrganizeItem {
-                        kind: "empty_dir".into(),
-                        path: d.to_string_lossy().replace('\\', "/"),
-                        detail: "空文件夹".into(),
-                    });
+                    std::fs::read_dir(&d)
+                        .map(|mut rd| rd.next().is_none())
+                        .unwrap_or(false)
+                };
+                if is_empty_after {
+                    resp.empty_dirs += 1;
+                    if !dry_run {
+                        match std::fs::remove_dir(&d) {
+                            Ok(_) => {
+                                resp.deleted_total += 1;
+                                deleted_paths.insert(d.clone());
+                            }
+                            Err(e) => resp.errors.push(format!("{}: {}", d.display(), e)),
+                        }
+                    } else {
+                        deleted_paths.insert(d.clone());
+                    }
+                    if resp.items.len() < 300 {
+                        resp.items.push(FmLocalOrganizeItem {
+                            kind: "empty_dir".into(),
+                            path: d.to_string_lossy().replace('\\', "/"),
+                            detail: "空文件夹".into(),
+                        });
+                    }
                 }
             }
         }
-    }
 
-    Ok(resp)
+        Ok(resp)
+    })
+    .await
+    .map_err(|e| anyhow!("organize local dir task failed: {}", e))?
 }
 
 #[cfg(test)]
@@ -4942,8 +5312,8 @@ mod tests {
         assert_eq!(re_rows[0].new_name, "葬送的芙莉莲 - 01 [1080p].mkv");
     }
 
-    #[test]
-    fn test_local_organize_dry_run_and_execute_protects_show_root_meta() {
+    #[tokio::test]
+    async fn test_local_organize_dry_run_and_execute_protects_show_root_meta() {
         let tmp = std::env::temp_dir().join(format!(
             "strmflow_fm_org_{}",
             uuid::Uuid::new_v4().simple()
@@ -4965,7 +5335,7 @@ mod tests {
             name: "Media".into(),
             path: media_root.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
@@ -4988,6 +5358,7 @@ mod tests {
                 clean_zero_files: true,
             },
         )
+        .await
         .unwrap();
         assert_eq!(dry.zero_files, 1);
         assert_eq!(dry.orphan_metas, 1);
@@ -5004,6 +5375,7 @@ mod tests {
                 clean_zero_files: true,
             },
         )
+        .await
         .unwrap();
         assert_eq!(exec.deleted_total, 5);
         assert!(show.join("tvshow.nfo").exists());
@@ -5075,7 +5447,7 @@ mod tests {
             name: "Out".into(),
             path: out_dir.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
@@ -5097,6 +5469,7 @@ mod tests {
             read_only_lock: false,
             created_at: chrono::Utc::now(),
         })
+        .await
         .unwrap();
         db.upsert_drive(&DriveRecord {
             drive_id: "drv1".into(),
@@ -5118,6 +5491,7 @@ mod tests {
             watch_expiration: None,
             total_nodes: 3,
         })
+        .await
         .unwrap();
         db.upsert_node(&CloudNode {
             id: "dir-show".into(),
@@ -5133,6 +5507,7 @@ mod tests {
             shortcut_target_mime: String::new(),
             trashed: false,
         })
+        .await
         .unwrap();
         db.upsert_node(&CloudNode {
             id: "vid-1".into(),
@@ -5148,6 +5523,7 @@ mod tests {
             shortcut_target_mime: String::new(),
             trashed: false,
         })
+        .await
         .unwrap();
         db.upsert_node(&CloudNode {
             id: "nfo-1".into(),
@@ -5163,6 +5539,7 @@ mod tests {
             shortcut_target_mime: String::new(),
             trashed: false,
         })
+        .await
         .unwrap();
 
         // 1) Dry-run with CloudOverwrite must NOT touch disk
@@ -5324,13 +5701,13 @@ mod tests {
             name: "Etc".into(),
             path: "/etc".into(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
 
-        let roots = collect_allowed_local_roots(&coord).unwrap();
+        let roots = collect_allowed_local_roots(&coord).await.unwrap();
         let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
         let canon_data = canonicalize_clean(&data_dir).unwrap();
         assert!(roots.contains(&canon_allowed));
@@ -5338,19 +5715,20 @@ mod tests {
         assert!(!roots.iter().any(|r| is_protected_system_path(r)));
 
         // Valid existing and non-existent target paths succeed
-        assert!(resolve_allowed_existing_path(&coord, &allowed_file.to_string_lossy()).is_ok());
+        assert!(resolve_allowed_existing_path(&coord, &allowed_file.to_string_lossy()).await.is_ok());
         assert!(
             resolve_allowed_target_path(&coord, &allowed_root.join("new_dir/a.txt").to_string_lossy())
+                .await
                 .is_ok()
         );
 
         // Outside path, data_dir, and `..` traversal are rejected
-        assert!(resolve_allowed_existing_path(&coord, &outside_secret.to_string_lossy()).is_err());
-        assert!(resolve_allowed_existing_path(&coord, &db_path.to_string_lossy()).is_err());
+        assert!(resolve_allowed_existing_path(&coord, &outside_secret.to_string_lossy()).await.is_err());
+        assert!(resolve_allowed_existing_path(&coord, &db_path.to_string_lossy()).await.is_err());
         let traversal = format!("{}/../outside/secret.txt", allowed_root.display());
-        assert!(resolve_allowed_existing_path(&coord, &traversal).is_err());
+        assert!(resolve_allowed_existing_path(&coord, &traversal).await.is_err());
         let non_exist_traversal = format!("{}/nonexistent/../../outside/new.txt", allowed_root.display());
-        assert!(resolve_allowed_target_path(&coord, &non_exist_traversal).is_err());
+        assert!(resolve_allowed_target_path(&coord, &non_exist_traversal).await.is_err());
 
         // `.strm` preview must NOT probe files outside allowed roots
         let prev_out = preview_file(
@@ -5389,8 +5767,8 @@ mod tests {
             symlink(outside_dir.join("will_be_created.txt"), &dangling_link).unwrap();
 
             // Direct symlink escapes and dangling symlinks rejected
-            assert!(resolve_allowed_existing_path(&coord, &evil_file_link.to_string_lossy()).is_err());
-            assert!(resolve_allowed_target_path(&coord, &dangling_link.to_string_lossy()).is_err());
+            assert!(resolve_allowed_existing_path(&coord, &evil_file_link.to_string_lossy()).await.is_err());
+            assert!(resolve_allowed_target_path(&coord, &dangling_link.to_string_lossy()).await.is_err());
 
             // search_files skips escaping symlinks
             let search = search_files(
@@ -5404,6 +5782,7 @@ mod tests {
                     limit: 50,
                 },
             )
+            .await
             .unwrap();
             assert!(search.entries.is_empty());
 
@@ -5463,14 +5842,15 @@ mod tests {
                     clean_zero_files: true,
                 },
             )
+            .await
             .unwrap();
             assert!(!org_res.errors.is_empty());
             assert!(outside_secret.exists());
         }
     }
 
-    #[test]
-    fn test_operator_allowlist_and_nonexistent_configured_roots() {
+    #[tokio::test]
+    async fn test_operator_allowlist_and_nonexistent_configured_roots() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         let allow_base = tmp.path().join("allowed_base");
@@ -5491,7 +5871,7 @@ mod tests {
             path: outside_dir.to_string_lossy().to_string(),
         });
         cfg.strm_defaults.default_strm_output_root = new_default_strm.to_string_lossy().to_string();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let task = SyncTask {
             id: "task-initial".into(),
@@ -5537,14 +5917,14 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_task(&task).unwrap();
+        db.upsert_task(&task).await.unwrap();
 
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher)
             .with_allowed_local_roots(vec![allow_base.clone()]);
 
-        let roots = collect_allowed_local_roots(&coord).unwrap();
+        let roots = collect_allowed_local_roots(&coord).await.unwrap();
         let canon_outside = canonicalize_clean(&outside_dir).unwrap();
         let canon_base = canonicalize_clean(&allow_base).unwrap();
         let expected_task_strm = canon_base.join("strm_not_created_yet").join("Anime");
@@ -5557,24 +5937,26 @@ mod tests {
         assert!(roots.contains(&expected_default_strm));
 
         // Target resolution for initial sync / compare-strm inside non-existent configured root MUST succeed
-        assert!(resolve_allowed_target_path(&coord, &new_task_strm.to_string_lossy()).is_ok());
+        assert!(resolve_allowed_target_path(&coord, &new_task_strm.to_string_lossy()).await.is_ok());
         assert!(resolve_allowed_target_path(
             &coord,
             &new_task_strm.join("Show/S01E01.strm").to_string_lossy()
         )
+        .await
         .is_ok());
         // Sibling outside the configured non-existent root is still rejected
         assert!(resolve_allowed_target_path(
             &coord,
             &allow_base.join("unconfigured_other/a.strm").to_string_lossy()
         )
+        .await
         .is_err());
         // Outside dir is rejected
-        assert!(resolve_allowed_existing_path(&coord, &outside_dir.to_string_lossy()).is_err());
+        assert!(resolve_allowed_existing_path(&coord, &outside_dir.to_string_lossy()).await.is_err());
     }
 
-    #[test]
-    fn test_describe_drive_carrier_masks_account_email() {
+    #[tokio::test]
+    async fn test_describe_drive_carrier_masks_account_email() {
         let tmp = std::env::temp_dir().join(format!(
             "strmflow_fm_mask_email_{}",
             uuid::Uuid::new_v4().simple()
@@ -5623,11 +6005,11 @@ mod tests {
             created_at: chrono::Utc::now(),
         };
 
-        let meta = describe_drive_carrier(&coord, &drive, Some(&acc));
+        let meta = describe_drive_carrier(&coord, &drive, Some(&acc)).await;
         assert_eq!(meta.account_email, "ali***99@gmail.com");
         assert!(!meta.account_email.contains("alice.example99"));
 
-        let unbound = describe_drive_carrier(&coord, &drive, None);
+        let unbound = describe_drive_carrier(&coord, &drive, None).await;
         assert!(unbound.account_email.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -5683,7 +6065,7 @@ mod tests {
             name: "DlSub".into(),
             path: dl_sub.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
@@ -5705,7 +6087,7 @@ mod tests {
             read_only_lock: false,
             created_at: chrono::Utc::now(),
         };
-        db.upsert_account(&acc).unwrap();
+        db.upsert_account(&acc).await.unwrap();
 
         let drive = DriveRecord {
             drive_id: "drv-sec".into(),
@@ -5727,7 +6109,7 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
 
         let nodes = vec![
             CloudNode {
@@ -5773,7 +6155,7 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.replace_drive_tree(&drive, &nodes).unwrap();
+        db.replace_drive_tree(&drive, &nodes).await.unwrap();
 
         // 1) sync_selected must never write outside strm_out/sub
         let sync_res = sync_selected_from_cloud(
@@ -5895,7 +6277,7 @@ mod tests {
             name: "Media".into(),
             path: root.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
@@ -5970,7 +6352,7 @@ mod tests {
             name: "Media".into(),
             path: root.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
@@ -6029,7 +6411,7 @@ mod tests {
             name: "Media".into(),
             path: root.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let ro_acc = GoogleAccount {
             id: "acc-ro".into(),
@@ -6055,8 +6437,8 @@ mod tests {
             read_only_lock: false,
             ..ro_acc.clone()
         };
-        db.upsert_account(&ro_acc).unwrap();
-        db.upsert_account(&rw_acc).unwrap();
+        db.upsert_account(&ro_acc).await.unwrap();
+        db.upsert_account(&rw_acc).await.unwrap();
 
         let ro_drive = DriveRecord {
             drive_id: "drv-ro".into(),
@@ -6084,8 +6466,8 @@ mod tests {
             drive_name: "WritableDrive".into(),
             ..ro_drive.clone()
         };
-        db.upsert_drive(&ro_drive).unwrap();
-        db.upsert_drive(&rw_drive).unwrap();
+        db.upsert_drive(&ro_drive).await.unwrap();
+        db.upsert_drive(&rw_drive).await.unwrap();
 
         let node = CloudNode {
             id: "node-1".into(),
@@ -6101,7 +6483,7 @@ mod tests {
             shortcut_target_mime: String::new(),
             trashed: false,
         };
-        db.replace_drive_tree(&ro_drive, &[node]).unwrap();
+        db.replace_drive_tree(&ro_drive, &[node]).await.unwrap();
 
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
@@ -6283,11 +6665,13 @@ mod tests {
             account_ids: vec!["acc-ro".into(), "acc-rw".into()],
             created_at: chrono::Utc::now(),
         })
+        .await
         .unwrap();
         let mut pooled_drive = ro_drive.clone();
         pooled_drive.pool_id = "pool-rw".into();
         let (accts, _, _, _) =
             resolve_drive_writable_pool_or_err(&coord, &pooled_drive, &ro_acc, true, "test")
+                .await
                 .unwrap();
         assert_eq!(accts.len(), 1);
         assert_eq!(accts[0].id, "acc-rw");
@@ -6303,12 +6687,12 @@ mod tests {
         let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
         let mut cfg = db.load_config().unwrap();
         cfg.strm_defaults.default_strm_output_root = missing_root.to_string_lossy().to_string();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
-        let media = list_storage_media(&coord).unwrap();
+        let media = list_storage_media(&coord).await.unwrap();
         let default_strm = media
             .iter()
             .find(|m| m.id == "default-strm")
@@ -6318,11 +6702,13 @@ mod tests {
             "missing default STRM root must report exists = false"
         );
 
-        let created = init_local_root(&coord, &default_strm.root_path).unwrap();
+        let created = init_local_root(&coord, &default_strm.root_path)
+            .await
+            .unwrap();
         assert!(!created.is_empty());
         assert!(missing_root.exists() && missing_root.is_dir());
 
-        let media_after = list_storage_media(&coord).unwrap();
+        let media_after = list_storage_media(&coord).await.unwrap();
         let default_strm_after = media_after
             .iter()
             .find(|m| m.id == "default-strm")
@@ -6334,7 +6720,9 @@ mod tests {
 
         // Unconfigured paths must be rejected
         let unconfigured = tmp.path().join("unconfigured_dir");
-        let err = init_local_root(&coord, &unconfigured.to_string_lossy()).unwrap_err();
+        let err = init_local_root(&coord, &unconfigured.to_string_lossy())
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains(ACCESS_DENIED_PREFIX));
         assert!(!unconfigured.exists());
     }
@@ -6429,9 +6817,9 @@ mod tests {
         let acc_primary = make_acc("acc_primary", true); // read-only primary; pool accounts should be used
         let acc_w1 = make_acc("acc_w1", false);
         let acc_w2 = make_acc("acc_w2", false);
-        db.upsert_account(&acc_primary).unwrap();
-        db.upsert_account(&acc_w1).unwrap();
-        db.upsert_account(&acc_w2).unwrap();
+        db.upsert_account(&acc_primary).await.unwrap();
+        db.upsert_account(&acc_w1).await.unwrap();
+        db.upsert_account(&acc_w2).await.unwrap();
 
         let pool = AccountPool {
             id: "pool_copy_w".into(),
@@ -6443,7 +6831,7 @@ mod tests {
             cooldown_base_secs: 5,
             created_at: chrono::Utc::now(),
         };
-        db.upsert_pool(&pool).unwrap();
+        db.upsert_pool(&pool).await.unwrap();
 
         let dst_drive = DriveRecord {
             drive_id: "drv_dst".into(),
@@ -6465,7 +6853,7 @@ mod tests {
             last_inc_sync_at: None,
             total_nodes: 0,
         };
-        db.upsert_drive(&dst_drive).unwrap();
+        db.upsert_drive(&dst_drive).await.unwrap();
 
         // Seed 3-level source tree in SQLite: root -> 8 level-1 dirs -> 8 level-2 dirs -> 16 files.
         let src_root = CloudNode {
@@ -6482,7 +6870,7 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         };
-        db.upsert_node(&src_root).unwrap();
+        db.upsert_node(&src_root).await.unwrap();
 
         for i in 0..8usize {
             let l1_id = format!("src_l1_{}", i);
@@ -6500,7 +6888,7 @@ mod tests {
                 shortcut_target_id: String::new(),
                 shortcut_target_mime: String::new(),
             })
-            .unwrap();
+            .await.unwrap();
 
             let l2_id = format!("src_l2_{}", i);
             db.upsert_node(&CloudNode {
@@ -6517,7 +6905,7 @@ mod tests {
                 shortcut_target_id: String::new(),
                 shortcut_target_mime: String::new(),
             })
-            .unwrap();
+            .await.unwrap();
 
             for j in 0..2usize {
                 db.upsert_node(&CloudNode {
@@ -6534,7 +6922,7 @@ mod tests {
                     shortcut_target_id: String::new(),
                     shortcut_target_mime: String::new(),
                 })
-                .unwrap();
+                .await.unwrap();
             }
         }
 
@@ -6695,7 +7083,7 @@ mod tests {
         let persisted = coord
             .db
             .list_subtree_files_with_rel_path(&dst_drive.drive_id, &new_root.id)
-            .unwrap();
+            .await.unwrap();
         assert_eq!(persisted.len(), 32, "expected 32 descendant nodes persisted in SQLite");
     }
 
@@ -6721,7 +7109,7 @@ mod tests {
             read_only_lock: true,
             created_at: chrono::Utc::now(),
         };
-        db.upsert_account(&acc_ro).unwrap();
+        db.upsert_account(&acc_ro).await.unwrap();
 
         let dst_drive = DriveRecord {
             drive_id: "drv_ro".into(),
@@ -6743,7 +7131,7 @@ mod tests {
             last_inc_sync_at: None,
             total_nodes: 0,
         };
-        db.upsert_drive(&dst_drive).unwrap();
+        db.upsert_drive(&dst_drive).await.unwrap();
 
         let src_root = CloudNode {
             id: "src_root_ro".into(),
@@ -6810,8 +7198,8 @@ mod tests {
 
         let acc_no_src = make_acc("acc_no_src");
         let acc_has_src = make_acc("acc_has_src");
-        db.upsert_account(&acc_no_src).unwrap();
-        db.upsert_account(&acc_has_src).unwrap();
+        db.upsert_account(&acc_no_src).await.unwrap();
+        db.upsert_account(&acc_has_src).await.unwrap();
 
         let pool = AccountPool {
             id: "pool_xdrive".into(),
@@ -6823,7 +7211,7 @@ mod tests {
             cooldown_base_secs: 5,
             created_at: chrono::Utc::now(),
         };
-        db.upsert_pool(&pool).unwrap();
+        db.upsert_pool(&pool).await.unwrap();
 
         let dst_drive = DriveRecord {
             drive_id: "drv_dst".into(),
@@ -6845,7 +7233,7 @@ mod tests {
             last_inc_sync_at: None,
             total_nodes: 0,
         };
-        db.upsert_drive(&dst_drive).unwrap();
+        db.upsert_drive(&dst_drive).await.unwrap();
 
         // acc_no_src cannot read drv_src; acc_has_src can read drv_src.
         db.upsert_account_drive_role(&crate::models::AccountDriveRole {
@@ -6858,7 +7246,7 @@ mod tests {
             error: String::new(),
             checked_at: chrono::Utc::now(),
         })
-        .unwrap();
+        .await.unwrap();
         db.upsert_account_drive_role(&crate::models::AccountDriveRole {
             account_id: acc_has_src.id.clone(),
             drive_id: "drv_src".into(),
@@ -6869,7 +7257,7 @@ mod tests {
             error: String::new(),
             checked_at: chrono::Utc::now(),
         })
-        .unwrap();
+        .await.unwrap();
 
         let src_root = CloudNode {
             id: "src_root".into(),
@@ -6885,7 +7273,7 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         };
-        db.upsert_node(&src_root).unwrap();
+        db.upsert_node(&src_root).await.unwrap();
         for i in 0..4usize {
             db.upsert_node(&CloudNode {
                 id: format!("src_f_{}", i),
@@ -6901,7 +7289,7 @@ mod tests {
                 shortcut_target_id: String::new(),
                 shortcut_target_mime: String::new(),
             })
-            .unwrap();
+            .await.unwrap();
         }
 
         let copy_tokens = Arc::new(Mutex::new(HashSet::<String>::new()));
@@ -7019,7 +7407,7 @@ mod tests {
                 error: String::new(),
                 checked_at: chrono::Utc::now(),
             })
-            .unwrap();
+            .await.unwrap();
         let before_folders = folder_calls.load(Ordering::SeqCst);
         let err =
             copy_cloud_folder_recursive(&coord, &dst_drive, &acc_no_src, &src_root, "dst_parent")
@@ -7071,8 +7459,8 @@ mod tests {
 
         let acc_w1 = make_acc("acc_w1");
         let acc_w2 = make_acc("acc_w2");
-        db.upsert_account(&acc_w1).unwrap();
-        db.upsert_account(&acc_w2).unwrap();
+        db.upsert_account(&acc_w1).await.unwrap();
+        db.upsert_account(&acc_w2).await.unwrap();
 
         let pool = AccountPool {
             id: "pool_no_poison".into(),
@@ -7084,7 +7472,7 @@ mod tests {
             cooldown_base_secs: 5,
             created_at: chrono::Utc::now(),
         };
-        db.upsert_pool(&pool).unwrap();
+        db.upsert_pool(&pool).await.unwrap();
 
         let dst_drive = DriveRecord {
             drive_id: "drv_dst".into(),
@@ -7106,7 +7494,7 @@ mod tests {
             last_inc_sync_at: None,
             total_nodes: 0,
         };
-        db.upsert_drive(&dst_drive).unwrap();
+        db.upsert_drive(&dst_drive).await.unwrap();
 
         let src_root = CloudNode {
             id: "src_root".into(),
@@ -7122,7 +7510,7 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         };
-        db.upsert_node(&src_root).unwrap();
+        db.upsert_node(&src_root).await.unwrap();
         // One file fails with 403 on acc_w1 (unreadable cross-drive source) and succeeds on acc_w2;
         // another file returns 404 for all accounts (stale externally deleted source file).
         db.upsert_node(&CloudNode {
@@ -7139,7 +7527,7 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         })
-        .unwrap();
+        .await.unwrap();
         db.upsert_node(&CloudNode {
             id: "src_f_stale_404".into(),
             drive_id: "drv_src".into(),
@@ -7154,7 +7542,7 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         })
-        .unwrap();
+        .await.unwrap();
 
         let seq = Arc::new(AtomicUsize::new(1));
         let app = Router::new()
@@ -7290,7 +7678,7 @@ mod tests {
         let dst_nodes = coord
             .db
             .list_subtree_files_with_rel_path(&dst_drive.drive_id, "dst_dir_1")
-            .unwrap();
+            .await.unwrap();
         assert!(
             dst_nodes.iter().any(|(n, _)| n.name == "ok.mkv"),
             "already-succeeded copy ok.mkv should be persisted in SQLite before returning error"

@@ -196,7 +196,7 @@ export function useSaCleanupState({
 
   const handleLoadOrgGroups = async (accId: string) => {
     if (!accId) {
-      notify('error', '请先选择域名群组管理员账号（角色 C）');
+      notify('error', '请先选择域名群组管理员账号');
       return;
     }
     setLoadingOrgGroups(true);
@@ -240,12 +240,12 @@ export function useSaCleanupState({
     }
     if ((removeOrgMembers || deleteOrgGroup) && !isFreeGroupEmailInput) {
       if (!orgGroupAdminId || !groupEmail.trim()) {
-        notify('error', '阶段 2（域名群组清理）请选择角色 C 管理员并填写群组邮箱');
+        notify('error', '阶段 2（域名群组清理）请选择域名群组管理员账号并填写群组邮箱');
         return;
       }
     }
     if (deleteGcpSas && !gcpAccountId) {
-      notify('error', '阶段 3（GCP 云端 SA 清理）请选择角色 A（GCP 建号账号）');
+      notify('error', '阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号');
       return;
     }
     if (!dryRun && (!report || !report.dry_run || report.total_matched === 0)) {
@@ -344,7 +344,7 @@ export function useSaCleanupState({
     if (
       !(await confirmDialog({
         title: '执行 SA 联动清理',
-        message: `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n（仅清理所选 SA，绝不会移除整个群组或删除号池本身）`,
+        message: `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n仅清理所选 SA，不会移除整个群组或删除号池。`,
         confirmLabel: '确认清理',
       }))
     ) {
@@ -379,7 +379,7 @@ export function useSaCleanupState({
     if (
       !(await confirmDialog({
         title: '执行号池清理',
-        message: `确认执行以下清理操作？\n\n• ${parts.join('\n• ')}\n\n已核对 Dry-Run 清单后点击确定继续。`,
+        message: `确认执行号池清理操作？\n将依次执行：${parts.join('、')}。`,
         confirmLabel: '确认清理',
       }))
     ) {

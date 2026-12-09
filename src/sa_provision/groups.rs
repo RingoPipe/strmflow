@@ -14,7 +14,8 @@ impl SyncCoordinator {
     ) -> Result<Vec<GcpProjectBrief>> {
         let acc = self
             .db
-            .get_account(gcp_account_id.trim())?
+            .get_account(gcp_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("GCP 建号账号不存在"))?;
         if acc.is_service_account() {
             bail!("GCP 建号账号必须为人类 OAuth 账号（授权模式需含 GCP SA 自动签发权限）");
@@ -58,7 +59,8 @@ impl SyncCoordinator {
     ) -> Result<Vec<OrgGroupBrief>> {
         let acc = self
             .db
-            .get_account(account_id.trim())?
+            .get_account(account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("请选择域名群组管理员账号"))?;
         let domain = acc
             .email
@@ -71,21 +73,21 @@ impl SyncCoordinator {
     }
 
     /// Saves a free `@googlegroups.com` email into local KV history (most-recent-first, max 30).
-    pub fn record_free_group_history(&self, email: &str) -> Result<()> {
+    pub async fn record_free_group_history(&self, email: &str) -> Result<()> {
         let norm = email.trim().to_ascii_lowercase();
         if !GoogleDriveHub::is_free_google_group_email(&norm) {
             return Ok(());
         }
-        let mut items = self.list_free_group_history()?;
+        let mut items = self.list_free_group_history().await?;
         items.retain(|x| !x.eq_ignore_ascii_case(&norm));
         items.insert(0, norm);
         items.truncate(30);
         let raw = serde_json::to_string(&items)?;
-        self.db.set_kv("free_group_history", &raw)
+        self.db.set_kv("free_group_history", &raw).await
     }
 
-    pub fn list_free_group_history(&self) -> Result<Vec<String>> {
-        let Some(raw) = self.db.get_kv("free_group_history")? else {
+    pub async fn list_free_group_history(&self) -> Result<Vec<String>> {
+        let Some(raw) = self.db.get_kv("free_group_history").await? else {
             return Ok(Vec::new());
         };
         let list: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
@@ -122,7 +124,7 @@ impl SyncCoordinator {
             if !entry.0.contains(&drv.drive_name) {
                 entry.0.push(drv.drive_name.clone());
             }
-            let _ = self.record_free_group_history(&em);
+            let _ = self.record_free_group_history(&em).await;
         }
     }
 
@@ -133,7 +135,7 @@ impl SyncCoordinator {
         drive_admin_account_id: Option<&str>,
     ) -> Result<Vec<serde_json::Value>> {
         let mut by_email: BTreeMap<String, (Vec<String>, bool)> = BTreeMap::new();
-        for email in self.list_free_group_history()? {
+        for email in self.list_free_group_history().await? {
             by_email.entry(email).or_insert_with(|| (Vec::new(), true));
         }
 
@@ -141,8 +143,18 @@ impl SyncCoordinator {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Some(admin_acc) = self.db.get_account(admin_id)? {
-                let drives = self.db.list_drives()?;
+            let admin_id_owned = admin_id.to_string();
+            if let Some((admin_acc, drives)) = self
+                .db
+                .run_blocking(move |db| {
+                    let Some(admin_acc) = db.get_account(&admin_id_owned)? else {
+                        return Ok(None);
+                    };
+                    let drives = db.list_drives()?;
+                    Ok(Some((admin_acc, drives)))
+                })
+                .await?
+            {
                 for drv in drives.into_iter().filter(|d| d.is_team_drive) {
                     self.collect_free_groups_from_drive(&admin_acc, &drv, &mut by_email)
                         .await;
@@ -185,18 +197,24 @@ impl SyncCoordinator {
 
     /// Deletes a pool locally, optionally also deleting its exclusively-owned local SA accounts
     /// (never deletes OAuth accounts, SAs shared with other pools, or primary drive accounts).
-    pub fn delete_pool_with_options(
+    pub async fn delete_pool_with_options(
         &self,
         pool_id: &str,
         delete_sa_members: bool,
     ) -> Result<(usize, Vec<String>)> {
-        let pid = pool_id.trim();
-        let pool = self
+        let pid = pool_id.trim().to_string();
+        let (pool, all_pools, all_drives) = self
             .db
-            .get_pool(pid)?
-            .ok_or_else(|| anyhow!("号池 '{}' 不存在", pid))?;
-        let all_pools = self.db.list_pools()?;
-        let all_drives = self.db.list_drives()?;
+            .run_blocking(move |db| {
+                let pool = db
+                    .get_pool(&pid)?
+                    .ok_or_else(|| anyhow!("号池 '{}' 不存在", pid))?;
+                let all_pools = db.list_pools()?;
+                let all_drives = db.list_drives()?;
+                Ok((pool, all_pools, all_drives))
+            })
+            .await?;
+        let pid = pool_id.trim();
 
         let unbound_drives: Vec<String> = all_drives
             .iter()
@@ -205,12 +223,13 @@ impl SyncCoordinator {
             .collect();
 
         let deleted_sas = if delete_sa_members {
-            self.delete_exclusive_pool_sas(pid, &pool.account_ids, &all_pools, &all_drives)?
+            self.delete_exclusive_pool_sas(pid, &pool.account_ids, &all_pools, &all_drives)
+                .await?
         } else {
             0
         };
 
-        self.db.delete_pool(pid)?;
+        self.db.delete_pool(pid).await?;
         self.emit_log(
             "INFO",
             "AccountPool",
@@ -224,7 +243,7 @@ impl SyncCoordinator {
         Ok((deleted_sas, unbound_drives))
     }
 
-    fn delete_exclusive_pool_sas(
+    async fn delete_exclusive_pool_sas(
         &self,
         pid: &str,
         account_ids: &[String],
@@ -252,9 +271,9 @@ impl SyncCoordinator {
             if other_pool_members.contains(aid) || primary_drive_accounts.contains(aid) {
                 continue;
             }
-            if let Some(acc) = self.db.get_account(aid)? {
+            if let Some(acc) = self.db.get_account(aid).await? {
                 if acc.is_service_account() {
-                    self.db.delete_account(aid)?;
+                    self.db.delete_account(aid).await?;
                     self.gdrive.invalidate_account_cache(aid);
                     deleted_sas += 1;
                 }
