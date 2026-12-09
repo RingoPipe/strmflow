@@ -276,28 +276,30 @@ export function DashboardPanel({
     <div className="space-y-6">
       {/* 顶部控制条 + 4 张宽松指标卡 */}
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
-            <StatusDot on={true} pulse label={`运行 ${overview?.uptime_display || '-'}`} />
-            <span className="text-slate-300 dark:text-zinc-700">|</span>
-            <span>
-              已索引{' '}
-              <b className="font-mono text-slate-800 dark:text-zinc-200">
-                {(overview?.total_indexed_nodes ?? 0).toLocaleString()}
-              </b>{' '}
-              网盘节点
-            </span>
-            <span className="text-slate-300 dark:text-zinc-700">|</span>
-            <span>
-              GD Push 通道{' '}
-              <b className="font-mono text-emerald-600 dark:text-emerald-400">
-                {overview?.active_watches ?? 0}
-              </b>{' '}
-              在线
-            </span>
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+          <div className="w-full sm:w-auto overflow-x-auto">
+            <div className="inline-flex sm:flex sm:flex-wrap items-center gap-2 sm:gap-3 whitespace-nowrap sm:whitespace-normal text-xs text-slate-500 dark:text-zinc-400 tabular-nums py-0.5">
+              <StatusDot on={true} pulse label={`运行 ${overview?.uptime_display || '-'}`} />
+              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span>
+                已索引{' '}
+                <b className="font-mono text-slate-800 dark:text-zinc-200">
+                  {(overview?.total_indexed_nodes ?? 0).toLocaleString()}
+                </b>{' '}
+                网盘节点
+              </span>
+              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span>
+                GD Push 通道{' '}
+                <b className="font-mono text-emerald-600 dark:text-emerald-400">
+                  {overview?.active_watches ?? 0}
+                </b>{' '}
+                在线
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
             <button
               type="button"
               disabled={busy !== ''}
@@ -311,40 +313,43 @@ export function DashboardPanel({
                   }, 1000);
                 })
               }
-              className={btnPrimaryCls}
+              className={`${btnPrimaryCls} w-full sm:w-auto`}
             >
               <Play className="h-3.5 w-3.5" /> 全盘增量同步
             </button>
-            <button
-              type="button"
-              disabled={busy !== ''}
-              onClick={() =>
-                runQuick('rc', async () => {
-                  const res = await api.actionRcloneFullRefresh();
-                  notify('success', res.results.join(' | '));
-                })
-              }
-              className={btnSecondaryCls}
-            >
-              <Server className="h-3.5 w-3.5" /> 刷新 Rclone
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('emby')}
-              className={btnSecondaryCls}
-            >
-              <Tv className="h-3.5 w-3.5" /> Emby 刷库
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onRefreshAll();
-                loadMedia();
-              }}
-              className={btnSecondaryCls}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingMedia ? 'animate-spin' : ''}`} /> 刷新
-            </button>
+            <div className="grid grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.85fr)] sm:contents gap-2">
+              <button
+                type="button"
+                disabled={busy !== ''}
+                onClick={() =>
+                  runQuick('rc', async () => {
+                    const res = await api.actionRcloneFullRefresh();
+                    notify('success', res.results.join(' | '));
+                  })
+                }
+                className={`${btnSecondaryCls} px-2 sm:px-3.5 text-xs sm:text-[13px]`}
+              >
+                <Server className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">刷新 Rclone</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('emby')}
+                className={`${btnSecondaryCls} px-2 sm:px-3.5 text-xs sm:text-[13px]`}
+              >
+                <Tv className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">Emby 刷库</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onRefreshAll();
+                  loadMedia();
+                }}
+                className={`${btnSecondaryCls} px-2 sm:px-3.5 text-xs sm:text-[13px]`}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loadingMedia ? 'animate-spin' : ''}`} />{' '}
+                <span className="truncate">刷新</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -474,7 +479,7 @@ export function DashboardPanel({
                 <button
                   type="button"
                   onClick={() => setSelectedLib('ALL')}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     selectedLib === 'ALL'
                       ? 'bg-blue-600 text-white'
                       : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
@@ -487,7 +492,7 @@ export function DashboardPanel({
                     key={lib}
                     type="button"
                     onClick={() => setSelectedLib(lib)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                       selectedLib === lib
                         ? 'bg-blue-600 text-white'
                         : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
@@ -502,7 +507,7 @@ export function DashboardPanel({
               <button
                 type="button"
                 onClick={() => setWallExpanded((v) => !v)}
-                className="rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
               >
                 {wallExpanded ? '收起为单行' : `展开全部 (${visibleWall.length})`}
               </button>
@@ -646,7 +651,7 @@ export function DashboardPanel({
             <button
               type="button"
               onClick={() => onNavigate('records')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
             >
               <span>同步记录</span>
               <ArrowRight className="h-3.5 w-3.5" />
@@ -693,7 +698,7 @@ export function DashboardPanel({
             <button
               type="button"
               onClick={() => onNavigate('records')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
             >
               <span>全部记录</span>
               <ArrowRight className="h-3.5 w-3.5" />
@@ -735,7 +740,7 @@ export function DashboardPanel({
             <button
               type="button"
               onClick={() => onNavigate('accounts')}
-              className="rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
             >
               <StatusDot
                 on={(overview?.total_accounts ?? 0) > 0}
@@ -745,7 +750,7 @@ export function DashboardPanel({
             <button
               type="button"
               onClick={() => onNavigate('storage')}
-              className="rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
             >
               <StatusDot
                 on={config.mount_checks.some((m) => m.enabled)}
@@ -755,7 +760,7 @@ export function DashboardPanel({
             <button
               type="button"
               onClick={() => onNavigate('storage')}
-              className="rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
             >
               <StatusDot
                 on={config.rclone_targets.some((r) => r.enabled)}
@@ -765,7 +770,7 @@ export function DashboardPanel({
             <button
               type="button"
               onClick={() => onNavigate('emby')}
-              className="rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/80 dark:border-zinc-700 px-2.5 py-1 hover:border-blue-400 transition-colors"
             >
               <StatusDot
                 on={!!mediaData?.emby_connected}

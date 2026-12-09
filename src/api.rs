@@ -158,6 +158,7 @@ fn insert_oauth_state(
 pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
+    pub webhook_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
@@ -166,6 +167,7 @@ pub struct ApiState {
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
+    pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -314,6 +316,8 @@ pub fn build_router(mut state: ApiState) -> Router {
         ));
 
     Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .route("/metrics", get(get_metrics))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
@@ -326,6 +330,29 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route_layer(middleware::from_fn(http_metrics_middleware))
         .fallback(fallback_router)
         .with_state(state)
+}
+
+async fn healthz() -> impl IntoResponse {
+    (StatusCode::OK, Json(json!({ "status": "ok" })))
+}
+
+async fn readyz(State(st): State<ApiState>) -> impl IntoResponse {
+    if *st.shutdown_rx.borrow() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "status": "draining" })),
+        );
+    }
+    match st.coord.db.run_blocking(|db| db.health_check()).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ready" }))),
+        Err(err) => {
+            tracing::warn!("Readiness probe SQLite check failed: {}", err);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "status": "unready" })),
+            )
+        }
+    }
 }
 
 async fn http_metrics_middleware(req: Request<Body>, next: Next) -> Response {
@@ -974,16 +1001,41 @@ async fn proxy_emby_poster(
 
 async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let up_secs = st.coord.started_at.elapsed().as_secs();
-    let (today_cnt, hist_cnt) = st.coord.db.count_completed_runs().unwrap_or((0, 0));
-    Ok(Json(json!({
-        "status": "online",
-        "version": env!("CARGO_PKG_VERSION"),
-        "uptime_seconds": up_secs,
-        "uptime_display": format_uptime(up_secs),
-        "today_completed_tasks": today_cnt,
-        "history_completed_tasks": hist_cnt,
-        "buffered_logs": st.coord.get_buffered_logs().len(),
-    })))
+    let buffered_logs = st.coord.get_buffered_logs().len();
+    match st
+        .coord
+        .db
+        .run_blocking(|db| db.count_completed_runs())
+        .await
+    {
+        Ok((today_cnt, hist_cnt)) => Ok(Json(json!({
+            "status": "online",
+            "db_ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptime_seconds": up_secs,
+            "uptime_display": format_uptime(up_secs),
+            "today_completed_tasks": today_cnt,
+            "history_completed_tasks": hist_cnt,
+            "buffered_logs": buffered_logs,
+        }))),
+        Err(err) => {
+            tracing::error!("get_system_status failed to query SQLite: {}", err);
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "status": "degraded",
+                    "db_ok": false,
+                    "error": "Database unavailable",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "uptime_seconds": up_secs,
+                    "uptime_display": format_uptime(up_secs),
+                    "today_completed_tasks": 0,
+                    "history_completed_tasks": 0,
+                    "buffered_logs": buffered_logs,
+                })),
+            ))
+        }
+    }
 }
 
 fn redact_account(mut acc: GoogleAccount) -> GoogleAccount {
@@ -4417,7 +4469,11 @@ fn validate_task_local_roots(
     }
     for m in &task.folder_mappings {
         let sub = m.strm_sub_dir.trim();
-        if !sub.is_empty() && (Path::new(sub).is_absolute() || sub.contains(':')) {
+        if !sub.is_empty()
+            && (Path::new(sub).is_absolute()
+                || Path::new(sub).has_root()
+                || sub.contains(':'))
+        {
             filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
         }
     }
@@ -5123,6 +5179,7 @@ async fn sse_events(
     State(st): State<ApiState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.coord.log_tx.subscribe();
+    let mut shutdown_rx = st.shutdown_rx.clone();
     let stream = BroadcastStream::new(rx).filter_map(|res| match res {
         Ok(ev) => {
             let data = serde_json::to_string(&ev).unwrap_or_default();
@@ -5130,11 +5187,17 @@ async fn sse_events(
         }
         Err(_) => None,
     });
+    let stream = futures::StreamExt::take_until(stream, async move {
+        let _ = shutdown_rx.wait_for(|&shutting_down| shutting_down).await;
+    });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 // ---------------- Google Drive Realtime Webhook Receiver ----------------
 async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
+    if *st.shutdown_rx.borrow() {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     let resource_state = headers
         .get("x-goog-resource-state")
         .and_then(|v| v.to_str().ok())
@@ -5214,10 +5277,16 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
 
         if should_spawn {
             let st_clone = st.clone();
+            let mut shutdown_rx = st.shutdown_rx.clone();
             let guard = DebounceWorkerGuard::new(Arc::clone(&st.webhook_debouncer), did.clone());
-            tokio::spawn(async move {
+            let mut tasks = st.webhook_tasks.lock();
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn(async move {
                 let mut guard = guard;
                 loop {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
                     let cfg_now = st_clone.coord.db.load_config().unwrap_or_default();
                     let idle_secs = cfg_now.server.debounce_seconds.max(1);
                     let idle_target = Duration::from_secs(idle_secs);
@@ -5242,8 +5311,18 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
                     };
 
                     if !should_run {
-                        tokio::time::sleep(sleep_dur.max(Duration::from_millis(100))).await;
+                        let sleep = tokio::time::sleep(sleep_dur.max(Duration::from_millis(100)));
+                        tokio::select! {
+                            _ = sleep => {}
+                            _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
+                                break;
+                            }
+                        }
                         continue;
+                    }
+
+                    if *shutdown_rx.borrow() {
+                        break;
                     }
 
                     if let Err(e) = st_clone
@@ -5256,6 +5335,10 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
                             "GDWebhook",
                             format!("实时增量同步异常 ({}): {}", did, e),
                         );
+                    }
+
+                    if *shutdown_rx.borrow() {
+                        break;
                     }
 
                     let mut map = st_clone.webhook_debouncer.lock();
@@ -6068,9 +6151,11 @@ mod tests {
         let dispatcher = IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
         let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let state = ApiState {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -6084,6 +6169,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            shutdown_rx,
         };
         let app = build_router(state);
 
@@ -6557,9 +6643,11 @@ mod tests {
         )
         .with_allowed_local_roots(vec![allow_base.clone()]);
         let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let state = ApiState {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -6573,6 +6661,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            shutdown_rx,
         };
         let app = build_router(state);
 
@@ -6744,9 +6833,11 @@ mod tests {
             IntegrationDispatcher::new().unwrap(),
         );
         let import_root2 = coord2.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let (_shutdown_tx2, shutdown_rx2) = tokio::sync::watch::channel(false);
         let app2 = build_router(ApiState {
             coord: coord2,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -6760,6 +6851,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            shutdown_rx: shutdown_rx2,
         });
         let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
@@ -6816,9 +6908,11 @@ mod tests {
         let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let state = ApiState {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -6832,6 +6926,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            shutdown_rx,
         };
         let app = build_router(state);
         (tmp, db, app)
@@ -7826,9 +7921,11 @@ mod tests {
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
         let import_root =
             std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         ApiState {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -7842,6 +7939,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            shutdown_rx,
         }
     }
 
@@ -10148,9 +10246,11 @@ mod tests {
             crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
             IntegrationDispatcher::new().unwrap(),
         );
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let state = ApiState {
             coord: coord.clone(),
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
@@ -10164,6 +10264,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            shutdown_rx,
         };
 
         coord.emit_log("INFO", "ClearLogsTest", "before-clear-entry");
@@ -10709,6 +10810,475 @@ mod tests {
             "concurrent fan-out must not exceed SYNC_ALL_INCREMENTAL_CONCURRENCY"
         );
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn test_healthz_and_readyz_unauthenticated_draining_and_db_failure() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("health_probe.db");
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "super-secret-api-token".to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx,
+        };
+        let mut app = build_router(state);
+
+        // 1. Unauthenticated /healthz and /readyz return 200 even when auth is enabled.
+        let health_resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        let health_body = read_json_body(health_resp).await;
+        assert_eq!(health_body["status"], "ok");
+
+        let ready_resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ready_resp.status(), StatusCode::OK);
+        let ready_body = read_json_body(ready_resp).await;
+        assert_eq!(ready_body["status"], "ready");
+
+        // Protected API must still reject unauthenticated requests.
+        let status_unauth = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/api/system/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status_unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Flipping shutdown immediately causes /readyz -> 503 while /healthz remains 200.
+        shutdown_tx.send(true).unwrap();
+        let draining_resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(draining_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let draining_body = read_json_body(draining_resp).await;
+        assert_eq!(draining_body["status"], "draining");
+
+        let health_during_drain = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(health_during_drain.status(), StatusCode::OK);
+
+        // 3. When SQLite check fails, /readyz returns 503 without leaking paths or secrets.
+        shutdown_tx.send(false).unwrap();
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn.execute("DROP TABLE app_kv", []).unwrap();
+        drop(raw_conn);
+
+        let unready_resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unready_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let unready_bytes = axum::body::to_bytes(unready_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let unready_text = String::from_utf8_lossy(&unready_bytes);
+        assert!(
+            !unready_text.contains("health_probe.db") && !unready_text.contains("super-secret"),
+            "unready response must not leak DB paths or secrets: {}",
+            unready_text
+        );
+        let unready_json: serde_json::Value = serde_json::from_slice(&unready_bytes).unwrap();
+        assert_eq!(unready_json["status"], "unready");
+    }
+
+    #[tokio::test]
+    async fn test_system_status_reports_degraded_on_db_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("status_degraded.db");
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "status-test-token".to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx,
+        };
+        let mut app = build_router(state);
+
+        // Healthy SQLite -> 200 online.
+        let ok_resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/api/system/status")
+                .header(header::AUTHORIZATION, "Bearer status-test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let ok_body = read_json_body(ok_resp).await;
+        assert_eq!(ok_body["status"], "online");
+        assert_eq!(ok_body["db_ok"], true);
+
+        // Drop sync_history so count_completed_runs() returns Err.
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn.execute("DROP TABLE sync_history", []).unwrap();
+        drop(raw_conn);
+
+        let degraded_resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("GET")
+                .uri("/api/system/status")
+                .header(header::AUTHORIZATION, "Bearer status-test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(degraded_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let degraded_body = read_json_body(degraded_resp).await;
+        assert_eq!(degraded_body["status"], "degraded");
+        assert_eq!(degraded_body["db_ok"], false);
+        assert!(degraded_body["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn test_gd_webhook_debouncer_drains_promptly_on_shutdown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("webhook_drain.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.server.debounce_seconds = 60;
+        cfg.server.gd_webhook_secret = "wh-secret".to_string();
+        db.save_config(&cfg).unwrap();
+
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-wh-1".to_string(),
+            account_id: "acc-1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Webhook Drive".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".to_string(),
+            watch_channel_id: "chan-drain-1".to_string(),
+            watch_resource_id: "res-1".to_string(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let webhook_debouncer = Arc::new(Mutex::new(HashMap::new()));
+        let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::clone(&webhook_debouncer),
+            webhook_tasks: Arc::clone(&webhook_tasks),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx,
+        };
+        let mut app = build_router(state);
+
+        // Trigger webhook -> spawns debouncer sleeping for 60s.
+        let resp = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("x-goog-resource-state", "change")
+                .header("x-goog-channel-id", "chan-drain-1")
+                .header("x-goog-channel-token", "wh-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(webhook_debouncer.lock().contains_key("drv-wh-1"));
+        assert_eq!(webhook_tasks.lock().len(), 1);
+
+        // Trigger shutdown -> debouncer must wake and exit well before 60s, cleaning up map.
+        shutdown_tx.send(true).unwrap();
+        let mut tasks = std::mem::take(&mut *webhook_tasks.lock());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await
+        .expect("webhook debouncer should exit promptly on shutdown signal");
+        assert!(!webhook_debouncer.lock().contains_key("drv-wh-1"));
+
+        // Further webhooks during shutdown are rejected with 503.
+        let resp_after = tower::Service::call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("x-goog-resource-state", "change")
+                .header("x-goog-channel-id", "chan-drain-1")
+                .header("x-goog-channel-token", "wh-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp_after.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn test_pool_accounts_bounds_probe_concurrency() {
+        use rsa::pkcs8::EncodePrivateKey;
+        use rsa::RsaPrivateKey;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let total_hits = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock oauth token server");
+        let addr = listener.local_addr().expect("mock oauth addr");
+
+        let in_flight_srv = Arc::clone(&in_flight);
+        let max_seen_srv = Arc::clone(&max_seen);
+        let total_hits_srv = Arc::clone(&total_hits);
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let in_flight_c = Arc::clone(&in_flight_srv);
+                let max_seen_c = Arc::clone(&max_seen_srv);
+                let total_hits_c = Arc::clone(&total_hits_srv);
+                tokio::spawn(async move {
+                    let cur = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen_c.fetch_max(cur, Ordering::SeqCst);
+                    let hit = total_hits_c.fetch_add(1, Ordering::SeqCst) + 1;
+
+                    let mut buf = [0u8; 4096];
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(200),
+                        stream.read(&mut buf),
+                    )
+                    .await;
+
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+
+                    let body = format!(r#"{{"access_token":"pool_tok_{}"}}"#, hit);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    in_flight_c.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "pool-probe-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Generate one RSA key and reuse it across 24 distinct Service Account records
+        // (> POOL_ACCOUNT_TEST_CONCURRENCY = 16) to trigger queueing under the semaphore.
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate test RSA key");
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .expect("encode PKCS#8 PEM")
+            .to_string();
+
+        let account_count = POOL_ACCOUNT_TEST_CONCURRENCY + 8;
+        let mut account_ids = Vec::with_capacity(account_count);
+        for i in 0..account_count {
+            let acc_id = format!("sa-probe-bound-{}", i);
+            let acc = GoogleAccount {
+                id: acc_id.clone(),
+                name: format!("SA Probe {}", i),
+                email: format!("sa-probe-{}@demo.iam.gserviceaccount.com", i),
+                auth_type: GoogleAuthType::ServiceAccount,
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: pem.clone(),
+                sa_project_id: "proj-test".to_string(),
+                sa_token_uri: format!("http://{}/token", addr),
+                qps_limit: None,
+                enabled: true,
+                read_only_lock: true,
+                oauth_scopes: String::new(),
+                created_at: Utc::now(),
+            };
+            state
+                .coord
+                .db
+                .upsert_account(&acc)
+                .expect("insert test SA account");
+            account_ids.push(acc_id);
+        }
+
+        let pool = AccountPool {
+            id: "pool-bounded-probe".to_string(),
+            name: "Bounded Probe Pool".to_string(),
+            description: String::new(),
+            account_ids,
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 16,
+            cooldown_base_secs: 30,
+            created_at: Utc::now(),
+        };
+        state
+            .coord
+            .db
+            .upsert_pool(&pool)
+            .expect("insert test pool");
+
+        let mut app = build_router(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/pools/pool-bounded-probe/test")
+            .header(header::AUTHORIZATION, "Bearer pool-probe-admin-token")
+            .body(Body::empty())
+            .expect("build pool test request");
+
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("call POST /api/pools/:id/test");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body = read_json_body(resp).await;
+        assert_eq!(body["pool_id"], "pool-bounded-probe");
+        assert_eq!(body["total"], account_count);
+        assert_eq!(body["ok_count"], account_count);
+        assert_eq!(total_hits.load(Ordering::SeqCst), account_count);
+
+        let observed_max = max_seen.load(Ordering::SeqCst);
+        assert!(
+            observed_max <= POOL_ACCOUNT_TEST_CONCURRENCY,
+            "concurrent pool probe token refreshes ({}) must not exceed POOL_ACCOUNT_TEST_CONCURRENCY ({})",
+            observed_max,
+            POOL_ACCOUNT_TEST_CONCURRENCY
+        );
+        assert!(
+            observed_max >= 2,
+            "pool probe should execute concurrently (observed max {})",
+            observed_max
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+
+        server_task.abort();
     }
 
     fn sample_valid_sync_task(strm_dir: &Path) -> SyncTask {

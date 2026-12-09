@@ -12,6 +12,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Eye,
@@ -27,29 +28,29 @@ import type { PathRule, RegexMappingRule } from '../types';
 import { api } from '../api';
 
 export const inputCls =
-  'w-full h-9 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
+  'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const textareaCls =
   'w-full rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 p-3 text-[13.5px] leading-relaxed text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const selectCls =
-  'w-full h-9 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
+  'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const selectInlineCls =
-  'h-9 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150 shrink-0';
+  'h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150 shrink-0';
 
 export const btnPrimaryCls =
-  'inline-flex items-center justify-center gap-1.5 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-blue-600/15 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-blue-600/15 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0';
 
 export const btnSecondaryCls =
-  'inline-flex items-center justify-center gap-1.5 h-9 rounded-lg border border-slate-200/95 dark:border-zinc-700/90 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/90 hover:border-slate-300 dark:hover:border-zinc-600 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-slate-700 dark:text-zinc-200 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-slate-200/95 dark:border-zinc-700/90 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/90 hover:border-slate-300 dark:hover:border-zinc-600 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-slate-700 dark:text-zinc-200 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0';
 
 // Crisp bordered mini-button for table row actions so actions never bleed into text
 export const btnGhostCls =
-  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/75 dark:bg-zinc-800/65 hover:bg-blue-50/90 hover:border-blue-200/90 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800/80 dark:hover:text-blue-400 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-md border border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/75 dark:bg-zinc-800/65 hover:bg-blue-50/90 hover:border-blue-200/90 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800/80 dark:hover:text-blue-400 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const btnDangerCls =
-  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const tableThCls =
   'px-4 py-3 text-left text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50/85 dark:bg-zinc-900/95 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap';
@@ -147,7 +148,7 @@ export function UnderlineTabs<T extends string>({
               key={t.key}
               type="button"
               onClick={() => onChange(t.key)}
-              className={`relative pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+              className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 isAct
                   ? 'text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -606,7 +607,7 @@ export function SearchField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={label}
-        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-7' : ''}`}
+        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-11 lg:pr-7' : ''}`}
       />
       {value && (
         <button
@@ -620,9 +621,9 @@ export function SearchField({
               onChange('');
             }
           }}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
+          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
         >
-          <X className="h-3 w-3" />
+          <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
         </button>
       )}
     </div>
@@ -775,7 +776,7 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
         setCopied(true);
         setTimeout(() => setCopied(false), 1200);
       }}
-      className="inline-flex items-center gap-1 h-8 rounded-md border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 px-2.5 text-xs text-slate-600 dark:text-zinc-300 shrink-0"
+      className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 px-2.5 text-xs text-slate-600 dark:text-zinc-300 shrink-0"
     >
       {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
       <span>{copied ? '已复制' : label}</span>
@@ -811,16 +812,16 @@ export function SecretInput({
         aria-label={ariaLabel}
         aria-describedby={field?.hintId}
         aria-required={field && !field.group && field.required ? true : undefined}
-        className={`${inputCls} pr-20 font-mono text-xs`}
+        className={`${inputCls} ${value ? 'pr-36 lg:pr-20' : 'pr-12 lg:pr-10'} font-mono text-xs`}
       />
-      <div className="absolute right-1 flex items-center gap-0.5">
+      <div className="absolute right-0 lg:right-1 flex items-center gap-0.5">
         <button
           type="button"
           title={visible ? '隐藏' : '显示'}
           aria-label={visible ? '隐藏' : '显示'}
           aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
-          className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
         >
           {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
         </button>
@@ -834,7 +835,7 @@ export function SecretInput({
               setCopied(true);
               setTimeout(() => setCopied(false), 1200);
             }}
-            className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -849,7 +850,7 @@ export function SecretInput({
             title="清空"
             aria-label="清空"
             onClick={() => onChange('')}
-            className="rounded p-1 text-slate-400 hover:text-red-500"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-slate-400 hover:text-red-500"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -893,15 +894,19 @@ export function Switch({
         aria-labelledby={labelledBy}
         aria-describedby={bindRowControl ? field!.hintId : undefined}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 ${
-          checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'
-        }`}
+        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"
       >
         <span
-          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
-            checked ? 'translate-x-4' : 'translate-x-0'
+          className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ${
+            checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'
           }`}
-        />
+        >
+          <span
+            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+              checked ? 'translate-x-4' : 'translate-x-0'
+            }`}
+          />
+        </span>
       </button>
       {label && (
         <span id={localLabelId} className="text-[13px] text-slate-700 dark:text-zinc-300">
@@ -966,7 +971,7 @@ export function Modal({
                 <button
                   type="button"
                   aria-label={closeLabel}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -983,6 +988,190 @@ export function Modal({
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+export interface ConfirmOptions {
+  title?: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+}
+
+export function ConfirmDialog({
+  open,
+  title = '确认操作',
+  message,
+  confirmLabel = '确认',
+  cancelLabel = '取消',
+  danger = true,
+  onConfirm,
+  onCancel,
+  onCloseAutoFocus,
+}: {
+  open: boolean;
+  title?: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
+}) {
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 dark:bg-black/70 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
+          <Dialog.Content
+            aria-modal="true"
+            onCloseAutoFocus={onCloseAutoFocus}
+            onEscapeKeyDown={(event) => {
+              event.preventDefault();
+              onCancel();
+            }}
+            onPointerDownOutside={(event) => {
+              event.preventDefault();
+              onCancel();
+            }}
+            className="w-full max-w-md flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                    danger
+                      ? 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
+                      : 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                  }`}
+                >
+                  <AlertTriangle className="h-4 w-4" />
+                </span>
+                <Dialog.Title asChild>
+                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+                    {title}
+                  </h3>
+                </Dialog.Title>
+              </div>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="关闭确认弹窗"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </div>
+            <div className="p-5">
+              <Dialog.Description className="text-[13.5px] leading-relaxed text-slate-600 dark:text-zinc-300 whitespace-pre-line break-words">
+                {message}
+              </Dialog.Description>
+            </div>
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-slate-50/75 dark:bg-zinc-900/85">
+              <button type="button" onClick={onCancel} className={btnSecondaryCls}>
+                {cancelLabel}
+              </button>
+              <button
+                type="button"
+                onClick={onConfirm}
+                className={
+                  danger
+                    ? 'inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-9 rounded-lg bg-red-600 hover:bg-red-700 active:scale-[0.98] px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-red-600/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0'
+                    : btnPrimaryCls
+                }
+              >
+                {confirmLabel}
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Overlay>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+type ConfirmFn = (options: ConfirmOptions | string) => Promise<boolean>;
+
+const ConfirmContext = createContext<ConfirmFn | null>(null);
+
+export function ConfirmProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<(ConfirmOptions & { open: boolean }) | null>(null);
+  const resolverRef = useRef<((value: boolean) => void) | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  const restoreFocus = useCallback(() => {
+    const el = triggerRef.current;
+    triggerRef.current = null;
+    if (el && el.isConnected && typeof el.focus === 'function') {
+      el.focus();
+    }
+  }, []);
+
+  const settle = useCallback((result: boolean) => {
+    const resolve = resolverRef.current;
+    resolverRef.current = null;
+    setState((prev) => (prev ? { ...prev, open: false } : null));
+    if (resolve) resolve(result);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (resolverRef.current) {
+        resolverRef.current(false);
+        resolverRef.current = null;
+      }
+    };
+  }, []);
+
+  const confirmFn = useCallback<ConfirmFn>((options) => {
+    if (resolverRef.current) {
+      resolverRef.current(false);
+      resolverRef.current = null;
+    }
+    triggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const normalized: ConfirmOptions =
+      typeof options === 'string' ? { message: options } : options;
+    setState({ ...normalized, open: true });
+    return new Promise<boolean>((resolve) => {
+      resolverRef.current = resolve;
+    });
+  }, []);
+
+  return (
+    <ConfirmContext.Provider value={confirmFn}>
+      {children}
+      <ConfirmDialog
+        open={Boolean(state?.open)}
+        title={state?.title}
+        message={state?.message ?? ''}
+        confirmLabel={state?.confirmLabel}
+        cancelLabel={state?.cancelLabel}
+        danger={state?.danger}
+        onConfirm={() => settle(true)}
+        onCancel={() => settle(false)}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreFocus();
+        }}
+      />
+    </ConfirmContext.Provider>
+  );
+}
+
+export function useConfirm(): ConfirmFn {
+  const ctx = useContext(ConfirmContext);
+  if (!ctx) {
+    throw new Error('useConfirm must be used within a ConfirmProvider');
+  }
+  return ctx;
 }
 
 export function PathRulesEditor({

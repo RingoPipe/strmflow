@@ -65,23 +65,7 @@ export function EntryIcon({ kind, isDir }: { kind: string; isDir: boolean }) {
   }
 }
 
-export function resolveDropAction(
-  drag: FmDragPayload,
-  dstMedium: 'local' | 'gdrive',
-  dstDriveId: string,
-  ev: { ctrlKey: boolean; altKey: boolean; metaKey: boolean; shiftKey: boolean }
-): { action: 'copy' | 'move'; sameStore: boolean } {
-  const sameStore = drag.srcMedium === dstMedium && drag.srcDriveId === dstDriveId;
-  if (drag.srcReadOnly) {
-    return { action: 'copy', sameStore };
-  }
-  if (sameStore) {
-    const copyMod = ev.ctrlKey || ev.altKey || ev.metaKey;
-    return { action: copyMod ? 'copy' : 'move', sameStore };
-  }
-  // Cross-medium or cross-drive defaults to safe copy; Shift switches to move
-  return { action: ev.shiftKey ? 'move' : 'copy', sameStore };
-}
+export { resolveDropAction } from '../../utils/fileManagerHelpers';
 
 export interface FilePaneProps {
   paneId: string;

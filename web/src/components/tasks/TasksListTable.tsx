@@ -16,7 +16,6 @@ import type {
   SyncTriggerMode,
 } from '../../types';
 import { api } from '../../api';
-import { confirmAction } from '../../utils/confirmAction';
 import {
   autoMetaDownloadStreams,
   formatPerAccountLoad,
@@ -37,6 +36,7 @@ import {
   stickyActionThCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from '../UiPrimitives';
 import type { DryRunMenuState } from './DryRunMenu';
 import { getEffectiveMappings } from './taskFormHelpers';
@@ -90,6 +90,7 @@ export function TasksListTable({
   onTriggerJobPoll: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const confirmDialog = useConfirm();
   return (
     <>
       <Toolbar
@@ -111,7 +112,7 @@ export function TasksListTable({
                   key={s.k}
                   type="button"
                   onClick={() => onStatusFilterChange(s.k)}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-all duration-150 active:scale-[0.98] tabular-nums ${
+                  className={`rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-all duration-150 active:scale-[0.98] tabular-nums ${
                     statusFilter === s.k
                       ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
                       : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100/75 dark:hover:bg-zinc-800/75'
@@ -335,9 +336,11 @@ export function TasksListTable({
                                 type="button"
                                 onClick={async () => {
                                   if (
-                                    !confirmAction(
-                                      `确认停止任务「${t.name}」吗？\n\n已生成的 STRM 会保留，并跳过孤儿清理。`
-                                    )
+                                    !(await confirmDialog({
+                                      title: '停止同步任务',
+                                      message: `确认停止任务「${t.name}」吗？\n\n已生成的 STRM 会保留，并跳过孤儿清理。`,
+                                      confirmLabel: '确认停止',
+                                    }))
                                   ) {
                                     return;
                                   }
@@ -349,7 +352,7 @@ export function TasksListTable({
                                     notify('error', e.message);
                                   }
                                 }}
-                                className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-800 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors"
+                                className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded border border-red-200 dark:border-red-800 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors"
                               >
                                 <Square className="h-3 w-3" /> 停止
                               </button>
@@ -442,7 +445,15 @@ export function TasksListTable({
                           <button
                             type="button"
                             onClick={async () => {
-                              if (!confirmAction(`确认删除任务「${t.name}」？`)) return;
+                              if (
+                                !(await confirmDialog({
+                                  title: '删除同步任务',
+                                  message: `确认删除任务「${t.name}」？`,
+                                  confirmLabel: '确认删除',
+                                }))
+                              ) {
+                                return;
+                              }
                               await api.deleteTask(t.id);
                               await onRefreshAll();
                             }}
