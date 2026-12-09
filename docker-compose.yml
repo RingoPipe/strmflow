@@ -4,8 +4,6 @@ services:
     image: strmflow:latest
     container_name: strmflow
     restart: unless-stopped
-    # （可选）容器默认以非 root 用户 (1000:1000) 运行；如需匹配宿主机挂载目录权限，可取消注释并修改为宿主机 UID:GID
-    # user: "1000:1000"
     ports:
       - "8686:8686"
     environment:
@@ -13,6 +11,9 @@ services:
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_LEVEL=info
+      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
+      # - PUID=1000
+      # - PGID=1000
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data

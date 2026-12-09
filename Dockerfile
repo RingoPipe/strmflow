@@ -50,8 +50,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 strmflow \
     && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /app --shell /usr/sbin/nologin strmflow \
-    && mkdir -p /app/data \
-    && chown -R strmflow:strmflow /app
+    && mkdir -p /app/data /Media \
+    && chown -R strmflow:strmflow /app /Media
 
 ENV TZ=Asia/Shanghai \
     STRMFLOW_LISTEN=0.0.0.0:8686 \
@@ -60,9 +60,10 @@ ENV TZ=Asia/Shanghai \
 
 WORKDIR /app
 COPY --from=rust-builder /build/strmflow /usr/local/bin/strmflow
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app/data", "/Media"]
 EXPOSE 8686
 
-USER strmflow:strmflow
-ENTRYPOINT ["/usr/local/bin/strmflow"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["/usr/local/bin/strmflow"]
