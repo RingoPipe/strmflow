@@ -329,6 +329,7 @@ pub struct SyncCoordinator {
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
 }
 
 pub struct ActiveJobGuard {
@@ -652,7 +653,13 @@ impl SyncCoordinator {
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            allowed_local_roots: Vec::new(),
         }
+    }
+
+    pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.allowed_local_roots = roots;
+        self
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
