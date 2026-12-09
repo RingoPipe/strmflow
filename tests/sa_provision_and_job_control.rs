@@ -73,11 +73,16 @@ struct MockAdminState {
     delete_perm: HashMap<(String, String), MockHttpResp>,
 }
 
-#[derive(Clone)]
 struct MockAdminServer {
     base_url: String,
     state: Arc<Mutex<MockAdminState>>,
-    _handle: Arc<tokio::task::JoinHandle<()>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockAdminServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
 }
 
 impl MockAdminServer {
@@ -106,7 +111,7 @@ impl MockAdminServer {
         Self {
             base_url: format!("http://{}", addr),
             state,
-            _handle: Arc::new(handle),
+            handle,
         }
     }
 
@@ -280,12 +285,13 @@ async fn handle_delete_permission(
 }
 
 struct SaTestHarness {
-    // Keep TempDir declared first so SQLite connections drop before temp dir cleanup.
-    _temp_dir: TempDir,
     db: Database,
     gdrive: GoogleDriveHub,
     coord: SyncCoordinator,
     mock: MockAdminServer,
+    // Keep TempDir declared last: Rust drops struct fields in declaration order,
+    // so SQLite connections in `db` and `coord` must drop before temp dir cleanup.
+    _temp_dir: TempDir,
 }
 
 impl SaTestHarness {
@@ -299,11 +305,11 @@ impl SaTestHarness {
         let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
         let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher);
         Self {
-            _temp_dir: temp_dir,
             db,
             gdrive,
             coord,
             mock,
+            _temp_dir: temp_dir,
         }
     }
 
@@ -955,7 +961,7 @@ fn test_sa_provision_gdrive_static_helpers_and_guards() {
     assert!(GoogleDriveHub::check_drive_member_headroom(590, 6, 595).is_err());
 
     // Permission revocation matcher (case-insensitive, never matches unlisted/empty emails).
-    let perms = vec![
+    let perms = [
         DrivePermissionBrief {
             id: "p1".into(),
             perm_type: "user".into(),
