@@ -69,6 +69,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     handleTransferSelectedTo,
     handleNotifyRefresh,
     openRowContextMenu,
+    openRowContextMenuFromKeyboard,
     openBlankContextMenu,
     canTransferToPeer,
     dropHighlight,
@@ -281,11 +282,18 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 return (
                   <tr
                     key={entry.id}
+                    tabIndex={0}
+                    aria-selected={checked}
                     draggable={!busyAction}
                     onClick={(e) => handleRowSelect(idx, entry, e, false)}
                     onDoubleClick={() => handleOpenEntry(entry)}
                     onContextMenu={(e) => openRowContextMenu(e, idx, entry)}
                     onKeyDown={(e) => {
+                      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                        e.preventDefault();
+                        openRowContextMenuFromKeyboard(e.currentTarget, idx, entry);
+                        return;
+                      }
                       if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -312,7 +320,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                         handleDropOnTarget(e, entry.path, entry.id);
                       }
                     }}
-                    className={`group/row cursor-pointer transition-colors ${
+                    className={`group/row cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/60 ${
                       isDropFolder
                         ? 'bg-blue-100/80 dark:bg-blue-900/50 outline outline-2 -outline-offset-2 outline-blue-500'
                         : checked
@@ -328,6 +336,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                           handleRowSelect(idx, entry, e, true);
                         }
                       }}
+                      onDoubleClick={(e) => e.stopPropagation()}
                     >
                       <input
                         type="checkbox"
@@ -356,25 +365,16 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                           <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
                         </span>
                         <span className="min-w-0 flex-1 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenEntry(entry);
-                            }}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenEntry(entry);
-                            }}
-                            className={`block max-w-full truncate text-left font-medium rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors ${
+                          <span
+                            className={`block truncate font-medium transition-colors ${
                               checked
                                 ? 'text-blue-700 dark:text-blue-300'
                                 : 'text-slate-800 dark:text-zinc-200 group-hover/row:text-blue-600 dark:group-hover/row:text-blue-400'
                             }`}
-                            title={`${entry.name}（点击或按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
+                            title={`${entry.name}（双击或聚焦行按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
                           >
                             {entry.name}
-                          </button>
+                          </span>
                           {globalResults && (
                             <span
                               className="block truncate text-[11px] font-mono text-slate-400 dark:text-zinc-500"

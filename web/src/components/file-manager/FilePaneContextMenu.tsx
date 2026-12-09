@@ -1,5 +1,3 @@
-import type { RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   CheckSquare,
@@ -19,11 +17,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { FmEntry } from '../../types';
+import { PopoverMenu } from '../UiPrimitives';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
 
 export interface FilePaneContextMenuProps {
   ctxMenu: ContextMenuState | null;
-  menuRef: RefObject<HTMLDivElement>;
   selectedItems: FmEntry[];
   selectedCount: number;
   displayedCount: number;
@@ -50,9 +48,11 @@ export interface FilePaneContextMenuProps {
   onOpenLocalOrganize: () => void;
 }
 
+const menuItemFocusCls =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/50';
+
 export function FilePaneContextMenu({
   ctxMenu,
-  menuRef,
   selectedItems,
   selectedCount,
   displayedCount,
@@ -76,33 +76,40 @@ export function FilePaneContextMenu({
   onOpenCompareStrm,
   onOpenLocalOrganize,
 }: FilePaneContextMenuProps) {
-  if (!ctxMenu) return null;
-
-  return createPortal(
-    <div
-      ref={menuRef}
-      style={{ left: ctxMenu.x, top: ctxMenu.y }}
-      className="fixed z-[90] w-52 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated shadow-popover py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none animate-popover-in"
+  return (
+    <PopoverMenu
+      open={Boolean(ctxMenu)}
+      onClose={onClose}
+      top={ctxMenu?.y ?? 0}
+      left={ctxMenu?.x ?? 0}
+      triggerEl={ctxMenu?.triggerEl}
+      ariaLabel={
+        ctxMenu?.kind === 'item' && ctxMenu.targetEntry
+          ? `${ctxMenu.targetEntry.name} 操作菜单`
+          : '目录操作菜单'
+      }
+      className="w-52 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated shadow-popover py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none animate-popover-in"
     >
-      {ctxMenu.kind === 'item' && ctxMenu.targetEntry ? (
+      {ctxMenu?.kind === 'item' && ctxMenu.targetEntry ? (
         <>
           {selectedItems.length <= 1 && (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 const entry = ctxMenu.targetEntry!;
                 onClose();
                 onOpenEntry(entry);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 text-left ${menuItemFocusCls}`}
             >
               {ctxMenu.targetEntry.is_dir ? (
                 <>
-                  <FolderOpen className="h-3.5 w-3.5" /> 打开文件夹
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /> 打开文件夹
                 </>
               ) : (
                 <>
-                  <Eye className="h-3.5 w-3.5" /> 预览 / 编辑
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" /> 预览 / 编辑
                 </>
               )}
             </button>
@@ -117,38 +124,41 @@ export function FilePaneContextMenu({
           {isGdrive && (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 onClose();
                 onOpenSyncModal();
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-left font-medium"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-left font-medium ${menuItemFocusCls}`}
             >
-              <FolderSync className="h-3.5 w-3.5" /> 同步到本地...
+              <FolderSync className="h-3.5 w-3.5" aria-hidden="true" /> 同步到本地...
             </button>
           )}
 
-          <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+          <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
 
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
               onClose();
               onOpenTransferPicker('copy');
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+            className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
           >
-            <Copy className="h-3.5 w-3.5" /> 复制到...
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" /> 复制到...
           </button>
           {!readOnly && (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 onClose();
                 onOpenTransferPicker('move');
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <MoveRight className="h-3.5 w-3.5" /> 移动到...
+              <MoveRight className="h-3.5 w-3.5" aria-hidden="true" /> 移动到...
             </button>
           )}
 
@@ -156,24 +166,26 @@ export function FilePaneContextMenu({
             <>
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   onClose();
                   onTransferToPeer('copy', peerLocation);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+                className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
               >
-                <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" /> 复制到对侧栏
+                <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 复制到对侧栏
               </button>
               {!readOnly && (
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     onClose();
                     onTransferToPeer('move', peerLocation);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
                 >
-                  <MoveRight className="h-3.5 w-3.5 text-indigo-600" /> 移动到对侧栏
+                  <MoveRight className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" /> 移动到对侧栏
                 </button>
               )}
             </>
@@ -181,90 +193,96 @@ export function FilePaneContextMenu({
 
           {!readOnly && (
             <>
-              <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+              <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
               {selectedItems.length <= 1 && (
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     const entry = ctxMenu.targetEntry!;
                     onClose();
                     onStartRename(entry);
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
                 >
                   <span className="flex items-center gap-2">
-                    <Edit3 className="h-3.5 w-3.5" /> 重命名
+                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" /> 重命名
                   </span>
                   <span className="text-[10px] text-slate-400">F2</span>
                 </button>
               )}
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   onClose();
                   onOpenBatchRename();
                 }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+                className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
               >
-                <Wand2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" /> 智能批量重命名...
+                <Wand2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" /> 智能批量重命名...
               </button>
             </>
           )}
 
-          <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+          <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
 
           {isGdrive ? (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 const paths = selectedItems.map((i) => i.path);
                 onClose();
                 onNotifyRefresh(true, false, paths);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <RefreshCw className="h-3.5 w-3.5" /> 刷 Rclone 缓存
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷 Rclone 缓存
             </button>
           ) : (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 const paths = selectedItems.map((i) => i.path);
                 onClose();
                 onNotifyRefresh(false, true, paths);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <RefreshCw className="h-3.5 w-3.5" /> 刷 Emby 媒体库
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷 Emby 媒体库
             </button>
           )}
 
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
               const p = ctxMenu.targetEntry!.path;
               onClose();
               onCopyPath(p);
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+            className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
           >
-            <ClipboardCopy className="h-3.5 w-3.5" /> 复制路径
+            <ClipboardCopy className="h-3.5 w-3.5" aria-hidden="true" /> 复制路径
           </button>
 
           {!readOnly && (
             <>
-              <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+              <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   const batch = [...selectedItems];
                   onClose();
                   onDelete(batch);
                 }}
-                className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-600 dark:text-red-400 text-left"
+                className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-600 dark:text-red-400 text-left ${menuItemFocusCls}`}
               >
                 <span className="flex items-center gap-2">
-                  <Trash2 className="h-3.5 w-3.5" /> {isGdrive ? '移入回收站' : '删除'}
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> {isGdrive ? '移入回收站' : '删除'}
                 </span>
                 <span className="text-[10px] opacity-70">Del</span>
               </button>
@@ -276,82 +294,87 @@ export function FilePaneContextMenu({
         <>
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
               onClose();
               onRefresh(false);
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+            className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
           >
-            <RefreshCw className="h-3.5 w-3.5" /> 刷新列表
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷新列表
           </button>
           {isGdrive && (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 onClose();
                 onRefresh(true);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <Radio className="h-3.5 w-3.5 text-blue-500" /> 实时刷新 (API)
+              <Radio className="h-3.5 w-3.5 text-blue-500" aria-hidden="true" /> 实时刷新 (API)
             </button>
           )}
           {!readOnly && (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 onClose();
                 onOpenMkdir();
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <FolderPlus className="h-3.5 w-3.5" /> 新建文件夹
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" /> 新建文件夹
             </button>
           )}
-          <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+          <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
               onClose();
               onToggleSelectAll();
             }}
-            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+            className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
           >
             <span className="flex items-center gap-2">
-              <CheckSquare className="h-3.5 w-3.5" />
+              <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
               {selectedCount === displayedCount && displayedCount > 0
                 ? '取消全选'
                 : '全选当前列表'}
             </span>
             <span className="text-[10px] text-slate-400">Ctrl+A</span>
           </button>
-          <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+          <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
           {isGdrive ? (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 onClose();
                 onOpenCompareStrm();
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <GitCompare className="h-3.5 w-3.5 text-emerald-600" /> 对照本地 STRM
+              <GitCompare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 对照本地 STRM
             </button>
           ) : (
             <button
               type="button"
+              role="menuitem"
               onClick={() => {
                 onClose();
                 onOpenLocalOrganize();
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left"
+              className={`w-full flex items-center gap-2 px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left ${menuItemFocusCls}`}
             >
-              <Wrench className="h-3.5 w-3.5 text-amber-600" /> 本地目录整理
+              <Wrench className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" /> 本地目录整理
             </button>
           )}
         </>
       )}
-    </div>,
-    document.body
+    </PopoverMenu>
   );
 }

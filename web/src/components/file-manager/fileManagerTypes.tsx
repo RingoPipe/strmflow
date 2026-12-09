@@ -33,6 +33,7 @@ export interface ContextMenuState {
   y: number;
   kind: 'item' | 'blank';
   targetEntry?: FmEntry;
+  triggerEl?: HTMLElement | null;
 }
 
 export type SortKey = 'name' | 'size' | 'modified_time';
