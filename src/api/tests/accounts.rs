@@ -1,0 +1,463 @@
+use crate::api::test_support::*;
+use crate::api::*;
+use crate::models::*;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use chrono::Utc;
+use serde_json::json;
+
+#[tokio::test]
+async fn test_import_sa_rejects_untrusted_token_uri_and_accepts_trusted() {
+    use rsa::pkcs8::EncodePrivateKey;
+    use rsa::RsaPrivateKey;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "sa-import-admin-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    let mut rng = rand::thread_rng();
+    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+    let pem = pk
+        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+        .expect("encode PKCS#8 PEM")
+        .to_string();
+
+    // 1. Disallowed token_uri values (loopback, private IP, cloud metadata, non-Google) must return 400
+    for bad_uri in [
+        "http://127.0.0.1:8080/token",
+        "https://127.0.0.1/token",
+        "http://10.0.0.1/token",
+        "http://192.168.1.50/token",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://evil.example.com/token",
+    ] {
+        let sa_json = json!({
+            "client_email": "bad-sa@demo.iam.gserviceaccount.com",
+            "private_key": pem,
+            "project_id": "proj-bad",
+            "token_uri": bad_uri,
+        })
+        .to_string();
+        let payload = json!({ "sa_json_text": sa_json });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/accounts/import-sa")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer sa-import-admin-token")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "POST /api/accounts/import-sa must reject token_uri '{}'",
+            bad_uri
+        );
+    }
+    assert!(
+        state.coord.db.list_accounts().await.unwrap().is_empty(),
+        "rejected SA imports must not persist any accounts"
+    );
+
+    // 2. Empty and trusted Google OAuth token_uri values must succeed
+    let trusted_batch = json!([
+        {
+            "client_email": "sa-empty@demo.iam.gserviceaccount.com",
+            "private_key": pem,
+            "project_id": "proj-ok",
+            "token_uri": ""
+        },
+        {
+            "client_email": "sa-oauth2@demo.iam.gserviceaccount.com",
+            "private_key": pem,
+            "project_id": "proj-ok",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        },
+        {
+            "client_email": "sa-legacy@demo.iam.gserviceaccount.com",
+            "private_key": pem,
+            "project_id": "proj-ok",
+            "token_uri": "https://accounts.google.com/o/oauth2/token"
+        }
+    ])
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/import-sa")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer sa-import-admin-token")
+                .body(Body::from(
+                    json!({ "sa_json_text": trusted_batch }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json_body(resp).await;
+    assert_eq!(body["created"], 3);
+    assert_eq!(state.coord.db.list_accounts().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn test_import_service_accounts_atomic_rollback_and_cache_invalidation() {
+    use rsa::pkcs8::EncodePrivateKey;
+    use rsa::RsaPrivateKey;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "sa-import-test-token".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let mut rng = rand::thread_rng();
+    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+    let valid_pem = pk
+        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+        .expect("encode PKCS#8 PEM")
+        .to_string();
+
+    // Seed an existing SA and prime its in-memory gdrive token cache.
+    let existing_sa = GoogleAccount {
+        id: "sa-existing-1".to_string(),
+        name: "Existing SA".to_string(),
+        email: "existing@demo.iam.gserviceaccount.com".to_string(),
+        auth_type: GoogleAuthType::ServiceAccount,
+        client_id: "cid-old".to_string(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: valid_pem.clone(),
+        sa_project_id: "proj-1".to_string(),
+        sa_token_uri: "https://oauth2.googleapis.com/token".to_string(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    state.coord.db.upsert_account(&existing_sa).await.unwrap();
+    state
+        .coord
+        .gdrive
+        .seed_test_access_token(&existing_sa.id, "tok-before-import");
+    assert!(state.coord.gdrive.has_cached_access_token(&existing_sa.id));
+
+    let app = build_router(state.clone());
+
+    // 1. Validation failure on the 2nd item must NOT persist item #1 or invalidate cache.
+    let bad_batch = serde_json::json!([
+        {
+            "client_email": "existing@demo.iam.gserviceaccount.com",
+            "private_key": valid_pem,
+            "project_id": "proj-1",
+            "client_id": "cid-updated",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        },
+        {
+            "client_email": "broken@demo.iam.gserviceaccount.com",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nNOT_VALID\n-----END PRIVATE KEY-----",
+            "project_id": "proj-1",
+            "client_id": "cid-broken",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        }
+    ]);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/accounts/import-sa")
+        .header(header::AUTHORIZATION, "Bearer sa-import-test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "sa_json_text": bad_batch.to_string(),
+                "new_pool_name": "ShouldNotExist"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        state.coord.gdrive.has_cached_access_token(&existing_sa.id),
+        "cache must not be invalidated when validation fails"
+    );
+    let accts_after_val_fail = state.coord.db.list_accounts().await.unwrap();
+    assert_eq!(accts_after_val_fail.len(), 1);
+    assert_eq!(accts_after_val_fail[0].client_id, "cid-old");
+    assert!(state.coord.db.list_pools().await.unwrap().is_empty());
+
+    // 2. Write failure during pool creation must roll back ALL account writes atomically.
+    {
+        let conn = state.coord.db.lock_writer_raw();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_pool_insert BEFORE INSERT ON gd_account_pools
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_pool_insert_fail');
+             END;",
+        )
+        .unwrap();
+    }
+    let good_batch = serde_json::json!([
+        {
+            "client_email": "existing@demo.iam.gserviceaccount.com",
+            "private_key": valid_pem,
+            "project_id": "proj-1",
+            "client_id": "cid-updated",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        },
+        {
+            "client_email": "new-sa@demo.iam.gserviceaccount.com",
+            "private_key": valid_pem,
+            "project_id": "proj-1",
+            "client_id": "cid-new",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        }
+    ]);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/accounts/import-sa")
+        .header(header::AUTHORIZATION, "Bearer sa-import-test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "sa_json_text": good_batch.to_string(),
+                "new_pool_name": "RollbackPool"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        state.coord.gdrive.has_cached_access_token(&existing_sa.id),
+        "cache must not be invalidated when DB transaction rolls back"
+    );
+    let accts_after_tx_fail = state.coord.db.list_accounts().await.unwrap();
+    assert_eq!(accts_after_tx_fail.len(), 1);
+    assert_eq!(accts_after_tx_fail[0].client_id, "cid-old");
+
+    // Drop trigger and verify successful atomic commit + cache invalidation.
+    {
+        let conn = state.coord.db.lock_writer_raw();
+        conn.execute_batch("DROP TRIGGER fail_pool_insert;")
+            .unwrap();
+    }
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/accounts/import-sa")
+        .header(header::AUTHORIZATION, "Bearer sa-import-test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "sa_json_text": good_batch.to_string(),
+                "new_pool_name": "CommittedPool"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json_body(resp).await;
+    assert_eq!(body["created"], 1);
+    assert_eq!(body["updated"], 1);
+    assert_eq!(body["account_ids"].as_array().unwrap().len(), 2);
+    assert!(body["pool_id"].as_str().unwrap().starts_with("pool-"));
+    assert!(
+        !state.coord.gdrive.has_cached_access_token(&existing_sa.id),
+        "existing SA cache must be invalidated after commit"
+    );
+    let accts_after_ok = state.coord.db.list_accounts().await.unwrap();
+    assert_eq!(accts_after_ok.len(), 2);
+    let pools_after_ok = state.coord.db.list_pools().await.unwrap();
+    assert_eq!(pools_after_ok.len(), 1);
+    assert_eq!(pools_after_ok[0].account_ids.len(), 2);
+}
+
+#[tokio::test]
+async fn test_cleanup_invalid_accounts_atomic_rollback_and_cache_invalidation() {
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "sa-cleanup-test-token".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let mk_sa = |id: &str, name: &str| GoogleAccount {
+        id: id.to_string(),
+        name: name.to_string(),
+        email: format!("{}@demo.iam.gserviceaccount.com", id),
+        auth_type: GoogleAuthType::ServiceAccount,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: "proj-clean".to_string(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+
+    for (id, name) in [
+        ("sa-bound", "Bound SA"),
+        ("sa-del-1", "Delete SA 1"),
+        ("sa-del-2", "Delete SA 2"),
+    ] {
+        state
+            .coord
+            .db
+            .upsert_account(&mk_sa(id, name))
+            .await
+            .unwrap();
+        state
+            .coord
+            .gdrive
+            .seed_test_access_token(id, &format!("tok-{}", id));
+    }
+
+    state
+        .coord
+        .db
+        .upsert_drive(&DriveRecord {
+            drive_id: "drv-bound-1".to_string(),
+            account_id: "sa-bound".to_string(),
+            drive_name: "BoundDrive".to_string(),
+            is_team_drive: true,
+            start_page_token: "1".to_string(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            remark: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "manual".to_string(),
+            pull_concurrency: 0,
+            pull_calibrated_at: None,
+            watch_account_id: "sa-del-1".to_string(),
+            pull_stream_cap: 0,
+        })
+        .await
+        .unwrap();
+
+    state
+        .coord
+        .db
+        .upsert_pool(&AccountPool {
+            id: "pool-clean-1".to_string(),
+            name: "CleanPool".to_string(),
+            description: String::new(),
+            account_ids: vec![
+                "sa-bound".to_string(),
+                "sa-del-1".to_string(),
+                "sa-del-2".to_string(),
+                "sa-dangling".to_string(),
+            ],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 0,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    let app = build_router(state.clone());
+
+    // 1. Inject failure on pool update -> all account deletions must roll back atomically.
+    {
+        let conn = state.coord.db.lock_writer_raw();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_pool_update BEFORE UPDATE ON gd_account_pools
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_pool_update_fail');
+             END;",
+        )
+        .unwrap();
+    }
+    let payload = serde_json::json!({
+        "mode": "delete_accounts",
+        "account_ids": ["sa-bound", "sa-del-1", "sa-del-2"],
+        "prune_dangling_refs": true,
+        "allow_bound_drives": false
+    })
+    .to_string();
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/accounts/cleanup-invalid")
+        .header(header::AUTHORIZATION, "Bearer sa-cleanup-test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.clone()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(state.coord.db.list_accounts().await.unwrap().len(), 3);
+    assert!(state.coord.gdrive.has_cached_access_token("sa-del-1"));
+    assert!(state.coord.gdrive.has_cached_access_token("sa-del-2"));
+    assert!(state.coord.gdrive.has_cached_access_token("sa-bound"));
+
+    // 2. Drop trigger and run cleanup -> commits atomically, preserves exact counts, invalidates deleted caches.
+    {
+        let conn = state.coord.db.lock_writer_raw();
+        conn.execute_batch("DROP TRIGGER fail_pool_update;")
+            .unwrap();
+    }
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/accounts/cleanup-invalid")
+        .header(header::AUTHORIZATION, "Bearer sa-cleanup-test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json_body(resp).await;
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["deleted_count"], 2);
+    assert_eq!(body["dangling_pruned"], 1);
+    assert_eq!(body["skipped_bound"].as_array().unwrap().len(), 1);
+    assert_eq!(body["skipped_bound"][0]["account_id"], "sa-bound");
+
+    let remaining_accts = state.coord.db.list_accounts().await.unwrap();
+    assert_eq!(remaining_accts.len(), 1);
+    assert_eq!(remaining_accts[0].id, "sa-bound");
+    let pool = state
+        .coord
+        .db
+        .get_pool("pool-clean-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pool.account_ids, vec!["sa-bound".to_string()]);
+    let drv = state
+        .coord
+        .db
+        .get_drive("drv-bound-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(drv.watch_account_id.is_empty());
+
+    assert!(!state.coord.gdrive.has_cached_access_token("sa-del-1"));
+    assert!(!state.coord.gdrive.has_cached_access_token("sa-del-2"));
+    assert!(state.coord.gdrive.has_cached_access_token("sa-bound"));
+}

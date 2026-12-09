@@ -1,0 +1,235 @@
+import { useState } from 'react';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
+import { api } from '../../api';
+import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
+import { useConfigDraft } from '../../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { useConfirm } from '../UiPrimitives';
+import { getErrorMessage } from '../../utils/error';
+import {
+  createDefaultAlistTarget,
+  createDefaultMountCheck,
+  createDefaultRcloneTarget,
+  removeItemAt,
+  toggleItemEnabledAt,
+  type StorageNotify,
+  type StorageTabKey,
+} from './storageHelpers';
+
+export interface UseStoragePanelArgs {
+  config: AppConfig;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
+  notify: StorageNotify;
+}
+
+export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePanelArgs) {
+  const [tab, setTab] = useState<StorageTabKey>('rclone');
+  const confirmDialog = useConfirm();
+
+  const {
+    editing: editRc,
+    setEditing: setEditRc,
+    save: saveRcloneItem,
+  } = useConfigArrayModal<RcloneTarget>({
+    items: config.rclone_targets,
+    onSaveList: (list) => onSaveConfig({ ...config, rclone_targets: list }),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: 'Rclone 实例已保存',
+  });
+
+  const {
+    editing: editAl,
+    setEditing: setEditAl,
+    save: saveAlistItem,
+  } = useConfigArrayModal<AlistTarget>({
+    items: config.alist_targets,
+    onSaveList: (list) => onSaveConfig({ ...config, alist_targets: list }),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: 'Alist 实例已保存',
+  });
+
+  const {
+    editing: editMount,
+    setEditing: setEditMount,
+    save: saveMountItem,
+  } = useConfigArrayModal<CloudStatusRule>({
+    items: config.mount_checks,
+    onSaveList: (list) => onSaveConfig({ ...config, mount_checks: list }),
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: '掉盘检测规则已保存',
+  });
+
+  const {
+    draft: sharedRegex,
+    setDraft: setSharedRegex,
+    isDirty,
+    reset,
+    runSave,
+  } = useConfigDraft(config.rclone_shared_mappings, {
+    select: (rules) => rules || [],
+  });
+  const [saving, setSaving] = useState(false);
+
+  useUnsavedChangesGuard(isDirty, { label: '挂载与缓存' });
+
+  const saveSharedRegex = async () => {
+    setSaving(true);
+    try {
+      await runSave(() => onSaveConfig({ ...config, rclone_shared_mappings: sharedRegex }));
+      notify('success', '共享正则已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openAddRclone = () => {
+    setEditRc({ idx: -1, item: createDefaultRcloneTarget() });
+  };
+
+  const openEditRclone = (idx: number, rc: RcloneTarget) => {
+    setEditRc({ idx, item: structuredClone(rc) });
+  };
+
+  const toggleRclone = async (idx: number, enabled: boolean) => {
+    await onSaveConfig({
+      ...config,
+      rclone_targets: toggleItemEnabledAt(config.rclone_targets, idx, enabled),
+    });
+  };
+
+  const testRclone = async (rc: RcloneTarget) => {
+    try {
+      const res = await api.testRclone(rc);
+      notify('success', res.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const deleteRclone = async (idx: number, rc: RcloneTarget) => {
+    if (
+      !(await confirmDialog({
+        title: '删除 Rclone 实例',
+        message: `删除 Rclone「${rc.name}」？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    await onSaveConfig({
+      ...config,
+      rclone_targets: removeItemAt(config.rclone_targets, idx),
+    });
+  };
+
+  const openAddAlist = () => {
+    setEditAl({ idx: -1, item: createDefaultAlistTarget() });
+  };
+
+  const openEditAlist = (idx: number, al: AlistTarget) => {
+    setEditAl({ idx, item: structuredClone(al) });
+  };
+
+  const toggleAlist = async (idx: number, enabled: boolean) => {
+    await onSaveConfig({
+      ...config,
+      alist_targets: toggleItemEnabledAt(config.alist_targets, idx, enabled),
+    });
+  };
+
+  const testAlist = async (al: AlistTarget) => {
+    try {
+      const res = await api.testAlist(al);
+      notify('success', res.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const deleteAlist = async (idx: number, al: AlistTarget) => {
+    if (
+      !(await confirmDialog({
+        title: '删除 Alist 实例',
+        message: `删除 Alist「${al.name}」？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    await onSaveConfig({
+      ...config,
+      alist_targets: removeItemAt(config.alist_targets, idx),
+    });
+  };
+
+  const openAddMount = () => {
+    setEditMount({ idx: -1, item: createDefaultMountCheck() });
+  };
+
+  const openEditMount = (idx: number, mount: CloudStatusRule) => {
+    setEditMount({ idx, item: structuredClone(mount) });
+  };
+
+  const toggleMount = async (idx: number, enabled: boolean) => {
+    await onSaveConfig({
+      ...config,
+      mount_checks: toggleItemEnabledAt(config.mount_checks, idx, enabled),
+    });
+  };
+
+  const testMount = async (mount: CloudStatusRule) => {
+    try {
+      const res = await api.testMountCheck(mount);
+      notify('success', res.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const deleteMount = async (idx: number) => {
+    await onSaveConfig({
+      ...config,
+      mount_checks: removeItemAt(config.mount_checks, idx),
+    });
+  };
+
+  return {
+    tab,
+    setTab,
+    editRc,
+    setEditRc,
+    saveRcloneItem,
+    openAddRclone,
+    openEditRclone,
+    toggleRclone,
+    testRclone,
+    deleteRclone,
+    editAl,
+    setEditAl,
+    saveAlistItem,
+    openAddAlist,
+    openEditAlist,
+    toggleAlist,
+    testAlist,
+    deleteAlist,
+    editMount,
+    setEditMount,
+    saveMountItem,
+    openAddMount,
+    openEditMount,
+    toggleMount,
+    testMount,
+    deleteMount,
+    sharedRegex,
+    setSharedRegex,
+    isDirty,
+    reset,
+    saving,
+    saveSharedRegex,
+  };
+}

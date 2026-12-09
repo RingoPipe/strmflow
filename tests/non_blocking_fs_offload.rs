@@ -5,11 +5,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use strmflow::filemanager::{
-    delete_items, list_directory, open_raw_stream, preview_file, save_file_content, transfer_items,
-    FmDeleteReq, FmListQuery, FmPreviewQuery, FmSaveContentReq, FmTransferReq,
-    ACCESS_DENIED_PREFIX,
-};
+use strmflow::filemanager::{delete_items, list_directory, FmDeleteReq, FmListQuery};
 use strmflow::models::{CloudNode, FileManagerRoot};
 
 fn make_node(
@@ -273,6 +269,10 @@ async fn apply_changes_to_task_does_not_block_single_worker_timer() {
 #[tokio::test]
 async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_escaping_symlinks() {
     use std::os::unix::fs::symlink;
+    use strmflow::filemanager::{
+        open_raw_stream, preview_file, save_file_content, transfer_items, FmPreviewQuery,
+        FmSaveContentReq, FmTransferReq, ACCESS_DENIED_PREFIX,
+    };
 
     let h = TestHarness::new().await;
     let media_tmp = tempfile::tempdir().unwrap();

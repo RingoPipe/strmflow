@@ -1,0 +1,219 @@
+import { useState } from 'react';
+import type { EmbyServerConfig, EmbyTestResult } from '../../types';
+import { api } from '../../api';
+import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
+import { useConfigDraft } from '../../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { useConfirm } from '../UiPrimitives';
+import { getErrorMessage } from '../../utils/error';
+import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
+import {
+  buildEmbyWebhookUrl,
+  createDefaultEmbyServer,
+  generateRandomSecretHex,
+  validateEmbyServer,
+  validateForceRefreshPath,
+} from './embyPluginHelpers';
+
+export function useEmbyPluginState({
+  config,
+  onSaveConfig,
+  notify,
+}: Pick<EmbyPluginPanelProps, 'config' | 'onSaveConfig' | 'notify'>) {
+  const [tab, setTab] = useState<EmbyPluginTab>('servers');
+  const confirmDialog = useConfirm();
+
+  const {
+    editing: editSrv,
+    setEditing: setEditSrv,
+    save: saveServerInternal,
+  } = useConfigArrayModal<EmbyServerConfig>({
+    items: config.emby_servers,
+    onSaveList: (list) => onSaveConfig({ ...config, emby_servers: list }),
+    validate: validateEmbyServer,
+    onSuccess: (msg) => notify('success', msg),
+    onError: (msg) => notify('error', msg),
+    successMessage: 'Emby 服务器已保存',
+  });
+  const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
+
+  // Force refresh form
+  const [forceServerId, setForceServerId] = useState('');
+  const [forcePath, setForcePath] = useState('');
+  const [replaceAllMeta, setReplaceAllMeta] = useState(false);
+  const [replaceAllImages, setReplaceAllImages] = useState(true);
+  const [forcing, setForcing] = useState(false);
+  const [forceLogs, setForceLogs] = useState<string[]>([]);
+
+  // Webhook form
+  const {
+    draft: webhookCfg,
+    setDraft: setWebhookCfg,
+    isDirty,
+    reset: resetWebhookDraft,
+    runSave,
+  } = useConfigDraft(config.emby_webhook);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+
+  useUnsavedChangesGuard(isDirty, { label: '媒体服务器' });
+
+  const openAddServer = () => {
+    setTestInfo(null);
+    setEditSrv({
+      idx: -1,
+      item: createDefaultEmbyServer(config.emby_servers.length),
+    });
+  };
+
+  const openEditServer = (idx: number, srv: EmbyServerConfig) => {
+    setTestInfo(null);
+    setEditSrv({ idx, item: structuredClone(srv) });
+  };
+
+  const closeServerModal = () => {
+    setEditSrv(null);
+  };
+
+  const updateEditingServer = (nextItem: EmbyServerConfig) => {
+    setEditSrv((prev) => (prev ? { ...prev, item: nextItem } : prev));
+  };
+
+  const saveServer = async () => {
+    if (await saveServerInternal()) {
+      setTestInfo(null);
+    }
+  };
+
+  const toggleServerEnabled = async (idx: number, srv: EmbyServerConfig, enabled: boolean) => {
+    const list = [...config.emby_servers];
+    list[idx] = { ...srv, enabled };
+    await onSaveConfig({ ...config, emby_servers: list });
+  };
+
+  const testServerInline = async (srv: EmbyServerConfig) => {
+    try {
+      const res = await api.testEmbyServer(srv);
+      notify('success', `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const testEditingServer = async () => {
+    if (!editSrv) return;
+    try {
+      const res = await api.testEmbyServer(editSrv.item);
+      setTestInfo(res);
+      notify('success', `连接成功: ${res.server_name} v${res.version}`);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const deleteServer = async (idx: number, srv: EmbyServerConfig) => {
+    if (
+      !(await confirmDialog({
+        title: '删除服务器',
+        message: `删除服务器「${srv.name}」？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    await onSaveConfig({
+      ...config,
+      emby_servers: config.emby_servers.filter((_, i) => i !== idx),
+    });
+  };
+
+  const jumpToForceRefresh = (serverId: string, location: string) => {
+    setForceServerId(serverId);
+    setForcePath(location);
+    setEditSrv(null);
+    setTab('refresh');
+  };
+
+  const runForceRefresh = async () => {
+    const pathError = validateForceRefreshPath(forcePath);
+    if (pathError) {
+      notify('error', pathError);
+      return;
+    }
+    setForcing(true);
+    try {
+      const res = await api.embyForceRefresh({
+        server_id: forceServerId || undefined,
+        target_path: forcePath.trim(),
+        replace_all_metadata: replaceAllMeta,
+        replace_all_images: replaceAllImages,
+      });
+      setForceLogs(res.results);
+      notify('success', '已下发刷新指令');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setForcing(false);
+    }
+  };
+
+  const saveWebhookConfig = async () => {
+    setSavingWebhook(true);
+    try {
+      await runSave(() => onSaveConfig({ ...config, emby_webhook: webhookCfg }));
+      notify('success', 'Emby Webhook 配置已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSavingWebhook(false);
+    }
+  };
+
+  const resetWebhookSecret = () => {
+    setWebhookCfg({
+      ...webhookCfg,
+      callback_secret: generateRandomSecretHex(16),
+    });
+  };
+
+  const webhookUrlInfo = buildEmbyWebhookUrl(
+    config.server.public_url,
+    window.location.origin,
+    webhookCfg.callback_secret
+  );
+
+  return {
+    tab,
+    setTab,
+    editSrv,
+    testInfo,
+    openAddServer,
+    openEditServer,
+    closeServerModal,
+    updateEditingServer,
+    saveServer,
+    toggleServerEnabled,
+    testServerInline,
+    testEditingServer,
+    deleteServer,
+    jumpToForceRefresh,
+    forceServerId,
+    setForceServerId,
+    forcePath,
+    setForcePath,
+    replaceAllMeta,
+    setReplaceAllMeta,
+    replaceAllImages,
+    setReplaceAllImages,
+    forcing,
+    forceLogs,
+    runForceRefresh,
+    webhookCfg,
+    setWebhookCfg,
+    webhookUrlInfo,
+    isWebhookDirty: isDirty,
+    savingWebhook,
+    resetWebhookDraft,
+    saveWebhookConfig,
+    resetWebhookSecret,
+  };
+}

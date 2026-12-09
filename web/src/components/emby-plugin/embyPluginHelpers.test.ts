@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+import type { EmbyServerConfig } from '../../types';
+import { makeTask } from '../../test/fixtures';
+import {
+  HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER,
+  buildEmbyWebhookUrl,
+  buildTaskPathMapping,
+  createDefaultEmbyServer,
+  formatRefreshTriggers,
+  generateRandomSecretHex,
+  validateEmbyServer,
+  validateForceRefreshPath,
+} from './embyPluginHelpers';
+
+function makeServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig {
+  return {
+    id: 'emby-1',
+    name: '主 Emby',
+    enabled: true,
+    host: 'http://127.0.0.1:8096',
+    public_host: '',
+    api_key: 'secret-key',
+    time_delay: 1,
+    refresh_on_strm: true,
+    refresh_on_metadata: true,
+    refresh_on_wash: true,
+    path_mappings: [],
+    ...overrides,
+  };
+}
+
+describe('embyPluginHelpers', () => {
+  it('generates lowercase hex secrets of expected byte length', () => {
+    const defaultSecret = generateRandomSecretHex();
+    expect(defaultSecret).toMatch(/^[0-9a-f]{32}$/);
+
+    const shortSecret = generateRandomSecretHex(8);
+    expect(shortSecret).toMatch(/^[0-9a-f]{16}$/);
+
+    expect(generateRandomSecretHex()).not.toBe(defaultSecret);
+  });
+
+  it('creates default Emby server config with primary vs secondary naming', () => {
+    const primary = createDefaultEmbyServer(0, 1700000000000);
+    expect(primary).toEqual({
+      id: 'emby-1700000000000',
+      name: '主 Emby',
+      enabled: true,
+      host: 'http://127.0.0.1:8096',
+      public_host: '',
+      api_key: '',
+      time_delay: 1,
+      refresh_on_strm: true,
+      refresh_on_metadata: true,
+      refresh_on_wash: true,
+      path_mappings: [],
+    });
+
+    const secondary = createDefaultEmbyServer(2, 1700000000001);
+    expect(secondary.name).toBe('Emby 从节点');
+    expect(secondary.id).toBe('emby-1700000000001');
+  });
+
+  it('validates required fields for creating and editing Emby servers', () => {
+    expect(validateEmbyServer(makeServer({ name: '   ' }), false)).toBe(
+      '请填写名称、内网地址与 API Key'
+    );
+    expect(validateEmbyServer(makeServer({ host: '' }), false)).toBe(
+      '请填写名称、内网地址与 API Key'
+    );
+    expect(validateEmbyServer(makeServer({ api_key: ' ' }), false)).toBe(
+      '请填写名称、内网地址与 API Key'
+    );
+    expect(validateEmbyServer(makeServer(), false)).toBeNull();
+
+    // When editing, empty api_key is allowed (retains stored secret)
+    expect(validateEmbyServer(makeServer({ api_key: '' }), true)).toBeNull();
+    expect(validateEmbyServer(makeServer({ name: '', api_key: '' }), true)).toBe(
+      '请填写名称与内网地址'
+    );
+    expect(validateEmbyServer(makeServer({ host: '  ', api_key: '' }), true)).toBe(
+      '请填写名称与内网地址'
+    );
+  });
+
+  it('formats active auto-refresh trigger labels', () => {
+    expect(
+      formatRefreshTriggers({
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+      })
+    ).toBe('STRM / 元数据 / 洗版');
+
+    expect(
+      formatRefreshTriggers({
+        refresh_on_strm: true,
+        refresh_on_metadata: false,
+        refresh_on_wash: true,
+      })
+    ).toBe('STRM / 洗版');
+
+    expect(
+      formatRefreshTriggers({
+        refresh_on_strm: false,
+        refresh_on_metadata: false,
+        refresh_on_wash: false,
+      })
+    ).toBe('');
+  });
+
+  it('builds inbound webhook URLs using public URL or origin fallback and handles secret visibility', () => {
+    const hidden = buildEmbyWebhookUrl('https://strm.example.com///', 'http://localhost:8080', '');
+    expect(hidden).toEqual({
+      baseUrl: 'https://strm.example.com/api/webhook/emby',
+      inboundUrl: `https://strm.example.com/api/webhook/emby?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}`,
+      hasVisibleSecret: false,
+    });
+
+    const visible = buildEmbyWebhookUrl('   ', 'http://localhost:8080/', ' abc+123 ');
+    expect(visible).toEqual({
+      baseUrl: 'http://localhost:8080/api/webhook/emby',
+      inboundUrl: 'http://localhost:8080/api/webhook/emby?token=abc%2B123',
+      hasVisibleSecret: true,
+    });
+  });
+
+  it('builds path mapping rules from selected task with fallback to first task', () => {
+    const tasks = [
+      makeTask({ id: 't1', strm_output_dir: '/data/strm/Movies' }),
+      makeTask({ id: 't2', strm_output_dir: '/data/strm/Shows' }),
+    ];
+
+    expect(buildTaskPathMapping(tasks, 't2', ' /mnt/emby/Shows ')).toEqual({
+      from_prefix: '/data/strm/Shows',
+      to_prefix: '/mnt/emby/Shows',
+    });
+
+    expect(buildTaskPathMapping(tasks, '', '/mnt/strm')).toEqual({
+      from_prefix: '/data/strm/Movies',
+      to_prefix: '/mnt/strm',
+    });
+
+    expect(buildTaskPathMapping(tasks, 'missing', '/mnt/strm')).toBeNull();
+    expect(buildTaskPathMapping([], 't1', '/mnt/strm')).toBeNull();
+  });
+
+  it('validates manual force refresh target path', () => {
+    expect(validateForceRefreshPath('')).toBe('请填写刷新路径');
+    expect(validateForceRefreshPath('   ')).toBe('请填写刷新路径');
+    expect(validateForceRefreshPath('/mnt/strm/Anime')).toBeNull();
+  });
+});

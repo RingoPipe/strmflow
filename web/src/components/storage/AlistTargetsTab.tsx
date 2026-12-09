@@ -1,0 +1,75 @@
+import { Trash2 } from 'lucide-react';
+import type { AlistTarget } from '../../types';
+import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+
+export interface AlistTargetsTabProps {
+  targets: AlistTarget[];
+  onToggle: (idx: number, enabled: boolean) => Promise<void>;
+  onTest: (target: AlistTarget) => Promise<void>;
+  onEdit: (idx: number, target: AlistTarget) => void;
+  onDelete: (idx: number, target: AlistTarget) => Promise<void>;
+}
+
+export function AlistTargetsTab({
+  targets,
+  onToggle,
+  onTest,
+  onEdit,
+  onDelete,
+}: AlistTargetsTabProps) {
+  return (
+    <Panel noPad>
+      <table className="w-full border-collapse">
+        <thead>
+          <tr>
+            <th className={tableThCls}>启用</th>
+            <th className={tableThCls}>名称</th>
+            <th className={tableThCls}>服务地址</th>
+            <th className={tableThCls}>路径规则数</th>
+            <th className={`${tableThCls} text-right`}>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {targets.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="py-10 text-center text-xs text-ink-muted">
+                暂无 Alist 实例
+              </td>
+            </tr>
+          ) : (
+            targets.map((al, idx) => (
+              <tr key={al.id}>
+                <td className={tableTdCls}>
+                  <Switch
+                    checked={al.enabled}
+                    ariaLabel={`启用 Alist ${al.name}`}
+                    onChange={(v) => onToggle(idx, v)}
+                  />
+                </td>
+                <td className={`${tableTdCls} font-medium`}>{al.name}</td>
+                <td className={`${tableTdCls} font-mono text-xs`}>{al.host}</td>
+                <td className={`${tableTdCls} font-mono text-xs`}>{al.mappings.length}</td>
+                <td className={`${tableTdCls} text-right whitespace-nowrap`}>
+                  <button type="button" onClick={() => onTest(al)} className={btnGhostCls}>
+                    测试
+                  </button>
+                  <button type="button" onClick={() => onEdit(idx, al)} className={btnGhostCls}>
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除 Alist ${al.name}`}
+                    onClick={() => onDelete(idx, al)}
+                    className={btnDangerCls}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </Panel>
+  );
+}

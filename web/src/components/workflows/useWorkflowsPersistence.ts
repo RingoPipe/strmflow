@@ -1,0 +1,284 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunRecord } from '../../types';
+import { api, isAbortError } from '../../api';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { getErrorMessage } from '../../utils/error';
+import { useConfirm } from '../UiPrimitives';
+import type { WorkflowNotifyFn } from './types';
+import { useWorkflowHistory } from './useWorkflowHistory';
+import { buildBlankWorkflowPayload } from './workflowEditorHelpers';
+
+export interface UseWorkflowsPersistenceOptions {
+  onTriggerJobPoll: () => void;
+  notify: WorkflowNotifyFn;
+  onResetSelection: () => void;
+  onWorkflowCreated: () => void;
+  onShowRuns: () => void;
+}
+
+export function useWorkflowsPersistence({
+  onTriggerJobPoll,
+  notify,
+  onResetSelection,
+  onWorkflowCreated,
+  onShowRuns,
+}: UseWorkflowsPersistenceOptions) {
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
+  const [activeId, setActiveId] = useState<string>('');
+  const {
+    draft,
+    dirty,
+    canUndo,
+    canRedo,
+    reset: resetHistory,
+    commit: commitHistory,
+    updatePresent,
+    markSaved,
+    undo,
+    redo,
+  } = useWorkflowHistory();
+
+  const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [revealedTokens, setRevealedTokens] = useState<Record<string, string>>({});
+
+  const confirmDialog = useConfirm();
+  const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string>('');
+  const runsAbortRef = useRef<AbortController | null>(null);
+  const workflowsAbortRef = useRef<AbortController | null>(null);
+
+  useUnsavedChangesGuard(dirty, {
+    label: '工作流编排',
+    title: '离开工作流编排',
+    message: '当前工作流有未保存修改，确认离开吗？',
+    confirmLabel: '放弃修改并离开',
+    cancelLabel: '取消',
+  });
+
+  const loadRuns = useCallback(async (wfId: string) => {
+    runsAbortRef.current?.abort();
+    if (!wfId) {
+      runsAbortRef.current = null;
+      setRuns([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    runsAbortRef.current = ctrl;
+    try {
+      const list = await api.listWorkflowRuns(wfId, { signal: ctrl.signal });
+      if (runsAbortRef.current !== ctrl) return;
+      setRuns(list);
+      setActiveRunId(list[0]?.id || '');
+    } catch (e: unknown) {
+      if (isAbortError(e)) return;
+      if (runsAbortRef.current === ctrl) {
+        setRuns([]);
+      }
+    }
+  }, []);
+
+  const loadWorkflows = useCallback(
+    async (preferId?: string) => {
+      workflowsAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      workflowsAbortRef.current = ctrl;
+      try {
+        const list = await api.listWorkflows({ signal: ctrl.signal });
+        if (workflowsAbortRef.current !== ctrl) return;
+        setWorkflows(list);
+        const target = list.find((w) => w.id === (preferId || activeId)) || list[0] || null;
+        if (target) {
+          setActiveId(target.id);
+          resetHistory(target);
+          void loadRuns(target.id);
+        } else {
+          setActiveId('');
+          resetHistory(null);
+          setRuns([]);
+        }
+      } catch (e: unknown) {
+        if (isAbortError(e)) return;
+        notify('error', getErrorMessage(e));
+      }
+    },
+    [activeId, loadRuns, notify, resetHistory]
+  );
+
+  useEffect(() => {
+    void loadWorkflows();
+    return () => {
+      runsAbortRef.current?.abort();
+      workflowsAbortRef.current?.abort();
+    };
+  }, []);
+
+  const activeRun = useMemo(
+    () => runs.find((r) => r.id === activeRunId) || runs[0] || null,
+    [runs, activeRunId]
+  );
+
+  const nodeRunMap = useMemo(() => {
+    const m: Record<string, WorkflowNodeRun> = {};
+    if (activeRun) {
+      for (const nr of activeRun.node_runs) m[nr.node_id] = nr;
+    }
+    return m;
+  }, [activeRun]);
+
+  const selectWorkflow = async (wf: WorkflowDefinition) => {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        title: '切换工作流',
+        message: '当前工作流有未保存修改，确认切换吗？',
+        confirmLabel: '放弃修改并切换',
+      }))
+    ) {
+      return;
+    }
+    setActiveId(wf.id);
+    resetHistory(wf);
+    onResetSelection();
+    void loadRuns(wf.id);
+  };
+
+  const createNewWorkflow = async (template?: Partial<WorkflowDefinition>) => {
+    const payload = template || buildBlankWorkflowPayload(workflows.length);
+    try {
+      const created = await api.createWorkflow({
+        id: '',
+        webhook_token: '',
+        description: '',
+        enabled: true,
+        nodes: [],
+        edges: [],
+        ...payload,
+      });
+      onWorkflowCreated();
+      if (created.webhook_token) {
+        setRevealedTokens((prev) => ({ ...prev, [created.id]: created.webhook_token }));
+        notify(
+          'success',
+          `已创建工作流「${created.name}」，Webhook 密钥仅展示一次，请及时复制保存`
+        );
+      } else {
+        notify('success', `已创建工作流「${created.name}」`);
+      }
+      await loadWorkflows(created.id);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const saveDraft = async () => {
+    if (!draft) return;
+    setSaving(true);
+    try {
+      const saved = await api.updateWorkflow(draft.id, draft);
+      markSaved(saved);
+      setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
+      notify('success', '工作流已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runCurrentWorkflow = async () => {
+    if (!draft) return;
+    if (dirty) {
+      await saveDraft();
+    }
+    setRunning(true);
+    setTimeout(onTriggerJobPoll, 250);
+    try {
+      const rec = await api.runWorkflow(draft.id);
+      notify(
+        rec.status === 'success' ? 'success' : 'info',
+        `工作流「${draft.name}」运行完成：${rec.summary}`
+      );
+      await loadRuns(draft.id);
+      setActiveRunId(rec.id);
+      onShowRuns();
+      const list = await api.listWorkflows();
+      setWorkflows(list);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setRunning(false);
+      onTriggerJobPoll();
+    }
+  };
+
+  const rotateWebhookToken = async () => {
+    if (!draft) return;
+    if (
+      !(await confirmDialog({
+        title: '重置 Webhook 密钥',
+        message: '重置 Webhook 密钥后，旧触发地址将立即失效，确认继续吗？',
+        confirmLabel: '确认重置',
+      }))
+    ) {
+      return;
+    }
+    setRotatingToken(true);
+    try {
+      const updated = await api.rotateWorkflowToken(draft.id);
+      if (updated.webhook_token) {
+        setRevealedTokens((prev) => ({ ...prev, [draft.id]: updated.webhook_token }));
+      }
+      notify('success', '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setRotatingToken(false);
+    }
+  };
+
+  const deleteCurrentWorkflow = async () => {
+    if (!draft) return;
+    if (
+      !(await confirmDialog({
+        title: '删除工作流',
+        message: `确认删除工作流「${draft.name}」？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    await api.deleteWorkflow(draft.id);
+    notify('info', '已删除工作流');
+    await loadWorkflows();
+  };
+
+  return {
+    workflows,
+    activeId,
+    draft,
+    dirty,
+    canUndo,
+    canRedo,
+    saving,
+    running,
+    rotatingToken,
+    revealedTokens,
+    runs,
+    activeRun,
+    nodeRunMap,
+    setActiveRunId,
+    commitHistory,
+    updatePresent,
+    undo,
+    redo,
+    loadRuns,
+    selectWorkflow,
+    createNewWorkflow,
+    saveDraft,
+    runCurrentWorkflow,
+    rotateWebhookToken,
+    deleteCurrentWorkflow,
+  };
+}

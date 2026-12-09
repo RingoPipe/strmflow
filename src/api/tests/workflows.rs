@@ -1,0 +1,700 @@
+use super::*;
+use crate::api::test_support::*;
+use crate::api::*;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use chrono::Utc;
+use serde_json::json;
+
+#[test]
+fn test_redact_workflow_node_headers_and_non_object_edge_cases() {
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-unit-redact".into(),
+        name: "Unit Redact".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "INERT_UNIT_WEBHOOK_TOKEN".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-http".into(),
+                kind: "http_request".into(),
+                label: "HTTP".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({
+                    "url": "https://api.example.com/hook",
+                    "method": "POST",
+                    "headers": {
+                        "Authorization": "Bearer inert-secret-marker",
+                        "X-Api-Key": "inert-apikey-marker",
+                        "Content-Type": "application/json",
+                        "X-Custom-Token": 12345
+                    }
+                }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-non-obj-headers".into(),
+                kind: "http_request".into(),
+                label: "Malformed Headers".into(),
+                x: 100.0,
+                y: 0.0,
+                config: json!({
+                    "url": "https://api.example.com/other",
+                    "headers": "not-an-object"
+                }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-non-obj-config".into(),
+                kind: "trigger_manual".into(),
+                label: "Manual".into(),
+                x: 200.0,
+                y: 0.0,
+                config: serde_json::Value::Null,
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+
+    let redacted = redact_workflow(wf);
+    assert!(redacted.webhook_token.is_empty());
+    let hdrs = redacted.nodes[0].config["headers"].as_object().unwrap();
+    assert_eq!(hdrs.get("Authorization").and_then(|v| v.as_str()), Some(""));
+    assert_eq!(hdrs.get("X-Api-Key").and_then(|v| v.as_str()), Some(""));
+    assert_eq!(
+        hdrs.get("X-Custom-Token").and_then(|v| v.as_str()),
+        Some("")
+    );
+    assert_eq!(
+        hdrs.get("Content-Type").and_then(|v| v.as_str()),
+        Some("application/json")
+    );
+    assert_eq!(
+        redacted.nodes[1].config["headers"].as_str(),
+        Some("not-an-object")
+    );
+    assert!(redacted.nodes[2].config.is_null());
+}
+
+#[test]
+fn test_merge_preserved_workflow_node_headers_origin_boundaries() {
+    let now = Utc::now();
+    let make_wf = |url: &str, headers: serde_json::Value| WorkflowDefinition {
+        id: "wf-origin-test".into(),
+        name: "Origin Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![WorkflowNode {
+            id: "n-http".into(),
+            kind: "http_request".into(),
+            label: "HTTP".into(),
+            x: 0.0,
+            y: 0.0,
+            config: json!({ "url": url, "headers": headers }),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: vec![],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+
+    let existing = make_wf(
+        "https://api.example.com/v1/hook",
+        json!({
+            "Authorization": "Bearer inert-secret",
+            "X-Api-Key": "inert-key",
+            "Content-Type": "application/json"
+        }),
+    );
+
+    // Scheme change (https -> http) must NOT preserve
+    let mut scheme_changed = make_wf(
+        "http://api.example.com/v1/hook",
+        json!({ "Authorization": "", "X-Api-Key": "" }),
+    );
+    merge_preserved_workflow_node_headers(&mut scheme_changed, &existing);
+    assert_eq!(
+        scheme_changed.nodes[0].config["headers"]["Authorization"],
+        ""
+    );
+    assert_eq!(scheme_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+    // Port change (:443 -> :8443) must NOT preserve
+    let mut port_changed = make_wf(
+        "https://api.example.com:8443/v1/hook",
+        json!({ "Authorization": "", "X-Api-Key": "" }),
+    );
+    merge_preserved_workflow_node_headers(&mut port_changed, &existing);
+    assert_eq!(port_changed.nodes[0].config["headers"]["Authorization"], "");
+    assert_eq!(port_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+    // Same origin with explicit overwrite keeps the new value and ignores non-string values
+    let mut overwritten = make_wf(
+        "https://api.example.com:443/v2/hook",
+        json!({
+            "Authorization": "Bearer new-secret",
+            "x-api-key": "",
+            "X-Secret-Num": 42
+        }),
+    );
+    merge_preserved_workflow_node_headers(&mut overwritten, &existing);
+    assert_eq!(
+        overwritten.nodes[0].config["headers"]["Authorization"],
+        "Bearer new-secret"
+    );
+    assert_eq!(
+        overwritten.nodes[0].config["headers"]["x-api-key"],
+        "inert-key"
+    );
+    assert_eq!(overwritten.nodes[0].config["headers"]["X-Secret-Num"], 42);
+}
+
+#[tokio::test]
+async fn test_workflow_http_headers_redaction_and_same_origin_preservation() {
+    use axum::body::to_bytes;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.api_token = "test-admin-token".into();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let app = build_router(state.clone());
+
+    let auth_marker = "Bearer inert-secret-marker";
+    let apikey_marker = "inert-apikey-marker";
+    let webhook_token_marker = "INERT_WF_HTTP_TOKEN_MARKER";
+
+    let wf_payload = json!({
+        "id": "wf-hdr-sec",
+        "name": "HTTP Header Redaction Workflow",
+        "description": "",
+        "enabled": true,
+        "webhook_token": webhook_token_marker,
+        "nodes": [
+            {
+                "id": "n-trigger",
+                "kind": "trigger_webhook",
+                "label": "Webhook",
+                "x": 0.0,
+                "y": 0.0,
+                "config": {},
+                "on_error": "stop"
+            },
+            {
+                "id": "n-http",
+                "kind": "http_request",
+                "label": "Call API",
+                "x": 200.0,
+                "y": 0.0,
+                "config": {
+                    "url": "https://api.example.com/v1/notify",
+                    "method": "POST",
+                    "headers": {
+                        "Authorization": auth_marker,
+                        "X-Api-Key": apikey_marker,
+                        "Content-Type": "application/json"
+                    }
+                },
+                "on_error": "stop"
+            }
+        ],
+        "edges": [{
+            "id": "e1",
+            "source": "n-trigger",
+            "source_port": "out",
+            "target": "n-http"
+        }]
+    });
+
+    // 1. POST /api/workflows returns one-time webhook_token but redacts sensitive HTTP headers
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer test-admin-token")
+        .body(Body::from(serde_json::to_vec(&wf_payload).unwrap()))
+        .unwrap();
+    let create_resp = app.clone().oneshot(create_req).await.unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let create_body = String::from_utf8(
+        to_bytes(create_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!create_body.contains(auth_marker));
+    assert!(!create_body.contains(apikey_marker));
+    let created: WorkflowDefinition = serde_json::from_str(&create_body).unwrap();
+    assert_eq!(created.webhook_token, webhook_token_marker);
+    assert_eq!(created.nodes[1].config["headers"]["Authorization"], "");
+    assert_eq!(created.nodes[1].config["headers"]["X-Api-Key"], "");
+    assert_eq!(
+        created.nodes[1].config["headers"]["Content-Type"],
+        "application/json"
+    );
+
+    // Verify persisted workflow in DB still stores full secrets
+    let stored_after_create = state
+        .coord
+        .db
+        .get_workflow("wf-hdr-sec")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored_after_create.nodes[1].config["headers"]["Authorization"],
+        auth_marker
+    );
+    assert_eq!(
+        stored_after_create.nodes[1].config["headers"]["X-Api-Key"],
+        apikey_marker
+    );
+
+    // 2. GET /api/workflows redacts webhook_token and sensitive HTTP headers while keeping Content-Type
+    let list_req = Request::builder()
+        .method("GET")
+        .uri("/api/workflows")
+        .header("authorization", "Bearer test-admin-token")
+        .body(Body::empty())
+        .unwrap();
+    let list_resp = app.clone().oneshot(list_req).await.unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_body = String::from_utf8(
+        to_bytes(list_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!list_body.contains(auth_marker));
+    assert!(!list_body.contains(apikey_marker));
+    assert!(!list_body.contains(webhook_token_marker));
+    let listed: Vec<WorkflowDefinition> = serde_json::from_str(&list_body).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].nodes[1].config["headers"]["Authorization"], "");
+    assert_eq!(listed[0].nodes[1].config["headers"]["X-Api-Key"], "");
+    assert_eq!(
+        listed[0].nodes[1].config["headers"]["Content-Type"],
+        "application/json"
+    );
+
+    // 3. PUT /api/workflows/:id on the SAME normalized origin (explicit :443, different path,
+    //    mixed-case header keys) preserves blank sensitive headers in DB and redacts response
+    let mut same_origin_edit = listed[0].clone();
+    same_origin_edit.nodes[1].config = json!({
+        "url": "HTTPS://API.EXAMPLE.COM:443/v2/notify?ok=1",
+        "method": "POST",
+        "headers": {
+            "authorization": "",
+            "x-api-key": "   ",
+            "Content-Type": "application/json"
+        }
+    });
+    let same_upd_req = Request::builder()
+        .method("PUT")
+        .uri("/api/workflows/wf-hdr-sec")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer test-admin-token")
+        .body(Body::from(serde_json::to_vec(&same_origin_edit).unwrap()))
+        .unwrap();
+    let same_upd_resp = app.clone().oneshot(same_upd_req).await.unwrap();
+    assert_eq!(same_upd_resp.status(), StatusCode::OK);
+    let same_upd_body = String::from_utf8(
+        to_bytes(same_upd_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!same_upd_body.contains(auth_marker));
+    assert!(!same_upd_body.contains(apikey_marker));
+    let same_upd_wf: WorkflowDefinition = serde_json::from_str(&same_upd_body).unwrap();
+    assert!(same_upd_wf.webhook_token.is_empty());
+    assert_eq!(same_upd_wf.nodes[1].config["headers"]["authorization"], "");
+    assert_eq!(same_upd_wf.nodes[1].config["headers"]["x-api-key"], "");
+    assert_eq!(
+        same_upd_wf.nodes[1].config["headers"]["Content-Type"],
+        "application/json"
+    );
+
+    let stored_same_origin = state
+        .coord
+        .db
+        .get_workflow("wf-hdr-sec")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored_same_origin.nodes[1].config["headers"]["authorization"],
+        auth_marker
+    );
+    assert_eq!(
+        stored_same_origin.nodes[1].config["headers"]["x-api-key"],
+        apikey_marker
+    );
+
+    // 4. POST /api/workflows/:id/rotate-token returns new webhook_token while redacting sensitive headers
+    let rot_req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-hdr-sec/rotate-token")
+        .header("authorization", "Bearer test-admin-token")
+        .body(Body::empty())
+        .unwrap();
+    let rot_resp = app.clone().oneshot(rot_req).await.unwrap();
+    assert_eq!(rot_resp.status(), StatusCode::OK);
+    let rot_body = String::from_utf8(
+        to_bytes(rot_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!rot_body.contains(auth_marker));
+    assert!(!rot_body.contains(apikey_marker));
+    let rotated: WorkflowDefinition = serde_json::from_str(&rot_body).unwrap();
+    assert!(!rotated.webhook_token.is_empty());
+    assert_ne!(rotated.webhook_token, webhook_token_marker);
+    assert_eq!(rotated.nodes[1].config["headers"]["authorization"], "");
+    assert_eq!(rotated.nodes[1].config["headers"]["x-api-key"], "");
+    assert_eq!(
+        rotated.nodes[1].config["headers"]["Content-Type"],
+        "application/json"
+    );
+
+    // 5. PUT /api/workflows/:id with a CHANGED origin (different host) must NOT preserve stored secrets
+    let mut cross_origin_edit = rotated.clone();
+    cross_origin_edit.webhook_token.clear();
+    cross_origin_edit.nodes[1].config = json!({
+        "url": "https://attacker.example.net/v2/notify",
+        "method": "POST",
+        "headers": {
+            "Authorization": "",
+            "X-Api-Key": "",
+            "Content-Type": "application/json"
+        }
+    });
+    let cross_upd_req = Request::builder()
+        .method("PUT")
+        .uri("/api/workflows/wf-hdr-sec")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer test-admin-token")
+        .body(Body::from(serde_json::to_vec(&cross_origin_edit).unwrap()))
+        .unwrap();
+    let cross_upd_resp = app.clone().oneshot(cross_upd_req).await.unwrap();
+    assert_eq!(cross_upd_resp.status(), StatusCode::OK);
+
+    let stored_cross_origin = state
+        .coord
+        .db
+        .get_workflow("wf-hdr-sec")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored_cross_origin.nodes[1].config["headers"]["Authorization"],
+        ""
+    );
+    assert_eq!(
+        stored_cross_origin.nodes[1].config["headers"]["X-Api-Key"],
+        ""
+    );
+    assert_eq!(
+        stored_cross_origin.nodes[1].config["headers"]["Content-Type"],
+        "application/json"
+    );
+}
+
+#[tokio::test]
+async fn test_workflow_webhook_async_returns_429_when_permits_exhausted() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = AppConfig::default();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let wf = WorkflowDefinition {
+        id: "wf-rate-limit-test".into(),
+        name: "Rate Limit Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-secret-token".into(),
+        nodes: vec![],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state
+        .coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .expect("insert workflow");
+
+    // Exhaust all async workflow webhook permits
+    let held_permits = state
+        .workflow_webhook_semaphore
+        .clone()
+        .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+        .await
+        .expect("acquire all workflow permits");
+
+    let mut app = build_router(state.clone());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-rate-limit-test/trigger?token=wf-secret-token&async=true")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build workflow webhook request");
+    let resp = tower::Service::call(&mut app, req)
+        .await
+        .expect("workflow webhook call");
+    assert_eq!(
+        resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "async workflow webhook must return 429 when all permits are busy"
+    );
+
+    // Release permits and verify the next async webhook request is accepted
+    drop(held_permits);
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/api/workflows/wf-rate-limit-test/trigger?token=wf-secret-token&async=true")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .expect("build second workflow webhook request");
+    let resp2 = tower::Service::call(&mut app, req2)
+        .await
+        .expect("second workflow webhook call");
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body2 = read_json_body(resp2).await;
+    assert_eq!(body2["accepted"], true);
+    assert_eq!(body2["mode"], "async");
+}
+
+#[tokio::test]
+async fn test_workflow_webhook_token_validation() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = AppConfig::default();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let make_wf = |id: &str, token: &str| WorkflowDefinition {
+        id: id.into(),
+        name: format!("Webhook Token Test ({id})"),
+        description: String::new(),
+        enabled: true,
+        webhook_token: token.into(),
+        nodes: vec![],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+
+    for wf in [
+        make_wf("wf-tok-normal", "wf-secret-token"),
+        make_wf("wf-tok-padded", "  wf-padded-secret \t "),
+        make_wf("wf-tok-empty", ""),
+        make_wf("wf-tok-ws", "   \t\n  "),
+    ] {
+        state
+            .coord
+            .db
+            .upsert_workflow(&wf)
+            .await
+            .expect("insert workflow");
+    }
+
+    let mut app = build_router(state.clone());
+
+    async fn send(app: &mut Router, uri: &str, header_tok: Option<&str>) -> StatusCode {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(tok) = header_tok {
+            builder = builder.header("x-workflow-token", tok);
+        }
+        let req = builder
+            .body(Body::from("{}"))
+            .expect("build workflow webhook request");
+        tower::Service::call(app, req)
+            .await
+            .expect("workflow webhook call")
+            .status()
+    }
+
+    // 1. Valid token via ?token= query parameter
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=wf-secret-token&async=true",
+            None,
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // 2. Valid token via x-workflow-token header
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?async=true",
+            Some("wf-secret-token"),
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // 3. Empty/whitespace ?token= falls back to x-workflow-token header
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=%20%20&async=true",
+            Some("wf-secret-token"),
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // 4. Non-empty wrong ?token= takes precedence over valid x-workflow-token header
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=wrong-token-val&async=true",
+            Some("wf-secret-token"),
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // 5. Wrong token (same length and different length) via query and header
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=wf-secret-tokeN&async=true",
+            None,
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=wf-secret&async=true",
+            None,
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?async=true",
+            Some("wf-secret-tokeN"),
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // 6. Missing / empty token
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?async=true",
+            None,
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=&async=true",
+            Some(""),
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // 7. Whitespace-padded provided token (query & header) and whitespace-padded stored token
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?token=%20%20wf-secret-token%20%20&async=true",
+            None,
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-normal/trigger?async=true",
+            Some("  wf-secret-token  "),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-padded/trigger?token=%20wf-padded-secret%20&async=true",
+            None,
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &mut app,
+            "/api/workflows/wf-tok-padded/trigger?async=true",
+            Some("  wf-padded-secret  "),
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // 8. Empty and whitespace-only stored webhook_token must fail closed (403 Forbidden)
+    for wf_id in ["wf-tok-empty", "wf-tok-ws"] {
+        assert_eq!(
+            send(
+                &mut app,
+                &format!("/api/workflows/{wf_id}/trigger?async=true"),
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                &format!("/api/workflows/{wf_id}/trigger?token=&async=true"),
+                Some("   "),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                &format!("/api/workflows/{wf_id}/trigger?token=any-token&async=true"),
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}

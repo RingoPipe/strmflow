@@ -1,0 +1,82 @@
+import { Trash2 } from 'lucide-react';
+import type { RcloneTarget } from '../../types';
+import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import { countRcloneRules } from './storageHelpers';
+
+export interface RcloneTargetsTabProps {
+  targets: RcloneTarget[];
+  onToggle: (idx: number, enabled: boolean) => Promise<void>;
+  onTest: (target: RcloneTarget) => Promise<void>;
+  onEdit: (idx: number, target: RcloneTarget) => void;
+  onDelete: (idx: number, target: RcloneTarget) => Promise<void>;
+}
+
+export function RcloneTargetsTab({
+  targets,
+  onToggle,
+  onTest,
+  onEdit,
+  onDelete,
+}: RcloneTargetsTabProps) {
+  return (
+    <Panel noPad>
+      <table className="w-full border-collapse">
+        <thead>
+          <tr>
+            <th className={tableThCls}>启用</th>
+            <th className={tableThCls}>名称</th>
+            <th className={tableThCls}>RC 地址</th>
+            <th className={tableThCls}>接口路径</th>
+            <th className={tableThCls}>等待同步</th>
+            <th className={tableThCls}>映射规则数</th>
+            <th className={`${tableThCls} text-right`}>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {targets.length === 0 ? (
+            <tr>
+              <td colSpan={7} className="py-10 text-center text-xs text-ink-muted">
+                暂无 Rclone RC 实例
+              </td>
+            </tr>
+          ) : (
+            targets.map((rc, idx) => (
+              <tr key={rc.id}>
+                <td className={tableTdCls}>
+                  <Switch
+                    checked={rc.enabled}
+                    ariaLabel={`启用 Rclone ${rc.name}`}
+                    onChange={(v) => onToggle(idx, v)}
+                  />
+                </td>
+                <td className={`${tableTdCls} font-medium`}>{rc.name}</td>
+                <td className={`${tableTdCls} font-mono text-xs`}>{rc.host}</td>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{rc.endpoint}</td>
+                <td className={`${tableTdCls} text-xs`}>{rc.wait_sync ? '是' : '否'}</td>
+                <td className={`${tableTdCls} font-mono text-xs`}>{countRcloneRules(rc)}</td>
+                <td className={`${tableTdCls} text-right whitespace-nowrap`}>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button type="button" onClick={() => onTest(rc)} className={btnGhostCls}>
+                      测试
+                    </button>
+                    <button type="button" onClick={() => onEdit(idx, rc)} className={btnGhostCls}>
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除 Rclone ${rc.name}`}
+                      onClick={() => onDelete(idx, rc)}
+                      className={btnDangerCls}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </Panel>
+  );
+}
