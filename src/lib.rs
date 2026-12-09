@@ -8,5 +8,6 @@ pub mod metadata;
 pub mod metrics;
 pub mod models;
 pub mod outbound;
+pub mod sa_provision;
 pub mod strm;
 pub mod workflow;

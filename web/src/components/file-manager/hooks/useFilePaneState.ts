@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
-import { api } from '../../../api';
+import { api, isAbortError } from '../../../api';
 import { useDragDropController } from './useDragDropController';
 import { useFilePaneActions } from './useFilePaneActions';
 import type {
@@ -26,6 +26,7 @@ export function useFilePaneState(props: FilePaneProps) {
     onLocationChange,
     onAnyPaneShouldReload,
     onMediaChanged,
+    onOpenAddRoot,
     notify,
   } = props;
 
@@ -46,9 +47,23 @@ export function useFilePaneState(props: FilePaneProps) {
   const [listing, setListing] = useState<FmListResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [initializingRoot, setInitializingRoot] = useState(false);
   const [liveMode, setLiveMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const anchorIdxRef = useRef<number | null>(null);
+  const loadDirAbortRef = useRef<AbortController | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  const isMissingRoot = Boolean(
+    activeMedium && activeMedium.medium === 'local' && activeMedium.exists === false
+  );
+
+  useEffect(() => {
+    return () => {
+      loadDirAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
+    };
+  }, []);
 
   const [searchMode, setSearchMode] = useState<'local' | 'global'>('local');
   const [searchInput, setSearchInput] = useState('');
@@ -127,20 +142,38 @@ export function useFilePaneState(props: FilePaneProps) {
       m: FmStorageMedium,
       opts?: { path?: string; folderId?: string; live?: boolean }
     ) => {
-      setLoading(true);
-      setError('');
+      loadDirAbortRef.current?.abort();
       setGlobalResults(null);
       setSelectedIds(new Set());
       anchorIdxRef.current = null;
+
+      if (m.medium === 'local' && m.exists === false) {
+        loadDirAbortRef.current = null;
+        setListing(null);
+        setError('');
+        setLoading(false);
+        setPathDraft(m.root_path);
+        onLocationChange(null);
+        return;
+      }
+
+      const ctrl = new AbortController();
+      loadDirAbortRef.current = ctrl;
+      setLoading(true);
+      setError('');
       try {
         const useLive = m.medium === 'gdrive' ? Boolean(opts?.live ?? liveMode) : false;
-        const resp = await api.fmList({
-          medium: m.medium,
-          drive_id: m.drive_id,
-          path: m.medium === 'local' ? opts?.path ?? m.root_path : '',
-          folder_id: m.medium === 'gdrive' ? opts?.folderId ?? '' : '',
-          live: useLive,
-        });
+        const resp = await api.fmList(
+          {
+            medium: m.medium,
+            drive_id: m.drive_id,
+            path: m.medium === 'local' ? opts?.path ?? m.root_path : '',
+            folder_id: m.medium === 'gdrive' ? opts?.folderId ?? '' : '',
+            live: useLive,
+          },
+          { signal: ctrl.signal }
+        );
+        if (loadDirAbortRef.current !== ctrl) return;
         setListing(resp);
         setPathDraft(resp.current_path);
         onLocationChange({
@@ -152,15 +185,20 @@ export function useFilePaneState(props: FilePaneProps) {
           readOnly: resp.read_only,
         });
       } catch (e: any) {
-        setError(e.message || '加载目录失败');
+        if (isAbortError(e)) return;
+        if (loadDirAbortRef.current === ctrl) {
+          setError(e.message || '加载目录失败');
+        }
       } finally {
-        setLoading(false);
+        if (loadDirAbortRef.current === ctrl) {
+          setLoading(false);
+        }
       }
     },
     [liveMode, onLocationChange]
   );
 
-  // Reload when active medium switches
+  // Reload when active medium switches or its existence changes
   useEffect(() => {
     if (activeMedium) {
       setLiveMode(false);
@@ -173,7 +211,7 @@ export function useFilePaneState(props: FilePaneProps) {
         live: false,
       });
     }
-  }, [activeMedium?.id]);
+  }, [activeMedium?.id, activeMedium?.exists]);
 
   // Reload when signaled by peer/self transfer
   useEffect(() => {
@@ -189,6 +227,10 @@ export function useFilePaneState(props: FilePaneProps) {
   const refreshCurrent = useCallback(
     async (forceLive = false) => {
       if (!activeMedium) return;
+      if (activeMedium.medium === 'local' && activeMedium.exists === false) {
+        await onMediaChanged();
+        return;
+      }
       await loadDirectory(activeMedium, {
         path: listing?.current_path || activeMedium.root_path,
         folderId: listing?.current_id || '',
@@ -198,38 +240,63 @@ export function useFilePaneState(props: FilePaneProps) {
         notify('info', '已通过 Google Drive API 实时同步当前目录');
       }
     },
-    [activeMedium, listing, liveMode, loadDirectory, notify]
+    [activeMedium, listing, liveMode, loadDirectory, onMediaChanged, notify]
   );
+
+  const handleInitMissingRoot = useCallback(async () => {
+    if (!activeMedium || activeMedium.medium !== 'local') return;
+    setInitializingRoot(true);
+    try {
+      await api.fmInitRoot(activeMedium.root_path);
+      notify('success', `已创建本地目录：${activeMedium.root_path}`);
+      await onMediaChanged();
+    } catch (e: any) {
+      notify('error', e.message || '初始化本地目录失败');
+    } finally {
+      setInitializingRoot(false);
+    }
+  }, [activeMedium, notify, onMediaChanged]);
 
   const handleGlobalSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!activeMedium) return;
+    if (!activeMedium || isMissingRoot) return;
     const q = searchInput.trim();
     if (!q) {
+      searchAbortRef.current?.abort();
       setGlobalResults(null);
       return;
     }
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
     setSearchingGlobal(true);
     setSelectedIds(new Set());
     anchorIdxRef.current = null;
     try {
-      const res = await api.fmSearch({
-        medium: activeMedium.medium,
-        drive_id: activeMedium.drive_id,
-        root_path: listing?.current_path || activeMedium.root_path,
-        q,
-        kind: kindFilter,
-        limit: 200,
-      });
+      const res = await api.fmSearch(
+        {
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          root_path: listing?.current_path || activeMedium.root_path,
+          q,
+          kind: kindFilter,
+          limit: 200,
+        },
+        { signal: ctrl.signal }
+      );
+      if (searchAbortRef.current !== ctrl) return;
       setGlobalResults({
         query: res.query,
         truncated: res.truncated,
         entries: res.entries,
       });
     } catch (err: any) {
+      if (isAbortError(err)) return;
       notify('error', err.message || '全局搜索失败');
     } finally {
-      setSearchingGlobal(false);
+      if (searchAbortRef.current === ctrl) {
+        setSearchingGlobal(false);
+      }
     }
   };
 
@@ -494,10 +561,14 @@ export function useFilePaneState(props: FilePaneProps) {
     dragPayload,
     onAnyPaneShouldReload,
     onMediaChanged,
+    onOpenAddRoot,
     notify,
     selectedMediumId,
     setSelectedMediumId,
     activeMedium,
+    isMissingRoot,
+    initializingRoot,
+    handleInitMissingRoot,
     listing,
     loading,
     error,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   FolderPlus,
@@ -10,7 +10,7 @@ import type {
   FmStorageMedium,
   SyncTask,
 } from '../types';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { AddCustomRootModal } from './FileManagerModals';
 import { Skeleton, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
@@ -36,21 +36,32 @@ export function FileManagerPanel({
   const [rightLoc, setRightLoc] = useState<PaneLocation | null>(null);
   const [dragPayload, setDragPayload] = useState<FmDragPayload | null>(null);
   const [reloadSignal, setReloadSignal] = useState(0);
+  const mediaAbortRef = useRef<AbortController | null>(null);
 
   const loadMedia = useCallback(async () => {
+    mediaAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    mediaAbortRef.current = ctrl;
     setLoadingMedia(true);
     try {
-      const list = await api.fmListMedia();
+      const list = await api.fmListMedia({ signal: ctrl.signal });
+      if (mediaAbortRef.current !== ctrl) return;
       setMedia(list);
     } catch (e: any) {
+      if (isAbortError(e)) return;
       notify('error', e.message || '加载存储介质失败');
     } finally {
-      setLoadingMedia(false);
+      if (mediaAbortRef.current === ctrl) {
+        setLoadingMedia(false);
+      }
     }
   }, [notify]);
 
   useEffect(() => {
     void loadMedia();
+    return () => {
+      mediaAbortRef.current?.abort();
+    };
   }, [loadMedia, drives.length, tasks.length]);
 
   const defaultLeftId = useMemo(() => {
@@ -165,6 +176,7 @@ export function FileManagerPanel({
             onLocationChange={setLeftLoc}
             onAnyPaneShouldReload={triggerReloadBoth}
             onMediaChanged={loadMedia}
+            onOpenAddRoot={() => setShowAddRoot(true)}
             notify={notify}
           />
           {dualPane && (
@@ -184,6 +196,7 @@ export function FileManagerPanel({
               onLocationChange={setRightLoc}
               onAnyPaneShouldReload={triggerReloadBoth}
               onMediaChanged={loadMedia}
+              onOpenAddRoot={() => setShowAddRoot(true)}
               notify={notify}
             />
           )}

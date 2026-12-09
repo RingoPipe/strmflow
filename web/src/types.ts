@@ -818,6 +818,7 @@ export interface FmStorageMedium {
   drive_id: string;
   read_only: boolean;
   removable: boolean;
+  exists?: boolean;
   account_name?: string;
   account_email?: string;
   pool_name?: string;

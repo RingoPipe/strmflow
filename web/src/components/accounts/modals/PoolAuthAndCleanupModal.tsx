@@ -3,6 +3,7 @@ import { Check, KeyRound, Loader2, X } from 'lucide-react';
 import { api } from '../../../api';
 import type {
   AccountPool,
+  ActiveJob,
   DriveRecord,
   GoogleAccount,
   SaProvisionAuthMode,
@@ -27,6 +28,8 @@ export function PoolAuthAndCleanupModal({
   initialTab = 'grant',
   accounts,
   drives,
+  activeJobs = [],
+  onTriggerJobPoll,
   onClose,
   onRefreshAll,
   notify,
@@ -35,6 +38,8 @@ export function PoolAuthAndCleanupModal({
   initialTab?: 'grant' | 'cleanup';
   accounts: GoogleAccount[];
   drives: DriveRecord[];
+  activeJobs?: ActiveJob[];
+  onTriggerJobPoll?: () => void;
   onClose: () => void;
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
@@ -215,6 +220,8 @@ export function PoolAuthAndCleanupModal({
             pool={pool}
             accounts={accounts}
             drives={drives}
+            activeJobs={activeJobs}
+            onTriggerJobPoll={onTriggerJobPoll}
             onCleaned={onRefreshAll}
             onPoolDeleted={onClose}
             onBusyChange={setCleanupBusy}

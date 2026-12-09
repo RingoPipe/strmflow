@@ -47,6 +47,10 @@ const SHOW_ROOT_META_NAMES: &[&str] = &[
 // Request / Response DTOs
 // ============================================================================
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FmStorageMedium {
     pub id: String,
@@ -60,6 +64,8 @@ pub struct FmStorageMedium {
     pub drive_id: String,
     pub read_only: bool,
     pub removable: bool,
+    #[serde(default = "default_true")]
+    pub exists: bool,
     #[serde(default)]
     pub account_name: String,
     #[serde(default)]
@@ -493,6 +499,11 @@ pub struct FmLocalOrganizeResp {
 #[derive(Debug, Clone, Deserialize)]
 pub struct FmAddRootReq {
     pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmInitRootReq {
     pub path: String,
 }
 
@@ -932,6 +943,24 @@ pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBu
         }
     }
     Ok(roots)
+}
+
+pub fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        bail!("目录路径不能为空");
+    }
+    let resolved = validate_configured_local_root(coord, trimmed, false)?;
+    let allowed = collect_allowed_local_roots(coord)?;
+    if !allowed.iter().any(|root| root == &resolved) {
+        bail!(
+            "{}仅允许初始化已配置的本地根目录: '{}'",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    std::fs::create_dir_all(&resolved)?;
+    Ok(path_to_display_slash(&resolved))
 }
 
 fn is_path_within_allowed_roots(
@@ -1425,6 +1454,7 @@ pub fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium
             drive_id: String::new(),
             read_only: false,
             removable,
+            exists,
             account_name: String::new(),
             account_email: String::new(),
             pool_name: String::new(),
@@ -1508,6 +1538,7 @@ pub fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium
             drive_id: d.drive_id,
             read_only: meta.read_only,
             removable: false,
+            exists: true,
             account_name: meta.account_name,
             account_email: meta.account_email,
             pool_name: meta.pool_name,
@@ -5406,5 +5437,51 @@ mod tests {
             );
             assert!(!dl_parent.join("canary_escape_dd.mkv").exists());
         }
+    }
+
+    #[tokio::test]
+    async fn storage_media_reports_exists_and_init_local_root_creates_missing_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let missing_root = tmp.path().join("fresh_strm_output");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.strm_defaults.default_strm_output_root = missing_root.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let media = list_storage_media(&coord).unwrap();
+        let default_strm = media
+            .iter()
+            .find(|m| m.id == "default-strm")
+            .expect("default-strm medium should exist in list");
+        assert!(
+            !default_strm.exists,
+            "missing default STRM root must report exists = false"
+        );
+
+        let created = init_local_root(&coord, &default_strm.root_path).unwrap();
+        assert!(!created.is_empty());
+        assert!(missing_root.exists() && missing_root.is_dir());
+
+        let media_after = list_storage_media(&coord).unwrap();
+        let default_strm_after = media_after
+            .iter()
+            .find(|m| m.id == "default-strm")
+            .expect("default-strm medium should exist after init");
+        assert!(
+            default_strm_after.exists,
+            "initialized default STRM root must report exists = true"
+        );
+
+        // Unconfigured paths must be rejected
+        let unconfigured = tmp.path().join("unconfigured_dir");
+        let err = init_local_root(&coord, &unconfigured.to_string_lossy()).unwrap_err();
+        assert!(err.to_string().contains(ACCESS_DENIED_PREFIX));
+        assert!(!unconfigured.exists());
     }
 }
