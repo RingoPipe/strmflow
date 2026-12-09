@@ -318,7 +318,7 @@ pub struct ServerConfig {
     pub metrics_enabled: bool,
     #[serde(default)]
     pub metrics_token: String,
-    #[serde(default)]
+    #[serde(default = "default_metrics_loopback_only")]
     pub metrics_loopback_only: bool,
 }
 
@@ -332,6 +332,9 @@ fn default_fallback_poll() -> u64 {
     15
 }
 fn default_metrics_enabled() -> bool {
+    true
+}
+fn default_metrics_loopback_only() -> bool {
     true
 }
 
@@ -350,7 +353,7 @@ impl Default for ServerConfig {
             fallback_poll_minutes: 15,
             metrics_enabled: true,
             metrics_token: String::new(),
-            metrics_loopback_only: false,
+            metrics_loopback_only: true,
         }
     }
 }

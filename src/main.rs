@@ -53,11 +53,11 @@ struct CliArgs {
     #[arg(long, env = "STRMFLOW_METRICS_ENABLED")]
     metrics_enabled: Option<bool>,
 
-    /// Dedicated bearer token required to scrape `/metrics` (overrides ServerConfig)
+    /// Dedicated bearer token required to scrape `/metrics` (overrides ServerConfig; falls back to auth.api_token when auth is enabled)
     #[arg(long, env = "STRMFLOW_METRICS_TOKEN")]
     metrics_token: Option<String>,
 
-    /// Restrict `/metrics` scrapes to loopback peer addresses only (overrides ServerConfig)
+    /// Restrict `/metrics` scrapes to loopback peer addresses only (defaults to true in ServerConfig)
     #[arg(long, env = "STRMFLOW_METRICS_LOOPBACK_ONLY")]
     metrics_loopback_only: Option<bool>,
 }
