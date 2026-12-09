@@ -1,4 +1,4 @@
-import { FileContextMenu } from './FileContextMenu';
+import { FilePaneContextMenu } from './FilePaneContextMenu';
 import { FilePaneModals } from './FilePaneModals';
 import { FilePaneTable } from './FilePaneTable';
 import { FilePaneToolbar } from './FilePaneToolbar';
@@ -23,7 +23,53 @@ export function FilePaneView(props: FilePaneProps) {
     >
       <FilePaneToolbar ctrl={ctrl} />
       <FilePaneTable ctrl={ctrl} />
-      <FileContextMenu ctrl={ctrl} />
+      <FilePaneContextMenu
+        ctxMenu={ctrl.ctxMenu}
+        menuRef={ctrl.ctxMenuRef}
+        selectedItems={ctrl.selectedItems}
+        selectedCount={ctrl.selectedIds.size}
+        displayedCount={ctrl.displayedEntries.length}
+        readOnly={ctrl.readOnly}
+        isGdrive={ctrl.isGdrive}
+        canTransferToPeer={ctrl.canTransferToPeer}
+        peerLocation={ctrl.peerLocation}
+        onClose={() => ctrl.setCtxMenu(null)}
+        onOpenEntry={ctrl.handleOpenEntry}
+        onOpenSyncModal={() => ctrl.setShowSyncModal(true)}
+        onOpenTransferPicker={(action) => ctrl.setTransferAction(action)}
+        onTransferToPeer={(action, peer) => {
+          void ctrl.handleTransferSelectedTo(action, {
+            medium: peer.medium,
+            drive_id: peer.driveId,
+            path: peer.path,
+            folder_id: peer.folderId,
+          });
+        }}
+        onStartRename={(entry) => {
+          ctrl.setRenameTarget(entry);
+          ctrl.setRenameDraft(entry.name);
+        }}
+        onOpenBatchRename={() => ctrl.setShowBatchRename(true)}
+        onNotifyRefresh={(refreshRclone, refreshEmby, paths) => {
+          void ctrl.handleNotifyRefresh(refreshRclone, refreshEmby, paths);
+        }}
+        onCopyPath={(path) => {
+          void ctrl.handleCopyPath(path);
+        }}
+        onDelete={(items) => {
+          void ctrl.handleDelete(items);
+        }}
+        onRefresh={(live) => {
+          void ctrl.refreshCurrent(live);
+        }}
+        onOpenMkdir={() => {
+          ctrl.setMkdirName('');
+          ctrl.setShowMkdir(true);
+        }}
+        onToggleSelectAll={ctrl.toggleSelectAll}
+        onOpenCompareStrm={() => ctrl.setShowCompareStrm(true)}
+        onOpenLocalOrganize={() => ctrl.setShowLocalOrganize(true)}
+      />
       <FilePaneModals ctrl={ctrl} />
     </div>
   );

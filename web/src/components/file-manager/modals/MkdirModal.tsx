@@ -1,0 +1,59 @@
+import React from 'react';
+import { Loader2 } from 'lucide-react';
+import {
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../../UiPrimitives';
+
+export interface MkdirModalProps {
+  name: string;
+  busy: boolean;
+  onNameChange: (value: string) => void;
+  onSubmit: (e: React.FormEvent) => Promise<void> | void;
+  onClose: () => void;
+}
+
+export function MkdirModal({
+  name,
+  busy,
+  onNameChange,
+  onSubmit,
+  onClose,
+}: MkdirModalProps) {
+  return (
+    <Modal
+      title="新建文件夹"
+      widthCls="max-w-sm"
+      onClose={() => !busy && onClose()}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={busy || !name.trim()}
+            onClick={(e) => void onSubmit(e)}
+            className={btnPrimaryCls}
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            创建
+          </button>
+        </>
+      }
+    >
+      <form onSubmit={(e) => void onSubmit(e)}>
+        <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">文件夹名称</label>
+        <input
+          value={name}
+          onChange={(e) => onNameChange(e.target.value)}
+          autoFocus
+          placeholder="输入名称"
+          className={inputCls}
+        />
+      </form>
+    </Modal>
+  );
+}
