@@ -16403,13 +16403,18 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellation() {
         // 1. Lexical path normalization: `.`, `..`, duplicate `/`, and `\\?\` / `//?/` verbatim prefixes.
+        let expected_media_strm = if cfg!(windows) {
+            "/media/strm"
+        } else {
+            "/Media/strm"
+        };
         assert_eq!(
             SyncCoordinator::normalize_strm_dir_key(Path::new("/Media//a/../strm/./")),
-            "/Media/strm"
+            expected_media_strm
         );
         assert_eq!(
             SyncCoordinator::normalize_strm_dir_key(Path::new("/Media/strm/")),
-            "/Media/strm"
+            expected_media_strm
         );
         assert_eq!(SyncCoordinator::normalize_strm_dir_key(Path::new("/")), "/");
         assert_eq!(
@@ -16479,6 +16484,26 @@ mod tests {
         drop(child_guard);
 
         // 3. `collect_task_strm_roots` includes absolute `folder_mappings[*].strm_sub_dir` roots.
+        let other_movies = if cfg!(windows) {
+            "D:/OtherDisk/movies"
+        } else {
+            "/OtherDisk/movies"
+        };
+        let other_movies_4k = if cfg!(windows) {
+            "D:/OtherDisk/movies/4k"
+        } else {
+            "/OtherDisk/movies/4k"
+        };
+        let other_movies_sub = if cfg!(windows) {
+            "D:/OtherDisk/movies/sub"
+        } else {
+            "/OtherDisk/movies/sub"
+        };
+        let other_shows = if cfg!(windows) {
+            "D:/OtherDisk/shows"
+        } else {
+            "/OtherDisk/shows"
+        };
         let task = SyncTask {
             id: "t_roots".into(),
             name: "RootsTask".into(),
@@ -16498,7 +16523,7 @@ mod tests {
                 TaskFolderMapping {
                     cloud_path: "Drive/Movies".into(),
                     cloud_folder_id: String::new(),
-                    strm_sub_dir: "/OtherDisk/movies".into(),
+                    strm_sub_dir: other_movies.into(),
                     local_mount_path: String::new(),
                 },
             ],
@@ -16549,15 +16574,15 @@ mod tests {
         );
         assert!(
             coord
-                .try_lock_strm_dir(Path::new("/OtherDisk/movies/4k"))
+                .try_lock_strm_dir(Path::new(other_movies_4k))
                 .is_none(),
-            "absolute strm_sub_dir /OtherDisk/movies and its children must be locked"
+            "absolute strm_sub_dir {} and its children must be locked",
+            other_movies
         );
         assert!(
-            coord
-                .try_lock_strm_dir(Path::new("/OtherDisk/shows"))
-                .is_some(),
-            "unrelated /OtherDisk/shows must remain unlocked"
+            coord.try_lock_strm_dir(Path::new(other_shows)).is_some(),
+            "unrelated {} must remain unlocked",
+            other_shows
         );
 
         // 4. `JobControl` cancellation immediately aborts contended `strm_dir_locks` and `drive_locks`.
@@ -16565,11 +16590,8 @@ mod tests {
         let c_fs = coord.clone();
         let ctrl_fs_bg = ctrl_fs.clone();
         let fs_waiter = tokio::spawn(async move {
-            c_fs.lock_for_strm_dir_cancellable(
-                Path::new("/OtherDisk/movies/sub"),
-                Some(&ctrl_fs_bg),
-            )
-            .await
+            c_fs.lock_for_strm_dir_cancellable(Path::new(other_movies_sub), Some(&ctrl_fs_bg))
+                .await
         });
         tokio::time::sleep(Duration::from_millis(40)).await;
         ctrl_fs.cancel();
