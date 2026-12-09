@@ -693,8 +693,8 @@ pub fn is_protected_system_path(p: &Path) -> bool {
     false
 }
 
-pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
-    let Some(data_dir) = coord.db.data_dir() else {
+fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
+    let Some(data_dir) = data_dir else {
         return false;
     };
     let clean_p = strip_windows_verbatim_prefix(p);
@@ -708,6 +708,10 @@ pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
         }
     }
     false
+}
+
+pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
+    is_in_data_dir_path(coord.db.data_dir(), p)
 }
 
 pub fn has_operator_allowed_local_roots(coord: &SyncCoordinator) -> bool {
@@ -970,20 +974,28 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
     Ok(path_to_display_slash(&resolved))
 }
 
-fn is_path_within_allowed_roots(
-    coord: &SyncCoordinator,
+fn is_path_within_allowed_roots_for_data_dir(
+    data_dir: Option<&Path>,
     canonical_path: &Path,
     allowed_roots: &[PathBuf],
 ) -> bool {
     !is_protected_system_path(canonical_path)
-        && !is_in_data_dir(coord, canonical_path)
+        && !is_in_data_dir_path(data_dir, canonical_path)
         && allowed_roots
             .iter()
             .any(|root| canonical_path.starts_with(root))
 }
 
-fn resolve_allowed_existing_path_with_roots(
+fn is_path_within_allowed_roots(
     coord: &SyncCoordinator,
+    canonical_path: &Path,
+    allowed_roots: &[PathBuf],
+) -> bool {
+    is_path_within_allowed_roots_for_data_dir(coord.db.data_dir(), canonical_path, allowed_roots)
+}
+
+fn resolve_allowed_existing_path_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
     raw_path: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
@@ -1003,14 +1015,15 @@ fn resolve_allowed_existing_path_with_roots(
             }
             // Check whether the non-existent path would even fall inside an allowed root
             // so outside probes always receive an access-denied error instead of NotFound.
-            let _ = resolve_allowed_target_path_with_roots(coord, trimmed, allowed_roots)?;
+            let _ =
+                resolve_allowed_target_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
             bail!("本地路径 '{}' 不存在", trimmed);
         }
     };
     if is_protected_system_path(&canon) {
         bail!("{}禁止访问受保护的系统路径 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
-    if is_in_data_dir(coord, &canon) {
+    if is_in_data_dir_path(data_dir, &canon) {
         bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
     if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
@@ -1023,13 +1036,25 @@ fn resolve_allowed_existing_path_with_roots(
     Ok(canon)
 }
 
+fn resolve_allowed_existing_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_existing_path_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
 pub async fn resolve_allowed_existing_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     resolve_allowed_existing_path_with_roots(coord, raw_path, &allowed_roots)
 }
 
-fn resolve_allowed_target_path_with_roots(
-    coord: &SyncCoordinator,
+fn resolve_allowed_target_path_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
     raw_path: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
@@ -1046,7 +1071,7 @@ fn resolve_allowed_target_path_with_roots(
                 trimmed
             )
         })?;
-        if !is_path_within_allowed_roots(coord, &canon, allowed_roots) {
+        if !is_path_within_allowed_roots_for_data_dir(data_dir, &canon, allowed_roots) {
             bail!(
                 "{}路径 '{}' 不在允许的本地根目录范围内",
                 ACCESS_DENIED_PREFIX,
@@ -1057,14 +1082,14 @@ fn resolve_allowed_target_path_with_roots(
     }
 
     let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor(trimmed)?;
-    if is_in_data_dir(coord, &canon_ancestor) {
+    if is_in_data_dir_path(data_dir, &canon_ancestor) {
         bail!(
             "{}禁止访问应用数据目录 '{}'",
             ACCESS_DENIED_PREFIX,
             trimmed
         );
     }
-    if !is_path_within_allowed_roots(coord, &resolved, allowed_roots) {
+    if !is_path_within_allowed_roots_for_data_dir(data_dir, &resolved, allowed_roots) {
         bail!(
             "{}目标路径 '{}' 不在允许的本地根目录范围内",
             ACCESS_DENIED_PREFIX,
@@ -1074,13 +1099,25 @@ fn resolve_allowed_target_path_with_roots(
     Ok(resolved)
 }
 
+fn resolve_allowed_target_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_target_path_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
 pub async fn resolve_allowed_target_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
 }
 
-fn check_symlink_confined(
-    coord: &SyncCoordinator,
+fn check_symlink_confined_for_data_dir(
+    data_dir: Option<&Path>,
     p: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<bool> {
@@ -1093,7 +1130,7 @@ fn check_symlink_confined(
                 p.display()
             )
         })?;
-        if !is_path_within_allowed_roots(coord, &canon, allowed_roots) {
+        if !is_path_within_allowed_roots_for_data_dir(data_dir, &canon, allowed_roots) {
             bail!(
                 "{}拒绝跟随指向允许根目录之外的符号链接 '{}'",
                 ACCESS_DENIED_PREFIX,
@@ -1103,6 +1140,14 @@ fn check_symlink_confined(
         return Ok(true);
     }
     Ok(false)
+}
+
+fn check_symlink_confined(
+    coord: &SyncCoordinator,
+    p: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<bool> {
+    check_symlink_confined_for_data_dir(coord.db.data_dir(), p, allowed_roots)
 }
 
 fn ensure_tree_has_no_escaping_symlinks(
@@ -1849,102 +1894,120 @@ pub async fn search_files(coord: &SyncCoordinator, q: &FmSearchQuery) -> Result<
 
     if q.medium == "local" {
         let allowed_roots = collect_allowed_local_roots(coord).await?;
-        let root = resolve_allowed_existing_path_with_roots(coord, q.root_path.trim(), &allowed_roots)?;
-        if !root.is_dir() {
-            bail!("搜索根目录 '{}' 不是目录", q.root_path);
-        }
-        let kw_low = kw.to_lowercase();
-        let mut entries = Vec::new();
-        let mut scanned = 0usize;
-        let mut truncated = false;
-        for entry in WalkDir::new(&root)
-            .follow_links(false)
-            .max_depth(12)
-            .into_iter()
-            .flatten()
-        {
-            if entry.depth() == 0 {
-                continue;
+        let data_dir = coord.db.data_dir().map(Path::to_path_buf);
+        let root_path = q.root_path.clone();
+        let kw_owned = kw.to_string();
+        let kind = q.kind.clone();
+        return tokio::task::spawn_blocking(move || {
+            let root = resolve_allowed_existing_path_with_roots_for_data_dir(
+                data_dir.as_deref(),
+                root_path.trim(),
+                &allowed_roots,
+            )?;
+            if !root.is_dir() {
+                bail!("搜索根目录 '{}' 不是目录", root_path);
             }
-            let p = entry.path();
-            if check_symlink_confined(coord, p, &allowed_roots).is_err() {
-                continue;
-            }
-            if let Ok(canon_p) = canonicalize_clean(p) {
-                if !is_path_within_allowed_roots(coord, &canon_p, &allowed_roots) {
+            let kw_low = kw_owned.to_lowercase();
+            let mut entries = Vec::new();
+            let mut scanned = 0usize;
+            let mut truncated = false;
+            for entry in WalkDir::new(&root)
+                .follow_links(false)
+                .max_depth(12)
+                .into_iter()
+                .flatten()
+            {
+                if entry.depth() == 0 {
                     continue;
                 }
-            } else {
-                continue;
+                let p = entry.path();
+                if check_symlink_confined_for_data_dir(data_dir.as_deref(), p, &allowed_roots)
+                    .is_err()
+                {
+                    continue;
+                }
+                if let Ok(canon_p) = canonicalize_clean(p) {
+                    if !is_path_within_allowed_roots_for_data_dir(
+                        data_dir.as_deref(),
+                        &canon_p,
+                        &allowed_roots,
+                    ) {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+                scanned += 1;
+                if scanned > 40_000 {
+                    truncated = true;
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.to_lowercase().contains(&kw_low) {
+                    continue;
+                }
+                let is_dir = entry.file_type().is_dir();
+                let (ext, media_kind) = classify_media_kind(&name, is_dir);
+                let keep = match kind.as_str() {
+                    "dir" => is_dir,
+                    "video" => media_kind == "video",
+                    "strm" => media_kind == "strm",
+                    "subtitle" => media_kind == "subtitle",
+                    "image" => media_kind == "image",
+                    "meta" => matches!(ext.as_str(), ".nfo" | ".xml" | ".json" | ".txt"),
+                    _ => true,
+                };
+                if !keep {
+                    continue;
+                }
+                let meta = entry.metadata().ok();
+                let size = if is_dir {
+                    0
+                } else {
+                    meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
+                };
+                let modified_time = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let full_s = p.to_string_lossy().replace('\\', "/");
+                let parent_s = p
+                    .parent()
+                    .map(|x| x.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let strm_target = if media_kind == "strm" {
+                    read_strm_first_line(p)
+                } else {
+                    None
+                };
+                entries.push(FmEntry {
+                    id: full_s.clone(),
+                    name,
+                    path: full_s,
+                    parent_id: parent_s,
+                    is_dir,
+                    size,
+                    modified_time,
+                    ext,
+                    media_kind,
+                    strm_target,
+                });
+                if entries.len() >= limit {
+                    truncated = true;
+                    break;
+                }
             }
-            scanned += 1;
-            if scanned > 40_000 {
-                truncated = true;
-                break;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.to_lowercase().contains(&kw_low) {
-                continue;
-            }
-            let is_dir = entry.file_type().is_dir();
-            let (ext, media_kind) = classify_media_kind(&name, is_dir);
-            let keep = match q.kind.as_str() {
-                "dir" => is_dir,
-                "video" => media_kind == "video",
-                "strm" => media_kind == "strm",
-                "subtitle" => media_kind == "subtitle",
-                "image" => media_kind == "image",
-                "meta" => matches!(ext.as_str(), ".nfo" | ".xml" | ".json" | ".txt"),
-                _ => true,
-            };
-            if !keep {
-                continue;
-            }
-            let meta = entry.metadata().ok();
-            let size = if is_dir {
-                0
-            } else {
-                meta.as_ref().map(|m| m.len() as i64).unwrap_or(0)
-            };
-            let modified_time = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let full_s = p.to_string_lossy().replace('\\', "/");
-            let parent_s = p
-                .parent()
-                .map(|x| x.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let strm_target = if media_kind == "strm" {
-                read_strm_first_line(p)
-            } else {
-                None
-            };
-            entries.push(FmEntry {
-                id: full_s.clone(),
-                name,
-                path: full_s,
-                parent_id: parent_s,
-                is_dir,
-                size,
-                modified_time,
-                ext,
-                media_kind,
-                strm_target,
-            });
-            if entries.len() >= limit {
-                truncated = true;
-                break;
-            }
-        }
-        return Ok(FmSearchResp {
-            medium: "local".into(),
-            query: kw.to_string(),
-            truncated,
-            entries,
-        });
+            Ok(FmSearchResp {
+                medium: "local".into(),
+                query: kw_owned,
+                truncated,
+                entries,
+            })
+        })
+        .await
+        .map_err(|e| anyhow!("local search task failed: {}", e))?;
     }
 
     // GDrive indexed SQLite search
@@ -4505,91 +4568,98 @@ pub async fn compare_cloud_vs_local_strm(
     };
 
     let allowed_roots = collect_allowed_local_roots(coord).await?;
-    let local_strm_dir = resolve_allowed_target_path_with_roots(
-        coord,
-        &local_strm_dir.to_string_lossy(),
-        &allowed_roots,
-    )?;
-    let mut expected_rel_strms: HashSet<String> = HashSet::new();
-    let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
-    let mut matched_count = 0usize;
+    let data_dir = coord.db.data_dir().map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || {
+        let local_strm_dir = resolve_allowed_target_path_with_roots_for_data_dir(
+            data_dir.as_deref(),
+            &local_strm_dir.to_string_lossy(),
+            &allowed_roots,
+        )?;
+        let mut expected_rel_strms: HashSet<String> = HashSet::new();
+        let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
+        let mut matched_count = 0usize;
 
-    for (node, rel_path) in sub {
-        if node.is_dir {
-            continue;
-        }
-        let ext = file_ext_lower(&node.name);
-        if !strm_exts.contains(&ext) {
-            continue;
-        }
-        if node.size > 0 && node.size < min_bytes {
-            continue;
-        }
-        let sp = match target_strm_file_path(&local_strm_dir, &rel_path) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(
-                    rel = %rel_path,
-                    error = %e,
-                    "Skipping unsafe STRM path during folder compare"
-                );
+        for (node, rel_path) in sub {
+            if node.is_dir {
                 continue;
             }
-        };
-        let strm_rel = sp
-            .strip_prefix(&local_strm_dir)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| rel_path.clone());
-        if !expected_rel_strms.insert(strm_rel) {
-            continue;
+            let ext = file_ext_lower(&node.name);
+            if !strm_exts.contains(&ext) {
+                continue;
+            }
+            if node.size > 0 && node.size < min_bytes {
+                continue;
+            }
+            let sp = match target_strm_file_path(&local_strm_dir, &rel_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %rel_path,
+                        error = %e,
+                        "Skipping unsafe STRM path during folder compare"
+                    );
+                    continue;
+                }
+            };
+            let strm_rel = sp
+                .strip_prefix(&local_strm_dir)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| rel_path.clone());
+            if !expected_rel_strms.insert(strm_rel) {
+                continue;
+            }
+            if sp.exists() {
+                matched_count += 1;
+            } else if missing_local.len() < 500 {
+                missing_local.push(FmCompareMissingItem {
+                    node_id: node.id,
+                    rel_path,
+                    size: node.size,
+                });
+            }
         }
-        if sp.exists() {
-            matched_count += 1;
-        } else if missing_local.len() < 500 {
-            missing_local.push(FmCompareMissingItem {
-                node_id: node.id,
-                rel_path,
-                size: node.size,
-            });
-        }
-    }
 
-    let mut orphan_local: Vec<FmCompareOrphanItem> = Vec::new();
-    if local_strm_dir.exists() {
-        for entry in WalkDir::new(&local_strm_dir)
-            .follow_links(false)
-            .into_iter()
-            .flatten()
-        {
-            let p = entry.path();
-            if check_symlink_confined(coord, p, &allowed_roots).is_err() {
-                continue;
-            }
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            if file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm" {
-                continue;
-            }
-            if let Ok(rel) = p.strip_prefix(&local_strm_dir) {
-                let rel_s = rel.to_string_lossy().replace('\\', "/");
-                if !expected_rel_strms.contains(&rel_s) && orphan_local.len() < 500 {
-                    orphan_local.push(FmCompareOrphanItem {
-                        local_path: p.to_string_lossy().replace('\\', "/"),
-                        rel_path: rel_s,
-                    });
+        let mut orphan_local: Vec<FmCompareOrphanItem> = Vec::new();
+        if local_strm_dir.exists() {
+            for entry in WalkDir::new(&local_strm_dir)
+                .follow_links(false)
+                .into_iter()
+                .flatten()
+            {
+                let p = entry.path();
+                if check_symlink_confined_for_data_dir(data_dir.as_deref(), p, &allowed_roots)
+                    .is_err()
+                {
+                    continue;
+                }
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                if file_ext_lower(&entry.file_name().to_string_lossy()) != ".strm" {
+                    continue;
+                }
+                if let Ok(rel) = p.strip_prefix(&local_strm_dir) {
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    if !expected_rel_strms.contains(&rel_s) && orphan_local.len() < 500 {
+                        orphan_local.push(FmCompareOrphanItem {
+                            local_path: p.to_string_lossy().replace('\\', "/"),
+                            rel_path: rel_s,
+                        });
+                    }
                 }
             }
         }
-    }
 
-    Ok(FmCompareStrmResp {
-        cloud_path,
-        local_strm_dir: path_to_display_slash(&local_strm_dir),
-        matched_count,
-        missing_local,
-        orphan_local,
+        Ok(FmCompareStrmResp {
+            cloud_path,
+            local_strm_dir: path_to_display_slash(&local_strm_dir),
+            matched_count,
+            missing_local,
+            orphan_local,
+        })
     })
+    .await
+    .map_err(|e| anyhow!("compare strm task failed: {}", e))?
 }
 
 pub async fn notify_refresh_paths(
@@ -4695,77 +4765,137 @@ pub async fn organize_local_dir(
     req: &FmLocalOrganizeReq,
 ) -> Result<FmLocalOrganizeResp> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
-    let root =
-        resolve_allowed_existing_path_with_roots(coord, req.root_path.trim(), &allowed_roots)?;
-    if is_protected_system_path(&root) {
-        bail!("{}禁止对系统根目录执行整理", ACCESS_DENIED_PREFIX);
-    }
-    if !root.is_dir() {
-        bail!("本地目录 '{}' 不是目录", req.root_path);
-    }
+    let data_dir = coord.db.data_dir().map(Path::to_path_buf);
+    let root_path = req.root_path.clone();
+    let dry_run = req.dry_run;
+    let clean_zero_files = req.clean_zero_files;
+    let clean_orphan_metas = req.clean_orphan_metas;
+    let clean_empty_dirs = req.clean_empty_dirs;
 
-    let mut resp = FmLocalOrganizeResp {
-        root_path: path_to_display_slash(&root),
-        dry_run: req.dry_run,
-        empty_dirs: 0,
-        orphan_metas: 0,
-        zero_files: 0,
-        deleted_total: 0,
-        items: Vec::new(),
-        errors: Vec::new(),
-    };
-
-    // Index which directories (and their ancestors) contain at least one video or .strm file
-    let mut dirs_with_media: HashSet<PathBuf> = HashSet::new();
-    let mut dirs_with_descendant_media: HashSet<PathBuf> = HashSet::new();
-    let mut all_files: Vec<PathBuf> = Vec::new();
-    let mut all_dirs: Vec<PathBuf> = Vec::new();
-
-    for entry in WalkDir::new(&root).follow_links(false).into_iter().flatten() {
-        let p = entry.path().to_path_buf();
-        if let Err(e) = check_symlink_confined(coord, &p, &allowed_roots) {
-            resp.errors.push(e.to_string());
-            continue;
+    tokio::task::spawn_blocking(move || {
+        let root = resolve_allowed_existing_path_with_roots_for_data_dir(
+            data_dir.as_deref(),
+            root_path.trim(),
+            &allowed_roots,
+        )?;
+        if is_protected_system_path(&root) {
+            bail!("{}禁止对系统根目录执行整理", ACCESS_DENIED_PREFIX);
         }
-        if entry.path_is_symlink() {
-            // Never follow or delete symlinks during local organize
-            continue;
+        if !root.is_dir() {
+            bail!("本地目录 '{}' 不是目录", root_path);
         }
-        if entry.file_type().is_dir() {
-            if p != root {
-                all_dirs.push(p);
+
+        let mut resp = FmLocalOrganizeResp {
+            root_path: path_to_display_slash(&root),
+            dry_run,
+            empty_dirs: 0,
+            orphan_metas: 0,
+            zero_files: 0,
+            deleted_total: 0,
+            items: Vec::new(),
+            errors: Vec::new(),
+        };
+
+        // Index which directories (and their ancestors) contain at least one video or .strm file
+        let mut dirs_with_media: HashSet<PathBuf> = HashSet::new();
+        let mut dirs_with_descendant_media: HashSet<PathBuf> = HashSet::new();
+        let mut all_files: Vec<PathBuf> = Vec::new();
+        let mut all_dirs: Vec<PathBuf> = Vec::new();
+
+        for entry in WalkDir::new(&root).follow_links(false).into_iter().flatten() {
+            let p = entry.path().to_path_buf();
+            if let Err(e) =
+                check_symlink_confined_for_data_dir(data_dir.as_deref(), &p, &allowed_roots)
+            {
+                resp.errors.push(e.to_string());
+                continue;
             }
-        } else if entry.file_type().is_file() {
-            let fname = entry.file_name().to_string_lossy();
-            let ext = file_ext_lower(&fname);
-            if ext == ".strm" || VIDEO_EXTS.contains(&ext.as_str()) {
-                if let Some(parent) = p.parent() {
-                    dirs_with_media.insert(parent.to_path_buf());
-                    let mut cur = parent.to_path_buf();
-                    while cur.starts_with(&root) {
-                        dirs_with_descendant_media.insert(cur.clone());
-                        match cur.parent() {
-                            Some(pp) if pp != cur => cur = pp.to_path_buf(),
-                            _ => break,
+            if entry.path_is_symlink() {
+                // Never follow or delete symlinks during local organize
+                continue;
+            }
+            if entry.file_type().is_dir() {
+                if p != root {
+                    all_dirs.push(p);
+                }
+            } else if entry.file_type().is_file() {
+                let fname = entry.file_name().to_string_lossy();
+                let ext = file_ext_lower(&fname);
+                if ext == ".strm" || VIDEO_EXTS.contains(&ext.as_str()) {
+                    if let Some(parent) = p.parent() {
+                        dirs_with_media.insert(parent.to_path_buf());
+                        let mut cur = parent.to_path_buf();
+                        while cur.starts_with(&root) {
+                            dirs_with_descendant_media.insert(cur.clone());
+                            match cur.parent() {
+                                Some(pp) if pp != cur => cur = pp.to_path_buf(),
+                                _ => break,
+                            }
                         }
                     }
                 }
+                all_files.push(p);
             }
-            all_files.push(p);
         }
-    }
 
-    let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
+        let mut deleted_paths: HashSet<PathBuf> = HashSet::new();
 
-    // 1. 0-byte files
-    if req.clean_zero_files {
-        for f in &all_files {
-            if std::fs::symlink_metadata(f)
-                .map(|m| !m.file_type().is_symlink() && m.len() == 0)
-                .unwrap_or(false)
-            {
-                resp.zero_files += 1;
-                if !req.dry_run {
+        // 1. 0-byte files
+        if clean_zero_files {
+            for f in &all_files {
+                if std::fs::symlink_metadata(f)
+                    .map(|m| !m.file_type().is_symlink() && m.len() == 0)
+                    .unwrap_or(false)
+                {
+                    resp.zero_files += 1;
+                    if !dry_run {
+                        match std::fs::remove_file(f) {
+                            Ok(_) => {
+                                resp.deleted_total += 1;
+                                deleted_paths.insert(f.clone());
+                            }
+                            Err(e) => resp.errors.push(format!("{}: {}", f.display(), e)),
+                        }
+                    } else {
+                        deleted_paths.insert(f.clone());
+                    }
+                    if resp.items.len() < 300 {
+                        resp.items.push(FmLocalOrganizeItem {
+                            kind: "zero_file".into(),
+                            path: f.to_string_lossy().replace('\\', "/"),
+                            detail: "0 字节空文件".into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Orphan metadata files (NFO/images/subtitles in folders with no video/STRM)
+        if clean_orphan_metas {
+            for f in &all_files {
+                if deleted_paths.contains(f) {
+                    continue;
+                }
+                let fname = f
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let ext = file_ext_lower(&fname);
+                if !META_ORGANIZE_EXTS.contains(&ext.as_str()) {
+                    continue;
+                }
+                let Some(parent) = f.parent() else { continue };
+                if dirs_with_media.contains(parent) {
+                    continue;
+                }
+                // Protect show-root metadata if any child Season folder still has media
+                if SHOW_ROOT_META_NAMES.contains(&fname.as_str())
+                    && dirs_with_descendant_media.contains(parent)
+                {
+                    continue;
+                }
+                resp.orphan_metas += 1;
+                if !dry_run {
                     match std::fs::remove_file(f) {
                         Ok(_) => {
                             resp.deleted_total += 1;
@@ -4778,102 +4908,58 @@ pub async fn organize_local_dir(
                 }
                 if resp.items.len() < 300 {
                     resp.items.push(FmLocalOrganizeItem {
-                        kind: "zero_file".into(),
+                        kind: "orphan_meta".into(),
                         path: f.to_string_lossy().replace('\\', "/"),
-                        detail: "0 字节空文件".into(),
+                        detail: "所在目录无对应视频或 STRM".into(),
                     });
                 }
             }
         }
-    }
 
-    // 2. Orphan metadata files (NFO/images/subtitles in folders with no video/STRM)
-    if req.clean_orphan_metas {
-        for f in &all_files {
-            if deleted_paths.contains(f) {
-                continue;
-            }
-            let fname = f
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            let ext = file_ext_lower(&fname);
-            if !META_ORGANIZE_EXTS.contains(&ext.as_str()) {
-                continue;
-            }
-            let Some(parent) = f.parent() else { continue };
-            if dirs_with_media.contains(parent) {
-                continue;
-            }
-            // Protect show-root metadata if any child Season folder still has media
-            if SHOW_ROOT_META_NAMES.contains(&fname.as_str())
-                && dirs_with_descendant_media.contains(parent)
-            {
-                continue;
-            }
-            resp.orphan_metas += 1;
-            if !req.dry_run {
-                match std::fs::remove_file(f) {
-                    Ok(_) => {
-                        resp.deleted_total += 1;
-                        deleted_paths.insert(f.clone());
-                    }
-                    Err(e) => resp.errors.push(format!("{}: {}", f.display(), e)),
-                }
-            } else {
-                deleted_paths.insert(f.clone());
-            }
-            if resp.items.len() < 300 {
-                resp.items.push(FmLocalOrganizeItem {
-                    kind: "orphan_meta".into(),
-                    path: f.to_string_lossy().replace('\\', "/"),
-                    detail: "所在目录无对应视频或 STRM".into(),
-                });
-            }
-        }
-    }
-
-    // 3. Bottom-up empty directories
-    if req.clean_empty_dirs {
-        all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
-        for d in all_dirs {
-            let is_empty_after = if req.dry_run {
-                std::fs::read_dir(&d)
-                    .map(|rd| {
-                        rd.flatten()
-                            .all(|e| deleted_paths.contains(&e.path()))
-                    })
-                    .unwrap_or(false)
-            } else {
-                std::fs::read_dir(&d)
-                    .map(|mut rd| rd.next().is_none())
-                    .unwrap_or(false)
-            };
-            if is_empty_after {
-                resp.empty_dirs += 1;
-                if !req.dry_run {
-                    match std::fs::remove_dir(&d) {
-                        Ok(_) => {
-                            resp.deleted_total += 1;
-                            deleted_paths.insert(d.clone());
-                        }
-                        Err(e) => resp.errors.push(format!("{}: {}", d.display(), e)),
-                    }
+        // 3. Bottom-up empty directories
+        if clean_empty_dirs {
+            all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+            for d in all_dirs {
+                let is_empty_after = if dry_run {
+                    std::fs::read_dir(&d)
+                        .map(|rd| {
+                            rd.flatten()
+                                .all(|e| deleted_paths.contains(&e.path()))
+                        })
+                        .unwrap_or(false)
                 } else {
-                    deleted_paths.insert(d.clone());
-                }
-                if resp.items.len() < 300 {
-                    resp.items.push(FmLocalOrganizeItem {
-                        kind: "empty_dir".into(),
-                        path: d.to_string_lossy().replace('\\', "/"),
-                        detail: "空文件夹".into(),
-                    });
+                    std::fs::read_dir(&d)
+                        .map(|mut rd| rd.next().is_none())
+                        .unwrap_or(false)
+                };
+                if is_empty_after {
+                    resp.empty_dirs += 1;
+                    if !dry_run {
+                        match std::fs::remove_dir(&d) {
+                            Ok(_) => {
+                                resp.deleted_total += 1;
+                                deleted_paths.insert(d.clone());
+                            }
+                            Err(e) => resp.errors.push(format!("{}: {}", d.display(), e)),
+                        }
+                    } else {
+                        deleted_paths.insert(d.clone());
+                    }
+                    if resp.items.len() < 300 {
+                        resp.items.push(FmLocalOrganizeItem {
+                            kind: "empty_dir".into(),
+                            path: d.to_string_lossy().replace('\\', "/"),
+                            detail: "空文件夹".into(),
+                        });
+                    }
                 }
             }
         }
-    }
 
-    Ok(resp)
+        Ok(resp)
+    })
+    .await
+    .map_err(|e| anyhow!("organize local dir task failed: {}", e))?
 }
 
 #[cfg(test)]

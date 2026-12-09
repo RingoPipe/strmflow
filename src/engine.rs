@@ -1,4 +1,4 @@
-use crate::db::{BlockingDb, Database};
+use crate::db::{BlockingReadDb, BlockingWriteDb, Database};
 use crate::gdrive::{DriveChangeEntry, GoogleDriveHub, PoolErrorKind};
 use crate::integrations::{
     is_strict_descendant_path, norm_slash_path, IntegrationDispatcher, RcloneRefreshHint,
@@ -367,7 +367,7 @@ struct PendingTaskDownstream {
 /// In-memory view of staged incremental mutations applied on top of SQLite `gd_nodes`.
 /// Allows path resolution, subtree listing, and surviving-sibling checks to run identically
 /// for both `dry_run` and real runs BEFORE committing to SQLite atomically with `start_page_token`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct StagedTreeOverlay {
     pub(crate) upserted: HashMap<String, CloudNode>,
     pub(crate) deleted_dir_ids: Vec<String>,
@@ -393,7 +393,7 @@ impl StagedTreeOverlay {
         self.deleted_dir_ids.push(folder_id);
     }
 
-    fn get_effective_node(&self, db: &BlockingDb, id: &str) -> Result<Option<CloudNode>> {
+    fn get_effective_node(&self, db: &BlockingReadDb, id: &str) -> Result<Option<CloudNode>> {
         if self.deleted_id_set.contains(id) {
             return Ok(None);
         }
@@ -406,20 +406,7 @@ impl StagedTreeOverlay {
         }
     }
 
-    async fn get_effective_node_async(&self, db: &Database, id: &str) -> Result<Option<CloudNode>> {
-        if self.deleted_id_set.contains(id) {
-            return Ok(None);
-        }
-        if let Some(n) = self.upserted.get(id) {
-            return Ok(if n.trashed { None } else { Some(n.clone()) });
-        }
-        match db.get_node(id).await? {
-            Some(n) if !n.trashed => Ok(Some(n)),
-            _ => Ok(None),
-        }
-    }
-
-    pub(crate) fn resolve_node_path(&self, db: &BlockingDb, id: &str) -> Result<Option<String>> {
+    pub(crate) fn resolve_node_path(&self, db: &BlockingReadDb, id: &str) -> Result<Option<String>> {
         let mut parts = Vec::new();
         let mut cur = id.to_string();
         let mut visited = HashSet::new();
@@ -440,35 +427,69 @@ impl StagedTreeOverlay {
         Ok(None)
     }
 
+    pub(crate) fn resolve_node_paths_batch(
+        &self,
+        db: &BlockingReadDb,
+        ids: &[Option<String>],
+    ) -> Result<Vec<Option<String>>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for maybe_id in ids {
+            let path = match maybe_id {
+                Some(id) => self.resolve_node_path(db, id)?,
+                None => None,
+            };
+            out.push(path);
+        }
+        Ok(out)
+    }
+
+    /// Walks ancestors from `start_parent_id` inside a single blocking DB session and returns the
+    /// first missing ancestor ID that needs to be fetched from Google Drive, or `None` if the
+    /// chain reaches the drive root / a cycle / a previously failed parent / `max_hops`.
+    pub(crate) fn find_first_missing_ancestor(
+        &self,
+        db: &BlockingReadDb,
+        drive_id: &str,
+        start_parent_id: &str,
+        max_hops: usize,
+        failed_parent_ids: &HashSet<String>,
+    ) -> Result<(Option<String>, usize)> {
+        let mut cur_pid = start_parent_id.to_string();
+        let mut hops = 0usize;
+        let mut visited = HashSet::new();
+        while !cur_pid.is_empty() && cur_pid != drive_id && hops < max_hops {
+            if !visited.insert(cur_pid.clone()) || failed_parent_ids.contains(&cur_pid) {
+                return Ok((None, hops));
+            }
+            if let Some(existing) = self.get_effective_node(db, &cur_pid)? {
+                cur_pid = existing.parent_id;
+                hops += 1;
+                continue;
+            }
+            if self.upserted.contains_key(&cur_pid) || db.get_node(&cur_pid)?.is_some() {
+                // Present in overlay or DB as trashed/deleted: do not backfill.
+                return Ok((None, hops));
+            }
+            return Ok((Some(cur_pid), hops));
+        }
+        Ok((None, hops))
+    }
+
+    #[allow(dead_code)]
     pub(crate) async fn resolve_node_path_async(
         &self,
         db: &Database,
         id: &str,
     ) -> Result<Option<String>> {
-        let mut parts = Vec::new();
-        let mut cur = id.to_string();
-        let mut visited = HashSet::new();
-        while !cur.is_empty() {
-            if !visited.insert(cur.clone()) {
-                return Ok(None);
-            }
-            let Some(node) = self.get_effective_node_async(db, &cur).await? else {
-                return Ok(None);
-            };
-            parts.push(Database::sanitize_drive_segment(&node.name));
-            if node.parent_id.is_empty() || node.id == node.drive_id {
-                parts.reverse();
-                return Ok(Some(format!("/{}", parts.join("/"))));
-            }
-            cur = node.parent_id;
-        }
-        Ok(None)
+        let ov = self.clone();
+        let id = id.to_string();
+        db.run_blocking(move |bdb| ov.resolve_node_path(&bdb, &id))
+            .await
     }
 
-    #[allow(dead_code)]
     pub(crate) fn find_surviving_sibling(
         &self,
-        db: &BlockingDb,
+        db: &BlockingReadDb,
         drive_id: &str,
         parent_id: &str,
         name: &str,
@@ -532,26 +553,20 @@ impl StagedTreeOverlay {
                 return Ok(true);
             }
         }
-        for n in db.list_siblings_by_name(drive_id, parent_id, name).await? {
-            if n.id == excluded_id || self.deleted_id_set.contains(&n.id) {
-                continue;
-            }
-            if let Some(ov) = self.upserted.get(&n.id) {
-                if ov.trashed || ov.parent_id != parent_id || ov.name != name {
-                    continue;
-                }
-            }
-            if self.resolve_node_path_async(db, &n.id).await?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let ov = self.clone();
+        let drive_id = drive_id.to_string();
+        let parent_id = parent_id.to_string();
+        let name = name.to_string();
+        let excluded_id = excluded_id.to_string();
+        db.run_blocking(move |bdb| {
+            ov.find_surviving_sibling(&bdb, &drive_id, &parent_id, &name, &excluded_id)
+        })
+        .await
     }
 
-    #[allow(dead_code)]
     pub(crate) fn list_subtree_files_with_rel_path(
         &self,
-        db: &BlockingDb,
+        db: &BlockingReadDb,
         drive_id: &str,
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
@@ -616,55 +631,13 @@ impl StagedTreeOverlay {
         drive_id: &str,
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
-        let mut upserted_by_parent: HashMap<&str, Vec<&CloudNode>> = HashMap::new();
-        for n in self.upserted.values() {
-            if n.drive_id == drive_id && !n.trashed && !self.deleted_id_set.contains(&n.id) {
-                upserted_by_parent
-                    .entry(n.parent_id.as_str())
-                    .or_default()
-                    .push(n);
-            }
-        }
-
-        let mut out = Vec::new();
-        let mut queue: Vec<(String, String)> = vec![(root_folder_id.to_string(), String::new())];
-        let mut visited_dirs: HashSet<String> = HashSet::new();
-        visited_dirs.insert(root_folder_id.to_string());
-
-        while let Some((dir_id, prefix)) = queue.pop() {
-            let mut children: HashMap<String, CloudNode> = HashMap::new();
-            for db_child in db.list_direct_children_alive(drive_id, &dir_id).await? {
-                if self.deleted_id_set.contains(&db_child.id) {
-                    continue;
-                }
-                if let Some(ov) = self.upserted.get(&db_child.id) {
-                    if !ov.trashed && ov.parent_id == dir_id {
-                        children.insert(ov.id.clone(), ov.clone());
-                    }
-                } else {
-                    children.insert(db_child.id.clone(), db_child);
-                }
-            }
-            if let Some(ov_list) = upserted_by_parent.get(dir_id.as_str()) {
-                for ov in ov_list {
-                    children.insert(ov.id.clone(), (*ov).clone());
-                }
-            }
-
-            for child in children.into_values() {
-                let seg = Database::sanitize_drive_segment(&child.name);
-                let rel = if prefix.is_empty() {
-                    seg
-                } else {
-                    format!("{}/{}", prefix, seg)
-                };
-                if child.is_dir && visited_dirs.insert(child.id.clone()) {
-                    queue.push((child.id.clone(), rel.clone()));
-                }
-                out.push((child, rel));
-            }
-        }
-        Ok(out)
+        let ov = self.clone();
+        let drive_id = drive_id.to_string();
+        let root_folder_id = root_folder_id.to_string();
+        db.run_blocking(move |bdb| {
+            ov.list_subtree_files_with_rel_path(&bdb, &drive_id, &root_folder_id)
+        })
+        .await
     }
 
     pub(crate) fn ordered_upserts(&self) -> Vec<CloudNode> {
@@ -2321,7 +2294,7 @@ impl SyncCoordinator {
 
     /// Read-only staging of window changes against `db` without mutating SQLite.
     fn stage_window_changes(
-        db: &BlockingDb,
+        db: &BlockingReadDb,
         coalesced: Vec<DriveChangeEntry>,
     ) -> Result<(StagedTreeOverlay, Vec<RcloneRefreshHint>, Vec<String>, bool)> {
         let mut rclone_hints = Vec::new();
@@ -2572,7 +2545,7 @@ impl SyncCoordinator {
     }
 
     fn apply_window_changes_to_db(
-        db: &BlockingDb,
+        db: &BlockingWriteDb,
         drive_id: &str,
         coalesced: Vec<DriveChangeEntry>,
         token_to_commit: Option<&str>,
@@ -2987,18 +2960,31 @@ impl SyncCoordinator {
                 }
             }
 
-            // Active ancestor backfill for orphan nodes whose parent directory is missing from local tree
+            // Active ancestor backfill for orphan nodes whose parent directory is missing from local tree.
+            // Batch initial path resolution into a single run_blocking call to avoid N+1 spawn_blocking loops.
             const MAX_BACKFILL_CALLS_PER_BATCH: usize = 64;
             const MAX_BACKFILL_HOPS_PER_NODE: usize = 32;
             let mut backfill_calls = 0usize;
             let mut backfilled_ancestors = 0usize;
             let mut failed_parent_ids: HashSet<String> = HashSet::new();
 
-            for sc in &staged_alive {
+            let initial_node_ids: Vec<Option<String>> = staged_alive
+                .iter()
+                .map(|sc| sc.entry.node.as_ref().map(|n| n.id.clone()))
+                .collect();
+            let initial_paths = {
+                let ov = overlay.clone();
+                let ids = initial_node_ids.clone();
+                self.db
+                    .run_blocking(move |bdb| ov.resolve_node_paths_batch(&bdb, &ids))
+                    .await?
+            };
+
+            for (idx, sc) in staged_alive.iter().enumerate() {
                 let Some(ref node) = sc.entry.node else {
                     continue;
                 };
-                if overlay.resolve_node_path_async(&self.db, &node.id).await?.is_some() {
+                if initial_paths.get(idx).and_then(|p| p.as_ref()).is_some() {
                     continue;
                 }
                 let mut cur_pid = node.parent_id.clone();
@@ -3008,22 +2994,31 @@ impl SyncCoordinator {
                     && hops < MAX_BACKFILL_HOPS_PER_NODE
                     && backfill_calls < MAX_BACKFILL_CALLS_PER_BATCH
                 {
-                    if failed_parent_ids.contains(&cur_pid)
-                        || overlay.upserted.contains_key(&cur_pid)
-                        || self.db.get_node(&cur_pid).await?.is_some()
-                    {
-                        // If parent exists in overlay/DB, advance up through it in case a higher ancestor is missing
-                        if let Some(existing) = overlay.get_effective_node_async(&self.db, &cur_pid).await? {
-                            cur_pid = existing.parent_id;
-                            hops += 1;
-                            continue;
-                        }
+                    let ov = overlay.clone();
+                    let drive_id_q = drive.drive_id.clone();
+                    let cur_pid_q = cur_pid.clone();
+                    let failed_q = failed_parent_ids.clone();
+                    let remaining_hops = MAX_BACKFILL_HOPS_PER_NODE - hops;
+                    let (missing_pid, walked_hops) = self
+                        .db
+                        .run_blocking(move |bdb| {
+                            ov.find_first_missing_ancestor(
+                                &bdb,
+                                &drive_id_q,
+                                &cur_pid_q,
+                                remaining_hops,
+                                &failed_q,
+                            )
+                        })
+                        .await?;
+                    hops += walked_hops;
+                    let Some(fetch_pid) = missing_pid else {
                         break;
-                    }
+                    };
                     backfill_calls += 1;
                     match self
                         .gdrive
-                        .fetch_file_node_by_id(&watch_acc, &drive.drive_id, drive.is_team_drive, &cur_pid)
+                        .fetch_file_node_by_id(&watch_acc, &drive.drive_id, drive.is_team_drive, &fetch_pid)
                         .await
                     {
                         Ok(Some(parent_node)) => {
@@ -3034,7 +3029,7 @@ impl SyncCoordinator {
                             hops += 1;
                         }
                         Ok(None) | Err(_) => {
-                            failed_parent_ids.insert(cur_pid);
+                            failed_parent_ids.insert(fetch_pid);
                             break;
                         }
                     }
@@ -3051,14 +3046,18 @@ impl SyncCoordinator {
                 );
             }
 
+            let final_paths = if backfilled_ancestors > 0 {
+                let ov = overlay.clone();
+                self.db
+                    .run_blocking(move |bdb| ov.resolve_node_paths_batch(&bdb, &initial_node_ids))
+                    .await?
+            } else {
+                initial_paths
+            };
+
             let mut orphan_alive_count = 0usize;
             let mut resolved_changes = Vec::with_capacity(staged_alive.len() + staged_deleted.len());
-            for sc in staged_alive {
-                let new_path = if let Some(ref node) = sc.entry.node {
-                    overlay.resolve_node_path_async(&self.db, &node.id).await?
-                } else {
-                    None
-                };
+            for (sc, new_path) in staged_alive.into_iter().zip(final_paths.into_iter()) {
                 if new_path.is_none() && sc.entry.node.is_some() {
                     orphan_alive_count += 1;
                 }

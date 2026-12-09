@@ -135,23 +135,73 @@ struct DatabaseInner {
     query_stats: QueryStatsInner,
 }
 
-/// Restricted synchronous SQLite handle accessible only inside `Database::run_blocking` /
+#[derive(Clone, Copy)]
+enum ReadConnSource {
+    ReaderPool { reader_permit_held: bool },
+    WriterConn { writer_permit_held: bool },
+}
+
+enum ReadConnGuard<'a> {
+    Reader(ReaderGuard<'a>),
+    Writer(parking_lot::MutexGuard<'a, Connection>),
+}
+
+impl Deref for ReadConnGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            ReadConnGuard::Reader(g) => g,
+            ReadConnGuard::Writer(g) => g,
+        }
+    }
+}
+
+/// Restricted read-only synchronous SQLite handle accessible only inside
+/// `Database::run_blocking` closures (and `#[cfg(test)]`).
+///
+/// Keeping write methods exclusively on `BlockingWriteDb` ensures the compiler rejects
+/// accidental writes inside read-only `run_blocking` closures (which only hold a reader permit).
+pub struct BlockingReadDb {
+    inner: Arc<DatabaseInner>,
+    source: ReadConnSource,
+}
+
+/// Restricted read-write synchronous SQLite handle accessible only inside
 /// `Database::run_blocking_write` closures (and `#[cfg(test)]`).
 ///
-/// Keeping all synchronous `rusqlite` methods on `BlockingDb` ensures the compiler rejects
-/// accidental blocking SQLite calls directly from async production code.
-pub struct BlockingDb {
-    inner: Arc<DatabaseInner>,
-    reader_permit_held: bool,
+/// Derefs to `BlockingReadDb` so write closures can read through the owned writer connection
+/// without parking on `ReaderPool` or inflating `strmflow_sqlite_active_readers`.
+pub struct BlockingWriteDb {
+    read: BlockingReadDb,
     writer_permit_held: bool,
 }
 
+impl Deref for BlockingWriteDb {
+    type Target = BlockingReadDb;
+
+    fn deref(&self) -> &Self::Target {
+        &self.read
+    }
+}
+
 #[cfg(test)]
-impl Clone for BlockingDb {
+impl Clone for BlockingReadDb {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
-            reader_permit_held: false,
+            source: ReadConnSource::ReaderPool {
+                reader_permit_held: false,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+impl Clone for BlockingWriteDb {
+    fn clone(&self) -> Self {
+        Self {
+            read: self.read.clone(),
             writer_permit_held: false,
         }
     }
@@ -230,10 +280,14 @@ impl Database {
     }
 
     #[cfg(test)]
-    pub fn blocking(&self) -> BlockingDb {
-        BlockingDb {
-            inner: Arc::clone(&self.inner),
-            reader_permit_held: false,
+    pub fn blocking(&self) -> BlockingWriteDb {
+        BlockingWriteDb {
+            read: BlockingReadDb {
+                inner: Arc::clone(&self.inner),
+                source: ReadConnSource::ReaderPool {
+                    reader_permit_held: false,
+                },
+            },
             writer_permit_held: false,
         }
     }
@@ -340,7 +394,7 @@ impl Database {
     /// to Tokio's blocking thread pool so Tokio worker threads never park on SQLite locks.
     pub async fn run_blocking<F, T>(&self, f: F) -> Result<T>
     where
-        F: FnOnce(BlockingDb) -> Result<T> + Send + 'static,
+        F: FnOnce(BlockingReadDb) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let wait_start = Instant::now();
@@ -353,10 +407,11 @@ impl Database {
             .map_err(|_| anyhow::anyhow!("SQLite reader semaphore closed"))?;
         crate::metrics::record_sqlite_reader_wait(wait_start.elapsed());
         let active_guard = ActiveReaderGuard::new(permit);
-        let db = BlockingDb {
+        let db = BlockingReadDb {
             inner: Arc::clone(&self.inner),
-            reader_permit_held: true,
-            writer_permit_held: false,
+            source: ReadConnSource::ReaderPool {
+                reader_permit_held: true,
+            },
         };
         tokio::task::spawn_blocking(move || {
             let _guard = active_guard;
@@ -371,7 +426,7 @@ impl Database {
     /// suspend asynchronously without occupying extra blocking threads.
     pub async fn run_blocking_write<F, T>(&self, f: F) -> Result<T>
     where
-        F: FnOnce(BlockingDb) -> Result<T> + Send + 'static,
+        F: FnOnce(BlockingWriteDb) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let wait_start = Instant::now();
@@ -383,9 +438,13 @@ impl Database {
             .await
             .map_err(|_| anyhow::anyhow!("SQLite writer semaphore closed"))?;
         crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
-        let db = BlockingDb {
-            inner: Arc::clone(&self.inner),
-            reader_permit_held: false,
+        let db = BlockingWriteDb {
+            read: BlockingReadDb {
+                inner: Arc::clone(&self.inner),
+                source: ReadConnSource::WriterConn {
+                    writer_permit_held: true,
+                },
+            },
             writer_permit_held: true,
         };
         tokio::task::spawn_blocking(move || {
@@ -730,7 +789,7 @@ impl Database {
     }
 }
 
-impl BlockingDb {
+impl BlockingReadDb {
     pub fn health_check(&self) -> Result<()> {
         let conn = self.read_conn();
         let val: i64 = conn.query_row("SELECT 1", [], |r| r.get(0))?;
@@ -743,6 +802,26 @@ impl BlockingDb {
         Ok(())
     }
 
+    fn read_conn(&self) -> ReadConnGuard<'_> {
+        match self.source {
+            ReadConnSource::ReaderPool { reader_permit_held } => ReadConnGuard::Reader(
+                self.inner
+                    .readers
+                    .acquire_with_metrics(!reader_permit_held, !reader_permit_held),
+            ),
+            ReadConnSource::WriterConn { writer_permit_held } => {
+                let wait_start = (!writer_permit_held).then(Instant::now);
+                let guard = self.inner.writer.lock();
+                if let Some(start) = wait_start {
+                    crate::metrics::record_sqlite_writer_wait(start.elapsed());
+                }
+                ReadConnGuard::Writer(guard)
+            }
+        }
+    }
+}
+
+impl BlockingWriteDb {
     pub fn checkpoint_wal(&self) -> Result<(i64, i64, i64)> {
         let conn = self.lock_writer();
         let (busy, log_frames, checkpointed_frames): (i64, i64, i64) =
@@ -760,12 +839,9 @@ impl BlockingDb {
         }
         guard
     }
+}
 
-    fn read_conn(&self) -> ReaderGuard<'_> {
-        self.inner
-            .readers
-            .acquire_with_metrics(!self.reader_permit_held, !self.reader_permit_held)
-    }
+impl BlockingReadDb {
 
     #[allow(dead_code)]
     pub fn load_config(&self) -> Result<AppConfig> {
@@ -813,7 +889,9 @@ impl BlockingDb {
             }
         }
     }
+}
 
+impl BlockingWriteDb {
     pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
         let s = serde_json::to_string(cfg)?;
         let conn = self.lock_writer();
@@ -824,7 +902,9 @@ impl BlockingDb {
         *self.inner.config_cache.write() = Ok(cfg.clone());
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
         let conn = self.read_conn();
         conn.query_row("SELECT val FROM app_kv WHERE key = ?1", params![key], |r| {
@@ -833,7 +913,9 @@ impl BlockingDb {
         .optional()
         .map_err(Into::into)
     }
+}
 
+impl BlockingWriteDb {
     pub fn set_kv(&self, key: &str, val: &str) -> Result<()> {
         let parsed_config = if key == "config" {
             Some(
@@ -868,7 +950,9 @@ impl BlockingDb {
         }
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
@@ -936,7 +1020,9 @@ impl BlockingDb {
         }
         Ok(out)
     }
+}
 
+impl BlockingWriteDb {
     pub fn upsert_account(&self, acc: &GoogleAccount) -> Result<()> {
         let s = serde_json::to_string(acc)?;
         let conn = self.lock_writer();
@@ -981,7 +1067,9 @@ impl BlockingDb {
         tx.commit()?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_pools(&self) -> Result<Vec<AccountPool>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM gd_account_pools ORDER BY rowid ASC")?;
@@ -1011,7 +1099,9 @@ impl BlockingDb {
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
+}
 
+impl BlockingWriteDb {
     pub fn upsert_pool(&self, pool: &AccountPool) -> Result<()> {
         let s = serde_json::to_string(pool)?;
         let conn = self.lock_writer();
@@ -1053,7 +1143,9 @@ impl BlockingDb {
         )?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_account_drive_roles(&self) -> Result<Vec<AccountDriveRole>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
@@ -1192,7 +1284,9 @@ impl BlockingDb {
             .into_iter()
             .find(|d| !d.watch_channel_id.is_empty() && d.watch_channel_id == channel_id))
     }
+}
 
+impl BlockingWriteDb {
     pub fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
         let conn = self.lock_writer();
         let mode = if d.pull_concurrency_mode == "manual" {
@@ -1365,7 +1459,9 @@ impl BlockingDb {
         tx.commit()?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn get_node(&self, id: &str) -> Result<Option<CloudNode>> {
         let conn = self.read_conn();
         Self::get_node_on_conn(&conn, id)
@@ -1541,7 +1637,9 @@ impl BlockingDb {
         }
         Ok(paths)
     }
+}
 
+impl BlockingWriteDb {
     pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
         let conn = self.lock_writer();
         conn.execute(
@@ -1628,7 +1726,9 @@ impl BlockingDb {
         )?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
@@ -1659,7 +1759,9 @@ impl BlockingDb {
         }
         Ok(out)
     }
+}
 
+impl BlockingWriteDb {
     pub fn refresh_drive_stats_and_token(&self, drive_id: &str, new_token: &str) -> Result<()> {
         let conn = self.lock_writer();
         let alive_count: i64 = conn.query_row(
@@ -1755,7 +1857,9 @@ impl BlockingDb {
         tx.commit()?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
         let conn = self.read_conn();
         let file_count: i64 = conn.query_row(
@@ -2021,7 +2125,9 @@ impl BlockingDb {
         }
         Ok(out)
     }
+}
 
+impl BlockingWriteDb {
     /// Reconciles live API direct children of a single folder into SQLite `gd_nodes`.
     /// Upserts all returned children and removes direct children that no longer exist in this folder.
     pub fn replace_folder_direct_children(
@@ -2102,7 +2208,9 @@ impl BlockingDb {
         let _ = self.refresh_drive_node_count(drive_id);
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     fn escape_fts5_trigram_query(kw: &str) -> String {
         format!("\"{}\"", kw.replace('"', "\"\""))
     }
@@ -2619,7 +2727,9 @@ impl BlockingDb {
         summary.groups = out_groups;
         Ok(summary)
     }
+}
 
+impl BlockingWriteDb {
     pub fn record_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<()> {
         let conn = self.lock_writer();
         conn.execute(
@@ -2629,7 +2739,9 @@ impl BlockingDb {
         )?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn is_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<bool> {
         let conn = self.read_conn();
         let stored: Option<String> = conn
@@ -2666,7 +2778,9 @@ impl BlockingDb {
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
+}
 
+impl BlockingWriteDb {
     pub fn upsert_task(&self, task: &SyncTask) -> Result<()> {
         let s = serde_json::to_string(task)?;
         let conn = self.lock_writer();
@@ -2725,7 +2839,9 @@ impl BlockingDb {
         crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM pending_approvals ORDER BY rowid DESC")?;
@@ -2738,7 +2854,9 @@ impl BlockingDb {
         }
         Ok(out)
     }
+}
 
+impl BlockingWriteDb {
     pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
         let conn = self.lock_writer();
         let raw: Option<String> = conn
@@ -2773,7 +2891,9 @@ impl BlockingDb {
         )?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
         let conn = self.read_conn();
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
@@ -2827,7 +2947,9 @@ impl BlockingDb {
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
+}
 
+impl BlockingWriteDb {
     pub fn upsert_workflow(&self, wf: &WorkflowDefinition) -> Result<()> {
         let s = serde_json::to_string(wf)?;
         let conn = self.lock_writer();
@@ -2860,7 +2982,9 @@ impl BlockingDb {
         )?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_workflow_runs(
         &self,
         workflow_id: &str,
@@ -2879,7 +3003,9 @@ impl BlockingDb {
         }
         Ok(out)
     }
+}
 
+impl BlockingWriteDb {
     pub fn append_media_activities(&self, records: &[MediaActivityRecord]) -> Result<()> {
         if records.is_empty() {
             return Ok(());
@@ -2918,7 +3044,9 @@ impl BlockingDb {
         tx.commit()?;
         Ok(())
     }
+}
 
+impl BlockingReadDb {
     pub fn list_media_activities(
         &self,
         actions: &[&str],
@@ -3814,7 +3942,7 @@ mod tests {
     }
 
     fn reference_baseline_search(
-        db: &BlockingDb,
+        db: &BlockingReadDb,
         drive_id: &str,
         keyword: &str,
         kind_filter: &str,
@@ -3849,7 +3977,7 @@ mod tests {
             };
             let rows = stmt.query_map(
                 params![drive_id, pattern, fetch_cap],
-                BlockingDb::map_cloud_node_row,
+                BlockingReadDb::map_cloud_node_row,
             )?;
             let mut v = Vec::new();
             for r in rows {
@@ -3877,7 +4005,7 @@ mod tests {
             if !keep {
                 continue;
             }
-            let full_path = BlockingDb::resolve_node_path_on_conn(&conn, &n.id)?
+            let full_path = BlockingReadDb::resolve_node_path_on_conn(&conn, &n.id)?
                 .unwrap_or_else(|| format!("/{}", n.name));
             out.push((n, full_path));
             if out.len() >= limit.clamp(1, 500) {
@@ -3887,7 +4015,7 @@ mod tests {
         Ok(out)
     }
 
-    fn assert_fts5_integrity(db: &BlockingDb) {
+    fn assert_fts5_integrity(db: &BlockingReadDb) {
         let conn = db.inner.writer.lock();
         conn.execute(
             "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('integrity-check')",
@@ -4221,7 +4349,7 @@ mod tests {
             let mut resolved = Vec::new();
             for n in &matched {
                 resolved.push(
-                    BlockingDb::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
+                    BlockingReadDb::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
                         .unwrap(),
                 );
             }
@@ -4820,6 +4948,7 @@ mod tests {
     fn test_reader_saturation_does_not_stall_two_worker_runtime() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        let _ = crate::metrics::install_prometheus_recorder();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -4901,6 +5030,77 @@ mod tests {
             }
             assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
         });
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_run_blocking_write_reads_on_writer_conn_without_touching_reader_pool() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _ = crate::metrics::install_prometheus_recorder();
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("write_reads_own_conn.db")).unwrap();
+        db.upsert_drive(&sample_drive("drv_initial", "InitialDrive"))
+            .await
+            .unwrap();
+
+        let entered = Arc::new(AtomicUsize::new(0));
+        let mut release_txs = Vec::with_capacity(READER_POOL_SIZE);
+        let mut held_handles = Vec::with_capacity(READER_POOL_SIZE);
+
+        // Hold all READER_POOL_SIZE reader permits AND all underlying ReaderPool connections.
+        for _ in 0..READER_POOL_SIZE {
+            let db_c = db.clone();
+            let entered_c = Arc::clone(&entered);
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            release_txs.push(tx);
+            held_handles.push(tokio::spawn(async move {
+                db_c.run_blocking(move |bdb| {
+                    let _rconn = bdb.read_conn();
+                    entered_c.fetch_add(1, Ordering::SeqCst);
+                    rx.recv().expect("release signal");
+                    Ok(())
+                })
+                .await
+            }));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while entered.load(Ordering::SeqCst) < READER_POOL_SIZE {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for all {} reader connections to be checked out",
+                READER_POOL_SIZE
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(db.reader_available_permits(), 0);
+
+        // While all ReaderPool connections are held, a run_blocking_write closure performing
+        // mixed reads and writes must complete immediately on the owned writer connection
+        // instead of parking on ReaderPool's condvar or inflating active readers.
+        let write_result = tokio::time::timeout(
+            Duration::from_secs(2),
+            db.run_blocking_write(|wdb| {
+                let before = wdb.list_drives()?;
+                assert_eq!(before.len(), 1);
+                wdb.upsert_drive(&sample_drive("drv_added", "AddedDrive"))?;
+                let after = wdb.get_drive("drv_added")?;
+                assert!(after.is_some());
+                Ok(wdb.list_drives()?.len())
+            }),
+        )
+        .await
+        .expect("run_blocking_write must not park on ReaderPool when all readers are held")
+        .unwrap();
+        assert_eq!(write_result, 2);
+
+        for tx in release_txs {
+            tx.send(()).unwrap();
+        }
+        for h in held_handles {
+            h.await.unwrap().unwrap();
+        }
+        assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,4 +1,4 @@
-use crate::db::{BlockingDb, Database};
+use crate::db::{BlockingWriteDb, Database};
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
@@ -11,7 +11,7 @@ use crate::sa_provision::provision::resolve_provision_auth_mode;
 use chrono::Utc;
 use uuid::Uuid;
 
-fn new_test_coordinator(prefix: &str) -> (std::path::PathBuf, BlockingDb, SyncCoordinator) {
+fn new_test_coordinator(prefix: &str) -> (std::path::PathBuf, BlockingWriteDb, SyncCoordinator) {
     let tmp_dir = std::env::temp_dir().join(format!("{}_{}", prefix, Uuid::new_v4().simple()));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
