@@ -224,7 +224,10 @@ export function SystemSettingsPanel({
 
           {sec === 'network' && (
             <div className="max-w-2xl space-y-1">
-              <FormRow label="代理服务器" tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram">
+              <FormRow
+                label="代理服务器"
+                tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram；已保存的代理密码不会回显，未修改地址时将自动保留，清空则移除代理"
+              >
                 <input
                   value={draft.google.proxy_url}
                   onChange={(e) =>
@@ -318,6 +321,7 @@ export function SystemSettingsPanel({
                       server: { ...draft.server, gd_webhook_secret: v },
                     })
                   }
+                  placeholder="留空保持不变"
                 />
               </FormRow>
               <FormRow label="完整回调 URL">

@@ -150,6 +150,27 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+pub fn mask_email(email: &str) -> String {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return trimmed.to_string();
+    };
+    let chars: Vec<char> = local.chars().collect();
+    if chars.is_empty() {
+        return format!("***@{}", domain);
+    }
+    let masked_local = if chars.len() <= 2 {
+        format!("{}***", chars[0])
+    } else if chars.len() <= 5 {
+        format!("{}***{}", chars[0], chars[chars.len() - 1])
+    } else {
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[chars.len() - 2..].iter().collect();
+        format!("{}***{}", head, tail)
+    };
+    format!("{}@{}", masked_local, domain)
+}
+
 pub fn generate_random_password() -> String {
     use rand::{rngs::OsRng, RngCore};
 

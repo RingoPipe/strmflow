@@ -484,6 +484,7 @@ export function StoragePanel({
             <SecretInput
               value={editRc.item.password}
               onChange={(v) => setEditRc({ ...editRc, item: { ...editRc.item, password: v } })}
+              placeholder={editRc.idx >= 0 ? '留空保持不变' : ''}
             />
           </FormRow>
           <FormRow label="超时时间 (秒)">
@@ -569,10 +570,15 @@ export function StoragePanel({
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
-          <FormRow label="管理 Token" required>
+          <FormRow
+            label="管理 Token"
+            required={editAl.idx < 0}
+            tip={editAl.idx >= 0 ? '已保存的 Token 不会回显，留空保存将保留原值' : undefined}
+          >
             <SecretInput
               value={editAl.item.token}
               onChange={(v) => setEditAl({ ...editAl, item: { ...editAl.item, token: v } })}
+              placeholder={editAl.idx >= 0 ? '留空保持不变' : ''}
             />
           </FormRow>
           <FormRow label="路径前缀映射">

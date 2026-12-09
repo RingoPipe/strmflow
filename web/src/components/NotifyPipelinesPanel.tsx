@@ -156,12 +156,13 @@ export function NotifyPipelinesPanel({
                 />
               </div>
             </FormRow>
-            <FormRow label="Bot Token" required>
+            <FormRow label="Bot Token" tip="已保存的密钥不会回显，留空保存将保留原值">
               <SecretInput
                 value={draft.telegram.bot_token}
                 onChange={(v) =>
                   setDraft({ ...draft, telegram: { ...draft.telegram, bot_token: v } })
                 }
+                placeholder="留空保持不变"
               />
             </FormRow>
             <FormRow label="Chat ID" required>
@@ -295,12 +296,13 @@ export function NotifyPipelinesPanel({
                     className={`${inputCls} font-mono text-xs`}
                   />
                 </FormRow>
-                <FormRow label="AppSecret" required>
+                <FormRow label="AppSecret" tip="已保存的密钥不会回显，留空保存将保留原值">
                   <SecretInput
                     value={draft.wechat.appsecret}
                     onChange={(v) =>
                       setDraft({ ...draft, wechat: { ...draft.wechat, appsecret: v } })
                     }
+                    placeholder="留空保持不变"
                   />
                 </FormRow>
                 <FormRow label="AgentId" required>
@@ -336,12 +338,13 @@ export function NotifyPipelinesPanel({
                 </FormRow>
               </>
             ) : (
-              <FormRow label="Webhook Key" required>
+              <FormRow label="Webhook Key" tip="已保存的密钥不会回显，留空保存将保留原值">
                 <SecretInput
                   value={draft.wechat.bot_webhook_key}
                   onChange={(v) =>
                     setDraft({ ...draft, wechat: { ...draft.wechat, bot_webhook_key: v } })
                   }
+                  placeholder="留空保持不变"
                 />
               </FormRow>
             )}
@@ -451,7 +454,10 @@ export function NotifyPipelinesPanel({
                 className={`${inputCls} font-mono text-xs`}
               />
             </FormRow>
-            <FormRow label="请求头">
+            <FormRow
+              label="请求头"
+              tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值；删除整行可移除"
+            >
               <HeadersEditor
                 headers={draft.custom_notify.headers}
                 onChange={(h) =>
@@ -610,6 +616,7 @@ export function NotifyPipelinesPanel({
             <SecretInput
               value={editWh.item.secret}
               onChange={(v) => setEditWh({ ...editWh, item: { ...editWh.item, secret: v } })}
+              placeholder={editWh.idx >= 0 ? '留空保持不变' : '可选，用于 HMAC 签名'}
             />
           </FormRow>
           <FormRow label="超时 (秒)">
@@ -683,7 +690,10 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
           )}
-          <FormRow label="自定义请求头">
+          <FormRow
+            label="自定义请求头"
+            tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值"
+          >
             <HeadersEditor
               headers={editWh.item.headers || {}}
               onChange={(h) => setEditWh({ ...editWh, item: { ...editWh.item, headers: h } })}

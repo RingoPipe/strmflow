@@ -60,8 +60,16 @@ export function EmbyPluginPanel({
 
   const saveServer = async () => {
     if (!editSrv) return;
-    if (!editSrv.item.name.trim() || !editSrv.item.host.trim() || !editSrv.item.api_key.trim()) {
-      notify('error', '请填写名称、内网地址与 API Key');
+    const isEditing = editSrv.idx >= 0;
+    if (
+      !editSrv.item.name.trim() ||
+      !editSrv.item.host.trim() ||
+      (!isEditing && !editSrv.item.api_key.trim())
+    ) {
+      notify(
+        'error',
+        isEditing ? '请填写名称与内网地址' : '请填写名称、内网地址与 API Key'
+      );
       return;
     }
     const list = [...config.emby_servers];
@@ -73,9 +81,13 @@ export function EmbyPluginPanel({
     notify('success', 'Emby 服务器已保存');
   };
 
-  const inboundUrl = `${
-    config.server.public_url?.trim() || window.location.origin
-  }/api/webhook/emby?token=${webhookCfg.callback_secret}`;
+  const inboundBase = `${
+    (config.server.public_url?.trim() || window.location.origin).replace(/\/+$/, '')
+  }/api/webhook/emby`;
+  const hasVisibleWebhookSecret = webhookCfg.callback_secret.trim().length > 0;
+  const inboundUrl = hasVisibleWebhookSecret
+    ? `${inboundBase}?token=${encodeURIComponent(webhookCfg.callback_secret.trim())}`
+    : `${inboundBase}?token=<已隐藏，留空保持不变，点击重置生成新密钥>`;
 
   return (
     <div className="space-y-4">
@@ -331,7 +343,7 @@ export function EmbyPluginPanel({
           <div className="max-w-2xl space-y-1">
             <FormRow
               label="回调接收 URL"
-              tip="在 Emby 后台 Webhooks 中添加此地址，请求格式选择 application/json"
+              tip="在 Emby 后台 Webhooks 中添加此地址，请求格式选择 application/json；已保存的密钥不会回显，点击重置密钥并保存即可生成新地址"
             >
               <div className="flex gap-1.5">
                 <input
@@ -339,13 +351,13 @@ export function EmbyPluginPanel({
                   value={inboundUrl}
                   className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-zinc-950`}
                 />
-                <CopyButton text={inboundUrl} />
+                {hasVisibleWebhookSecret && <CopyButton text={inboundUrl} />}
                 <button
                   type="button"
                   onClick={() =>
                     setWebhookCfg({
                       ...webhookCfg,
-                      callback_secret: Math.random().toString(36).slice(2, 14),
+                      callback_secret: crypto.randomUUID().replace(/-/g, ''),
                     })
                   }
                   className={btnSecondaryCls}
@@ -455,12 +467,17 @@ export function EmbyPluginPanel({
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
-          <FormRow label="API Key" required>
+          <FormRow
+            label="API Key"
+            required={editSrv.idx < 0}
+            tip={editSrv.idx >= 0 ? '已保存的 API Key 不会回显，留空保存将保留原值' : undefined}
+          >
             <SecretInput
               value={editSrv.item.api_key}
               onChange={(v) =>
                 setEditSrv({ ...editSrv, item: { ...editSrv.item, api_key: v } })
               }
+              placeholder={editSrv.idx >= 0 ? '留空保持不变' : '请输入 Emby API Key'}
             />
           </FormRow>
           <FormRow label="通知延迟 (秒)" tip="文件写入后等待指定秒数再通知 Emby 扫库">
