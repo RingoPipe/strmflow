@@ -2,6 +2,9 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { clearSseLogs, syncSseConnection } from '../stores/sseLogStore';
+import { resetActiveJobsStore } from '../stores/activeJobsStore';
+import { resetOverviewStore } from '../stores/overviewStore';
+import { resetToastStore } from '../stores/toastStore';
 
 export class MemoryStorage implements Storage {
   private store = new Map<string, string>();
@@ -176,11 +179,17 @@ beforeEach(() => {
   });
   syncSseConnection(false);
   clearSseLogs();
+  resetToastStore();
+  resetOverviewStore();
+  resetActiveJobsStore();
 });
 
 afterEach(() => {
   cleanup();
   syncSseConnection(false);
   clearSseLogs();
+  resetToastStore();
+  resetOverviewStore();
+  resetActiveJobsStore();
   memoryLocalStorage.clear();
 });

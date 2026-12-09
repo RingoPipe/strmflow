@@ -317,7 +317,7 @@ impl GoogleDriveHub {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value> {
         // Drive `read_only_lock` ONLY guards Google Drive write endpoints; never block GCP IAM or Org Group APIs.
-        if acc.read_only_lock && url.starts_with("https://www.googleapis.com/drive/") {
+        if acc.read_only_lock && url.starts_with(&self.api_url("/drive/")) {
             bail!(
                 "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或修改权限。请先在账号管理中关闭只读保护或换绑读写账号。",
                 acc.name

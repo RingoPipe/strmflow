@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  ArrowDownToLine,
   ArrowDownUp,
   Clock,
+  Copy,
+  Download,
   Eraser,
   ExternalLink,
   Film,
@@ -17,12 +21,22 @@ import {
 import type {
   DashboardMediaResp,
   MediaActivityRecord,
-  RealtimeLogEvent,
   SyncExecutionStats,
 } from '../types';
 import { api } from '../api';
 import { getErrorMessage } from '../utils/error';
-import { clearSseLogs, useSseLogs } from '../stores/sseLogStore';
+import {
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  measureVirtualElement,
+  observeVirtualElementRect,
+} from '../utils/virtualizer';
+import {
+  clearSseLogs,
+  getSseLogArrivalCount,
+  useSseLogArrivalCount,
+  useSseLogs,
+  type DisplayLogEvent,
+} from '../stores/sseLogStore';
 import {
   FilterSelect,
   Modal,
@@ -38,6 +52,7 @@ import {
   stickyActionThCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 
 function hasEffectiveChanges(st: SyncExecutionStats): boolean {
@@ -136,25 +151,67 @@ function cleanActionPreview(act: string): string {
     .trim();
 }
 
-function LiveLogsView() {
+function formatPlainLogLine(log: DisplayLogEvent): string {
+  return `${log.formattedTime} [${log.level}] [${log.scope}] ${log.message}`;
+}
+
+function logLevelBadgeClass(level: string): string {
+  switch (level.toUpperCase()) {
+    case 'ERROR':
+      return 'bg-rose-500/15 text-rose-400';
+    case 'WARN':
+      return 'bg-amber-500/15 text-amber-400';
+    case 'SUCCESS':
+      return 'bg-emerald-500/15 text-emerald-400';
+    default:
+      return 'bg-sky-500/15 text-sky-400';
+  }
+}
+
+function LiveLogsView({
+  notify,
+}: {
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  const confirm = useConfirm();
   const logs = useSseLogs();
+  const arrivalCount = useSseLogArrivalCount();
   const [level, setLevel] = useState('ALL');
   const [kw, setKw] = useState('');
   const [newestFirst, setNewestFirst] = useState(true);
+  const [autoScrollLock, setAutoScrollLock] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [frozen, setFrozen] = useState<RealtimeLogEvent[]>(logs);
+  const [pausedAtCount, setPausedAtCount] = useState(arrivalCount);
+  const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (
+        programmaticScrollRafRef.current !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(programmaticScrollRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!paused) setFrozen(logs);
   }, [logs, paused]);
 
+  const pausedDelta = paused ? Math.max(0, arrivalCount - pausedAtCount) : 0;
+
   const filteredLogs = useMemo(() => {
+    const q = kw.trim().toLowerCase();
     const arr = frozen.filter((l) => {
       if (level !== 'ALL' && l.level.toUpperCase() !== level) return false;
       if (
-        kw.trim() &&
-        !l.message.toLowerCase().includes(kw.toLowerCase()) &&
-        !l.scope.toLowerCase().includes(kw.toLowerCase())
+        q &&
+        !l.message.toLowerCase().includes(q) &&
+        !l.scope.toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -163,13 +220,161 @@ function LiveLogsView() {
     return newestFirst ? [...arr].reverse() : arr;
   }, [frozen, level, kw, newestFirst]);
 
+  const rowVirtualizer = useVirtualizer({
+    count: filteredLogs.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 26,
+    overscan: 12,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    observeElementRect: observeVirtualElementRect,
+    measureElement: measureVirtualElement,
+    getItemKey: (index) => filteredLogs[index]?.id ?? index,
+  });
+
+  const scrollToBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    if (
+      programmaticScrollRafRef.current !== null &&
+      typeof cancelAnimationFrame === 'function'
+    ) {
+      cancelAnimationFrame(programmaticScrollRafRef.current);
+      programmaticScrollRafRef.current = null;
+    }
+    if (filteredLogs.length > 0) {
+      rowVirtualizer.scrollToIndex(filteredLogs.length - 1, { align: 'end' });
+    }
+    el.scrollTop = el.scrollHeight;
+    if (typeof requestAnimationFrame === 'function') {
+      programmaticScrollRafRef.current = requestAnimationFrame(() => {
+        programmaticScrollRafRef.current = null;
+        const currentEl = scrollContainerRef.current;
+        if (currentEl) {
+          currentEl.scrollTop = currentEl.scrollHeight;
+        }
+        programmaticScrollRef.current = false;
+      });
+    } else {
+      programmaticScrollRef.current = false;
+    }
+  }, [filteredLogs.length, rowVirtualizer]);
+
+  useEffect(() => {
+    if (!newestFirst && autoScrollLock && !paused && filteredLogs.length > 0) {
+      scrollToBottom();
+    }
+  }, [newestFirst, autoScrollLock, paused, filteredLogs, scrollToBottom]);
+
+  const handleScroll = useCallback(() => {
+    if (newestFirst || !autoScrollLock || programmaticScrollRef.current) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom > 32) {
+      setAutoScrollLock(false);
+    }
+  }, [newestFirst, autoScrollLock]);
+
+  const handleToggleSortOrder = () => {
+    setNewestFirst((prev) => {
+      const next = !prev;
+      setAutoScrollLock(!next);
+      return next;
+    });
+  };
+
+  const handleToggleAutoScrollLock = () => {
+    setAutoScrollLock((prev) => {
+      const next = !prev;
+      if (next) {
+        scrollToBottom();
+      }
+      return next;
+    });
+  };
+
+  const handleTogglePause = () => {
+    setPaused((prev) => {
+      if (!prev) {
+        setPausedAtCount(arrivalCount);
+        return true;
+      }
+      setFrozen(logs);
+      return false;
+    });
+  };
+
+  const handleCopyVisible = async () => {
+    if (filteredLogs.length === 0) {
+      notify('info', '当前无可复制的日志');
+      return;
+    }
+    const text = filteredLogs.map(formatPlainLogLine).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('success', `已复制 ${filteredLogs.length} 条日志`);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '复制日志失败'));
+    }
+  };
+
+  const handleExportLogs = () => {
+    if (filteredLogs.length === 0) {
+      notify('info', '当前无可导出的日志');
+      return;
+    }
+    try {
+      const content = filteredLogs.map(formatPlainLogLine).join('\n');
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+        now.getHours()
+      )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `strmflow-logs-${stamp}.log`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      notify('success', `已导出 ${filteredLogs.length} 条日志`);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '导出日志失败'));
+    }
+  };
+
+  const handleClearBuffer = async () => {
+    const ok = await confirm({
+      title: '清空运行日志缓冲',
+      message: '确认清空当前内存中的实时运行日志缓冲吗？此操作不会删除磁盘日志文件。',
+      confirmLabel: '确认清空',
+      cancelLabel: '取消',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.clearMemLogs();
+      clearSseLogs();
+      setFrozen([]);
+      setPausedAtCount(getSseLogArrivalCount());
+      notify('success', '已清空运行日志缓冲');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '清空运行日志失败'));
+    }
+  };
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
   return (
     <div className="space-y-3">
       <Toolbar
         title="运行日志"
         count={filteredLogs.length}
         left={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <FilterSelect
               label="按日志级别筛选"
               value={level}
@@ -195,73 +400,135 @@ function LiveLogsView() {
           <>
             <button
               type="button"
-              onClick={() => setNewestFirst((v) => !v)}
+              onClick={handleToggleSortOrder}
               className={btnSecondaryCls}
             >
               <ArrowDownUp className="h-3.5 w-3.5" />
               {newestFirst ? '最新在前' : '最早在前'}
             </button>
+            {!newestFirst && (
+              <button
+                type="button"
+                aria-pressed={autoScrollLock}
+                onClick={handleToggleAutoScrollLock}
+                className={
+                  autoScrollLock
+                    ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-blue-300/80 dark:border-blue-800/80 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100/80 dark:hover:bg-blue-950/80 px-3.5 text-[13px] leading-none font-semibold text-blue-700 dark:text-blue-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150 shrink-0'
+                    : btnSecondaryCls
+                }
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+                锁定滚动
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setPaused((v) => !v)}
-              className={btnSecondaryCls}
+              onClick={handleTogglePause}
+              className={
+                paused
+                  ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-amber-300/80 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100/80 dark:hover:bg-amber-950/75 px-3.5 text-[13px] leading-none font-medium text-amber-800 dark:text-amber-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 transition-all duration-150 shrink-0'
+                  : btnSecondaryCls
+              }
             >
               {paused ? (
                 <>
-                  <Play className="h-3.5 w-3.5" /> 继续
+                  <Play className="h-3.5 w-3.5" />
+                  <span>继续</span>
+                  {pausedDelta > 0 && (
+                    <span className="rounded-md bg-amber-200/85 dark:bg-amber-900/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-amber-900 dark:text-amber-200 tabular-nums">
+                      +{pausedDelta}
+                    </span>
+                  )}
                 </>
               ) : (
                 <>
-                  <Pause className="h-3.5 w-3.5" /> 暂停
+                  <Pause className="h-3.5 w-3.5" />
+                  <span>暂停</span>
                 </>
               )}
             </button>
             <button
               type="button"
-              onClick={async () => {
-                await api.clearMemLogs();
-                clearSseLogs();
-              }}
+              disabled={filteredLogs.length === 0}
+              onClick={() => void handleCopyVisible()}
               className={btnSecondaryCls}
             >
-              <Eraser className="h-3.5 w-3.5" /> 清空缓冲
+              <Copy className="h-3.5 w-3.5" />
+              复制
+            </button>
+            <button
+              type="button"
+              disabled={filteredLogs.length === 0}
+              onClick={handleExportLogs}
+              className={btnSecondaryCls}
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出 .log
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearBuffer()}
+              className="inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.98] px-3.5 text-[13px] leading-none font-medium text-red-600 dark:text-red-400 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-all duration-150 shrink-0"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              清空缓冲
             </button>
           </>
         }
       />
 
       <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
         role="log"
         aria-live={paused ? 'off' : 'polite'}
         aria-relevant="additions"
         aria-label="实时运行日志"
-        className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5"
+        className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-xl border border-slate-800 bg-[#0B1120] p-4 font-mono text-xs"
       >
         {filteredLogs.length === 0 ? (
-          <div className="py-16 text-center text-zinc-400">暂无日志</div>
+          <div className="py-16 text-center text-slate-400">暂无日志</div>
         ) : (
-          filteredLogs.map((l, i) => (
-            <div key={l.id || i} className="flex gap-2 leading-relaxed text-zinc-200">
-              <span className="shrink-0 text-zinc-400">
-                {new Date(l.timestamp).toLocaleTimeString()}
-              </span>
-              <span
-                className={`shrink-0 w-16 ${
-                  l.level === 'ERROR'
-                    ? 'text-red-400'
-                    : l.level === 'WARN'
-                    ? 'text-amber-400'
-                    : l.level === 'SUCCESS'
-                    ? 'text-emerald-400'
-                    : 'text-blue-400'
-                }`}
-              >
-                [{l.level}]
-              </span>
-              <span className="shrink-0 text-zinc-400">[{l.scope}]</span>
-              <span className="break-all">{l.message}</span>
-            </div>
-          ))
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {virtualItems.map((virtualRow) => {
+              const l = filteredLogs[virtualRow.index];
+              if (!l) return null;
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                  className="flex items-start gap-2.5 px-1.5 py-0.5 rounded leading-relaxed text-slate-200 hover:bg-slate-800/40"
+                >
+                  <span className="shrink-0 text-slate-400 tabular-nums select-none">
+                    {l.formattedTime}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 font-medium text-[11.5px] ${logLevelBadgeClass(
+                      l.level
+                    )}`}
+                  >
+                    [{l.level}]
+                  </span>
+                  <span className="shrink-0 text-indigo-300">[{l.scope}]</span>
+                  <span className="break-all text-slate-200">{l.message}</span>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
@@ -276,7 +543,7 @@ export function LogsCenterPanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   if (mode === 'logs') {
-    return <LiveLogsView />;
+    return <LiveLogsView notify={notify} />;
   }
   return <ExecutionRecordsView notify={notify} />;
 }

@@ -66,6 +66,8 @@ export const stickyActionTdCls =
   'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-white dark:bg-[#121216] group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
 
 export function Toolbar({
+  title,
+  count,
   left,
   right,
 }: {
@@ -76,7 +78,23 @@ export function Toolbar({
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-2.5">{left}</div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        {(title !== undefined || count !== undefined) && (
+          <div className="flex items-center gap-2 mr-1">
+            {title && (
+              <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+                {title}
+              </h2>
+            )}
+            {count !== undefined && (
+              <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-zinc-300 tabular-nums">
+                {count} 条
+              </span>
+            )}
+          </div>
+        )}
+        {left}
+      </div>
       {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
@@ -692,7 +710,7 @@ export function SearchField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={label}
-        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-11 lg:pr-7' : ''}`}
+        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-11 lg:pr-8' : ''}`}
       />
       {value && (
         <button
@@ -706,7 +724,7 @@ export function SearchField({
               onChange('');
             }
           }}
-          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-0.5 text-ink-muted hover:text-ink-primary"
+          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-0.5 text-ink-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
         >
           <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
         </button>
@@ -897,7 +915,7 @@ export function SecretInput({
         aria-label={ariaLabel}
         aria-describedby={field?.hintId}
         aria-required={field && !field.group && field.required ? true : undefined}
-        className={`${inputCls} ${value ? 'pr-36 lg:pr-20' : 'pr-12 lg:pr-10'} font-mono text-xs`}
+        className={`${inputCls} ${value ? 'pr-36 lg:pr-24' : 'pr-12 lg:pr-10'} font-mono text-xs`}
       />
       <div className="absolute right-0 lg:right-1 flex items-center gap-0.5">
         <button
@@ -906,7 +924,7 @@ export function SecretInput({
           aria-label={visible ? '隐藏' : '显示'}
           aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
-          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
+          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
         >
           {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
         </button>
@@ -920,7 +938,7 @@ export function SecretInput({
               setCopied(true);
               setTimeout(() => setCopied(false), 1200);
             }}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -935,7 +953,7 @@ export function SecretInput({
             title="清空"
             aria-label="清空"
             onClick={() => onChange('')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-ink-muted hover:text-red-600 dark:hover:text-red-400"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -979,7 +997,7 @@ export function Switch({
         aria-labelledby={labelledBy}
         aria-describedby={bindRowControl ? field!.hintId : undefined}
         onClick={() => onChange(!checked)}
-        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"
+        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"
       >
         <span
           className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ${
