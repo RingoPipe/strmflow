@@ -1387,4 +1387,3 @@ mod tests {
         assert_eq!(res2.nodes[0].name.as_ptr() as usize, orig_name_ptr);
     }
 }
-

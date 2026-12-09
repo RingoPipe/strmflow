@@ -4471,9 +4471,7 @@ fn validate_task_local_roots(
     for m in &task.folder_mappings {
         let sub = m.strm_sub_dir.trim();
         if !sub.is_empty()
-            && (Path::new(sub).is_absolute()
-                || Path::new(sub).has_root()
-                || sub.contains(':'))
+            && (Path::new(sub).is_absolute() || Path::new(sub).has_root() || sub.contains(':'))
         {
             filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
         }
@@ -10866,11 +10864,8 @@ mod tests {
                     let hit = total_hits_c.fetch_add(1, Ordering::SeqCst) + 1;
 
                     let mut buf = [0u8; 4096];
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(200),
-                        stream.read(&mut buf),
-                    )
-                    .await;
+                    let _ = tokio::time::timeout(Duration::from_millis(200), stream.read(&mut buf))
+                        .await;
 
                     tokio::time::sleep(Duration::from_millis(60)).await;
 
@@ -10941,11 +10936,7 @@ mod tests {
             cooldown_base_secs: 30,
             created_at: Utc::now(),
         };
-        state
-            .coord
-            .db
-            .upsert_pool(&pool)
-            .expect("insert test pool");
+        state.coord.db.upsert_pool(&pool).expect("insert test pool");
 
         let mut app = build_router(state.clone());
         let req = Request::builder()

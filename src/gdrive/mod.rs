@@ -1044,7 +1044,11 @@ mod tests {
             if n == 1 {
                 (500, r#"{"error":"server_error"}"#.to_string(), 10)
             } else {
-                (200, format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n), 10)
+                (
+                    200,
+                    format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n),
+                    10,
+                )
             }
         })
         .await;
@@ -1053,7 +1057,8 @@ mod tests {
         let mut acc = make_acc("sa-err-retry", true);
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.email = "sa-err-retry@demo.iam.gserviceaccount.com".into();
-        acc.sa_private_key = "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".into();
+        acc.sa_private_key =
+            "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".into();
         acc.sa_token_uri = format!("{}/token", base_url);
 
         let hub = GoogleDriveHub::new("", 20.0).unwrap();
