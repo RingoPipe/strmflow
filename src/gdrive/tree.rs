@@ -1250,3 +1250,132 @@ impl ShardedPullRuntime {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap as StdHashMap;
+
+    fn sample_cloud_node(id: &str, name: &str) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv-zero-clone".to_string(),
+            parent_id: "root".to_string(),
+            name: name.to_string(),
+            mime_type: "video/x-matroska".to_string(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: "abc123".to_string(),
+            modified_time: 1_700_000_000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }
+    }
+
+    fn build_runtime() -> Arc<ShardedPullRuntime> {
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        Arc::new(ShardedPullRuntime::new(
+            hub,
+            Vec::new(),
+            Vec::new(),
+            2,
+            false,
+            "pool-test".to_string(),
+            "drv-zero-clone".to_string(),
+            true,
+            PoolScheduleStrategy::LeastInflight,
+            30,
+            0,
+            None,
+            Arc::new(|_, _, _, _| {}),
+            Arc::new(|_| {}),
+        ))
+    }
+
+    #[tokio::test]
+    async fn test_finalize_pull_result_moves_collected_nodes_without_cloning() {
+        // 1. After drain_workers completes, runtime has unique ownership and finalize_pull_result
+        //    moves CloudNode heap buffers out of `collected` without deep-cloning.
+        let runtime = build_runtime();
+        let mut expected_ptrs: StdHashMap<String, (usize, usize)> = StdHashMap::new();
+        {
+            let mut map = runtime.collected.lock();
+            for i in 0..8 {
+                let node = sample_cloud_node(
+                    &format!("node-unique-id-{}", i),
+                    &format!("Movie Title Number {}.mkv", i),
+                );
+                expected_ptrs.insert(
+                    node.id.clone(),
+                    (node.id.as_ptr() as usize, node.name.as_ptr() as usize),
+                );
+                map.insert(node.id.clone(), node);
+            }
+        }
+
+        runtime.drain_workers(None).await;
+        assert_eq!(
+            Arc::strong_count(&runtime),
+            1,
+            "runtime should have no lingering worker Arc references after drain_workers"
+        );
+
+        let calibrator = Mutex::new(RampUpCalibrator::new_with_start(2, 4));
+        let res = runtime
+            .finalize_pull_result(
+                "start-tok-1".to_string(),
+                &calibrator,
+                false,
+                Instant::now(),
+            )
+            .expect("finalize_pull_result should succeed")
+            .expect("pull should not be cancelled");
+
+        assert_eq!(res.start_token, "start-tok-1");
+        assert_eq!(res.nodes.len(), expected_ptrs.len());
+        for node in &res.nodes {
+            let &(orig_id_ptr, orig_name_ptr) = expected_ptrs
+                .get(&node.id)
+                .expect("every collected node must be present");
+            assert_eq!(
+                node.id.as_ptr() as usize,
+                orig_id_ptr,
+                "CloudNode.id heap buffer must be moved, not cloned"
+            );
+            assert_eq!(
+                node.name.as_ptr() as usize,
+                orig_name_ptr,
+                "CloudNode.name heap buffer must be moved, not cloned"
+            );
+        }
+
+        // 2. Even if an extra Arc clone of `collected` is still alive, std::mem::take moves the
+        //    HashMap out in-place instead of cloning and leaves the original map empty.
+        let runtime2 = build_runtime();
+        let extra_collected_ref = runtime2.collected.clone();
+        let node = sample_cloud_node("node-shared-arc-id", "Shared Arc Payload.mkv");
+        let orig_id_ptr = node.id.as_ptr() as usize;
+        let orig_name_ptr = node.name.as_ptr() as usize;
+        runtime2.collected.lock().insert(node.id.clone(), node);
+
+        let res2 = runtime2
+            .finalize_pull_result(
+                "start-tok-2".to_string(),
+                &calibrator,
+                false,
+                Instant::now(),
+            )
+            .expect("finalize_pull_result should succeed with extra collected Arc")
+            .expect("pull should not be cancelled");
+
+        assert!(
+            extra_collected_ref.lock().is_empty(),
+            "std::mem::take must empty the underlying collected map"
+        );
+        assert_eq!(res2.nodes.len(), 1);
+        assert_eq!(res2.nodes[0].id.as_ptr() as usize, orig_id_ptr);
+        assert_eq!(res2.nodes[0].name.as_ptr() as usize, orig_name_ptr);
+    }
+}
+
