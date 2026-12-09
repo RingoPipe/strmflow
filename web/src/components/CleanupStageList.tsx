@@ -38,13 +38,13 @@ export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
                 </div>
               )}
               {stage.badge && (
-                <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <span className="text-[11px] text-ink-muted">
                   {stage.badge}
                 </span>
               )}
             </div>
             {stage.description && (
-              <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+              <div className="text-[11px] text-ink-muted leading-relaxed">
                 {stage.description}
               </div>
             )}

@@ -4,6 +4,7 @@ pub mod engine;
 pub mod filemanager;
 pub mod gdrive;
 pub mod integrations;
+pub mod logging;
 pub mod metadata;
 pub mod metrics;
 pub mod models;

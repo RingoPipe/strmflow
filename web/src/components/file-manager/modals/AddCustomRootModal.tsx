@@ -7,6 +7,7 @@ import {
   btnSecondaryCls,
   inputCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({
   onClose,
@@ -30,8 +31,8 @@ export function AddCustomRootModal({
       notify('success', `已添加本地目录「${name.trim() || path.trim()}」`);
       onAdded();
       onClose();
-    } catch (err: any) {
-      notify('error', err.message || '添加失败');
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err, '添加失败'));
     } finally {
       setSaving(false);
     }
@@ -77,7 +78,7 @@ export function AddCustomRootModal({
             placeholder="/Media 或 /data"
             className={`${inputCls} font-mono`}
           />
-          <p className="mt-1.5 text-[11px] text-slate-400">
+          <p className="mt-1.5 text-[11px] text-ink-muted">
             系统目录（如 `/`、`/etc`、`/usr`）仅可浏览，禁止删除或移动。
           </p>
         </div>

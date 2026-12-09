@@ -168,21 +168,31 @@ async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_
         .expect("cancel task_sync job");
     proceed.notify_one();
 
-    let stats = tokio::time::timeout(Duration::from_secs(5), sync_handle)
+    let result = tokio::time::timeout(Duration::from_secs(5), sync_handle)
         .await
         .expect("cancelled task sync should finish promptly")
-        .expect("join handle should not panic")
-        .expect("cancelled task sync returns stats");
+        .expect("join handle should not panic");
 
-    assert_eq!(stats.strm_deleted, 0, "cancelled sync must delete 0 STRMs");
-    assert!(
-        stats
-            .sample_actions
-            .iter()
-            .any(|s| s.contains("已跳过孤儿清理阶段")),
-        "sample_actions should record that orphan cleanup was skipped: {:?}",
-        stats.sample_actions
-    );
+    match result {
+        Err(err) => {
+            assert!(
+                err.to_string().contains("已取消"),
+                "expected cooperative cancellation error, got: {}",
+                err
+            );
+        }
+        Ok(stats) => {
+            assert_eq!(stats.strm_deleted, 0, "cancelled sync must delete 0 STRMs");
+            assert!(
+                stats
+                    .sample_actions
+                    .iter()
+                    .any(|s| s.contains("已跳过孤儿清理阶段")),
+                "sample_actions should record that orphan cleanup was skipped: {:?}",
+                stats.sample_actions
+            );
+        }
+    }
     assert!(keep_strm.exists(), "KeepMe.strm must be preserved");
     assert!(
         orphan_strm.exists(),

@@ -9,6 +9,7 @@ import {
   tableThCls,
   useConfirm,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export interface DiscoveredDrivesData {
   accountId: string;
@@ -76,7 +77,7 @@ export function DiscoveredDrivesModal({
             return (
               <tr key={sd.id}>
                 <td className={tableTdCls}>{sd.name}</td>
-                <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>{sd.id}</td>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{sd.id}</td>
                 <td className={`${tableTdCls} text-right`}>
                   {exists ? (
                     <div className="inline-flex items-center gap-2">
@@ -97,11 +98,11 @@ export function DiscoveredDrivesModal({
                             await api.deleteDrive(sd.id);
                             notify('info', `已移除共享盘「${sd.name}」`);
                             await onRefreshAll();
-                          } catch (e: any) {
-                            notify('error', e.message);
+                          } catch (e: unknown) {
+                            notify('error', getErrorMessage(e));
                           }
                         }}
-                        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       >
                         移除
                       </button>

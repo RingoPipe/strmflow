@@ -49,6 +49,7 @@ import {
   getAccountScopeTags,
   hasGcpScope,
 } from './accounts/accountFilters';
+import { getErrorMessage } from '../utils/error';
 
 export { CopySaEmailsBox } from './accounts/CopySaEmailsBox';
 export {
@@ -147,8 +148,8 @@ export function SaAutoProvisionTab({
         setProjectId(list[0].project_id);
       }
       notify('success', `已读取 ${list.length} 个活跃 GCP 项目`);
-    } catch (e: any) {
-      const msg = e?.message || '读取 GCP 项目失败';
+    } catch (e: unknown) {
+      const msg = getErrorMessage(e, '读取 GCP 项目失败');
       if (isGcpApiDisabledError(msg)) {
         setGcpApiError(msg);
       }
@@ -164,8 +165,8 @@ export function SaAutoProvisionTab({
     try {
       const res = await api.getPoolSaEmails(pid);
       setPoolEmailsPreview(res.emails);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setLoadingPoolEmails(false);
     }
@@ -242,8 +243,8 @@ export function SaAutoProvisionTab({
       } else {
         notify('info', `任务已结束，共 ${res.errors.length} 条告警或错误，请查看下方回执`);
       }
-    } catch (e: any) {
-      const msg = e?.message || '执行失败';
+    } catch (e: unknown) {
+      const msg = getErrorMessage(e, '执行失败');
       if (isGcpApiDisabledError(msg)) {
         setGcpApiError(msg);
       }
@@ -274,7 +275,7 @@ export function SaAutoProvisionTab({
     <div className="space-y-4">
       <Toolbar
         left={
-          <span className="text-xs text-slate-500 dark:text-zinc-400">
+          <span className="text-xs text-ink-muted">
             通过官方 REST API 自动签发 SA 并归入号池
           </span>
         }
@@ -539,7 +540,7 @@ export function SaAutoProvisionTab({
                     onChange={(e) => setSaCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
                     className={`${inputCls} w-24 font-mono text-xs`}
                   />
-                  <span className="text-xs text-slate-500 dark:text-zinc-400">
+                  <span className="text-xs text-ink-muted">
                     预计温和耗时 ≈ {Math.ceil(saCount * 1.6)} 秒
                   </span>
                 </div>
@@ -690,7 +691,7 @@ export function SaAutoProvisionTab({
 
           {/* Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="text-xs text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <div className="text-xs text-ink-muted flex items-center gap-1.5">
               <Layers className="h-3.5 w-3.5" />
               全流程采用官方 REST API + 随机节流抖动；进行中可随时在右上角任务抽屉暂停或安全停止。
             </div>

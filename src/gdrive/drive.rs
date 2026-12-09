@@ -386,6 +386,15 @@ impl GoogleDriveHub {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
         self.acquire_rate_slot_for(acc).await;
         let token = self.get_access_token(acc, false).await?;
+        #[cfg(test)]
+        let file_url = {
+            let base = self.state.lock().test_drive_api_base.clone();
+            match base {
+                Some(b) => format!("{}/files/{}", b.trim_end_matches('/'), file_id),
+                None => self.api_url(&format!("/drive/v3/files/{}", file_id)),
+            }
+        };
+        #[cfg(not(test))]
         let file_url = self.api_url(&format!("/drive/v3/files/{}", file_id));
         let resp = self
             .get_client()

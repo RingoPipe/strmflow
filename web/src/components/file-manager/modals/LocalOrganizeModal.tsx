@@ -7,6 +7,7 @@ import {
   btnDangerCls,
   btnSecondaryCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({
   rootPath,
@@ -42,8 +43,8 @@ export function LocalOrganizeModal({
         notify('success', `本地目录整理完成：已清理 ${res.deleted_total} 项`);
         onDone();
       }
-    } catch (e: any) {
-      notify('error', e.message || '目录整理失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '目录整理失败'));
     } finally {
       setLoading(false);
       setExecuting(false);
@@ -63,7 +64,7 @@ export function LocalOrganizeModal({
       onClose={onClose}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <span className="text-xs font-mono text-slate-500 truncate">扫描目录：{rootPath}</span>
+          <span className="text-xs font-mono text-ink-muted truncate">扫描目录：{rootPath}</span>
           <div className="flex items-center gap-2 shrink-0">
             <button type="button" onClick={onClose} className={btnSecondaryCls}>
               {executing ? '后台运行并关闭' : '关闭'}
@@ -125,15 +126,15 @@ export function LocalOrganizeModal({
           <>
             <div className="grid grid-cols-3 gap-3 text-center">
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
-                <div className="text-[11px] text-slate-500">空目录</div>
+                <div className="text-[11px] text-ink-muted">空目录</div>
                 <div className="text-lg font-bold text-slate-800 dark:text-zinc-100">{report.empty_dirs}</div>
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
-                <div className="text-[11px] text-slate-500">孤儿元数据</div>
+                <div className="text-[11px] text-ink-muted">孤儿元数据</div>
                 <div className="text-lg font-bold text-amber-600 dark:text-amber-400">{report.orphan_metas}</div>
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
-                <div className="text-[11px] text-slate-500">0 字节文件</div>
+                <div className="text-[11px] text-ink-muted">0 字节文件</div>
                 <div className="text-lg font-bold text-red-600 dark:text-red-400">{report.zero_files}</div>
               </div>
             </div>
@@ -146,7 +147,7 @@ export function LocalOrganizeModal({
 
             <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
               {report.items.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-400">当前目录非常干净，没有需要清理的项</div>
+                <div className="py-10 text-center text-xs text-ink-muted">当前目录非常干净，没有需要清理的项</div>
               ) : (
                 report.items.map((it, idx) => (
                   <div key={`${it.path}-${idx}`} className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">

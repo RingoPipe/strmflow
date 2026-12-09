@@ -72,6 +72,8 @@ struct HubInner {
     rr_cursors: HashMap<String, usize>,
     #[cfg(test)]
     retry_backoff_override_ms: Option<u64>,
+    #[cfg(test)]
+    test_drive_api_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +247,8 @@ impl GoogleDriveHub {
                 rr_cursors: HashMap::new(),
                 #[cfg(test)]
                 retry_backoff_override_ms: None,
+                #[cfg(test)]
+                test_drive_api_base: None,
             })),
         })
     }
@@ -277,6 +281,16 @@ impl GoogleDriveHub {
                 obtained_at: Instant::now(),
             },
         );
+    }
+
+    #[cfg(test)]
+    pub fn set_test_drive_api_base(&self, base_url: impl Into<String>) {
+        self.state.lock().test_drive_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn seed_test_access_token(&self, account_id: &str, token: &str) {
+        self.seed_access_token(account_id, token);
     }
 
     fn build_http_client(proxy_url: &str) -> Result<Client> {
