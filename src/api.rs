@@ -48,6 +48,7 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, OAuthAppDraft>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -58,6 +59,15 @@ fn err_resp(code: StatusCode, msg: impl ToString) -> (StatusCode, Json<serde_jso
 
 fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
     err_resp(StatusCode::BAD_REQUEST, e.to_string())
+}
+
+fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    if filemanager::is_access_denied_error(&msg) {
+        err_resp(StatusCode::FORBIDDEN, msg)
+    } else {
+        err_resp(StatusCode::BAD_REQUEST, msg)
+    }
 }
 
 pub fn build_router(state: ApiState) -> Router {
@@ -4094,6 +4104,34 @@ async fn fm_list_media(State(st): State<ApiState>) -> ApiResult<Vec<filemanager:
     Ok(Json(list))
 }
 
+fn resolve_operator_allowed_local_bases(st: &ApiState) -> Vec<PathBuf> {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    let candidates: Vec<PathBuf> = if !st.allowed_local_roots.is_empty() {
+        st.allowed_local_roots.clone()
+    } else if std::path::Path::new("/Media").is_dir() {
+        vec![PathBuf::from("/Media")]
+    } else {
+        Vec::new()
+    };
+    for raw in candidates {
+        let Ok(canon) = std::fs::canonicalize(&raw) else {
+            continue;
+        };
+        if !canon.is_dir() {
+            continue;
+        }
+        if filemanager::is_protected_system_path(&canon)
+            || filemanager::is_in_data_dir(&st.coord, &canon)
+        {
+            continue;
+        }
+        if !bases.contains(&canon) {
+            bases.push(canon);
+        }
+    }
+    bases
+}
+
 async fn fm_add_root(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmAddRootReq>,
@@ -4109,9 +4147,54 @@ async fn fm_add_root(
             format!("目录 '{}' 不存在或不是文件夹", raw_path),
         ));
     }
-    let norm_path = raw_path.replace('\\', "/");
+    let canon = std::fs::canonicalize(&p).map_err(|_| {
+        err_resp(
+            StatusCode::FORBIDDEN,
+            format!("{}无法解析目录 '{}'", filemanager::ACCESS_DENIED_PREFIX, raw_path),
+        )
+    })?;
+    if !canon.is_dir() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("目录 '{}' 不是文件夹", raw_path),
+        ));
+    }
+    if filemanager::is_protected_system_path(&canon) {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{}禁止将系统目录 '{}' 添加为本地根目录",
+                filemanager::ACCESS_DENIED_PREFIX,
+                raw_path
+            ),
+        ));
+    }
+    if filemanager::is_in_data_dir(&st.coord, &canon) {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{}禁止将应用数据目录 '{}' 添加为本地根目录",
+                filemanager::ACCESS_DENIED_PREFIX,
+                raw_path
+            ),
+        ));
+    }
+    let allowed_bases = resolve_operator_allowed_local_bases(&st);
+    if allowed_bases.is_empty() || !allowed_bases.iter().any(|base| canon.starts_with(base)) {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{}目录 '{}' 不在允许添加的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
+                filemanager::ACCESS_DENIED_PREFIX,
+                raw_path
+            ),
+        ));
+    }
+
+    let norm_path = canon.to_string_lossy().replace('\\', "/");
     let label = if req.name.trim().is_empty() {
-        p.file_name()
+        canon
+            .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| norm_path.clone())
@@ -4156,7 +4239,7 @@ async fn fm_list_dir(
 ) -> ApiResult<filemanager::FmListResp> {
     let resp = filemanager::list_directory(&st.coord, &q)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4164,7 +4247,7 @@ async fn fm_search(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmSearchQuery>,
 ) -> ApiResult<filemanager::FmSearchResp> {
-    let resp = filemanager::search_files(&st.coord, &q).map_err(internal_err)?;
+    let resp = filemanager::search_files(&st.coord, &q).map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4174,7 +4257,7 @@ async fn fm_mkdir(
 ) -> ApiResult<filemanager::FmEntry> {
     let entry = filemanager::mkdir(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(entry))
 }
 
@@ -4184,7 +4267,7 @@ async fn fm_rename(
 ) -> ApiResult<serde_json::Value> {
     filemanager::rename_item(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4192,7 +4275,7 @@ async fn fm_batch_rename_preview(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmBatchRenamePreviewReq>,
 ) -> ApiResult<Vec<filemanager::FmBatchRenamePreviewRow>> {
-    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(internal_err)?;
+    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(fm_err)?;
     Ok(Json(rows))
 }
 
@@ -4202,7 +4285,7 @@ async fn fm_batch_rename_execute(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::execute_batch_rename(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4212,7 +4295,7 @@ async fn fm_delete(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::delete_items(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4222,7 +4305,7 @@ async fn fm_copy(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::transfer_items(&st.coord, &req, false)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4232,7 +4315,7 @@ async fn fm_move(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::transfer_items(&st.coord, &req, true)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4242,7 +4325,7 @@ async fn fm_preview(
 ) -> ApiResult<filemanager::FmPreviewResp> {
     let resp = filemanager::preview_file(&st.coord, &q)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4252,7 +4335,7 @@ async fn fm_save_content(
 ) -> ApiResult<serde_json::Value> {
     filemanager::save_file_content(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4269,7 +4352,7 @@ async fn fm_raw_file(
             bytes,
         )
             .into_response(),
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => fm_err(e).into_response(),
     }
 }
 
@@ -4279,7 +4362,7 @@ async fn fm_sync_selected(
 ) -> ApiResult<filemanager::FmSyncSelectedResp> {
     let res = filemanager::sync_selected_from_cloud(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4287,7 +4370,7 @@ async fn fm_compare_strm(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmCompareStrmReq>,
 ) -> ApiResult<filemanager::FmCompareStrmResp> {
-    let resp = filemanager::compare_cloud_vs_local_strm(&st.coord, &req).map_err(internal_err)?;
+    let resp = filemanager::compare_cloud_vs_local_strm(&st.coord, &req).map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4297,14 +4380,15 @@ async fn fm_notify_refresh(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::notify_refresh_paths(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
 async fn fm_local_organize(
+    State(st): State<ApiState>,
     Json(req): Json<filemanager::FmLocalOrganizeReq>,
 ) -> ApiResult<filemanager::FmLocalOrganizeResp> {
-    let resp = filemanager::organize_local_dir(&req).map_err(internal_err)?;
+    let resp = filemanager::organize_local_dir(&st.coord, &req).map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4506,5 +4590,492 @@ mod tests {
             "Google OAuth HTTP 503 Service Unavailable",
         );
         assert_eq!(st4, "transient_error");
+    }
+
+    #[tokio::test]
+    async fn test_api_fm_root_confinement_and_add_root_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("media_base");
+        let allowed_root = allow_base.join("library");
+        let addable_sub = allow_base.join("extra_root");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(allowed_root.join("nested")).unwrap();
+        std::fs::create_dir_all(&addable_sub).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let allowed_file = allowed_root.join("hello.txt");
+        std::fs::write(&allowed_file, "hello-world").unwrap();
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, "host-secret").unwrap();
+
+        #[cfg(unix)]
+        let symlink_escape = {
+            let p = allowed_root.join("escape_link.txt");
+            std::os::unix::fs::symlink(&outside_file, &p).unwrap();
+            p
+        };
+        #[cfg(unix)]
+        let symlink_dir_escape = {
+            let p = allowed_root.join("escape_dir");
+            std::os::unix::fs::symlink(&outside_dir, &p).unwrap();
+            p
+        };
+
+        let db_path = data_dir.join("strmflow.db");
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "root-lib".into(),
+            name: "Library".into(),
+            path: allowed_root.to_string_lossy().to_string(),
+        });
+        db.save_config(&cfg).unwrap();
+
+        // Seed a minimal DriveRecord for /fm/sync and /fm/compare-strm
+        db.upsert_account(&GoogleAccount {
+            id: "acc-fm".into(),
+            name: "Test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-fm".into(),
+            account_id: "acc-fm".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        })
+        .unwrap();
+
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: vec![allow_base.clone()],
+        };
+        let app = build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        let assert_rejected = |status: reqwest::StatusCode, label: &str| {
+            assert!(
+                status == reqwest::StatusCode::BAD_REQUEST
+                    || status == reqwest::StatusCode::FORBIDDEN,
+                "expected 400 or 403 for {}, got {}",
+                label,
+                status
+            );
+        };
+
+        // 1. POST /api/fm/roots policy tests
+        let r_data = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Data", "path": data_dir.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_data.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_sys = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Etc", "path": "/etc" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_out = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Outside", "path": outside_dir.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_ok = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Extra", "path": addable_sub.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_ok.status(), reqwest::StatusCode::OK);
+
+        // Build disallowed path variants: outside, `..` traversal, data_dir, and symlink escape
+        let traversal_file = format!("{}/../../outside/secret.txt", allowed_root.display());
+        let traversal_dir = format!("{}/../../outside", allowed_root.display());
+        let mut bad_files = vec![
+            outside_file.to_string_lossy().to_string(),
+            traversal_file.clone(),
+            db_path.to_string_lossy().to_string(),
+        ];
+        let mut bad_dirs = vec![
+            outside_dir.to_string_lossy().to_string(),
+            traversal_dir.clone(),
+            data_dir.to_string_lossy().to_string(),
+        ];
+        #[cfg(unix)]
+        {
+            bad_files.push(symlink_escape.to_string_lossy().to_string());
+            bad_dirs.push(symlink_dir_escape.to_string_lossy().to_string());
+        }
+
+        // 2. GET /api/fm/raw
+        for p in &bad_files {
+            let resp = client
+                .get(format!("{}/api/fm/raw", base))
+                .query(&[("medium", "local"), ("item_id", p.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/raw {}", p));
+        }
+        let ok_raw = client
+            .get(format!("{}/api/fm/raw", base))
+            .query(&[
+                ("medium", "local"),
+                ("item_id", allowed_file.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_raw.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_raw.text().await.unwrap(), "hello-world");
+
+        // 3. GET /api/fm/preview
+        for p in &bad_files {
+            let resp = client
+                .get(format!("{}/api/fm/preview", base))
+                .query(&[("medium", "local"), ("item_id", p.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/preview {}", p));
+        }
+        let ok_prev = client
+            .get(format!("{}/api/fm/preview", base))
+            .query(&[
+                ("medium", "local"),
+                ("item_id", allowed_file.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_prev.status(), reqwest::StatusCode::OK);
+
+        // 4. GET /api/fm/list
+        for d in &bad_dirs {
+            let resp = client
+                .get(format!("{}/api/fm/list", base))
+                .query(&[("medium", "local"), ("path", d.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/list {}", d));
+        }
+        let ok_list = client
+            .get(format!("{}/api/fm/list", base))
+            .query(&[
+                ("medium", "local"),
+                ("path", allowed_root.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_list.status(), reqwest::StatusCode::OK);
+
+        // 5. GET /api/fm/search
+        for d in &bad_dirs {
+            let resp = client
+                .get(format!("{}/api/fm/search", base))
+                .query(&[("medium", "local"), ("root_path", d.as_str()), ("q", "secret")])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/search {}", d));
+        }
+        let ok_search = client
+            .get(format!("{}/api/fm/search", base))
+            .query(&[
+                ("medium", "local"),
+                ("root_path", allowed_root.to_string_lossy().as_ref()),
+                ("q", "hello"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_search.status(), reqwest::StatusCode::OK);
+
+        // 6. PUT /api/fm/file-content (save_file_content)
+        for p in &bad_files {
+            let resp = client
+                .put(format!("{}/api/fm/file-content", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_id": p,
+                    "content": "pwned"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("PUT /api/fm/file-content {}", p));
+        }
+        let new_allowed_file = allowed_root.join("created.txt");
+        let ok_save = client
+            .put(format!("{}/api/fm/file-content", base))
+            .json(&json!({
+                "medium": "local",
+                "item_id": new_allowed_file.to_string_lossy(),
+                "content": "saved-ok"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_save.status(), reqwest::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&new_allowed_file).unwrap(), "saved-ok");
+
+        // 7. POST /api/fm/mkdir
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/mkdir", base))
+                .json(&json!({
+                    "medium": "local",
+                    "parent_path": d,
+                    "name": "evil_sub"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/mkdir {}", d));
+        }
+        let ok_mkdir = client
+            .post(format!("{}/api/fm/mkdir", base))
+            .json(&json!({
+                "medium": "local",
+                "parent_path": allowed_root.to_string_lossy(),
+                "name": "good_sub"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_mkdir.status(), reqwest::StatusCode::OK);
+
+        // 8. POST /api/fm/rename
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/rename", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_id": p,
+                    "new_name": "renamed.txt"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/rename {}", p));
+        }
+        let ok_rename = client
+            .post(format!("{}/api/fm/rename", base))
+            .json(&json!({
+                "medium": "local",
+                "item_id": new_allowed_file.to_string_lossy(),
+                "new_name": "created_renamed.txt"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_rename.status(), reqwest::StatusCode::OK);
+
+        // 9. POST /api/fm/batch-rename/execute
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/batch-rename/execute", base))
+                .json(&json!({
+                    "medium": "local",
+                    "items": [{
+                        "id": p,
+                        "old_name": "secret.txt",
+                        "new_name": "hacked.txt",
+                        "changed": true,
+                        "conflict": null
+                    }]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/batch-rename/execute {}", p));
+        }
+
+        // 10. POST /api/fm/delete
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/delete", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_ids": [p]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/delete {}", p));
+        }
+        assert!(outside_file.exists());
+
+        // 11. POST /api/fm/copy & POST /api/fm/move
+        for p in &bad_files {
+            let resp_cp = client
+                .post(format!("{}/api/fm/copy", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [p],
+                    "dst_path": allowed_root.join("nested").to_string_lossy()
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_cp.status(), &format!("POST /api/fm/copy src {}", p));
+
+            let resp_mv = client
+                .post(format!("{}/api/fm/move", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [p],
+                    "dst_path": allowed_root.join("nested").to_string_lossy()
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_mv.status(), &format!("POST /api/fm/move src {}", p));
+        }
+        for d in &bad_dirs {
+            let resp_cp = client
+                .post(format!("{}/api/fm/copy", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [allowed_file.to_string_lossy()],
+                    "dst_path": d
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_cp.status(), &format!("POST /api/fm/copy dst {}", d));
+        }
+
+        // 12. POST /api/fm/sync (sync_selected_from_cloud)
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/sync", base))
+                .json(&json!({
+                    "drive_id": "drv-fm",
+                    "item_ids": [],
+                    "output_dir": d,
+                    "dry_run": true
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/sync {}", d));
+        }
+        let ok_sync = client
+            .post(format!("{}/api/fm/sync", base))
+            .json(&json!({
+                "drive_id": "drv-fm",
+                "item_ids": [],
+                "output_dir": allowed_root.join("sync_out").to_string_lossy(),
+                "dry_run": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_sync.status(), reqwest::StatusCode::OK);
+
+        // 13. POST /api/fm/compare-strm
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/compare-strm", base))
+                .json(&json!({
+                    "drive_id": "drv-fm",
+                    "local_strm_dir": d
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/compare-strm {}", d));
+        }
+        let ok_cmp = client
+            .post(format!("{}/api/fm/compare-strm", base))
+            .json(&json!({
+                "drive_id": "drv-fm",
+                "local_strm_dir": allowed_root.to_string_lossy()
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_cmp.status(), reqwest::StatusCode::OK);
+
+        // 14. POST /api/fm/local-organize
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/local-organize", base))
+                .json(&json!({
+                    "root_path": d,
+                    "dry_run": true
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/local-organize {}", d));
+        }
+        let ok_org = client
+            .post(format!("{}/api/fm/local-organize", base))
+            .json(&json!({
+                "root_path": allowed_root.to_string_lossy(),
+                "dry_run": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_org.status(), reqwest::StatusCode::OK);
+
+        server.abort();
     }
 }

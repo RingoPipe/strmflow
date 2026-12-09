@@ -5,7 +5,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const READER_POOL_SIZE: usize = 6;
@@ -65,6 +65,7 @@ pub struct Database {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<ReaderPool>,
     config_cache: Arc<RwLock<AppConfig>>,
+    data_dir: Option<PathBuf>,
 }
 
 impl Database {
@@ -105,11 +106,21 @@ impl Database {
             reader_conns.push(rconn);
         }
 
+        let data_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(ReaderPool::new(reader_conns)),
             config_cache: Arc::new(RwLock::new(initial_config)),
+            data_dir,
         })
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
     }
 
     fn read_conn(&self) -> ReaderGuard<'_> {

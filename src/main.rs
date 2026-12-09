@@ -45,6 +45,10 @@ struct CliArgs {
     /// Log level (`debug`, `info`, `warn`, `error`)
     #[arg(long, env = "STRMFLOW_LOG_LEVEL", default_value = "info")]
     log_level: String,
+
+    /// Comma-separated base directories allowed to be added as local file manager roots
+    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
+    allowed_local_roots: Vec<PathBuf>,
 }
 
 #[tokio::main]
@@ -73,6 +77,7 @@ async fn main() -> Result<()> {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: args.allowed_local_roots,
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());
