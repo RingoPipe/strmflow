@@ -51,6 +51,7 @@ import {
 } from './accounts/modals/DiscoveredDrivesModal';
 import { EditAccountModal } from './accounts/modals/EditAccountModal';
 import { getErrorMessage } from '../utils/error';
+import { useActiveJobs } from '../stores/activeJobsStore';
 
 export function OAuthStudioPanel({
   config,
@@ -59,7 +60,7 @@ export function OAuthStudioPanel({
   accountHealth,
   accountDriveRoles = [],
   drives,
-  activeJobs = [],
+  activeJobs: activeJobsProp,
   onTriggerJobPoll,
   onSaveConfig: _onSaveConfig,
   onRefreshAll,
@@ -77,6 +78,8 @@ export function OAuthStudioPanel({
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const storeActiveJobs = useActiveJobs();
+  const activeJobs = activeJobsProp ?? storeActiveJobs;
   const [sectionTab, setSectionTab] = useState<'accounts' | 'pools' | 'auto_sa' | 'import_sa'>(
     'accounts'
   );
