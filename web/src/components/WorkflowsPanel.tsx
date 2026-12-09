@@ -43,6 +43,7 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  textareaCls,
   useConfirm,
 } from './UiPrimitives';
 
@@ -1022,7 +1023,7 @@ export function WorkflowsPanel({
                           setDirty(true);
                         }}
                         placeholder="记录此工作流的用途..."
-                        className={`${inputCls} h-auto py-1.5 text-xs`}
+                        className={`${textareaCls} py-1.5 text-xs`}
                       />
                     </div>
                     <div>
@@ -1106,7 +1107,7 @@ export function WorkflowsPanel({
                                 updateSelectedNode({ x: Math.round(val) });
                               }
                             }}
-                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                            className={`${inputCls} lg:h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
                           />
                         </div>
                         <div className="flex items-center gap-1 flex-1 min-w-0">
@@ -1122,7 +1123,7 @@ export function WorkflowsPanel({
                                 updateSelectedNode({ y: Math.round(val) });
                               }
                             }}
-                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                            className={`${inputCls} lg:h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
                           />
                         </div>
                         <div
@@ -1137,7 +1138,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ y: selectedNode.y - (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronUp className="h-3.5 w-3.5" />
                           </button>
@@ -1148,7 +1149,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ y: selectedNode.y + (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronDown className="h-3.5 w-3.5" />
                           </button>
@@ -1159,7 +1160,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ x: selectedNode.x - (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronLeft className="h-3.5 w-3.5" />
                           </button>
@@ -1170,7 +1171,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ x: selectedNode.x + (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronRight className="h-3.5 w-3.5" />
                           </button>
@@ -1232,7 +1233,7 @@ export function WorkflowsPanel({
                               setNewConnPort(e.target.value as 'true' | 'false');
                               setNewConnTarget('');
                             }}
-                            className={`${selectCls} h-8 text-xs`}
+                            className={`${selectCls} lg:h-8 text-xs`}
                           >
                             <option value="true">True 分支 (满足条件)</option>
                             <option value="false">False 分支 (不满足条件)</option>
@@ -1243,7 +1244,7 @@ export function WorkflowsPanel({
                             aria-label="选择目标节点"
                             value={newConnTarget}
                             onChange={(e) => setNewConnTarget(e.target.value)}
-                            className={`${selectCls} h-8 text-xs flex-1 min-w-0`}
+                            className={`${selectCls} lg:h-8 text-xs flex-1 min-w-0`}
                           >
                             <option value="">选择目标节点...</option>
                             {availableTargetNodes.map((n) => (
@@ -1261,7 +1262,7 @@ export function WorkflowsPanel({
                               connectNodes(selectedNode.id, port, newConnTarget);
                               setNewConnTarget('');
                             }}
-                            className={`${btnPrimaryCls} h-8 px-2.5 text-xs`}
+                            className={`${btnPrimaryCls} lg:h-8 px-2.5 text-xs`}
                           >
                             添加连线
                           </button>
@@ -1685,7 +1686,7 @@ export function WorkflowsPanel({
                             rows={4}
                             value={selectedNode.config.body || ''}
                             onChange={(e) => updateSelectedNodeConfig({ body: e.target.value })}
-                            className={`${inputCls} h-auto py-1.5 text-xs`}
+                            className={`${textareaCls} py-1.5 text-xs`}
                           />
                         </div>
                       </div>
@@ -1718,7 +1719,7 @@ export function WorkflowsPanel({
                             rows={4}
                             value={selectedNode.config.body || ''}
                             onChange={(e) => updateSelectedNodeConfig({ body: e.target.value })}
-                            className={`${inputCls} h-auto py-1.5 font-mono text-[11px]`}
+                            className={`${textareaCls} py-1.5 font-mono text-[11px]`}
                           />
                         </div>
                       </div>

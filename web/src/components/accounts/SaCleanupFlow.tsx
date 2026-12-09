@@ -760,7 +760,7 @@ export function SaCleanupFlow({
                     setDriveAdminId(e.target.value);
                     setReport(null);
                   }}
-                  className={`${selectCls} h-8 text-xs`}
+                  className={`${selectCls} lg:h-8 text-xs`}
                 >
                   <option value="">-- 选择共享盘管理员 --</option>
                   {oauthAccounts.map((a) => (
@@ -816,7 +816,7 @@ export function SaCleanupFlow({
                     setReport(null);
                   }}
                   placeholder="目标群组邮箱（域名群或 xxx@googlegroups.com）"
-                  className={`${inputCls} h-8 text-xs font-mono`}
+                  className={`${inputCls} lg:h-8 text-xs font-mono`}
                 />
                 {freeGroups.length > 0 && (
                   <div className="flex flex-wrap gap-1">
@@ -842,7 +842,7 @@ export function SaCleanupFlow({
                       setOrgGroupAdminId(e.target.value);
                       setReport(null);
                     }}
-                    className={`${selectCls} h-8 text-xs`}
+                    className={`${selectCls} lg:h-8 text-xs`}
                   >
                     <option value="">-- 选择域名群组管理员 --</option>
                     {oauthAccounts.map((a) => (
@@ -871,7 +871,7 @@ export function SaCleanupFlow({
                   setGcpAccountId(e.target.value);
                   setReport(null);
                 }}
-                className={`${selectCls} h-8 text-xs`}
+                className={`${selectCls} lg:h-8 text-xs`}
               >
                 <option value="">-- 选择带 cloud-platform 权限的 GCP 建号账号 --</option>
                 {oauthAccounts.map((a) => (
