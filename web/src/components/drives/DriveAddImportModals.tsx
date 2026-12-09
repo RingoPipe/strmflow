@@ -77,7 +77,7 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
           </FormRow>
           <FormRow
             label="Webhook / 增量通知账号"
-            tip="可选：单独指定用于 Google Push 监听、6 天自动续期与增量拉取的账号（强烈推荐选永不过期的 SA），留空默认跟随主账号"
+            tip="可选，指定推送监听与增量拉取专用账号"
           >
             <select
               value={newDrive.watch_account_id}

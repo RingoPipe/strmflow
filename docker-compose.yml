@@ -11,6 +11,9 @@ services:
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_LEVEL=info
+      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
+      # - PUID=1000
+      # - PGID=1000
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
