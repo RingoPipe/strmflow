@@ -46,11 +46,11 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       </ConfirmProvider>
     );
 
-    // Open Add Account modal
+    // Open Add Account modal (lazy-loaded)
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
 
     // Generate OAuth URL -> opens Google auth page in new window
-    await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
+    await user.click(await screen.findByRole('button', { name: /打开 Google 授权页/ }));
     await waitFor(() => {
       const urlCall = calls.find((c) => c.url === '/api/oauth/url');
       expect(urlCall?.method).toBe('POST');
@@ -79,7 +79,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 
     // Reopen Add Account modal and switch to Rclone import tab
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
-    await user.click(screen.getByRole('tab', { name: /导入 rclone\.conf/ }));
+    await user.click(await screen.findByRole('tab', { name: /导入 rclone\.conf/ }));
     const confArea = screen.getByPlaceholderText(/\[gd\]/);
     fireEvent.change(confArea, {
       target: { value: '[gdrive]\ntype = drive\ntoken = {}' },
@@ -93,6 +93,69 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(rcCall?.body.auto_add_team_drives).toBe(true);
     });
     expect(onRefreshAll).toHaveBeenCalledTimes(2);
+  });
+
+  it('lazy-loads secondary OAuth tabs and maintenance modals on demand', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const sa = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj-1.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      sa_project_id: 'proj-1',
+    });
+    const oauth = makeAccount({
+      id: 'acc-1',
+      name: 'Drive Admin',
+      email: 'admin@example.com',
+      auth_type: 'oauth',
+    });
+
+    installFetchRouter({
+      'POST /api/accounts/audit': () => ({
+        total: 2,
+        ok_count: 2,
+        dead_count: 0,
+        no_drive_count: 0,
+        transient_count: 0,
+        dangling_account_ids: [],
+        items: [],
+      }),
+      'GET /api/sa-provision/free-groups': () => [],
+    });
+
+    render(
+      <ConfirmProvider>
+        <OAuthStudioPanel
+          config={makeConfig()}
+          accounts={[oauth, sa]}
+          pools={[makePool({ id: 'pool-1', name: 'Lazy Pool', account_ids: ['sa-1'] })]}
+          accountHealth={[]}
+          accountDriveRoles={[]}
+          drives={[makeDrive()]}
+          onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+          onRefreshAll={onRefreshAll}
+          notify={notify}
+        />
+      </ConfirmProvider>
+    );
+
+    // Open lazy InvalidAccountAuditModal
+    await user.click(screen.getByRole('button', { name: /检测无效账号/ }));
+    expect(await screen.findByText(/全部账号 · 无效账号巡检与清理/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Switch to lazy AccountPoolTab
+    await user.click(screen.getByRole('tab', { name: /号池与调度/ }));
+    expect(await screen.findByText('Lazy Pool')).toBeInTheDocument();
+
+    // Switch to lazy ServiceAccountImportTab
+    await user.click(screen.getByRole('tab', { name: /批量导入 SA/ }));
+    expect(
+      await screen.findByText(/批量导入 Google Service Account \(SA\) JSON/)
+    ).toBeInTheDocument();
   });
 });
 
@@ -189,11 +252,11 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
       </ConfirmProvider>
     );
 
-    // Open Pool Auth & Cleanup modal
+    // Open Pool Auth & Cleanup modal (lazy-loaded)
     await user.click(screen.getByRole('button', { name: /授权与清理/ }));
 
     // Switch to direct SA mode, select admin account, and run grant
-    await user.click(screen.getByRole('button', { name: /模式 3 · 管理员直加 SA/ }));
+    await user.click(await screen.findByRole('button', { name: /模式 3 · 管理员直加 SA/ }));
     const selects = screen.getAllByRole('combobox');
     await user.selectOptions(selects[0], 'acc-admin');
 

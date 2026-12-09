@@ -3360,7 +3360,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
         let (ext, media_kind) = classify_media_kind(&name, false);
         let path_s = p.to_string_lossy().replace('\\', "/");
 
-        if media_kind == "image" {
+        if media_kind == "image" && ext != ".svg" {
             return Ok(FmPreviewResp {
                 name,
                 path: path_s,
@@ -3373,7 +3373,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
                 strm_target_note: None,
             });
         }
-        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" {
+        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" || ext == ".svg" {
             let bytes = std::fs::read(&p)?;
             let slice = if bytes.len() > MAX_TEXT_BYTES {
                 &bytes[..MAX_TEXT_BYTES]
@@ -3452,7 +3452,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
         .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
     let (ext, media_kind) = classify_media_kind(&node.name, node.is_dir);
 
-    if media_kind == "image" {
+    if media_kind == "image" && ext != ".svg" {
         return Ok(FmPreviewResp {
             name: node.name,
             path: full_p,
@@ -3465,7 +3465,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
             strm_target_note: None,
         });
     }
-    if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm")
+    if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm" || ext == ".svg")
         && node.size <= MAX_TEXT_BYTES as i64
     {
         let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
@@ -3570,7 +3570,6 @@ pub async fn read_raw_bytes(
             ".png" => "image/png",
             ".webp" => "image/webp",
             ".gif" => "image/gif",
-            ".svg" => "image/svg+xml",
             _ => "application/octet-stream",
         }
         .to_string()
