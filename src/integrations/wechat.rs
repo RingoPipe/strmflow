@@ -136,7 +136,7 @@ async fn get_wechat_access_token(
             body_snippet = %truncate_body_for_log(&tok_body, 256),
             "WeChat gettoken returned non-success status"
         );
-        bail!("获取企微 access_token 失败 (HTTP {})", tok_status);
+        bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16());
     }
     let tok_val: serde_json::Value = serde_json::from_str(&tok_body).map_err(|_| {
         tracing::warn!(
@@ -144,7 +144,7 @@ async fn get_wechat_access_token(
             body_snippet = %truncate_body_for_log(&tok_body, 256),
             "WeChat gettoken returned non-JSON response"
         );
-        anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status)
+        anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16())
     })?;
     let tok_errcode = tok_val.get("errcode").and_then(|v| v.as_i64());
     let access_token = tok_val
@@ -160,11 +160,11 @@ async fn get_wechat_access_token(
             );
             match tok_errcode {
                 Some(code) => anyhow!(
-                    "获取企微 access_token 失败 (HTTP {}, errcode {})",
-                    tok_status,
+                    "获取企微 access_token 失败 (HTTP {}, 错误码 {})",
+                    tok_status.as_u16(),
                     code
                 ),
-                None => anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status),
+                None => anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16()),
             }
         })?
         .to_string();
@@ -233,7 +233,7 @@ pub(super) async fn send_wechat(
                 body_snippet = %truncate_body_for_log(&body, 256),
                 "WeChat webhook_bot returned non-success status"
             );
-            bail!("企微机器人返回 HTTP {}", status);
+            bail!("企微机器人返回错误 (HTTP {})", status.as_u16());
         }
         let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
             tracing::warn!(
@@ -241,7 +241,7 @@ pub(super) async fn send_wechat(
                 body_snippet = %truncate_body_for_log(&body, 256),
                 "WeChat webhook_bot returned non-JSON response"
             );
-            anyhow!("企微机器人返回无效响应 (HTTP {})", status)
+            anyhow!("企微机器人返回无效响应 (HTTP {})", status.as_u16())
         })?;
         let errcode = val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
         if errcode != 0 {
@@ -251,7 +251,11 @@ pub(super) async fn send_wechat(
                 body_snippet = %truncate_body_for_log(&body, 256),
                 "WeChat webhook_bot returned error payload"
             );
-            bail!("企微机器人返回错误 (HTTP {}, errcode {})", status, errcode);
+            bail!(
+                "企微机器人返回错误 (HTTP {}, 错误码 {})",
+                status.as_u16(),
+                errcode
+            );
         }
         return Ok("企业微信群机器人推送成功".to_string());
     }
@@ -295,7 +299,7 @@ pub(super) async fn send_wechat(
                 body_snippet = %truncate_body_for_log(&send_body, 256),
                 "WeChat message/send returned non-success status"
             );
-            bail!("企微发送失败 (HTTP {})", send_status);
+            bail!("企微发送失败 (HTTP {})", send_status.as_u16());
         }
         let send_val: serde_json::Value = serde_json::from_str(&send_body).map_err(|_| {
             tracing::warn!(
@@ -303,7 +307,7 @@ pub(super) async fn send_wechat(
                 body_snippet = %truncate_body_for_log(&send_body, 256),
                 "WeChat message/send returned non-JSON response"
             );
-            anyhow!("企微发送失败 (HTTP {})", send_status)
+            anyhow!("企微发送失败 (HTTP {})", send_status.as_u16())
         })?;
         let errcode = send_val
             .get("errcode")
@@ -332,7 +336,11 @@ pub(super) async fn send_wechat(
             body_snippet = %truncate_body_for_log(&send_body, 256),
             "WeChat message/send returned error payload"
         );
-        bail!("企微发送失败 (HTTP {}, errcode {})", send_status, errcode);
+        bail!(
+            "企微发送失败 (HTTP {}, 错误码 {})",
+            send_status.as_u16(),
+            errcode
+        );
     }
 
     unreachable!("WeChat send retry loop always returns on attempt 0 or 1")

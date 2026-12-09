@@ -82,7 +82,7 @@ impl GoogleDriveHub {
         val.get("startPageToken")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| anyhow!("Missing startPageToken"))
+            .ok_or_else(|| anyhow!("Google Drive 响应缺少 startPageToken"))
     }
 
     pub(crate) fn check_incomplete_search(
@@ -207,10 +207,7 @@ impl GoogleDriveHub {
         F: FnMut(usize, usize),
     {
         if start_page_token.trim().is_empty() {
-            bail!(
-                "Drive {} has no start_page_token yet; run Full Tree Sync first",
-                drive_id
-            );
+            bail!("网盘尚未初始化变更游标，请先执行一次全量拉取");
         }
         let mut page_token = start_page_token.to_string();
         let mut new_start_token = start_page_token.to_string();
@@ -337,7 +334,20 @@ impl GoogleDriveHub {
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {
-            bail!("Changes.Watch registration failed ({}): {}", status, body);
+            tracing::warn!(
+                drive_id = %drive_id,
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&body, 512),
+                "Changes.Watch registration returned non-success status"
+            );
+            match Self::extract_google_api_error_summary(&body) {
+                Some(summary) => bail!(
+                    "注册 Google Push 通知通道失败 (HTTP {})：{}",
+                    status.as_u16(),
+                    summary
+                ),
+                None => bail!("注册 Google Push 通知通道失败 (HTTP {})", status.as_u16()),
+            }
         }
         let val: serde_json::Value = serde_json::from_str(&body)?;
         let res_id = val
@@ -408,7 +418,16 @@ impl GoogleDriveHub {
         let status = resp.status();
         if !status.is_success() {
             let txt = resp.text().await.unwrap_or_default();
-            bail!("Download file {} failed ({}): {}", file_id, status, txt);
+            tracing::warn!(
+                file_id = %file_id,
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
+                "Google Drive file download returned non-success status"
+            );
+            match Self::extract_google_api_error_summary(&txt) {
+                Some(summary) => bail!("下载云端文件失败 (HTTP {})：{}", status.as_u16(), summary),
+                None => bail!("下载云端文件失败 (HTTP {})", status.as_u16()),
+            }
         }
         Ok(resp.bytes().await?.to_vec())
     }
@@ -426,7 +445,7 @@ impl GoogleDriveHub {
     ) -> Result<CloudNode> {
         if acc.read_only_lock {
             bail!(
-                "Account '{}' has Read-Only Lock enabled! Disable read_only_lock to upload metadata back to Google Drive.",
+                "账号 '{}' 已开启只读保护，禁止上传元数据至 Google Drive。请先在账号管理中关闭只读保护或换绑读写账号。",
                 acc.name
             );
         }
@@ -482,11 +501,23 @@ impl GoogleDriveHub {
         let status = resp.status();
         let txt = resp.text().await?;
         if !status.is_success() {
-            bail!("Metadata upload failed ({}): {}", status, txt);
+            tracing::warn!(
+                drive_id = %drive_id,
+                file_name = %file_name,
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
+                "Google Drive metadata upload returned non-success status"
+            );
+            match Self::extract_google_api_error_summary(&txt) {
+                Some(summary) => {
+                    bail!("上传元数据文件失败 (HTTP {})：{}", status.as_u16(), summary)
+                }
+                None => bail!("上传元数据文件失败 (HTTP {})", status.as_u16()),
+            }
         }
         let val: serde_json::Value = serde_json::from_str(&txt)?;
         Self::parse_file_json(&val, drive_id)
-            .ok_or_else(|| anyhow!("Failed to parse uploaded metadata node"))
+            .ok_or_else(|| anyhow!("解析已上传的元数据节点信息失败"))
     }
 
     /// Moves a Drive item from `old_parent_id` into `new_parent_id` (guarded by `read_only_lock`).
@@ -630,7 +661,7 @@ impl GoogleDriveHub {
         let url = self.drive_v3_url("/files");
         let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
         let mut node = Self::parse_file_json(&val, drive_id)
-            .ok_or_else(|| anyhow!("Failed to parse created folder node"))?;
+            .ok_or_else(|| anyhow!("解析新建文件夹节点信息失败"))?;
         if node.parent_id.is_empty() {
             node.parent_id = pid.to_string();
         }
@@ -665,7 +696,7 @@ impl GoogleDriveHub {
         let url = self.drive_v3_url(&format!("/files/{}/copy", file_id));
         let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
         let mut node = Self::parse_file_json(&val, drive_id)
-            .ok_or_else(|| anyhow!("Failed to parse copied file node"))?;
+            .ok_or_else(|| anyhow!("解析复制文件节点信息失败"))?;
         if node.parent_id.is_empty() {
             node.parent_id = pid.to_string();
         }

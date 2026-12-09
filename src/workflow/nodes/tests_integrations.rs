@@ -103,7 +103,7 @@ async fn test_action_rclone_emby_and_notify_nodes() {
         mappings: vec![],
         regex_mappings: vec![],
     });
-    coord.db.save_config(&app_cfg).unwrap();
+    coord.db.save_config(&app_cfg).await.unwrap();
 
     let r_ok = execute_single_node(
         coord.clone(),
@@ -303,7 +303,7 @@ async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_del
             regex_mappings: vec![],
         });
     }
-    coord.db.save_config(&app_cfg).unwrap();
+    coord.db.save_config(&app_cfg).await.unwrap();
 
     let t0 = Instant::now();
     let out = execute_single_node(

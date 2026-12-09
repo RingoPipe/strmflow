@@ -92,7 +92,7 @@ export function SaAuthModeConfigurator({
 
   const handleLoadOrgGroups = async (accId: string) => {
     if (!accId) {
-      notify('error', '请先选择域名群组管理员账号（角色 C）');
+      notify('error', '请先选择域名群组管理员账号');
       return;
     }
     setLoadingOrgGroups(true);
@@ -219,7 +219,7 @@ export function SaAuthModeConfigurator({
                   }}
                   className={selectCls}
                 >
-                  <option value="">-- 请选择域名群组管理员 OAuth 账号（角色 C）--</option>
+                  <option value="">-- 请选择域名群组管理员 OAuth 账号 --</option>
                   {oauthAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name} ({a.email})

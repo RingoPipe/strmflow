@@ -58,7 +58,7 @@ async fn test_action_drive_nodes_validation_and_error_propagation() {
             .error
             .as_deref()
             .unwrap_or("")
-            .contains("未配置目标网盘 drive_id"));
+            .contains("请先选择目标网盘"));
 
         let missing_cfg = if kind == "drive_dedupe" {
             json!({
@@ -111,7 +111,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
         .error
         .as_deref()
         .unwrap_or("")
-        .contains("未配置同步任务 task_id"));
+        .contains("请先选择同步任务"));
 
     let r2 = execute_single_node(
         coord.clone(),
@@ -153,7 +153,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
         "last_status": ""
     }))
     .unwrap();
-    coord.db.upsert_task(&task).unwrap();
+    coord.db.upsert_task(&task).await.unwrap();
 
     let r3 = execute_single_node(
         coord.clone(),

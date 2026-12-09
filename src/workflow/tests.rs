@@ -79,7 +79,7 @@ async fn test_dag_conditional_branching_and_parallel_merge() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     let rec = execute_workflow(
         &coord,
@@ -170,7 +170,7 @@ async fn test_workflow_http_request_blocks_ssrf_and_sanitizes_upstream_errors() 
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     // 1. Strict policy rejects loopback before connecting
     let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
@@ -239,7 +239,7 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     // 1. While the workflow is already marked running, dispatch_internal_event must skip it.
     assert!(coord.try_mark_workflow_running(&wf.id));
@@ -268,7 +268,7 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
     // Ensure the detached dispatch_internal_event task had a chance to run and did not record a run.
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(
-        db.list_workflow_runs(&wf.id, 10).unwrap().is_empty(),
+        db.list_workflow_runs(&wf.id, 10).await.unwrap().is_empty(),
         "duplicate dispatch_internal_event while workflow is running must be skipped"
     );
 
@@ -304,7 +304,7 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
     .await
     .expect("workflow dispatched via dispatch_internal_event must complete");
 
-    let runs = db.list_workflow_runs(&wf.id, 10).unwrap();
+    let runs = db.list_workflow_runs(&wf.id, 10).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, "success");
 
@@ -368,7 +368,7 @@ async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     let coord_run = coord.clone();
     let wf_run = wf.clone();
@@ -403,7 +403,7 @@ async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
     let after_run = rec.node_runs.iter().find(|r| r.node_id == "after").unwrap();
     assert_eq!(after_run.status, "skipped");
 
-    let persisted = db.list_workflow_runs(&wf.id, 10).unwrap();
+    let persisted = db.list_workflow_runs(&wf.id, 10).await.unwrap();
     assert_eq!(persisted.len(), 1);
     assert_eq!(persisted[0].status, "cancelled");
 
@@ -485,7 +485,7 @@ async fn test_workflow_pause_resume_and_cancel_while_paused() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     // 1. Pause holds newly ready step2 until resume_job is called
     let c1 = coord.clone();
@@ -628,7 +628,7 @@ async fn test_event_driven_parallel_branches_and_merge_barrier() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
         .await
@@ -689,7 +689,7 @@ async fn test_per_node_timeout_respects_error_policy() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf_stop).unwrap();
+    db.upsert_workflow(&wf_stop).await.unwrap();
 
     let t0 = Instant::now();
     let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
@@ -738,7 +738,7 @@ async fn test_per_node_timeout_respects_error_policy() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf_cont).unwrap();
+    db.upsert_workflow(&wf_cont).await.unwrap();
 
     let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
         .await
@@ -845,7 +845,7 @@ async fn test_per_workflow_node_semaphore_caps_concurrency() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     let rec = execute_workflow_with_node_concurrency(
         &coord,
@@ -904,20 +904,24 @@ async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_workflow(&wf).unwrap();
+        db.upsert_workflow(&wf).await.unwrap();
     }
 
     dispatch_internal_event(coord.clone(), "sync_completed", None, None, json!({}));
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let done = (0..5)
-                .filter(|i| {
-                    db.list_workflow_runs(&format!("wf_ev_cap_{}", i), 5)
-                        .map(|r| !r.is_empty())
-                        .unwrap_or(false)
-                })
-                .count();
+            let mut done = 0usize;
+            for i in 0..5 {
+                if db
+                    .list_workflow_runs(&format!("wf_ev_cap_{}", i), 5)
+                    .await
+                    .map(|r| !r.is_empty())
+                    .unwrap_or(false)
+                {
+                    done += 1;
+                }
+            }
             if done == 5 {
                 break;
             }
@@ -959,13 +963,13 @@ async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_workflow(&wf).unwrap();
+        db.upsert_workflow(&wf).await.unwrap();
     }
 
     let mut fired_minutes = HashMap::new();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut cron_tasks = tokio::task::JoinSet::new();
-    tick_cron_workflows(&coord, &mut fired_minutes, &shutdown_rx, &mut cron_tasks);
+    tick_cron_workflows(&coord, &mut fired_minutes, &shutdown_rx, &mut cron_tasks).await;
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while cron_tasks.join_next().await.is_some() {}
@@ -1284,7 +1288,7 @@ async fn test_pause_as_final_node_completes_does_not_hang() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     let coord_c = coord.clone();
     let wf_c = wf.clone();
@@ -1370,7 +1374,7 @@ async fn test_panicked_join_set_node_recorded_as_failed_and_propagates_policy() 
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf_stop).unwrap();
+    db.upsert_workflow(&wf_stop).await.unwrap();
 
     let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
         .await
@@ -1427,7 +1431,7 @@ async fn test_panicked_join_set_node_recorded_as_failed_and_propagates_policy() 
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf_cont).unwrap();
+    db.upsert_workflow(&wf_cont).await.unwrap();
 
     let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
         .await
@@ -1469,7 +1473,7 @@ async fn test_panicked_join_set_node_recorded_as_failed_and_propagates_policy() 
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf_only).unwrap();
+    db.upsert_workflow(&wf_only).await.unwrap();
 
     let rec_only = execute_workflow(&coord, &wf_only, "Manual", vec!["boom".into()], json!({}))
         .await

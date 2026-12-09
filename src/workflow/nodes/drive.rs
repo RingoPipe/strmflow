@@ -15,7 +15,7 @@ pub(crate) async fn exec_drive_pull_tree(
         .unwrap_or("")
         .trim();
     if drive_id.is_empty() {
-        bail!("未配置目标网盘 drive_id");
+        bail!("请先选择目标网盘");
     }
     let drv = coord
         .pull_drive_full_tree_with_control(drive_id, Some(ctrl))
@@ -41,7 +41,7 @@ pub(crate) async fn exec_drive_incremental(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if drive_id.is_empty() {
-        bail!("未配置目标网盘 drive_id");
+        bail!("请先选择目标网盘");
     }
     let reps = coord
         .run_drive_incremental_sync_with_control(
@@ -133,7 +133,7 @@ pub(crate) async fn exec_drive_dedupe(
         .unwrap_or("")
         .trim();
     if drive_id.is_empty() {
-        bail!("未配置目标网盘 drive_id");
+        bail!("请先选择目标网盘");
     }
     let opts = parse_dedupe_options(cfg);
     let rep = coord
@@ -182,7 +182,8 @@ async fn exec_task_sync_incremental(
 ) -> Result<NodeExecOutput> {
     let task = coord
         .db
-        .get_task(task_id)?
+        .get_task(task_id)
+        .await?
         .ok_or_else(|| anyhow!("任务 '{}' 不存在", task_id))?;
     if task.drive_id.is_empty() {
         bail!("该任务未绑定网盘，无法执行增量同步");
@@ -291,7 +292,7 @@ pub(crate) async fn exec_task_sync(
         .unwrap_or("")
         .trim();
     if task_id.is_empty() {
-        bail!("未配置同步任务 task_id");
+        bail!("请先选择同步任务");
     }
     let mode_str = cfg
         .get("mode")

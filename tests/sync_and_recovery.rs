@@ -7,9 +7,9 @@ use strmflow::models::{CloudNode, EmbyServerConfig, PathRule, RcloneTarget, Sync
 #[tokio::test]
 async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
-    let drv_init = h.seed_drive("drv1", "acc1", "tok_1");
-    h.seed_task("task1", "drv1", "/MediaDrive/Movies");
+    h.seed_account("acc1").await;
+    let drv_init = h.seed_drive("drv1", "acc1", "tok_1").await;
+    h.seed_task("task1", "drv1", "/MediaDrive/Movies").await;
 
     // Configure local mock Emby & Rclone targets to verify IntegrationDispatcher HTTP calls.
     let mut cfg = h.db.load_config().unwrap();
@@ -46,7 +46,7 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
         }],
         regex_mappings: Vec::new(),
     });
-    h.db.save_config(&cfg).unwrap();
+    h.db.save_config(&cfg).await.unwrap();
 
     // Seed initial directory tree in SQLite and corresponding local STRM on disk.
     h.db.replace_drive_tree(
@@ -82,6 +82,7 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
             },
         ],
     )
+    .await
     .unwrap();
     let alpha_strm = h.strm_dir.join("Alpha.strm");
     std::fs::write(
@@ -126,7 +127,7 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
         "Old Alpha.strm must be removed on rename"
     );
 
-    let drv = h.db.get_drive("drv1").unwrap().unwrap();
+    let drv = h.db.get_drive("drv1").await.unwrap().unwrap();
     assert_eq!(drv.start_page_token, "tok_2");
 
     // Verify downstream Emby and Rclone notifications were dispatched to the local mock server.
@@ -165,16 +166,17 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
         h.strm_dir.join("Alpha_Renamed.strm").exists(),
         "Alpha_Renamed.strm must remain intact"
     );
-    let drv_after = h.db.get_drive("drv1").unwrap().unwrap();
+    let drv_after = h.db.get_drive("drv1").await.unwrap().unwrap();
     assert_eq!(drv_after.start_page_token, "tok_3");
 }
 
 #[tokio::test]
 async fn test_incremental_backlog_overflow_triggers_full_tree_rebuild_and_reconcile() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
-    let drv_ovf = h.seed_drive("drv_ovf", "acc1", "tok_old");
-    h.seed_task("task_ovf", "drv_ovf", "/MediaDrive/Movies");
+    h.seed_account("acc1").await;
+    let drv_ovf = h.seed_drive("drv_ovf", "acc1", "tok_old").await;
+    h.seed_task("task_ovf", "drv_ovf", "/MediaDrive/Movies")
+        .await;
 
     // Seed stale local tree + stale STRM file that should be reconciled away after full rebuild.
     h.db.replace_drive_tree(
@@ -210,6 +212,7 @@ async fn test_incremental_backlog_overflow_triggers_full_tree_rebuild_and_reconc
             },
         ],
     )
+    .await
     .unwrap();
     let stale_strm = h.strm_dir.join("Stale.strm");
     std::fs::write(
@@ -261,14 +264,14 @@ async fn test_incremental_backlog_overflow_triggers_full_tree_rebuild_and_reconc
         !stale_strm.exists(),
         "Stale.strm must be cleaned up by task reconciliation after overflow rebuild"
     );
-    let drv = h.db.get_drive("drv_ovf").unwrap().unwrap();
+    let drv = h.db.get_drive("drv_ovf").await.unwrap().unwrap();
     assert_eq!(drv.start_page_token, "tok_rebuilt_ovf");
 }
 
 #[tokio::test]
 async fn test_expired_page_token_http_400_and_410_triggers_full_tree_rebuild_and_reconcile() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
+    h.seed_account("acc1").await;
 
     for (label, drive_id, task_id, status, err_msg, healed_token, movie_name) in [
         (
@@ -294,10 +297,10 @@ async fn test_expired_page_token_http_400_and_410_triggers_full_tree_rebuild_and
         let sub_strm_dir = h.strm_dir.join(label);
         std::fs::create_dir_all(&sub_strm_dir).unwrap();
 
-        let drv_exp = h.seed_drive(drive_id, "acc1", "tok_expired");
-        let mut task = h.seed_task(task_id, drive_id, "/MediaDrive/Movies");
+        let drv_exp = h.seed_drive(drive_id, "acc1", "tok_expired").await;
+        let mut task = h.seed_task(task_id, drive_id, "/MediaDrive/Movies").await;
         task.strm_output_dir = sub_strm_dir.to_string_lossy().to_string();
-        h.db.upsert_task(&task).unwrap();
+        h.db.upsert_task(&task).await.unwrap();
 
         // Pre-populate an existing tree (total_nodes > 0) so FullTree attempts PreTreeSyncCatchup.
         h.db.replace_drive_tree(
@@ -333,8 +336,10 @@ async fn test_expired_page_token_http_400_and_410_triggers_full_tree_rebuild_and
                 },
             ],
         )
+        .await
         .unwrap();
         h.db.refresh_drive_stats_and_token(drive_id, "tok_expired")
+            .await
             .unwrap();
         let old_strm = sub_strm_dir.join("Old.strm");
         std::fs::write(
@@ -386,7 +391,7 @@ async fn test_expired_page_token_http_400_and_410_triggers_full_tree_rebuild_and
             sub_strm_dir.join(movie_name.trim_end_matches(".mkv").to_string() + ".strm");
         assert!(expected_strm.exists(), "{}: healed STRM must exist", label);
         assert!(!old_strm.exists(), "{}: stale STRM must be removed", label);
-        let drv = h.db.get_drive(drive_id).unwrap().unwrap();
+        let drv = h.db.get_drive(drive_id).await.unwrap().unwrap();
         assert_eq!(drv.start_page_token, healed_token);
     }
 }
