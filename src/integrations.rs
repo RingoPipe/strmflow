@@ -9,7 +9,8 @@ use serde_json::json;
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -286,16 +287,35 @@ pub fn optimize_deep_refresh_paths(
     kept
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WeChatTokenKey {
+    proxy: String,
+    corpid: String,
+    appsecret: String,
+}
+
+#[derive(Clone, Debug)]
+struct CachedWeChatToken {
+    access_token: String,
+    expires_at: Instant,
+}
+
 #[derive(Clone)]
 pub struct IntegrationDispatcher {
     pub lan_client: Client,
+    wechat_token_cache: Arc<parking_lot::RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
+    #[cfg(test)]
+    telegram_api_base: Option<String>,
 }
 
 impl IntegrationDispatcher {
     const MAX_CONCURRENT_EMBY_SERVERS: usize = 8;
     const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
+    const MAX_CONCURRENT_EMBY_ITEM_REFRESHES: usize = 4;
     const MAX_CONCURRENT_WEBHOOK_TARGETS: usize = 8;
     const MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET: usize = 4;
+    const WECHAT_TOKEN_REFRESH_MARGIN_SECS: u64 = 300;
+    const WECHAT_TOKEN_DEFAULT_EXPIRES_IN_SECS: u64 = 7200;
 
     pub fn new() -> Result<Self> {
         let lan_client = Client::builder()
@@ -304,7 +324,18 @@ impl IntegrationDispatcher {
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
-        Ok(Self { lan_client })
+        Ok(Self {
+            lan_client,
+            wechat_token_cache: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            telegram_api_base: None,
+        })
+    }
+
+    #[cfg(test)]
+    fn with_telegram_api_base(mut self, base: impl Into<String>) -> Self {
+        self.telegram_api_base = Some(base.into());
+        self
     }
 
     pub fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
@@ -956,7 +987,7 @@ impl IntegrationDispatcher {
                                 .await
                                 .ok()
                         })
-                        .buffer_unordered(Self::MAX_CONCURRENT_EMBY_DEEP_REFRESHES)
+                        .buffered(Self::MAX_CONCURRENT_EMBY_DEEP_REFRESHES)
                         .collect()
                         .await;
                     srv_logs.extend(deep_logs.into_iter().flatten());
@@ -964,7 +995,7 @@ impl IntegrationDispatcher {
 
                 srv_logs
             })
-            .buffer_unordered(Self::MAX_CONCURRENT_EMBY_SERVERS)
+            .buffered(Self::MAX_CONCURRENT_EMBY_SERVERS)
             .collect()
             .await;
 
@@ -982,26 +1013,33 @@ impl IntegrationDispatcher {
         replace_all_metadata: bool,
         replace_all_images: bool,
     ) -> Result<Vec<String>> {
-        let mut results = Vec::new();
-        let active: Vec<&EmbyServerConfig> = servers
+        let active: Vec<EmbyServerConfig> = servers
             .iter()
             .filter(|s| {
                 s.enabled
                     && !s.host.trim().is_empty()
                     && server_id.map(|id| id == s.id).unwrap_or(true)
             })
+            .cloned()
             .collect();
         if active.is_empty() {
             bail!("未找到已启用的 Emby 服务器配置，请先在「Emby 媒体库插件」页启用并保存");
         }
-        for srv in active {
-            let mapped = Self::apply_prefix_rules(target_path, &srv.path_mappings);
-            let msg = self
-                .force_refresh_single_server(srv, &mapped, replace_all_images, replace_all_metadata)
-                .await?;
-            results.push(msg);
-        }
-        Ok(results)
+        let outcomes: Vec<Result<String>> = stream::iter(active)
+            .map(|srv| async move {
+                let mapped = Self::apply_prefix_rules(target_path, &srv.path_mappings);
+                self.force_refresh_single_server(
+                    &srv,
+                    &mapped,
+                    replace_all_images,
+                    replace_all_metadata,
+                )
+                .await
+            })
+            .buffered(Self::MAX_CONCURRENT_EMBY_SERVERS)
+            .collect()
+            .await;
+        outcomes.into_iter().collect()
     }
 
     async fn force_refresh_single_server(
@@ -1031,9 +1069,12 @@ impl IntegrationDispatcher {
             if let Ok(val) = resp.json::<serde_json::Value>().await {
                 if let Some(items) = val.get("Items").and_then(|v| v.as_array()) {
                     if !items.is_empty() {
-                        let mut refreshed_ids = Vec::new();
-                        for it in items {
-                            if let Some(id) = it.get("Id").and_then(|v| v.as_str()) {
+                        let item_ids: Vec<String> = items
+                            .iter()
+                            .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                            .collect();
+                        let refresh_outcomes: Vec<Result<Option<String>>> = stream::iter(item_ids)
+                            .map(|id| async move {
                                 let refresh_url = format!("{}/emby/Items/{}/Refresh", base, id);
                                 let r = self
                                     .lan_client
@@ -1055,8 +1096,18 @@ impl IntegrationDispatcher {
                                     .send()
                                     .await?;
                                 if r.status().is_success() {
-                                    refreshed_ids.push(id.to_string());
+                                    Ok(Some(id))
+                                } else {
+                                    Ok(None)
                                 }
+                            })
+                            .buffered(Self::MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
+                            .collect()
+                            .await;
+                        let mut refreshed_ids = Vec::new();
+                        for outcome in refresh_outcomes {
+                            if let Some(id) = outcome? {
+                                refreshed_ids.push(id);
                             }
                         }
                         if !refreshed_ids.is_empty() {
@@ -1101,257 +1152,295 @@ impl IntegrationDispatcher {
         Vec<EmbyPosterItem>,
         HashMap<String, (String, Option<String>)>,
     ) {
+        let enabled_servers: Vec<EmbyServerConfig> = servers
+            .iter()
+            .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+            .cloned()
+            .collect();
+
+        let per_server_results: Vec<
+            Option<(
+                EmbyLibrarySummary,
+                Vec<EmbyPosterItem>,
+                Vec<(String, (String, Option<String>))>,
+            )>,
+        > = stream::iter(enabled_servers)
+            .map(|srv| async move {
+                let base = srv.host.trim().trim_end_matches('/');
+                let key = srv.api_key.trim();
+                let web_base = if !srv.public_host.trim().is_empty() {
+                    srv.public_host.trim().trim_end_matches('/')
+                } else {
+                    base
+                };
+
+                let info_fut = async {
+                    match self
+                        .lan_client
+                        .get(format!("{}/emby/System/Info", base))
+                        .query(&[("api_key", key)])
+                        .timeout(Duration::from_secs(6))
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
+                        _ => None,
+                    }
+                };
+
+                let counts_fut = async {
+                    let counts_v = self
+                        .lan_client
+                        .get(format!("{}/emby/Items/Counts", base))
+                        .query(&[("api_key", key)])
+                        .timeout(Duration::from_secs(6))
+                        .send()
+                        .await
+                        .ok()
+                        .and_then(|r| if r.status().is_success() { Some(r) } else { None });
+                    match counts_v {
+                        Some(r) => r.json::<serde_json::Value>().await.unwrap_or_default(),
+                        None => serde_json::Value::Null,
+                    }
+                };
+
+                let vfolders_fut = async {
+                    match self
+                        .lan_client
+                        .get(format!("{}/emby/Library/VirtualFolders", base))
+                        .query(&[("api_key", key)])
+                        .timeout(Duration::from_secs(6))
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {
+                            r.json::<Vec<serde_json::Value>>().await.ok()
+                        }
+                        _ => None,
+                    }
+                };
+
+                // Fetch Series & Movies sorted by latest episode/media added desc (DateLastContentAdded),
+                // falling back to DateCreated for Movies / newly added Series.
+                let items_fut = async {
+                    match self
+                        .lan_client
+                        .get(format!("{}/emby/Items", base))
+                        .query(&[
+                            ("api_key", key),
+                            ("IncludeItemTypes", "Series,Movie"),
+                            ("Recursive", "true"),
+                            ("SortBy", "DateLastContentAdded,DateCreated,SortName"),
+                            ("SortOrder", "Descending"),
+                            ("Limit", "300"),
+                            (
+                                "Fields",
+                                "DateCreated,DateLastContentAdded,ProductionYear,CommunityRating,RecursiveItemCount,ChildCount,ImageTags,Path",
+                            ),
+                        ])
+                        .timeout(Duration::from_secs(10))
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
+                        _ => None,
+                    }
+                };
+
+                let (info_v, counts, vfolders_v, items_v) =
+                    tokio::join!(info_fut, counts_fut, vfolders_fut, items_fut);
+
+                let info = info_v?;
+                let emby_uid = info
+                    .get("Id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let server_name = info
+                    .get("ServerName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&srv.name)
+                    .to_string();
+
+                let mut libraries = Vec::new();
+                let mut lib_loc_pairs: Vec<(String, String, String)> = Vec::new();
+                if let Some(arr) = vfolders_v {
+                    for item in arr {
+                        let lname = item
+                            .get("Name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let lid = item
+                            .get("ItemId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let locs: Vec<String> = item
+                            .get("Locations")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for loc in &locs {
+                            lib_loc_pairs.push((
+                                loc.trim_end_matches('/').to_string(),
+                                lid.clone(),
+                                lname.clone(),
+                            ));
+                        }
+                        libraries.push(EmbyLibraryBrief {
+                            name: lname,
+                            item_id: lid,
+                            locations: locs,
+                        });
+                    }
+                }
+
+                let summary = EmbyLibrarySummary {
+                    server_id: srv.id.clone(),
+                    server_name: if !srv.name.trim().is_empty() {
+                        srv.name.clone()
+                    } else {
+                        server_name.clone()
+                    },
+                    public_host: web_base.to_string(),
+                    emby_server_uid: emby_uid.clone(),
+                    movie_count: counts
+                        .get("MovieCount")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0),
+                    series_count: counts
+                        .get("SeriesCount")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0),
+                    episode_count: counts
+                        .get("EpisodeCount")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0),
+                    libraries,
+                };
+
+                let mut server_wall: Vec<EmbyPosterItem> = Vec::new();
+                let mut server_title_posters: Vec<(String, (String, Option<String>))> = Vec::new();
+                if let Some(v) = items_v {
+                    if let Some(arr) = v.get("Items").and_then(|x| x.as_array()) {
+                        for it in arr {
+                            let iid = it
+                                .get("Id")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            let name = it
+                                .get("Name")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            if iid.is_empty() || name.is_empty() {
+                                continue;
+                            }
+                            let has_primary = it
+                                .get("ImageTags")
+                                .and_then(|x| x.get("Primary"))
+                                .and_then(|x| x.as_str())
+                                .map(|s| !s.is_empty())
+                                .unwrap_or(false);
+                            let poster_url = if has_primary {
+                                Some(format!("/api/emby/poster/{}/{}", srv.id, iid))
+                            } else {
+                                None
+                            };
+                            let emby_web_url = Some(format!(
+                                "{}/web/index.html#!/item?id={}&serverId={}",
+                                web_base, iid, emby_uid
+                            ));
+
+                            if let Some(ref pu) = poster_url {
+                                let norm_k = Self::normalize_media_title_key(&name);
+                                if !norm_k.is_empty() {
+                                    server_title_posters
+                                        .push((norm_k, (pu.clone(), emby_web_url.clone())));
+                                }
+                                if let Some(p_str) = it.get("Path").and_then(|x| x.as_str()) {
+                                    if let Some(folder_seg) =
+                                        Path::new(p_str).file_name().and_then(|s| s.to_str())
+                                    {
+                                        let folder_key =
+                                            Self::normalize_media_title_key(folder_seg);
+                                        if !folder_key.is_empty() {
+                                            server_title_posters.push((
+                                                folder_key,
+                                                (pu.clone(), emby_web_url.clone()),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+
+                            let path_str = it
+                                .get("Path")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or_default();
+                            let (lib_id, lib_name) = lib_loc_pairs
+                                .iter()
+                                .find(|(loc, _, _)| !loc.is_empty() && path_str.starts_with(loc))
+                                .map(|(_, lid, ln)| (lid.clone(), ln.clone()))
+                                .unwrap_or_else(|| (String::new(), String::new()));
+
+                            server_wall.push(EmbyPosterItem {
+                                server_id: srv.id.clone(),
+                                server_name: srv.name.clone(),
+                                emby_server_uid: emby_uid.clone(),
+                                item_id: iid,
+                                name,
+                                item_type: it
+                                    .get("Type")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("Series")
+                                    .to_string(),
+                                year: it.get("ProductionYear").and_then(|x| x.as_i64()),
+                                rating: it.get("CommunityRating").and_then(|x| x.as_f64()),
+                                child_count: it
+                                    .get("RecursiveItemCount")
+                                    .or_else(|| it.get("ChildCount"))
+                                    .and_then(|x| x.as_i64()),
+                                library_id: lib_id,
+                                library_name: lib_name,
+                                date_created: it
+                                    .get("DateCreated")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                has_primary_image: has_primary,
+                                poster_url,
+                                emby_web_url,
+                            });
+                        }
+                    }
+                    // Prioritize items with primary posters using stable sort so Emby's DateLastContentAdded order is preserved
+                    server_wall.sort_by(|a, b| b.has_primary_image.cmp(&a.has_primary_image));
+                    server_wall.truncate(limit_per_server);
+                }
+
+                Some((summary, server_wall, server_title_posters))
+            })
+            .buffered(Self::MAX_CONCURRENT_EMBY_SERVERS)
+            .collect()
+            .await;
+
         let mut summaries = Vec::new();
         let mut latest_items = Vec::new();
         let mut title_poster_map: HashMap<String, (String, Option<String>)> = HashMap::new();
 
-        for srv in servers
-            .iter()
-            .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        for (summary, server_wall, server_title_posters) in per_server_results.into_iter().flatten()
         {
-            let base = srv.host.trim().trim_end_matches('/');
-            let key = srv.api_key.trim();
-            let web_base = if !srv.public_host.trim().is_empty() {
-                srv.public_host.trim().trim_end_matches('/')
-            } else {
-                base
-            };
-
-            let info_v = match self
-                .lan_client
-                .get(format!("{}/emby/System/Info", base))
-                .query(&[("api_key", key)])
-                .timeout(Duration::from_secs(6))
-                .send()
-                .await
-            {
-                Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
-                _ => None,
-            };
-            let Some(info) = info_v else {
-                continue;
-            };
-            let emby_uid = info
-                .get("Id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let server_name = info
-                .get("ServerName")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&srv.name)
-                .to_string();
-
-            let counts_v = self
-                .lan_client
-                .get(format!("{}/emby/Items/Counts", base))
-                .query(&[("api_key", key)])
-                .timeout(Duration::from_secs(6))
-                .send()
-                .await
-                .ok()
-                .and_then(|r| if r.status().is_success() { Some(r) } else { None });
-            let counts = match counts_v {
-                Some(r) => r.json::<serde_json::Value>().await.unwrap_or_default(),
-                None => serde_json::Value::Null,
-            };
-
-            let mut libraries = Vec::new();
-            let mut lib_loc_pairs: Vec<(String, String, String)> = Vec::new();
-            if let Ok(r) = self
-                .lan_client
-                .get(format!("{}/emby/Library/VirtualFolders", base))
-                .query(&[("api_key", key)])
-                .timeout(Duration::from_secs(6))
-                .send()
-                .await
-            {
-                if r.status().is_success() {
-                    if let Ok(arr) = r.json::<Vec<serde_json::Value>>().await {
-                        for item in arr {
-                            let lname = item
-                                .get("Name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or_default()
-                                .to_string();
-                            let lid = item
-                                .get("ItemId")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or_default()
-                                .to_string();
-                            let locs: Vec<String> = item
-                                .get("Locations")
-                                .and_then(|v| v.as_array())
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            for loc in &locs {
-                                lib_loc_pairs.push((
-                                    loc.trim_end_matches('/').to_string(),
-                                    lid.clone(),
-                                    lname.clone(),
-                                ));
-                            }
-                            libraries.push(EmbyLibraryBrief {
-                                name: lname,
-                                item_id: lid,
-                                locations: locs,
-                            });
-                        }
-                    }
-                }
-            }
-
-            summaries.push(EmbyLibrarySummary {
-                server_id: srv.id.clone(),
-                server_name: if !srv.name.trim().is_empty() {
-                    srv.name.clone()
-                } else {
-                    server_name.clone()
-                },
-                public_host: web_base.to_string(),
-                emby_server_uid: emby_uid.clone(),
-                movie_count: counts
-                    .get("MovieCount")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0),
-                series_count: counts
-                    .get("SeriesCount")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0),
-                episode_count: counts
-                    .get("EpisodeCount")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0),
-                libraries,
-            });
-
-            // Fetch Series & Movies sorted by latest episode/media added desc (DateLastContentAdded),
-            // falling back to DateCreated for Movies / newly added Series.
-            if let Ok(r) = self
-                .lan_client
-                .get(format!("{}/emby/Items", base))
-                .query(&[
-                    ("api_key", key),
-                    ("IncludeItemTypes", "Series,Movie"),
-                    ("Recursive", "true"),
-                    ("SortBy", "DateLastContentAdded,DateCreated,SortName"),
-                    ("SortOrder", "Descending"),
-                    ("Limit", "300"),
-                    (
-                        "Fields",
-                        "DateCreated,DateLastContentAdded,ProductionYear,CommunityRating,RecursiveItemCount,ChildCount,ImageTags,Path",
-                    ),
-                ])
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-            {
-                if r.status().is_success() {
-                    if let Ok(v) = r.json::<serde_json::Value>().await {
-                        let mut server_wall: Vec<EmbyPosterItem> = Vec::new();
-                        if let Some(arr) = v.get("Items").and_then(|x| x.as_array()) {
-                            for it in arr {
-                                let iid = it
-                                    .get("Id")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or_default()
-                                    .to_string();
-                                let name = it
-                                    .get("Name")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or_default()
-                                    .to_string();
-                                if iid.is_empty() || name.is_empty() {
-                                    continue;
-                                }
-                                let has_primary = it
-                                    .get("ImageTags")
-                                    .and_then(|x| x.get("Primary"))
-                                    .and_then(|x| x.as_str())
-                                    .map(|s| !s.is_empty())
-                                    .unwrap_or(false);
-                                let poster_url = if has_primary {
-                                    Some(format!("/api/emby/poster/{}/{}", srv.id, iid))
-                                } else {
-                                    None
-                                };
-                                let emby_web_url = Some(format!(
-                                    "{}/web/index.html#!/item?id={}&serverId={}",
-                                    web_base, iid, emby_uid
-                                ));
-
-                                if let Some(ref pu) = poster_url {
-                                    let norm_k = Self::normalize_media_title_key(&name);
-                                    if !norm_k.is_empty() {
-                                        title_poster_map
-                                            .entry(norm_k)
-                                            .or_insert_with(|| (pu.clone(), emby_web_url.clone()));
-                                    }
-                                    if let Some(p_str) = it.get("Path").and_then(|x| x.as_str()) {
-                                        if let Some(folder_seg) =
-                                            Path::new(p_str).file_name().and_then(|s| s.to_str())
-                                        {
-                                            let folder_key =
-                                                Self::normalize_media_title_key(folder_seg);
-                                            if !folder_key.is_empty() {
-                                                title_poster_map.entry(folder_key).or_insert_with(
-                                                    || (pu.clone(), emby_web_url.clone()),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-
-                                let path_str = it
-                                    .get("Path")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or_default();
-                                let (lib_id, lib_name) = lib_loc_pairs
-                                    .iter()
-                                    .find(|(loc, _, _)| !loc.is_empty() && path_str.starts_with(loc))
-                                    .map(|(_, lid, ln)| (lid.clone(), ln.clone()))
-                                    .unwrap_or_else(|| (String::new(), String::new()));
-
-                                server_wall.push(EmbyPosterItem {
-                                    server_id: srv.id.clone(),
-                                    server_name: srv.name.clone(),
-                                    emby_server_uid: emby_uid.clone(),
-                                    item_id: iid,
-                                    name,
-                                    item_type: it
-                                        .get("Type")
-                                        .and_then(|x| x.as_str())
-                                        .unwrap_or("Series")
-                                        .to_string(),
-                                    year: it.get("ProductionYear").and_then(|x| x.as_i64()),
-                                    rating: it.get("CommunityRating").and_then(|x| x.as_f64()),
-                                    child_count: it
-                                        .get("RecursiveItemCount")
-                                        .or_else(|| it.get("ChildCount"))
-                                        .and_then(|x| x.as_i64()),
-                                    library_id: lib_id,
-                                    library_name: lib_name,
-                                    date_created: it
-                                        .get("DateCreated")
-                                        .and_then(|x| x.as_str())
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                    has_primary_image: has_primary,
-                                    poster_url,
-                                    emby_web_url,
-                                });
-                            }
-                        }
-                        // Prioritize items with primary posters using stable sort so Emby's DateLastContentAdded order is preserved
-                        server_wall.sort_by(|a, b| b.has_primary_image.cmp(&a.has_primary_image));
-                        server_wall.truncate(limit_per_server);
-                        latest_items.extend(server_wall);
-                    }
-                }
+            summaries.push(summary);
+            latest_items.extend(server_wall);
+            for (k, v) in server_title_posters {
+                title_poster_map.entry(k).or_insert(v);
             }
         }
 
@@ -1649,11 +1738,11 @@ impl IntegrationDispatcher {
                             ),
                         }
                     })
-                    .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET)
+                    .buffered(Self::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET)
                     .collect::<Vec<String>>()
                     .await
             })
-            .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_TARGETS)
+            .buffered(Self::MAX_CONCURRENT_WEBHOOK_TARGETS)
             .collect()
             .await;
 
@@ -1743,7 +1832,6 @@ impl IntegrationDispatcher {
         title: &str,
         content: &str,
     ) -> Vec<String> {
-        let mut results = Vec::new();
         let full_text = format!("{}\n{}", title, content);
 
         // 1. Telegram
@@ -1757,19 +1845,10 @@ impl IntegrationDispatcher {
                     "emby_event" => tg.notify_emby_event,
                     _ => true,
                 });
-        if tg_want && !tg.bot_token.trim().is_empty() && !tg.chat_id.trim().is_empty() {
-            if category == "test" || !Self::hit_filter_words(&full_text, &tg.filter_words) {
-                let cli = if tg.use_google_proxy {
-                    proxy_client
-                } else {
-                    &self.lan_client
-                };
-                match self.send_telegram(cli, tg, &full_text).await {
-                    Ok(m) => results.push(m),
-                    Err(e) => results.push(format!("Telegram 发送失败: {}", e)),
-                }
-            }
-        }
+        let tg_eligible = tg_want
+            && !tg.bot_token.trim().is_empty()
+            && !tg.chat_id.trim().is_empty()
+            && (category == "test" || !Self::hit_filter_words(&full_text, &tg.filter_words));
 
         // 2. WeChat (企业微信)
         let wc = &cfg.wechat;
@@ -1782,24 +1861,63 @@ impl IntegrationDispatcher {
                     "emby_event" => wc.notify_emby_event,
                     _ => true,
                 });
-        if wc_want {
-            if category == "test" || !Self::hit_filter_words(&full_text, &wc.filter_words) {
-                match self.send_wechat(wc, &full_text).await {
-                    Ok(m) => results.push(m),
-                    Err(e) => results.push(format!("企业微信发送失败: {}", e)),
-                }
-            }
-        }
+        let wc_eligible =
+            wc_want && (category == "test" || !Self::hit_filter_words(&full_text, &wc.filter_words));
 
         // 3. Custom Message Webhook
         let cm = &cfg.custom_notify;
-        if (category == "test" || cm.enabled) && !cm.url.trim().is_empty() {
-            match self.send_custom_notify(cm, title, content).await {
-                Ok(m) => results.push(m),
-                Err(e) => results.push(format!("自定义通知发送失败: {}", e)),
-            }
-        }
+        let cm_eligible = (category == "test" || cm.enabled) && !cm.url.trim().is_empty();
 
+        let tg_fut = async {
+            if tg_eligible {
+                let cli = if tg.use_google_proxy {
+                    proxy_client
+                } else {
+                    &self.lan_client
+                };
+                Some(match self.send_telegram(cli, tg, &full_text).await {
+                    Ok(m) => m,
+                    Err(e) => format!("Telegram 发送失败: {}", e),
+                })
+            } else {
+                None
+            }
+        };
+
+        let wc_fut = async {
+            if wc_eligible {
+                Some(match self.send_wechat(wc, &full_text).await {
+                    Ok(m) => m,
+                    Err(e) => format!("企业微信发送失败: {}", e),
+                })
+            } else {
+                None
+            }
+        };
+
+        let cm_fut = async {
+            if cm_eligible {
+                Some(match self.send_custom_notify(cm, title, content).await {
+                    Ok(m) => m,
+                    Err(e) => format!("自定义通知发送失败: {}", e),
+                })
+            } else {
+                None
+            }
+        };
+
+        let (tg_res, wc_res, cm_res) = tokio::join!(tg_fut, wc_fut, cm_fut);
+
+        let mut results = Vec::new();
+        if let Some(m) = tg_res {
+            results.push(m);
+        }
+        if let Some(m) = wc_res {
+            results.push(m);
+        }
+        if let Some(m) = cm_res {
+            results.push(m);
+        }
         results
     }
 
@@ -1809,10 +1927,16 @@ impl IntegrationDispatcher {
         tg: &TelegramChannelConfig,
         text: &str,
     ) -> Result<String> {
-        let url = format!(
-            "https://api.telegram.org/bot{}/sendMessage",
-            tg.bot_token.trim()
-        );
+        #[cfg(test)]
+        let api_base = self
+            .telegram_api_base
+            .as_deref()
+            .unwrap_or("https://api.telegram.org")
+            .trim_end_matches('/');
+        #[cfg(not(test))]
+        let api_base = "https://api.telegram.org";
+
+        let url = format!("{}/bot{}/sendMessage", api_base, tg.bot_token.trim());
         let resp = client
             .post(&url)
             .timeout(Duration::from_secs(20))
@@ -1829,6 +1953,78 @@ impl IntegrationDispatcher {
             bail!("HTTP {}: {}", status, body);
         }
         Ok("Telegram 消息推送成功".to_string())
+    }
+
+    fn invalidate_wechat_token(&self, proxy: &str, corpid: &str, appsecret: &str) {
+        let key = WeChatTokenKey {
+            proxy: proxy.to_string(),
+            corpid: corpid.to_string(),
+            appsecret: appsecret.to_string(),
+        };
+        self.wechat_token_cache.write().remove(&key);
+    }
+
+    async fn get_wechat_access_token(
+        &self,
+        proxy: &str,
+        corpid: &str,
+        appsecret: &str,
+        force_refresh: bool,
+    ) -> Result<String> {
+        let key = WeChatTokenKey {
+            proxy: proxy.to_string(),
+            corpid: corpid.to_string(),
+            appsecret: appsecret.to_string(),
+        };
+
+        if !force_refresh {
+            let cached = {
+                let guard = self.wechat_token_cache.read();
+                guard.get(&key).and_then(|entry| {
+                    if Instant::now() < entry.expires_at {
+                        Some(entry.access_token.clone())
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(token) = cached {
+                return Ok(token);
+            }
+        }
+
+        let tok_resp = self
+            .lan_client
+            .get(format!("{}/cgi-bin/gettoken", proxy))
+            .query(&[("corpid", corpid), ("corpsecret", appsecret)])
+            .send()
+            .await?;
+        let tok_val: serde_json::Value = tok_resp.json().await?;
+        let access_token = tok_val
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("获取企微 access_token 失败: {}", tok_val))?
+            .to_string();
+
+        let expires_in_secs = tok_val
+            .get("expires_in")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(Self::WECHAT_TOKEN_DEFAULT_EXPIRES_IN_SECS);
+        let effective_ttl = expires_in_secs.saturating_sub(Self::WECHAT_TOKEN_REFRESH_MARGIN_SECS);
+        if effective_ttl > 0 {
+            let expires_at = Instant::now() + Duration::from_secs(effective_ttl);
+            let mut guard = self.wechat_token_cache.write();
+            guard.insert(
+                key,
+                CachedWeChatToken {
+                    access_token: access_token.clone(),
+                    expires_at,
+                },
+            );
+        }
+
+        Ok(access_token)
     }
 
     pub async fn send_wechat(&self, wc: &WeChatChannelConfig, text: &str) -> Result<String> {
@@ -1862,44 +2058,59 @@ impl IntegrationDispatcher {
             return Ok("企业微信群机器人推送成功".to_string());
         }
 
-        if wc.corpid.trim().is_empty() || wc.appsecret.trim().is_empty() {
+        let corpid = wc.corpid.trim();
+        let appsecret = wc.appsecret.trim();
+        if corpid.is_empty() || appsecret.is_empty() {
             bail!("未完整填写企业微信 CorpID 与 AppSecret");
         }
-        let tok_resp = self
-            .lan_client
-            .get(format!("{}/cgi-bin/gettoken", proxy))
-            .query(&[
-                ("corpid", wc.corpid.trim()),
-                ("corpsecret", wc.appsecret.trim()),
-            ])
-            .send()
-            .await?;
-        let tok_val: serde_json::Value = tok_resp.json().await?;
-        let access_token = tok_val
-            .get("access_token")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("获取企微 access_token 失败: {}", tok_val))?;
 
         let agent_id: i64 = wc.agentid.trim().parse().unwrap_or(1000002);
-        let send_resp = self
-            .lan_client
-            .post(format!(
-                "{}/cgi-bin/message/send?access_token={}",
-                proxy, access_token
-            ))
-            .json(&json!({
-                "touser": if wc.touser.trim().is_empty() { "@all" } else { wc.touser.trim() },
-                "msgtype": "text",
-                "agentid": agent_id,
-                "text": { "content": text }
-            }))
-            .send()
+        let touser = if wc.touser.trim().is_empty() {
+            "@all"
+        } else {
+            wc.touser.trim()
+        };
+
+        let mut access_token = self
+            .get_wechat_access_token(proxy, corpid, appsecret, false)
             .await?;
-        let send_val: serde_json::Value = send_resp.json().await?;
-        if send_val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+
+        for attempt in 0..2 {
+            let send_resp = self
+                .lan_client
+                .post(format!(
+                    "{}/cgi-bin/message/send?access_token={}",
+                    proxy, access_token
+                ))
+                .json(&json!({
+                    "touser": touser,
+                    "msgtype": "text",
+                    "agentid": agent_id,
+                    "text": { "content": text }
+                }))
+                .send()
+                .await?;
+            let send_val: serde_json::Value = send_resp.json().await?;
+            let errcode = send_val
+                .get("errcode")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(-1);
+            if errcode == 0 {
+                return Ok("企业微信应用消息推送成功".to_string());
+            }
+            if matches!(errcode, 40014 | 42001) {
+                self.invalidate_wechat_token(proxy, corpid, appsecret);
+                if attempt == 0 {
+                    access_token = self
+                        .get_wechat_access_token(proxy, corpid, appsecret, true)
+                        .await?;
+                    continue;
+                }
+            }
             bail!("企微发送失败: {}", send_val);
         }
-        Ok("企业微信应用消息推送成功".to_string())
+
+        unreachable!("WeChat send retry loop always returns on attempt 0 or 1")
     }
 
     pub async fn send_custom_notify(
@@ -2628,5 +2839,650 @@ mod tests {
                 rejected_id
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
+        use axum::{http::StatusCode, routing::get, Json, Router};
+
+        let mut servers = Vec::new();
+        let mut handles = Vec::new();
+
+        for (idx, (uid, movies, series, episodes, shared_id, unique_title)) in [
+            ("uid-1", 10, 5, 50, "s1-shared", "Alpha Show"),
+            ("uid-2", 20, 8, 80, "s2-shared", "Beta Show"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let uid_s = uid.to_string();
+            let shared_id_s = shared_id.to_string();
+            let unique_title_s = unique_title.to_string();
+            let srv_label = format!("Emby-{}", idx + 1);
+            let lib_loc = format!("/media/lib{}", idx + 1);
+            let lib_loc_items = lib_loc.clone();
+
+            let app = Router::new()
+                .route(
+                    "/emby/System/Info",
+                    get({
+                        let uid_c = uid_s.clone();
+                        let name_c = srv_label.clone();
+                        move || async move {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            Json(json!({ "Id": uid_c, "ServerName": name_c }))
+                        }
+                    }),
+                )
+                .route(
+                    "/emby/Items/Counts",
+                    get(move || async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Json(json!({
+                            "MovieCount": movies,
+                            "SeriesCount": series,
+                            "EpisodeCount": episodes
+                        }))
+                    }),
+                )
+                .route(
+                    "/emby/Library/VirtualFolders",
+                    get(move || async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Json(json!([{
+                            "Name": format!("Lib-{}", idx + 1),
+                            "ItemId": format!("lib-id-{}", idx + 1),
+                            "Locations": [lib_loc]
+                        }]))
+                    }),
+                )
+                .route(
+                    "/emby/Items",
+                    get(move || async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Json(json!({
+                            "Items": [
+                                {
+                                    "Id": shared_id_s,
+                                    "Name": "Shared Movie (2025)",
+                                    "Type": "Movie",
+                                    "ProductionYear": 2025,
+                                    "ImageTags": { "Primary": "tag1" },
+                                    "Path": format!("{}/Shared Movie (2025)/movie.strm", lib_loc_items)
+                                },
+                                {
+                                    "Id": format!("u-{}", idx + 1),
+                                    "Name": unique_title_s,
+                                    "Type": "Series",
+                                    "ProductionYear": 2026,
+                                    "ImageTags": { "Primary": "tag2" },
+                                    "Path": format!("{}/{}", lib_loc_items, unique_title_s)
+                                }
+                            ]
+                        }))
+                    }),
+                );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            servers.push(EmbyServerConfig {
+                id: format!("emby-{}", idx + 1),
+                name: format!("Emby-{}", idx + 1),
+                enabled: true,
+                host: format!("http://{}", addr),
+                public_host: String::new(),
+                api_key: "test-key".into(),
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                time_delay: 0,
+                path_mappings: vec![],
+            });
+        }
+
+        // Add a 3rd server where System/Info fails (500) to verify partial failure isolation
+        let failing_app = Router::new()
+            .route(
+                "/emby/System/Info",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }),
+            )
+            .route(
+                "/emby/Items/Counts",
+                get(|| async { Json(json!({ "MovieCount": 999 })) }),
+            )
+            .route(
+                "/emby/Library/VirtualFolders",
+                get(|| async { Json(json!([])) }),
+            )
+            .route(
+                "/emby/Items",
+                get(|| async { Json(json!({ "Items": [] })) }),
+            );
+        let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fail_addr = fail_listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(fail_listener, failing_app).await;
+        }));
+        servers.push(EmbyServerConfig {
+            id: "emby-fail".into(),
+            name: "Emby-Fail".into(),
+            enabled: true,
+            host: format!("http://{}", fail_addr),
+            public_host: String::new(),
+            api_key: "test-key".into(),
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            time_delay: 0,
+            path_mappings: vec![],
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = Instant::now();
+        let (summaries, latest_items, title_poster_map) = dispatcher
+            .fetch_emby_dashboard_snapshot(&servers, 10)
+            .await;
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "2 servers x 4 endpoints (100ms each) must run concurrently (<250ms), took {:?}",
+            elapsed
+        );
+        assert_eq!(summaries.len(), 2, "failing server must be skipped");
+        assert_eq!(summaries[0].server_id, "emby-1");
+        assert_eq!(summaries[0].movie_count, 10);
+        assert_eq!(summaries[0].libraries.len(), 1);
+        assert_eq!(summaries[1].server_id, "emby-2");
+        assert_eq!(summaries[1].movie_count, 20);
+
+        assert_eq!(latest_items.len(), 4);
+        assert_eq!(latest_items[0].server_id, "emby-1");
+        assert_eq!(latest_items[0].library_name, "Lib-1");
+        assert_eq!(latest_items[2].server_id, "emby-2");
+        assert_eq!(latest_items[2].library_name, "Lib-2");
+
+        // Deterministic first-server-wins precedence for shared title
+        let shared_key = IntegrationDispatcher::normalize_media_title_key("Shared Movie (2025)");
+        assert_eq!(
+            title_poster_map.get(&shared_key).map(|(p, _)| p.as_str()),
+            Some("/api/emby/poster/emby-1/s1-shared")
+        );
+        let beta_key = IntegrationDispatcher::normalize_media_title_key("Beta Show");
+        assert_eq!(
+            title_poster_map.get(&beta_key).map(|(p, _)| p.as_str()),
+            Some("/api/emby/poster/emby-2/u-2")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_emby_changes_and_manual_force_refresh_concurrent() {
+        use axum::{
+            extract::Path as AxumPath,
+            http::StatusCode,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let item_refresh_hits = Arc::new(AtomicUsize::new(0));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let mut servers = Vec::new();
+        let mut handles = Vec::new();
+
+        for idx in 0..2 {
+            let hits_c = item_refresh_hits.clone();
+            let cur_c = in_flight.clone();
+            let max_c = max_in_flight.clone();
+
+            let app = Router::new()
+                .route(
+                    "/emby/Library/Media/Updated",
+                    post(|| async { StatusCode::NO_CONTENT }),
+                )
+                .route(
+                    "/emby/Items",
+                    get(|| async {
+                        Json(json!({
+                            "Items": [
+                                { "Id": "item-1" },
+                                { "Id": "item-2" },
+                                { "Id": "item-3" },
+                                { "Id": "item-4" }
+                            ]
+                        }))
+                    }),
+                )
+                .route(
+                    "/emby/Items/:id/Refresh",
+                    post(move |AxumPath(_id): AxumPath<String>| {
+                        let h = hits_c.clone();
+                        let cur = cur_c.clone();
+                        let mx = max_c.clone();
+                        async move {
+                            let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                            mx.fetch_max(now, Ordering::SeqCst);
+                            tokio::time::sleep(Duration::from_millis(80)).await;
+                            cur.fetch_sub(1, Ordering::SeqCst);
+                            h.fetch_add(1, Ordering::SeqCst);
+                            StatusCode::NO_CONTENT
+                        }
+                    }),
+                );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            servers.push(EmbyServerConfig {
+                id: format!("srv-{}", idx + 1),
+                name: format!("Emby-{}", idx + 1),
+                enabled: true,
+                host: format!("http://{}", addr),
+                public_host: String::new(),
+                api_key: "key".into(),
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                time_delay: 1,
+                path_mappings: vec![],
+            });
+        }
+
+        let events = vec![DownstreamChangeEvent {
+            action: "wash_upgrade".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Movies/Demo (2026)/Demo.mkv".into(),
+            local_path: "/strm/Movies/Demo (2026)/Demo.strm".into(),
+            file_size: 2048,
+        }];
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = Instant::now();
+        let logs = dispatcher
+            .notify_emby_changes(&servers, &events, &["/strm/Movies".into()])
+            .await;
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "2 servers with 1s delay + 4 refresh items (80ms each) must overlap (<1.5s), took {:?}",
+            elapsed
+        );
+        assert_eq!(item_refresh_hits.load(Ordering::SeqCst), 8);
+        assert_eq!(logs.len(), 4);
+        assert!(logs[0].contains("Emby-1"));
+        assert!(logs[1].contains("ItemId=[item-1,item-2,item-3,item-4]"));
+        assert!(logs[2].contains("Emby-2"));
+        assert!(logs[3].contains("ItemId=[item-1,item-2,item-3,item-4]"));
+
+        // Verify manual_force_refresh_emby also runs servers & per-item refreshes concurrently
+        item_refresh_hits.store(0, Ordering::SeqCst);
+        let t1 = Instant::now();
+        let manual_logs = dispatcher
+            .manual_force_refresh_emby(&servers, None, "/strm/Movies/Demo (2026)/Demo.strm", false, true)
+            .await
+            .unwrap();
+        let manual_elapsed = t1.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert!(
+            manual_elapsed < Duration::from_millis(300),
+            "manual_force_refresh_emby across 2 servers x 4 items (80ms each) must run concurrently (<300ms), took {:?}",
+            manual_elapsed
+        );
+        assert_eq!(item_refresh_hits.load(Ordering::SeqCst), 8);
+        assert_eq!(manual_logs.len(), 2);
+        assert!(manual_logs[0].contains("Emby-1"));
+        assert!(manual_logs[1].contains("Emby-2"));
+    }
+
+    #[tokio::test]
+    async fn test_notify_outbound_webhooks_bounded_concurrent_deterministic_order_and_isolation() {
+        use axum::{http::StatusCode, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut hooks = Vec::new();
+        let mut handles = Vec::new();
+        let mut max_in_flight_per_hook = Vec::new();
+
+        for i in 0..2 {
+            let cur = Arc::new(AtomicUsize::new(0));
+            let mx = Arc::new(AtomicUsize::new(0));
+            max_in_flight_per_hook.push(mx.clone());
+
+            let app = Router::new().route(
+                "/hook",
+                post(move || {
+                    let c = cur.clone();
+                    let m = mx.clone();
+                    async move {
+                        let now = c.fetch_add(1, Ordering::SeqCst) + 1;
+                        m.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        c.fetch_sub(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            hooks.push(OutboundWebhookConfig {
+                id: format!("wh-{}", i),
+                name: format!("Hook-{}", i),
+                enabled: true,
+                url: format!("http://{}/hook", addr),
+                format: WebhookFormat::CustomTemplate,
+                custom_body_template: String::new(),
+                secret: String::new(),
+                headers: HashMap::new(),
+                timeout_seconds: 10,
+                notify_unmatched: true,
+                expand_folder_delete: false,
+                regex_mappings: vec![],
+                path_mappings: vec![],
+            });
+        }
+
+        // 8 distinct directories so optimize_downstream_events keeps all 8 events
+        let events: Vec<DownstreamChangeEvent> = (1..=8)
+            .map(|i| DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: format!("/Drive/Movies/Show{}/ep.mkv", i),
+                local_path: format!("/strm/Movies/Show{}/ep.strm", i),
+                file_size: 1024,
+            })
+            .collect();
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = Instant::now();
+        let logs = dispatcher
+            .notify_outbound_webhooks(&hooks, "TaskBatch", "drv1", &events, &["/strm/Movies".into()])
+            .await;
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "2 hooks x 8 payloads (100ms each, cap 4/hook) must complete in <350ms, took {:?}",
+            elapsed
+        );
+        for (idx, mx) in max_in_flight_per_hook.iter().enumerate() {
+            let peak = mx.load(Ordering::SeqCst);
+            assert!(
+                peak <= IntegrationDispatcher::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET,
+                "hook {} exceeded per-hook concurrency cap: {}",
+                idx,
+                peak
+            );
+            assert!(peak >= 2, "hook {} should overlap requests, peak={}", idx, peak);
+        }
+
+        // Deterministic hook order and batch label order
+        assert_eq!(logs.len(), 16);
+        for b in 0..8 {
+            assert_eq!(
+                logs[b],
+                format!("下游管道 [Hook-0] 投递成功 (批次 {}/8)", b + 1)
+            );
+            assert_eq!(
+                logs[8 + b],
+                format!("下游管道 [Hook-1] 投递成功 (批次 {}/8)", b + 1)
+            );
+        }
+
+        // Partial failure isolation: add a failing hook alongside a healthy hook
+        let fail_app = Router::new().route("/hook", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }));
+        let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fail_addr = fail_listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(fail_listener, fail_app).await;
+        }));
+        let mixed_hooks = vec![
+            OutboundWebhookConfig {
+                id: "wh-fail".into(),
+                name: "FailHook".into(),
+                enabled: true,
+                url: format!("http://{}/hook", fail_addr),
+                format: WebhookFormat::NativeJson,
+                custom_body_template: String::new(),
+                secret: String::new(),
+                headers: HashMap::new(),
+                timeout_seconds: 10,
+                notify_unmatched: true,
+                expand_folder_delete: false,
+                regex_mappings: vec![],
+                path_mappings: vec![],
+            },
+            hooks[0].clone(),
+        ];
+        let mixed_logs = dispatcher
+            .notify_outbound_webhooks(&mixed_hooks, "TaskIso", "drv1", &events[..1], &["/strm/Movies".into()])
+            .await;
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert_eq!(mixed_logs.len(), 2);
+        assert!(mixed_logs[0].contains("FailHook") && mixed_logs[0].contains("HTTP 500"));
+        assert!(mixed_logs[1].contains("Hook-0") && mixed_logs[1].contains("投递成功"));
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
+        use axum::{
+            extract::Query,
+            http::StatusCode,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let tg_hits = Arc::new(AtomicUsize::new(0));
+        let wc_token_hits = Arc::new(AtomicUsize::new(0));
+        let wc_send_hits = Arc::new(AtomicUsize::new(0));
+        let cm_hits = Arc::new(AtomicUsize::new(0));
+        let expire_next_code = Arc::new(AtomicUsize::new(0)); // 0 = ok, 42001 / 40014 = return that errcode once
+        let fail_custom = Arc::new(AtomicBool::new(false));
+        let token_seq = Arc::new(AtomicUsize::new(0));
+        let short_ttl = Arc::new(AtomicBool::new(false));
+
+        let app = Router::new()
+            .route(
+                "/botTEST_TOKEN/sendMessage",
+                post({
+                    let h = tg_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            )
+            .route(
+                "/cgi-bin/gettoken",
+                get({
+                    let h = wc_token_hits.clone();
+                    let seq = token_seq.clone();
+                    let sttl = short_ttl.clone();
+                    move || async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        let n = seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let expires_in = if sttl.load(Ordering::SeqCst) { 250 } else { 7200 };
+                        Json(json!({
+                            "errcode": 0,
+                            "errmsg": "ok",
+                            "access_token": format!("tok-{}", n),
+                            "expires_in": expires_in
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/cgi-bin/message/send",
+                post({
+                    let h = wc_send_hits.clone();
+                    let exp = expire_next_code.clone();
+                    move |Query(_q): Query<HashMap<String, String>>| async move {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        let code = exp.swap(0, Ordering::SeqCst);
+                        if code != 0 {
+                            Json(json!({ "errcode": code, "errmsg": "token expired" }))
+                        } else {
+                            Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/custom-notify",
+                post({
+                    let h = cm_hits.clone();
+                    let fail = fail_custom.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if fail.load(Ordering::SeqCst) {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        } else {
+                            StatusCode::OK
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{}", addr);
+
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_telegram_api_base(base_url.clone());
+
+        let mut cfg = AppConfig::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.bot_token = "TEST_TOKEN".into();
+        cfg.telegram.chat_id = "12345".into();
+        cfg.telegram.use_google_proxy = false;
+
+        cfg.wechat.enabled = true;
+        cfg.wechat.mode = "app".into();
+        cfg.wechat.corpid = "corp-1".into();
+        cfg.wechat.appsecret = "sec-1".into();
+        cfg.wechat.agentid = "1000002".into();
+        cfg.wechat.proxy_url = base_url.clone();
+
+        cfg.custom_notify.enabled = true;
+        cfg.custom_notify.name = "CustomHook".into();
+        cfg.custom_notify.url = format!("{}/custom-notify", base_url);
+
+        // 1. All 3 channels overlap concurrently and return in [Telegram, WeChat, Custom] order
+        let t0 = Instant::now();
+        let results = dispatcher
+            .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", "Title", "Body")
+            .await;
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(320),
+            "Telegram + WeChat + Custom (150ms each) must run concurrently (<320ms), took {:?}",
+            elapsed
+        );
+        assert_eq!(tg_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(wc_token_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(wc_send_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cm_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            results,
+            vec![
+                "Telegram 消息推送成功".to_string(),
+                "企业微信应用消息推送成功".to_string(),
+                "CustomHook 推送成功".to_string(),
+            ]
+        );
+
+        // 2. Second WeChat message via cloned dispatcher reuses cached token (0 extra /cgi-bin/gettoken calls)
+        let cloned_dispatcher = dispatcher.clone();
+        let second_msg = cloned_dispatcher
+            .send_wechat(&cfg.wechat, "second message")
+            .await
+            .unwrap();
+        assert_eq!(second_msg, "企业微信应用消息推送成功");
+        assert_eq!(
+            wc_token_hits.load(Ordering::SeqCst),
+            1,
+            "second WeChat send must reuse cached access_token without hitting /cgi-bin/gettoken"
+        );
+        assert_eq!(wc_send_hits.load(Ordering::SeqCst), 2);
+
+        // 3. Expired token errcode 42001 invalidates cache, refreshes once, and retries once
+        expire_next_code.store(42001, Ordering::SeqCst);
+        let retried_42001 = dispatcher
+            .send_wechat(&cfg.wechat, "after 42001")
+            .await
+            .unwrap();
+        assert_eq!(retried_42001, "企业微信应用消息推送成功");
+        assert_eq!(wc_token_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(wc_send_hits.load(Ordering::SeqCst), 4);
+
+        // 4. Invalid token errcode 40014 also invalidates cache, refreshes once, and retries once
+        expire_next_code.store(40014, Ordering::SeqCst);
+        let retried_40014 = dispatcher
+            .send_wechat(&cfg.wechat, "after 40014")
+            .await
+            .unwrap();
+        assert_eq!(retried_40014, "企业微信应用消息推送成功");
+        assert_eq!(wc_token_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(wc_send_hits.load(Ordering::SeqCst), 6);
+
+        // 5. Partial failure isolation in broadcast_notification
+        fail_custom.store(true, Ordering::SeqCst);
+        let iso_results = dispatcher
+            .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", "Title", "Body")
+            .await;
+        assert_eq!(iso_results.len(), 3);
+        assert_eq!(iso_results[0], "Telegram 消息推送成功");
+        assert_eq!(iso_results[1], "企业微信应用消息推送成功");
+        assert!(iso_results[2].contains("自定义通知发送失败"));
+
+        // 6. Token with expires_in <= 300s refresh margin is not reused
+        short_ttl.store(true, Ordering::SeqCst);
+        let mut short_wc = cfg.wechat.clone();
+        short_wc.corpid = "corp-short".into();
+        dispatcher.send_wechat(&short_wc, "short 1").await.unwrap();
+        let hits_after_first = wc_token_hits.load(Ordering::SeqCst);
+        dispatcher.send_wechat(&short_wc, "short 2").await.unwrap();
+        assert_eq!(
+            wc_token_hits.load(Ordering::SeqCst),
+            hits_after_first + 1,
+            "token with expires_in <= 300s must not be reused from cache"
+        );
+
+        server_handle.abort();
     }
 }
