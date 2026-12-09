@@ -8,8 +8,15 @@ use std::sync::Arc;
 use url::{Host, Url};
 
 /// Environment variable for supplying additional trusted LAN hosts or CIDR ranges
-/// (comma- or semicolon-separated).
+/// (comma- or semicolon-separated) when strict private outbound blocking is enabled.
 pub const OUTBOUND_ALLOWLIST_ENV: &str = "STRMFLOW_OUTBOUND_ALLOWLIST";
+
+/// Environment variable for enabling opt-in strict blocking of private LAN / Docker /
+/// CGNAT / loopback outbound targets (`true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`).
+pub const BLOCK_PRIVATE_OUTBOUND_ENV: &str = "STRMFLOW_BLOCK_PRIVATE_OUTBOUND";
+
+/// Maximum number of HTTP redirects followed for outbound requests.
+pub const MAX_REDIRECT_HOPS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AllowlistEntry {
@@ -33,11 +40,12 @@ enum IpClass {
 
 #[derive(Debug, Clone, Default)]
 pub struct OutboundPolicy {
+    block_private_outbound: bool,
     entries: Vec<AllowlistEntry>,
 }
 
 impl OutboundPolicy {
-    pub fn from_entries(raw_entries: &[String]) -> Self {
+    pub fn from_options(block_private_outbound: bool, raw_entries: &[String]) -> Self {
         let mut entries = Vec::new();
         for raw in raw_entries {
             for token in raw.split([',', ';', '\n']) {
@@ -46,26 +54,36 @@ impl OutboundPolicy {
                 }
             }
         }
-        Self { entries }
+        Self {
+            block_private_outbound,
+            entries,
+        }
     }
 
-    pub fn from_config_and_env(config_entries: &[String]) -> Self {
+    #[cfg(test)]
+    pub fn from_entries(raw_entries: &[String]) -> Self {
+        Self::from_options(false, raw_entries)
+    }
+
+    pub fn from_config_and_env(block_private_outbound: bool, config_entries: &[String]) -> Self {
+        let effective_block_private =
+            parse_env_bool(BLOCK_PRIVATE_OUTBOUND_ENV).unwrap_or(block_private_outbound);
         let mut combined = config_entries.to_vec();
         if let Ok(env_val) = std::env::var(OUTBOUND_ALLOWLIST_ENV) {
             if !env_val.trim().is_empty() {
                 combined.push(env_val);
             }
         }
-        Self::from_entries(&combined)
+        Self::from_options(effective_block_private, &combined)
     }
 
     /// Validates an outbound HTTP/HTTPS URL before a request is dispatched.
     ///
     /// - Only `http` and `https` schemes are permitted.
     /// - Embedded credentials (`user:pass@host`) are rejected.
-    /// - Missing or malformed hosts are rejected.
+    /// - Missing or malformed hosts and cloud metadata hostnames are rejected.
     /// - Literal IPv4/IPv6 hosts are validated immediately against IP blocking rules
-    ///   and the configured allowlist (since HTTP clients bypass DNS resolution for IP literals).
+    ///   and the configured policy (since HTTP clients bypass DNS resolution for IP literals).
     pub fn validate_url(&self, raw_url: &str) -> Result<Url> {
         let trimmed = raw_url.trim();
         if trimmed.is_empty() {
@@ -129,37 +147,75 @@ impl OutboundPolicy {
                 {
                     bail!("Outbound URL contains an invalid host");
                 }
+                if is_blocked_metadata_hostname(&norm) {
+                    bail!(
+                        "Outbound request blocked: destination host '{}' is a disallowed cloud metadata endpoint",
+                        norm
+                    );
+                }
             }
         }
 
         Ok(parsed)
     }
 
-    /// Validates a resolved or literal IP address against default SSRF blocking rules
-    /// and any administrator-configured allowlist entries.
+    /// Validates a resolved or literal IP address against unconditional SSRF blocking rules
+    /// and (when `block_private_outbound` is enabled) private/loopback rules + allowlist.
     pub fn check_ip(&self, ip: IpAddr, hostname: Option<&str>) -> Result<()> {
+        if let Some(raw_host) = hostname {
+            let norm_host = normalize_hostname(raw_host);
+            if is_blocked_metadata_hostname(&norm_host) {
+                bail!(
+                    "Outbound request blocked: destination host '{}' is a disallowed cloud metadata endpoint",
+                    norm_host
+                );
+            }
+        }
+
         let canonical = canonicalize_ip(ip);
         let class = classify_ip(canonical);
 
-        if class == IpClass::Public {
-            return Ok(());
+        match class {
+            IpClass::Public => return Ok(()),
+            // Unconditionally blocked regardless of self-hosted mode or allowlist.
+            IpClass::LinkLocalOrMetadata
+            | IpClass::Unspecified
+            | IpClass::Multicast
+            | IpClass::Reserved => {
+                let reason = match class {
+                    IpClass::LinkLocalOrMetadata => "link-local/metadata",
+                    IpClass::Unspecified => "unspecified",
+                    IpClass::Multicast => "multicast",
+                    IpClass::Reserved => "reserved/broadcast",
+                    _ => unreachable!(),
+                };
+                bail!(
+                    "Outbound request blocked: destination resolves to a disallowed {} address",
+                    reason
+                );
+            }
+            IpClass::PrivateOrLocal | IpClass::Loopback => {
+                if !self.block_private_outbound {
+                    return Ok(());
+                }
+            }
         }
 
-        // Explicit IP or CIDR allowlist entries can authorize any explicitly listed range
-        // (including specific LAN CIDRs, loopback, or metadata IPs if the admin explicitly lists them).
+        // Strict mode (`block_private_outbound == true`): check explicit IP/CIDR allowlist.
         if self.matches_ip_or_cidr(canonical) || (canonical != ip && self.matches_ip_or_cidr(ip)) {
             return Ok(());
         }
 
-        // Hostname allowlist entries authorize self-hosted LAN/private services,
-        // while keeping cloud metadata (169.254.0.0/16, fe80::/10) and loopback blocked
-        // unless explicitly allowlisted by IP/CIDR (or exact `localhost` for loopback).
+        // Strict mode: hostname allowlist authorizes private/LAN ranges (and exact `localhost`
+        // for loopback), while unconditional blocks above are never bypassed.
         if let Some(raw_host) = hostname {
             let norm_host = normalize_hostname(raw_host);
             if !norm_host.is_empty() && self.matches_hostname(&norm_host) {
                 match class {
                     IpClass::PrivateOrLocal => return Ok(()),
-                    IpClass::Loopback if norm_host == "localhost" && self.has_exact_host("localhost") => {
+                    IpClass::Loopback
+                        if norm_host == "localhost" && self.has_exact_host("localhost") =>
+                    {
                         return Ok(());
                     }
                     _ => {}
@@ -169,12 +225,8 @@ impl OutboundPolicy {
 
         let reason = match class {
             IpClass::Loopback => "loopback",
-            IpClass::LinkLocalOrMetadata => "link-local/metadata",
-            IpClass::Unspecified => "unspecified",
-            IpClass::Multicast => "multicast",
             IpClass::PrivateOrLocal => "private network",
-            IpClass::Reserved => "reserved",
-            IpClass::Public => unreachable!(),
+            _ => unreachable!(),
         };
 
         bail!(
@@ -295,6 +347,30 @@ impl Resolve for ValidatingDnsResolver {
     }
 }
 
+/// Builds a `reqwest` redirect policy that validates every redirect hop against
+/// the live `OutboundPolicy` and caps the redirect chain at `MAX_REDIRECT_HOPS`.
+pub fn build_redirect_policy(policy: Arc<RwLock<OutboundPolicy>>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "Outbound request blocked: exceeded maximum redirect hops ({})",
+                    MAX_REDIRECT_HOPS
+                ),
+            ));
+        }
+        let next_url = attempt.url().as_str();
+        if let Err(err) = policy.read().validate_url(next_url) {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                err.to_string(),
+            ));
+        }
+        attempt.follow()
+    })
+}
+
 /// Truncates an upstream response body for server-side diagnostic logging only.
 pub fn truncate_body_for_log(body: &str, max_chars: usize) -> String {
     let cleaned: String = body
@@ -307,6 +383,26 @@ pub fn truncate_body_for_log(body: &str, max_chars: usize) -> String {
     } else {
         cleaned
     }
+}
+
+fn parse_env_bool(var_name: &str) -> Option<bool> {
+    let val = std::env::var(var_name).ok()?;
+    match val.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_blocked_metadata_hostname(norm_host: &str) -> bool {
+    matches!(
+        norm_host,
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "metadata.aws.internal"
+    ) || norm_host.ends_with(".metadata.google.internal")
+        || norm_host.ends_with(".metadata.goog")
 }
 
 fn normalize_hostname(raw: &str) -> String {
@@ -452,6 +548,11 @@ fn classify_ipv6(v6: Ipv6Addr) -> IpClass {
     if v6.is_multicast() {
         return IpClass::Multicast;
     }
+    // AWS IPv6 IMDSv2 (fd00:ec2::254) must be unconditionally blocked before ULA check
+    const AWS_IPV6_IMDS: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    if v6 == AWS_IPV6_IMDS {
+        return IpClass::LinkLocalOrMetadata;
+    }
     let segs = v6.segments();
     // fe80::/10 (link-local)
     if (segs[0] & 0xffc0) == 0xfe80 {
@@ -505,83 +606,143 @@ mod tests {
     }
 
     #[test]
-    fn blocks_loopback_metadata_unspecified_multicast_and_private_ranges_by_default() {
+    fn default_self_hosted_policy_allows_lan_docker_loopback_and_unconditionally_blocks_metadata() {
         let policy = OutboundPolicy::default();
 
-        let blocked_urls = [
-            // IPv4 loopback
-            "http://127.0.0.1:5572/rc/noop",
-            "http://127.255.255.254/test",
-            // Decimal IPv4 loopback normalized by url::Url
-            "http://2130706433/test",
+        // Unconditionally blocked even in default self-hosted mode
+        let unconditionally_blocked = [
+            // Cloud metadata hostnames
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.goog/computeMetadata/v1/",
+            "http://METADATA.GOOGLE.INTERNAL./computeMetadata/v1/",
             // IPv4 link-local & cloud metadata
             "http://169.254.169.254/latest/meta-data/",
             "http://169.254.0.1/",
-            // IPv4 unspecified
+            // IPv6 link-local & AWS IPv6 IMDSv2
+            "http://[fe80::1]/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            // IPv4 & IPv6 unspecified
             "http://0.0.0.0:8080/",
             "http://0.1.2.3/",
-            // IPv4 multicast & broadcast
+            "http://[::]:8096/",
+            // IPv4 & IPv6 multicast & broadcast
             "http://224.0.0.1/",
             "http://255.255.255.255/",
-            // IPv4 RFC 1918 private & CGNAT
-            "http://10.0.0.1:8096/",
-            "http://172.16.0.1:8096/",
-            "http://172.31.255.254:8096/",
-            "http://192.168.1.100:5244/",
-            "http://100.64.0.1/",
-            // IPv6 loopback, unspecified, link-local, ULA, multicast
-            "http://[::1]:8096/",
-            "http://[::]:8096/",
-            "http://[fe80::1]/",
-            "http://[fc00::1]/",
-            "http://[fd12:3456:789a::1]/",
             "http://[ff02::1]/",
-            // IPv4-mapped IPv6 bypass attempts
-            "http://[::ffff:127.0.0.1]:8096/",
+            // IPv4-mapped IPv6 bypass attempts for metadata / unspecified / multicast
             "http://[::ffff:169.254.169.254]/latest/meta-data/",
-            "http://[::ffff:192.168.1.10]:5244/",
-            "http://[::ffff:10.0.0.1]:5572/",
+            "http://[::ffff:0.0.0.0]:8080/",
+            "http://[::ffff:224.0.0.1]/",
         ];
 
-        for u in blocked_urls {
+        for u in unconditionally_blocked {
             assert!(
                 policy.validate_url(u).is_err(),
-                "expected SSRF URL to be blocked by default: {}",
+                "expected URL to be unconditionally blocked by default: {}",
                 u
             );
         }
 
-        // Public IPv4 and IPv6 addresses remain allowed by default
-        assert!(policy.validate_url("https://1.1.1.1/").is_ok());
-        assert!(policy.validate_url("https://[2606:4700:4700::1111]/").is_ok());
+        // Self-hosted LAN / Docker / CGNAT / loopback / public integrations work out of the box
+        let allowed_by_default = [
+            "http://emby:8096/emby/System/Info",
+            "http://127.0.0.1:5572/rc/noop",
+            "http://127.0.0.1:5244/api/public/settings",
+            "http://[::1]:8096/",
+            "http://10.0.0.1:8096/",
+            "http://172.16.0.1:8096/",
+            "http://172.31.255.254:8096/",
+            "http://192.168.1.100:5244/",
+            "http://100.64.0.1:8096/",
+            "http://[fc00::1]:8096/",
+            "http://[fd12:3456:789a::1]:8096/",
+            "https://1.1.1.1/",
+            "https://[2606:4700:4700::1111]/",
+        ];
+
+        for u in allowed_by_default {
+            assert!(
+                policy.validate_url(u).is_ok(),
+                "expected self-hosted/public URL to be allowed by default: {}",
+                u
+            );
+        }
+
+        // Unconditional blocks cannot be bypassed even if listed in outbound_allowlist
+        let permissive_allowlist = OutboundPolicy::from_entries(&[
+            "169.254.169.254".to_string(),
+            "fd00:ec2::254".to_string(),
+            "metadata.google.internal".to_string(),
+            "0.0.0.0".to_string(),
+        ]);
+        assert!(permissive_allowlist
+            .validate_url("http://169.254.169.254/latest/meta-data/")
+            .is_err());
+        assert!(permissive_allowlist
+            .validate_url("http://[fd00:ec2::254]/latest/meta-data/")
+            .is_err());
+        assert!(permissive_allowlist
+            .validate_url("http://metadata.google.internal/computeMetadata/v1/")
+            .is_err());
+        assert!(permissive_allowlist.validate_url("http://0.0.0.0:8080/").is_err());
     }
 
     #[test]
-    fn allowlist_permits_configured_lan_hosts_and_cidrs_while_keeping_metadata_and_loopback_blocked() {
-        let policy = OutboundPolicy::from_entries(&[
-            "192.168.1.0/24".to_string(),
-            "10.0.5.10".to_string(),
-            "fd00::/8".to_string(),
-            "emby.local".to_string(),
-            "*.lan".to_string(),
-            // Overly broad /0 must be ignored
-            "0.0.0.0/0".to_string(),
-            "::/0".to_string(),
-        ]);
+    fn strict_mode_blocks_private_and_loopback_unless_allowlisted_while_keeping_metadata_blocked() {
+        let strict_empty = OutboundPolicy::from_options(true, &[]);
+        for blocked in [
+            "http://127.0.0.1:5572/rc/noop",
+            "http://2130706433/test",
+            "http://[::1]:8096/",
+            "http://10.0.0.1:8096/",
+            "http://172.16.0.1:8096/",
+            "http://192.168.1.100:5244/",
+            "http://100.64.0.1/",
+            "http://[fc00::1]/",
+            "http://[::ffff:127.0.0.1]:8096/",
+            "http://[::ffff:192.168.1.10]:5244/",
+        ] {
+            assert!(
+                strict_empty.validate_url(blocked).is_err(),
+                "expected private/loopback URL to be blocked in strict mode: {}",
+                blocked
+            );
+        }
+
+        let policy = OutboundPolicy::from_options(
+            true,
+            &[
+                "192.168.1.0/24".to_string(),
+                "10.0.5.10".to_string(),
+                "fd00::/8".to_string(),
+                "emby.local".to_string(),
+                "*.lan".to_string(),
+                // Overly broad /0 must be ignored
+                "0.0.0.0/0".to_string(),
+                "::/0".to_string(),
+            ],
+        );
 
         // Allowlisted LAN IP/CIDRs succeed
         assert!(policy.validate_url("http://192.168.1.50:8096/emby").is_ok());
         assert!(policy.validate_url("http://10.0.5.10:5572/rc/noop").is_ok());
         assert!(policy.validate_url("http://[fd00::42]:5244/").is_ok());
 
+        // AWS IPv6 IMDSv2 remains unconditionally blocked even when fd00::/8 is allowlisted!
+        assert!(policy
+            .validate_url("http://[fd00:ec2::254]/latest/meta-data/")
+            .is_err());
+
         // Non-allowlisted private IPs remain blocked
         assert!(policy.validate_url("http://192.168.2.50:8096/").is_err());
         assert!(policy.validate_url("http://10.0.5.11:5572/").is_err());
 
-        // Loopback and cloud metadata remain blocked by default even with LAN allowlist enabled
+        // Loopback and cloud metadata remain blocked in strict mode unless loopback is allowlisted
         assert!(policy.validate_url("http://127.0.0.1:8080/").is_err());
         assert!(policy.validate_url("http://[::1]:8080/").is_err());
-        assert!(policy.validate_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(policy
+            .validate_url("http://169.254.169.254/latest/meta-data/")
+            .is_err());
 
         // Hostname allowlist permits private LAN IPs for that host...
         assert!(policy
@@ -598,13 +759,15 @@ mod tests {
             .check_ip("127.0.0.1".parse().unwrap(), Some("emby.local"))
             .is_err());
 
-        // Explicit admin override for loopback or metadata works when explicitly listed
-        let explicit_policy = OutboundPolicy::from_entries(&[
-            "127.0.0.1".to_string(),
-            "169.254.169.254".to_string(),
-        ]);
+        // Explicit admin override for loopback works in strict mode, while metadata stays blocked
+        let explicit_policy = OutboundPolicy::from_options(
+            true,
+            &["127.0.0.1".to_string(), "169.254.169.254".to_string()],
+        );
         assert!(explicit_policy.validate_url("http://127.0.0.1:5572/").is_ok());
-        assert!(explicit_policy.validate_url("http://169.254.169.254/").is_ok());
+        assert!(explicit_policy
+            .validate_url("http://169.254.169.254/")
+            .is_err());
     }
 
     #[tokio::test]
@@ -623,12 +786,43 @@ mod tests {
             }
         });
 
-        let policy = Arc::new(RwLock::new(OutboundPolicy::default()));
+        // 1. Default policy blocks DNS rebinding to cloud metadata (169.254.169.254)
+        let default_policy = Arc::new(RwLock::new(OutboundPolicy::default()));
+        let meta_calls = Arc::new(AtomicUsize::new(0));
+        let meta_calls_clone = meta_calls.clone();
+        let meta_resolver =
+            ValidatingDnsResolver::with_lookup(default_policy.clone(), move |_host| {
+                let calls = meta_calls_clone.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![SocketAddr::new(
+                        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+                        0,
+                    )])
+                }
+            });
+        let meta_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(build_redirect_policy(default_policy.clone()))
+            .dns_resolver(Arc::new(meta_resolver))
+            .build()
+            .unwrap();
+        let meta_url = "http://rebind-meta.attacker.example/latest/meta-data/";
+        assert!(default_policy.read().validate_url(meta_url).is_ok());
+        let meta_err = meta_client.get(meta_url).send().await.unwrap_err();
+        assert!(meta_calls.load(Ordering::SeqCst) >= 1);
+        assert!(
+            meta_err.is_connect() || meta_err.to_string().contains("disallowed"),
+            "unexpected metadata rebind error: {}",
+            meta_err
+        );
+
+        // 2. Strict policy blocks DNS rebinding to loopback before any TCP connection
+        let strict_policy = Arc::new(RwLock::new(OutboundPolicy::from_options(true, &[])));
         let resolve_calls = Arc::new(AtomicUsize::new(0));
         let calls_clone = resolve_calls.clone();
 
-        // Simulate DNS rebinding: resolve returns 127.0.0.1 for an external-looking domain
-        let resolver = ValidatingDnsResolver::with_lookup(policy.clone(), move |_host| {
+        let resolver = ValidatingDnsResolver::with_lookup(strict_policy.clone(), move |_host| {
             let calls = calls_clone.clone();
             async move {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -638,16 +832,14 @@ mod tests {
 
         let client = reqwest::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(build_redirect_policy(strict_policy.clone()))
             .dns_resolver(Arc::new(resolver))
             .build()
             .unwrap();
 
         let url = format!("http://rebind.attacker.example:{}/secret", addr.port());
-        // Pre-request URL validation passes for the public-looking domain...
-        assert!(policy.read().validate_url(&url).is_ok());
+        assert!(strict_policy.read().validate_url(&url).is_ok());
 
-        // ...but the actual request is blocked at DNS resolution time before any TCP connection!
         let err = client.get(&url).send().await.unwrap_err();
         assert!(
             resolve_calls.load(Ordering::SeqCst) >= 1,
@@ -656,7 +848,7 @@ mod tests {
         assert_eq!(
             hits.load(Ordering::SeqCst),
             0,
-            "local listener must receive zero connections when DNS rebinds to loopback"
+            "local listener must receive zero connections when DNS rebinds to loopback in strict mode"
         );
         assert!(
             err.is_connect() || err.to_string().contains("disallowed"),

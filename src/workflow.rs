@@ -1539,7 +1539,7 @@ mod tests {
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db = Database::open(&tmp_dir.join("wf.db")).unwrap();
         let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
-        let dispatcher = IntegrationDispatcher::new_with_allowlist(&[]).unwrap();
+        let dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
         let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
 
         let wf = WorkflowDefinition {
@@ -1584,7 +1584,7 @@ mod tests {
         };
         db.upsert_workflow(&wf).unwrap();
 
-        // 1. Default policy rejects loopback before connecting
+        // 1. Strict policy rejects loopback before connecting
         let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
             .await
             .unwrap();
@@ -1594,13 +1594,11 @@ mod tests {
         assert_eq!(
             hits.load(Ordering::SeqCst),
             0,
-            "workflow http_request must not connect to blocked loopback URL"
+            "workflow http_request must not connect to blocked loopback URL in strict mode"
         );
 
-        // 2. When explicitly allowlisted, non-2xx error must NOT leak upstream response body
-        coord
-            .dispatcher
-            .update_outbound_allowlist(&["127.0.0.1".to_string()]);
+        // 2. In default self-hosted mode (or when allowlisted), non-2xx error must NOT leak upstream response body
+        coord.dispatcher.update_outbound_policy(false, &[]);
         let rec2 = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
             .await
             .unwrap();

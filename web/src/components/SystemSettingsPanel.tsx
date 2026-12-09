@@ -44,6 +44,9 @@ export function SystemSettingsPanel({
     ...structuredClone(config),
     strm_defaults: { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) },
   }));
+  const [allowlistText, setAllowlistText] = useState<string>(() =>
+    (config.server.outbound_allowlist || []).join('\n')
+  );
   const [saving, setSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -279,6 +282,50 @@ export function SystemSettingsPanel({
                   className={inputCls}
                 />
               </FormRow>
+              <FormRow
+                label="严格出站防 SSRF"
+                tip="云元数据/链路本地/非 HTTP(S) 始终拦截；开启后将额外拦截内网、Docker、CGNAT 及回环地址（需配合下方白名单放行）"
+              >
+                <div className="pt-1">
+                  <Switch
+                    checked={Boolean(draft.server.block_private_outbound)}
+                    onChange={(v) =>
+                      setDraft({
+                        ...draft,
+                        server: { ...draft.server, block_private_outbound: v },
+                      })
+                    }
+                    label="开启严格模式（默认关闭以兼容自托管内网/Docker/回环）"
+                  />
+                </div>
+              </FormRow>
+              {draft.server.block_private_outbound && (
+                <FormRow
+                  label="出站内网白名单"
+                  tip="严格模式下允许访问的内网 IP、CIDR 或主机名（每行一条或逗号分隔，也支持环境变量 STRMFLOW_OUTBOUND_ALLOWLIST）"
+                >
+                  <textarea
+                    rows={3}
+                    value={allowlistText}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setAllowlistText(raw);
+                      setDraft({
+                        ...draft,
+                        server: {
+                          ...draft.server,
+                          outbound_allowlist: raw
+                            .split(/[\n,;]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        },
+                      });
+                    }}
+                    placeholder={'127.0.0.1\n172.16.0.0/12\n192.168.1.0/24\nemby'}
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                </FormRow>
+              )}
             </div>
           )}
 

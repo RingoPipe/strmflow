@@ -553,9 +553,10 @@ async fn put_config(
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
         .map_err(internal_err)?;
-    st.coord
-        .dispatcher
-        .update_outbound_allowlist(&cfg.server.outbound_allowlist);
+    st.coord.dispatcher.update_outbound_policy(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    );
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");
@@ -4608,7 +4609,11 @@ mod tests {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
         db.save_config(cfg).expect("save test config");
         let gdrive = GoogleDriveHub::new("", 10.0).expect("init gdrive hub");
-        let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
+        let dispatcher = IntegrationDispatcher::new_with_policy(
+            cfg.server.block_private_outbound,
+            &cfg.server.outbound_allowlist,
+        )
+        .expect("init dispatcher");
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
         ApiState {
             coord,
@@ -4999,11 +5004,14 @@ mod tests {
         });
 
         let tmp = tempfile::tempdir().expect("tempdir");
-        let cfg = AppConfig::default();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        let api_token = cfg.auth.api_token.clone();
         let state = build_test_api_state(tmp.path(), &cfg);
 
         async fn post_json(
             state: ApiState,
+            token: &str,
             uri: &str,
             payload: serde_json::Value,
         ) -> (StatusCode, String) {
@@ -5012,6 +5020,7 @@ mod tests {
                 .method("POST")
                 .uri(uri)
                 .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
                 .body(Body::from(payload.to_string()))
                 .unwrap();
             let resp = tower::Service::call(&mut app, req).await.unwrap();
@@ -5022,11 +5031,13 @@ mod tests {
 
         let loopback_url = format!("http://127.0.0.1:{}", addr.port());
         let metadata_url = "http://169.254.169.254";
+        let gcp_metadata_url = "http://metadata.google.internal";
 
-        // 1. /api/test/rclone rejects loopback & metadata before connecting
-        for host in [&loopback_url, &metadata_url.to_string()] {
+        // 1. Default self-hosted mode unconditionally rejects cloud metadata before connecting
+        for host in [metadata_url, gcp_metadata_url] {
             let (st, _) = post_json(
                 state.clone(),
+                &api_token,
                 "/api/test/rclone",
                 json!({
                     "id": "rc1",
@@ -5046,9 +5057,48 @@ mod tests {
             assert_eq!(st, StatusCode::BAD_REQUEST);
         }
 
-        // 2. /api/test/outbound-webhook rejects metadata & loopback before connecting
+        // 2. Default self-hosted mode allows loopback Rclone and sanitizes upstream 500 error body
+        let (st, body) = post_json(
+            state.clone(),
+            &api_token,
+            "/api/test/rclone",
+            json!({
+                "id": "rc1",
+                "name": "rc1",
+                "enabled": true,
+                "host": loopback_url,
+                "endpoint": "/vfs/refresh",
+                "username": "",
+                "password": "",
+                "timeout_seconds": 5,
+                "wait_sync": false,
+                "regex_mappings": [],
+                "mappings": []
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(body.contains("500"));
+        assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+        // 3. Enabling opt-in strict mode via PUT /api/config blocks loopback with zero new hits
+        let mut strict_cfg = cfg.clone();
+        strict_cfg.server.block_private_outbound = true;
+        let mut app = build_router(state.clone());
+        let put_strict = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(serde_json::to_string(&strict_cfg).unwrap()))
+            .unwrap();
+        let put_strict_resp = tower::Service::call(&mut app, put_strict).await.unwrap();
+        assert_eq!(put_strict_resp.status(), StatusCode::OK);
+
         let (st, _) = post_json(
             state.clone(),
+            &api_token,
             "/api/test/outbound-webhook",
             json!({
                 "hook": {
@@ -5072,12 +5122,12 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
 
-        // 3. /api/test/notify (custom channel) rejects loopback before connecting
         let mut notify_cfg = AppConfig::default();
         notify_cfg.custom_notify.url = format!("{}/notify", loopback_url);
         notify_cfg.custom_notify.method = "POST".into();
         let (st, _) = post_json(
             state.clone(),
+            &api_token,
             "/api/test/notify",
             json!({
                 "channel": "custom",
@@ -5086,22 +5136,21 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
-
         assert_eq!(
             hits.load(Ordering::SeqCst),
-            0,
-            "local listener must receive zero connections for blocked API test endpoints"
+            1,
+            "local listener must receive zero new connections when strict mode blocks loopback"
         );
 
-        // 4. Updating config with outbound_allowlist enables the allowlisted host,
-        //    and non-2xx upstream errors are sanitized without leaking upstream body.
-        let mut allowed_cfg = AppConfig::default();
+        // 4. Adding 127.0.0.1 to outbound_allowlist in strict mode re-enables loopback
+        let mut allowed_cfg = strict_cfg;
         allowed_cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
         let mut app = build_router(state.clone());
         let put_req = Request::builder()
             .method("PUT")
             .uri("/api/config")
             .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
             .body(Body::from(serde_json::to_string(&allowed_cfg).unwrap()))
             .unwrap();
         let put_resp = tower::Service::call(&mut app, put_req).await.unwrap();
@@ -5109,6 +5158,7 @@ mod tests {
 
         let (st, body) = post_json(
             state.clone(),
+            &api_token,
             "/api/test/rclone",
             json!({
                 "id": "rc1",
@@ -5126,7 +5176,7 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
-        assert!(hits.load(Ordering::SeqCst) >= 1);
+        assert!(hits.load(Ordering::SeqCst) >= 2);
         assert!(body.contains("500"));
         assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
 

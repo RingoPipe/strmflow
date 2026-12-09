@@ -1,5 +1,7 @@
 use crate::models::*;
-use crate::outbound::{truncate_body_for_log, OutboundPolicy, ValidatingDnsResolver};
+use crate::outbound::{
+    build_redirect_policy, truncate_body_for_log, OutboundPolicy, ValidatingDnsResolver,
+};
 use anyhow::{anyhow, bail, Result};
 use futures::stream::{self, StreamExt};
 use hmac::{Hmac, Mac};
@@ -298,15 +300,18 @@ pub struct IntegrationDispatcher {
 impl IntegrationDispatcher {
     #[allow(dead_code)]
     pub fn new() -> Result<Self> {
-        Self::new_with_allowlist(&[])
+        Self::new_with_policy(false, &[])
     }
 
-    pub fn new_with_allowlist(allowlist: &[String]) -> Result<Self> {
-        let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(allowlist)));
+    pub fn new_with_policy(block_private_outbound: bool, allowlist: &[String]) -> Result<Self> {
+        let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(
+            block_private_outbound,
+            allowlist,
+        )));
         let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
         let lan_client = Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(build_redirect_policy(outbound_policy.clone()))
             .dns_resolver(resolver)
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
@@ -317,8 +322,9 @@ impl IntegrationDispatcher {
         })
     }
 
-    pub fn update_outbound_allowlist(&self, allowlist: &[String]) {
-        *self.outbound_policy.write() = OutboundPolicy::from_config_and_env(allowlist);
+    pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
+        *self.outbound_policy.write() =
+            OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
     }
 
     pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
@@ -1859,13 +1865,15 @@ impl IntegrationDispatcher {
                 );
                 anyhow!("企微机器人返回无效响应 (HTTP {})", status)
             })?;
-            if val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+            let errcode = val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+            if errcode != 0 {
                 tracing::warn!(
                     status = status.as_u16(),
+                    errcode = errcode,
                     body_snippet = %truncate_body_for_log(&body, 256),
                     "WeChat webhook_bot returned error payload"
                 );
-                bail!("企微机器人返回错误 (HTTP {})", status);
+                bail!("企微机器人返回错误 (HTTP {}, errcode {})", status, errcode);
             }
             return Ok("企业微信群机器人推送成功".to_string());
         }
@@ -1902,16 +1910,25 @@ impl IntegrationDispatcher {
             );
             anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status)
         })?;
+        let tok_errcode = tok_val.get("errcode").and_then(|v| v.as_i64());
         let access_token = tok_val
             .get("access_token")
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
                 tracing::warn!(
                     status = tok_status.as_u16(),
+                    errcode = ?tok_errcode,
                     body_snippet = %truncate_body_for_log(&tok_body, 256),
                     "WeChat gettoken response missing access_token"
                 );
-                anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status)
+                match tok_errcode {
+                    Some(code) => anyhow!(
+                        "获取企微 access_token 失败 (HTTP {}, errcode {})",
+                        tok_status,
+                        code
+                    ),
+                    None => anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status),
+                }
             })?;
 
         let agent_id: i64 = wc.agentid.trim().parse().unwrap_or(1000002);
@@ -1947,13 +1964,15 @@ impl IntegrationDispatcher {
             );
             anyhow!("企微发送失败 (HTTP {})", send_status)
         })?;
-        if send_val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+        let errcode = send_val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if errcode != 0 {
             tracing::warn!(
                 status = send_status.as_u16(),
+                errcode = errcode,
                 body_snippet = %truncate_body_for_log(&send_body, 256),
                 "WeChat message/send returned error payload"
             );
-            bail!("企微发送失败 (HTTP {})", send_status);
+            bail!("企微发送失败 (HTTP {}, errcode {})", send_status, errcode);
         }
         Ok("企业微信应用消息推送成功".to_string())
     }
@@ -2319,10 +2338,34 @@ mod tests {
             }
         });
 
-        let dispatcher = IntegrationDispatcher::new_with_allowlist(&[]).unwrap();
+        let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+        let default_dispatcher = IntegrationDispatcher::new().unwrap();
         let loopback_base = format!("http://127.0.0.1:{}", addr.port());
         let metadata_base = "http://169.254.169.254";
+        let gcp_metadata_base = "http://metadata.google.internal";
 
+        // Default self-hosted dispatcher unconditionally blocks cloud metadata targets
+        for base in [metadata_base, gcp_metadata_base] {
+            let rclone = RcloneTarget {
+                id: "rc".into(),
+                name: "rc".into(),
+                enabled: true,
+                host: base.into(),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                timeout_seconds: 5,
+                wait_sync: false,
+                regex_mappings: vec![],
+                mappings: vec![],
+            };
+            assert!(default_dispatcher
+                .test_or_full_refresh_rclone(&rclone, false)
+                .await
+                .is_err());
+        }
+
+        // Strict dispatcher blocks loopback and metadata across all outbound integration paths
         for base in [loopback_base.as_str(), metadata_base] {
             let rclone = RcloneTarget {
                 id: "rc".into(),
@@ -2337,7 +2380,7 @@ mod tests {
                 regex_mappings: vec![],
                 mappings: vec![],
             };
-            assert!(dispatcher
+            assert!(strict_dispatcher
                 .test_or_full_refresh_rclone(&rclone, false)
                 .await
                 .is_err());
@@ -2352,7 +2395,7 @@ mod tests {
                 regex_mappings: vec![],
                 mappings: vec![],
             };
-            assert!(dispatcher.test_alist(&alist).await.is_err());
+            assert!(strict_dispatcher.test_alist(&alist).await.is_err());
 
             let emby = EmbyServerConfig {
                 id: "em".into(),
@@ -2367,7 +2410,7 @@ mod tests {
                 refresh_on_wash: true,
                 path_mappings: vec![],
             };
-            assert!(dispatcher.test_emby_server(&emby).await.is_err());
+            assert!(strict_dispatcher.test_emby_server(&emby).await.is_err());
 
             let wc_bot = WeChatChannelConfig {
                 enabled: true,
@@ -2376,7 +2419,7 @@ mod tests {
                 bot_webhook_key: "key".into(),
                 ..Default::default()
             };
-            assert!(dispatcher.send_wechat(&wc_bot, "hello").await.is_err());
+            assert!(strict_dispatcher.send_wechat(&wc_bot, "hello").await.is_err());
 
             let wc_app = WeChatChannelConfig {
                 enabled: true,
@@ -2387,7 +2430,7 @@ mod tests {
                 agentid: "1000002".into(),
                 ..Default::default()
             };
-            assert!(dispatcher.send_wechat(&wc_app, "hello").await.is_err());
+            assert!(strict_dispatcher.send_wechat(&wc_app, "hello").await.is_err());
 
             let custom = CustomMessageNotifyConfig {
                 enabled: true,
@@ -2397,7 +2440,7 @@ mod tests {
                 body_template: r#"{"t":"{{title}}"}"#.into(),
                 headers: HashMap::new(),
             };
-            assert!(dispatcher
+            assert!(strict_dispatcher
                 .send_custom_notify(&custom, "title", "body")
                 .await
                 .is_err());
@@ -2425,7 +2468,7 @@ mod tests {
                 local_path: "/strm/Movies/a.strm".into(),
                 file_size: 100,
             };
-            let logs = dispatcher
+            let logs = strict_dispatcher
                 .notify_outbound_webhooks(&[hook], "t", "d", &[ev], &[])
                 .await;
             assert_eq!(logs.len(), 1);
@@ -2441,88 +2484,118 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_redirect_to_blocked_destination_is_denied_and_never_followed() {
+    async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disallowed_or_excessive_hops() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target_addr = target_listener.local_addr().unwrap();
-        let target_hits = Arc::new(AtomicUsize::new(0));
-        let target_hits_clone = target_hits.clone();
-
-        let target_server = tokio::spawn(async move {
+        // 1. Safe destination server (e.g. reverse-proxied media server)
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_hits = Arc::new(AtomicUsize::new(0));
+        let ok_hits_clone = ok_hits.clone();
+        let ok_server = tokio::spawn(async move {
             loop {
-                if let Ok((mut sock, _)) = target_listener.accept().await {
-                    target_hits_clone.fetch_add(1, Ordering::SeqCst);
+                if let Ok((mut sock, _)) = ok_listener.accept().await {
+                    ok_hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
                     let _ = sock
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nSECRET")
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
                         .await;
                 }
             }
         });
 
+        // 2. Redirector server handling /safe (308 -> ok_server), /ssrf (302 -> metadata), /loop (302 -> /loop)
         let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let redirect_addr = redirect_listener.local_addr().unwrap();
-        let location = format!("http://127.0.0.1:{}/secret", target_addr.port());
+        let safe_location = format!("http://127.0.0.1:{}/final", ok_addr.port());
+        let loop_location = format!("http://127.0.0.1:{}/loop", redirect_addr.port());
         let redirect_server = tokio::spawn(async move {
             loop {
                 if let Ok((mut sock, _)) = redirect_listener.accept().await {
                     let mut buf = [0u8; 1024];
-                    let _ = sock.read(&mut buf).await;
-                    let resp = format!(
-                        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
-                        location
-                    );
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req.contains("GET /safe") || req.contains("POST /safe") {
+                        format!(
+                            "HTTP/1.1 308 Permanent Redirect\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
+                            safe_location
+                        )
+                    } else if req.contains("/ssrf") {
+                        "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\n\r\n"
+                            .to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
+                            loop_location
+                        )
+                    };
                     let _ = sock.write_all(resp.as_bytes()).await;
                 }
             }
         });
 
-        let dispatcher =
-            IntegrationDispatcher::new_with_allowlist(&["127.0.0.1".to_string()]).unwrap();
+        // Default self-hosted dispatcher follows safe 308 redirect to local server
+        let dispatcher = IntegrationDispatcher::new().unwrap();
         let base = format!("http://127.0.0.1:{}", redirect_addr.port());
 
-        let rclone = RcloneTarget {
-            id: "rc".into(),
-            name: "rc".into(),
+        let safe_custom = CustomMessageNotifyConfig {
             enabled: true,
-            host: base.clone(),
-            endpoint: "/vfs/refresh".into(),
-            username: String::new(),
-            password: String::new(),
-            timeout_seconds: 5,
-            wait_sync: false,
-            regex_mappings: vec![],
-            mappings: vec![],
-        };
-        let err = dispatcher
-            .test_or_full_refresh_rclone(&rclone, false)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("302"));
-
-        let custom = CustomMessageNotifyConfig {
-            enabled: true,
-            name: "custom".into(),
-            url: format!("{}/notify", base),
+            name: "safe".into(),
+            url: format!("{}/safe", base),
             method: "GET".into(),
             body_template: String::new(),
             headers: HashMap::new(),
         };
-        let err = dispatcher
-            .send_custom_notify(&custom, "t", "b")
+        assert!(dispatcher
+            .send_custom_notify(&safe_custom, "t", "b")
+            .await
+            .is_ok());
+        assert_eq!(ok_hits.load(Ordering::SeqCst), 1);
+
+        // Redirect to cloud metadata (169.254.169.254) is denied by custom redirect policy
+        let ssrf_custom = CustomMessageNotifyConfig {
+            enabled: true,
+            name: "ssrf".into(),
+            url: format!("{}/ssrf", base),
+            method: "GET".into(),
+            body_template: String::new(),
+            headers: HashMap::new(),
+        };
+        let ssrf_err = dispatcher
+            .send_custom_notify(&ssrf_custom, "t", "b")
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("302"));
-
-        assert_eq!(
-            target_hits.load(Ordering::SeqCst),
-            0,
-            "redirect target must never be contacted"
+        assert!(
+            ssrf_err.to_string().contains("disallowed") || ssrf_err.to_string().contains("redirect"),
+            "unexpected ssrf redirect error: {}",
+            ssrf_err
         );
+
+        // Excessive redirects (> 5 hops) are rejected
+        let loop_custom = CustomMessageNotifyConfig {
+            enabled: true,
+            name: "loop".into(),
+            url: format!("{}/loop", base),
+            method: "GET".into(),
+            body_template: String::new(),
+            headers: HashMap::new(),
+        };
+        let loop_err = dispatcher
+            .send_custom_notify(&loop_custom, "t", "b")
+            .await
+            .unwrap_err();
+        assert!(
+            loop_err.to_string().contains("maximum redirect hops")
+                || loop_err.to_string().contains("redirect"),
+            "unexpected loop redirect error: {}",
+            loop_err
+        );
+
         redirect_server.abort();
-        target_server.abort();
+        ok_server.abort();
     }
 
     #[tokio::test]
@@ -2565,8 +2638,8 @@ mod tests {
             }
         });
 
-        let dispatcher =
-            IntegrationDispatcher::new_with_allowlist(&["127.0.0.1".to_string()]).unwrap();
+        // Default self-hosted dispatcher connects to 127.0.0.1 out of the box
+        let dispatcher = IntegrationDispatcher::new().unwrap();
         let base = format!("http://127.0.0.1:{}", err_addr.port());
 
         let rclone = RcloneTarget {
@@ -2602,6 +2675,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
+        assert!(bot_err.contains("40001"), "expected errcode 40001 in {}", bot_err);
         assert!(!bot_err.contains("SENSITIVE_WECHAT_BOT_SECRET"));
 
         let wc_app = WeChatChannelConfig {
@@ -2618,6 +2692,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
+        assert!(app_err.contains("40013"), "expected errcode 40013 in {}", app_err);
         assert!(!app_err.contains("SENSITIVE_WECHAT_TOKEN_SECRET"));
 
         let custom = CustomMessageNotifyConfig {
