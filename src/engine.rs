@@ -83,6 +83,8 @@ impl JobControl {
                 return false;
             }
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.cancelled.load(Ordering::SeqCst) {
                 return true;
             }
@@ -9496,6 +9498,115 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(res2);
+        assert!(ctrl.is_cancelled());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_job_control_pause_resume_race_no_deadlock() {
+        let ctrl = Arc::new(JobControl::new());
+
+        // Single waiter racing pause -> wait -> resume with zero sleep
+        for _ in 0..500 {
+            ctrl.pause();
+            let c = ctrl.clone();
+            let waiter = tokio::spawn(async move { c.wait_if_paused_or_cancelled().await });
+            ctrl.resume();
+            let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .expect("single waiter deadlocked on pause/resume race")
+                .unwrap();
+            assert!(!res);
+        }
+
+        // Multiple concurrent waiters racing pause -> wait -> resume with zero sleep
+        for _ in 0..250 {
+            ctrl.pause();
+            let waiters: Vec<_> = (0..6)
+                .map(|_| {
+                    let c = ctrl.clone();
+                    tokio::spawn(async move { c.wait_if_paused_or_cancelled().await })
+                })
+                .collect();
+            ctrl.resume();
+            for waiter in waiters {
+                let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+                    .await
+                    .expect("concurrent waiter deadlocked on pause/resume race")
+                    .unwrap();
+                assert!(!res);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_job_control_pause_cancel_race_no_deadlock() {
+        // Single waiter racing pause -> wait -> cancel with zero sleep
+        for _ in 0..500 {
+            let ctrl = Arc::new(JobControl::new());
+            ctrl.pause();
+            let c = ctrl.clone();
+            let waiter = tokio::spawn(async move { c.wait_if_paused_or_cancelled().await });
+            ctrl.cancel();
+            let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .expect("single waiter deadlocked on pause/cancel race")
+                .unwrap();
+            assert!(res);
+            assert!(ctrl.is_cancelled());
+        }
+
+        // Multiple concurrent waiters racing pause -> wait -> cancel with zero sleep
+        for _ in 0..250 {
+            let ctrl = Arc::new(JobControl::new());
+            ctrl.pause();
+            let waiters: Vec<_> = (0..6)
+                .map(|_| {
+                    let c = ctrl.clone();
+                    tokio::spawn(async move { c.wait_if_paused_or_cancelled().await })
+                })
+                .collect();
+            ctrl.cancel();
+            for waiter in waiters {
+                let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+                    .await
+                    .expect("concurrent waiter deadlocked on pause/cancel race")
+                    .unwrap();
+                assert!(res);
+            }
+            assert!(ctrl.is_cancelled());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_job_control_rapid_pause_resume_cancel_transitions_multiple_waiters() {
+        let ctrl = Arc::new(JobControl::new());
+        let waiters: Vec<_> = (0..6)
+            .map(|_| {
+                let c = ctrl.clone();
+                tokio::spawn(async move {
+                    while !c.wait_if_paused_or_cancelled().await {
+                        tokio::task::yield_now().await;
+                    }
+                    true
+                })
+            })
+            .collect();
+
+        for _ in 0..200 {
+            ctrl.pause();
+            tokio::task::yield_now().await;
+            ctrl.resume();
+        }
+        ctrl.pause();
+        ctrl.cancel();
+
+        for waiter in waiters {
+            let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .expect("waiter deadlocked during rapid pause/resume/cancel transitions")
+                .unwrap();
+            assert!(res);
+        }
         assert!(ctrl.is_cancelled());
     }
 
