@@ -44,10 +44,13 @@ chmod +x ./strmflow
 | `--data-dir` | `STRMFLOW_DATA_DIR` | `./data` | SQLite 数据库 (`strmflow.db`) 存储目录 |
 | `--log-level` | `STRMFLOW_LOG_LEVEL` | *(留空，跟随 SQLite 配置，兜底 `info`)* | 控制台日志级别（`trace` / `debug` / `info` / `warn` / `error` / `quiet`）；优先级：`RUST_LOG` > `STRMFLOW_LOG_LEVEL` / `--log-level` > SQLite `LoggingConfig.log_level` > `info` |
 | `--log-format` | `STRMFLOW_LOG_FORMAT` | `text` | 控制台日志输出格式（`text` 人类可读 / `json` 结构化 JSON） |
+| `--healthcheck` | *(无)* | `false` | 探测本地 `/readyz` 就绪端点，健康退出 `0`，否则退出 `1`（供 Docker `HEALTHCHECK` 使用） |
 | `--metrics-enabled` | `STRMFLOW_METRICS_ENABLED` | `true`（未设置时跟随配置） | 是否启用 Prometheus `GET /metrics` 指标采集端点 |
-| `--metrics-loopback-only` | `STRMFLOW_METRICS_LOOPBACK_ONLY` | `true`（未设置时跟随配置） | 未配置 `metrics_token` 时，是否仅允许本机回环地址抓取 `/metrics` |
-| `--metrics-token` | `STRMFLOW_METRICS_TOKEN` | 空（未设置时跟随配置） | `/metrics` 专用 Bearer 鉴权令牌（设置后所有抓取请求均需携带） |
-| `--allowed-local-roots` | `STRMFLOW_ALLOWED_LOCAL_ROOTS` | *(留空)* | 逗号分隔的本地允许根目录白名单；配置后文件管理与同步任务仅允许访问白名单内路径，未配置时默认拦截受保护系统目录与 `--data-dir` |
+| `--metrics-loopback-only` | `STRMFLOW_METRICS_LOOPBACK_ONLY` | `true`（未设置时跟随配置） | 是否仅允许本机回环地址（`127.0.0.1` / `::1`）抓取 `/metrics` |
+| `--metrics-token` | `STRMFLOW_METRICS_TOKEN` | 空（未设置时跟随配置） | `/metrics` 专用 Bearer 鉴权令牌；未设置且面板鉴权开启时，自动回退要求 `auth.api_token` |
+| `--allowed-local-roots` | `STRMFLOW_ALLOWED_LOCAL_ROOTS` | *(留空)* | 逗号分隔的本地允许根目录白名单；配置后文件管理、同步任务、挂载检测（`sign_file`）及自定义日志目录（默认 `./logs` 始终允许）仅允许访问白名单内路径，未配置时默认拦截受保护系统目录与 `--data-dir` |
+| *(无)* | `STRMFLOW_BLOCK_PRIVATE_OUTBOUND` | `false`（未设置时跟随配置） | 设为 `true` 时严格拦截出站请求访问私网/LAN/Docker/CGNAT/回环地址（优先级高于配置文件 `server.block_private_outbound`） |
+| *(无)* | `STRMFLOW_OUTBOUND_ALLOWLIST` | *(留空)* | 逗号或分号分隔的受信任出站主机名、域名后缀或 CIDR 列表（与 `server.outbound_allowlist` 合并生效） |
 
 > **首次启动管理员密码**：首次初始化数据库时，可通过环境变量 `STRMFLOW_ADMIN_PASSWORD` 指定管理员 `admin` 的初始密码；若未设置，程序会自动生成高强度随机初始密码并在首次启动日志中输出一次。
 
@@ -62,6 +65,17 @@ services:
     image: strmflow:latest
     container_name: strmflow
     restart: unless-stopped
+    # 配合应用 25s 优雅停机排空窗口，预留 5s 缓冲
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    # 使用内置 --healthcheck 探针检测 /readyz 就绪端点（无需额外安装 curl）
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/strmflow", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     ports:
       - "8686:8686"
     environment:
@@ -69,11 +83,20 @@ services:
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_FORMAT=text
-      # 可选：覆盖启动日志级别（未设置时跟随 SQLite 日志配置，兜底 info）
+      # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次
+      # - STRMFLOW_ADMIN_PASSWORD=change-me
+      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info）
       # - STRMFLOW_LOG_LEVEL=info
-      # 可选：显式限制文件管理与同步任务可访问的本地根目录白名单（逗号分隔）
+      # （可选）Prometheus /metrics 端点运行时覆盖配置
+      # - STRMFLOW_METRICS_ENABLED=true
+      # - STRMFLOW_METRICS_LOOPBACK_ONLY=true
+      # - STRMFLOW_METRICS_TOKEN=
+      # （可选）严格阻止出站请求访问私网/LAN/回环地址，并配合白名单放行受信任内网主机或 CIDR
+      # - STRMFLOW_BLOCK_PRIVATE_OUTBOUND=false
+      # - STRMFLOW_OUTBOUND_ALLOWLIST=192.168.1.0/24,emby.local
+      # （可选）显式限制文件管理、同步任务、挂载检测及自定义日志目录可访问的本地根目录白名单（逗号分隔）
       # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
-      # （可选）指定运行进程的 UID/GID（未设置时自动兼容挂载目录权限）
+      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
       # - PUID=1000
       # - PGID=1000
     volumes:
@@ -86,6 +109,16 @@ services:
 ```
 
 > **路径对齐建议**：若希望免配 Emby 路径映射，建议让 `StrmFlow` 容器与 `Emby` 容器挂载相同的容器内目标路径（例如均挂载为 `/Media`，并在其下按任务输出到 `/Media/strm/...`）；若路径不同，可在「服务联动 ➔ 媒体服务器 ➔ 编辑服务器 ➔ 路径映射」中添加前缀替换规则。
+
+### 可观测性与运维端点
+
+- **存活探针 `GET /healthz`**：无需鉴权，进程存活即返回 `200 OK`（`{"status":"ok"}`）。
+- **就绪探针 `GET /readyz`**：无需鉴权，执行非阻塞 SQLite 健康检查；正常返回 `200 OK`（`{"status":"ready"}`），收到 `SIGTERM`/`SIGINT` 进入优雅停机排空期返回 `503`（`{"status":"draining"}`），数据库异常返回 `503`（`{"status":"unready"}`）。Docker 容器使用内置 `strmflow --healthcheck` 自动探测 `/readyz`。
+- **Prometheus 指标 `GET /metrics`**：输出标准 Prometheus 文本格式（`text/plain; version=0.0.4; charset=utf-8`），默认开启且仅允许回环地址抓取。鉴权优先级为：
+  1. 若已配置 `metrics_token`（或 `STRMFLOW_METRICS_TOKEN`），所有抓取请求均须携带 `Authorization: Bearer <metrics_token>`；
+  2. 未配置专用令牌但面板鉴权开启时，所有接口（含回环地址）均须携带 `Authorization: Bearer <auth.api_token>`；
+  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误（`strmflow_gdrive_*`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、活跃任务与待审批删除批次（`strmflow_active_jobs`、`strmflow_pending_approval_batches`）、SQLite 读写等待与 WAL 体积（`strmflow_sqlite_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
+- **优雅停机**：进程收到 `SIGTERM` / `SIGINT` 后会立即切换 `/readyz` 为 `draining`、向活跃同步/工作流任务发送协作取消信号，并等待最多 25 秒完成任务与后台调度排空；容器入口脚本（`docker-entrypoint.sh`）全程通过 `exec` / `exec setpriv` 以 PID 1 启动主进程，确保信号直达。
 
 ---
 
@@ -212,10 +245,39 @@ services:
 ### 7. 系统 ➔ 系统设置
 通过左侧六大子项分别管理：
 - **常规与访问鉴权**：开启面板登录密码保护、修改管理员密码与重置外部调用 `API Bearer Token`。
-  - **安全与 HTTPS 运维说明**：StrmFlow 运行时仅绑定纯 HTTP `TcpListener`，且鉴权中间件（`auth_guard_middleware`）仅校验 `Authorization: Bearer <token>` 请求头或 `?token=` 查询参数。界面中的 **「限制域名访问」** 与 **「启用内置 SSL / SSL 证书路径 / SSL 私钥路径」** 为**预留配置项（仅持久化保存，当前运行时未启用 TLS 监听，也未强制校验请求 Host 域名）**。如需 HTTPS 加密或按域名限制访问，请在 StrmFlow 前置 **Nginx / Caddy / Traefik** 反向代理并完成 TLS 终结与 Host 过滤。
+  - **安全加固与 HTTPS 运维说明**：
+    - **鉴权与会话**：受保护 API 由 `auth_guard_middleware` 保护，支持 `Authorization: Bearer <token>` 请求头或登录后签发的 `HttpOnly` 会话 Cookie（Cookie 鉴权下的状态变更请求强制执行 Same-Origin CSRF 校验，登录接口内置速率限制与并发控制）；外部触发工作流 Webhook 单独通过 `/api/workflows/:id/trigger?token=<密钥>` 校验。
+    - **敏感凭据脱敏**：配置查询（`GET /api/config`）、工作流查询及 HTTP/运行日志均自动脱敏密码、API/Webhook 密钥、OAuth 凭据、代理账密与敏感自定义请求头；更新配置时留空对应字段将保留已存密钥。
+    - **出站 URL 与 SSRF 防护**：所有出站请求默认仅允许 `http`/`https`（代理支持 `socks5`/`socks5h`），拒绝常规 URL 内嵌凭据及云元数据地址（如 `169.254.169.254`、`metadata.google.internal`），并限制最多跟随 5 次重定向；开启 `block_private_outbound`（或 `STRMFLOW_BLOCK_PRIVATE_OUTBOUND=true`）后将进一步阻止私网/回环目标，可通过 `outbound_allowlist` / `STRMFLOW_OUTBOUND_ALLOWLIST` 放行受信任内网主机或 CIDR。
+    - **本地路径边界隔离**：文件管理、同步任务、挂载检测（`sign_file`）及日志目录（`logging.log_dir`）均拒绝 `..` 路径穿越与符号链接逃逸，默认拦截受保护系统目录与 `--data-dir`；配置 `--allowed-local-roots` / `STRMFLOW_ALLOWED_LOCAL_ROOTS` 后仅允许访问白名单内路径（默认日志目录 `./logs` 始终允许）。
+    - **HTTPS 与 Host 限制**：StrmFlow 运行时仅绑定纯 HTTP `TcpListener`。界面中的 **「限制域名访问」** 与 **「启用内置 SSL / SSL 证书路径 / SSL 私钥路径」** 为**预留配置项（仅持久化保存，当前运行时未启用 TLS 监听，也未强制校验请求 Host 域名）**。如需 HTTPS 加密或按域名限制访问，请在 StrmFlow 前置 **Nginx / Caddy / Traefik** 反向代理并完成 TLS 终结与 Host 过滤。
 - **网络代理与限流**：配置 HTTP/SOCKS5 代理、Google API QPS 令牌桶速率（推荐 `4.0` QPS）与分页延迟。
 - **Google Push 监听**：配置公网回调域名、防抖聚批窗口秒数与兜底轮询周期。
 - **默认同步规则**：配置新建同步任务默认继承的输出根目录、直链地址、视频/元数据后缀与过滤规则。
 - **日志文件策略**：设置日志级别、按天落盘目录与单文件上限，并支持点击 **「立即清理日志文件」** 手动删除历史日志。
   - **日志清理说明**：界面中的 **「过期日志清理」**、**「保留天数」** 与 **「清理 Cron」** 为**预留配置项（仅保存配置，当前运行时未启用后台定时日志清理调度器）**。控制日志磁盘占用请使用面板中的 **「立即清理日志文件」** 按钮，或结合宿主机 `logrotate` / 定时清理脚本进行轮转。
 - **配置备份与恢复**：一键导出或恢复全量 JSON 配置文件。
+
+---
+
+## 四、 本地开发、测试与贡献
+
+```bash
+# 后端测试与检查
+cargo test --locked
+cargo clippy --all-targets --locked
+
+# 前端安装、质量门禁（typecheck / lint / format:check / test）与构建
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web run check
+pnpm --dir web run build
+
+# 文档与部署配置一致性检查
+sh scripts/check-docs-drift.sh
+```
+
+提交代码前请启用本地 Conventional Commits 校验钩子，详见 [CONTRIBUTING.md](CONTRIBUTING.md)：
+
+```sh
+git config core.hooksPath .githooks
+```
