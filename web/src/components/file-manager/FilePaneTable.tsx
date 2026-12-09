@@ -8,13 +8,12 @@ import {
   Eye,
   FolderOpen,
   FolderSync,
-  Loader2,
   MoveRight,
   Trash2,
   Wand2,
 } from 'lucide-react';
 import { formatBytes } from '../FileManagerModals';
-import { btnDangerCls, btnGhostCls } from '../UiPrimitives';
+import { Skeleton, btnDangerCls, btnGhostCls } from '../UiPrimitives';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
 import type { FilePaneController } from './useFilePane';
 
@@ -157,12 +156,32 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/70 text-[13px]">
             {loading && displayedEntries.length === 0 ? (
-              <tr>
-                <td colSpan={compact ? 4 : 5} className="py-14 text-center text-xs text-slate-400">
-                  <Loader2 className="h-5 w-5 animate-spin mx-auto mb-2 text-blue-500" />
-                  正在读取目录...
-                </td>
-              </tr>
+              <>
+                {[0, 1, 2, 3, 4].map((idx) => (
+                  <tr key={`skel-${idx}`}>
+                    <td className="px-3 py-2.5">
+                      <Skeleton className="h-3.5 w-3.5 rounded" />
+                    </td>
+                    <td className="px-2 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <Skeleton className="h-4 w-4 rounded shrink-0" />
+                        <Skeleton className={`h-3.5 ${idx % 2 === 0 ? 'w-48' : 'w-36'}`} />
+                      </div>
+                    </td>
+                    <td className="px-2 py-2.5">
+                      <Skeleton className="h-3 w-12 ml-auto" />
+                    </td>
+                    {!compact && (
+                      <td className="px-2 py-2.5">
+                        <Skeleton className="h-3 w-24" />
+                      </td>
+                    )}
+                    <td className="px-2.5 py-2.5">
+                      <Skeleton className="h-5 w-14 ml-auto rounded-md" />
+                    </td>
+                  </tr>
+                ))}
+              </>
             ) : displayedEntries.length === 0 ? (
               <tr>
                 <td colSpan={compact ? 4 : 5} className="py-14 text-center text-xs text-slate-400">

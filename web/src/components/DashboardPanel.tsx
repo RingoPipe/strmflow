@@ -31,8 +31,8 @@ import type {
 import { api, withAuthToken } from '../api';
 import {
   Panel,
+  Skeleton,
   StatusDot,
-  btnDangerCls,
   btnGhostCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -125,7 +125,7 @@ function ActivityRow({
     kind === 'added' ? 'add' : isSpared ? 'warn' : 'del';
 
   return (
-    <div className="flex items-center gap-3.5 px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors">
+    <div className="group flex items-center gap-3.5 px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-zinc-800/45 transition-colors duration-150">
       <PosterThumb url={rec.poster_url} title={rec.media_title} tone={tone} />
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex items-center gap-2 min-w-0">
@@ -277,8 +277,8 @@ export function DashboardPanel({
       {/* 顶部控制条 + 4 张宽松指标卡 */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-zinc-400">
-            <StatusDot on={true} label={`运行 ${overview?.uptime_display || '-'}`} />
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+            <StatusDot on={true} pulse label={`运行 ${overview?.uptime_display || '-'}`} />
             <span className="text-slate-300 dark:text-zinc-700">|</span>
             <span>
               已索引{' '}
@@ -349,44 +349,46 @@ export function DashboardPanel({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <div
+          <button
+            type="button"
             onClick={() => onNavigate('emby')}
-            className="cursor-pointer rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-blue-500 p-5 shadow-sm transition-all"
+            className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-blue-400/75 dark:hover:border-blue-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-medium text-slate-500 dark:text-zinc-400">
                 Emby 媒体库规模
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 ring-1 ring-inset ring-blue-500/15 transition-transform duration-200 group-hover:scale-105">
                 <Tv className="h-4 w-4" />
               </span>
             </div>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-2xl font-bold font-mono text-slate-900 dark:text-zinc-50">
+            <div className="mt-3 flex items-baseline gap-2 tabular-nums">
+              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-zinc-50">
                 {mediaData?.emby_connected ? totalEpisodes.toLocaleString() : '-'}
               </span>
-              <span className="text-xs text-slate-400">集</span>
+              <span className="text-xs text-slate-400 dark:text-zinc-500">集</span>
             </div>
             <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400">
               {mediaData?.emby_connected
                 ? `剧集 ${totalSeries} 部 · 电影 ${totalMovies} 部`
                 : '暂未接入 Emby 服务器'}
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => onNavigate('records')}
-            className="cursor-pointer rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-blue-500 p-5 shadow-sm transition-all"
+            className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-emerald-400/75 dark:hover:border-emerald-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-medium text-slate-500 dark:text-zinc-400">
                 今日媒体变更
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 ring-1 ring-inset ring-emerald-500/15 transition-transform duration-200 group-hover:scale-105">
                 <Sparkles className="h-4 w-4" />
               </span>
             </div>
-            <div className="mt-3 flex items-baseline gap-3 font-mono text-2xl font-bold">
+            <div className="mt-3 flex items-baseline gap-3 font-mono text-2xl font-bold tracking-tight tabular-nums">
               <span className="text-emerald-600 dark:text-emerald-400">
                 +{mediaData?.today_added_count ?? 0}
               </span>
@@ -395,58 +397,60 @@ export function DashboardPanel({
                 -{mediaData?.today_deleted_count ?? 0}
               </span>
             </div>
-            <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400">
+            <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
               近期待查：新增 {mediaData?.recent_added.length ?? 0} · 删除{' '}
               {mediaData?.recent_deleted.length ?? 0}
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => onNavigate('drives')}
-            className="cursor-pointer rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-blue-500 p-5 shadow-sm transition-all"
+            className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-amber-400/75 dark:hover:border-amber-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-medium text-slate-500 dark:text-zinc-400">
                 实时推送与网盘
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 ring-1 ring-inset ring-amber-500/15 transition-transform duration-200 group-hover:scale-105">
                 <Radio className="h-4 w-4" />
               </span>
             </div>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-2xl font-bold font-mono text-slate-900 dark:text-zinc-50">
+            <div className="mt-3 flex items-baseline gap-2 tabular-nums">
+              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-zinc-50">
                 {overview?.active_watches ?? 0} / {overview?.total_drives ?? 0}
               </span>
-              <span className="text-xs text-slate-400">Push 在线</span>
+              <span className="text-xs text-slate-400 dark:text-zinc-500">Push 在线</span>
             </div>
-            <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400">
+            <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
               授权账号 {overview?.total_accounts ?? 0} · 防抖 {config.server.debounce_seconds}s
             </div>
-          </div>
+          </button>
 
-          <div
+          <button
+            type="button"
             onClick={() => onNavigate('tasks')}
-            className="cursor-pointer rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-blue-500 p-5 shadow-sm transition-all"
+            className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-violet-400/75 dark:hover:border-violet-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-medium text-slate-500 dark:text-zinc-400">
                 同步任务与联动
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-600 dark:text-violet-400">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-600 dark:text-violet-400 ring-1 ring-inset ring-violet-500/15 transition-transform duration-200 group-hover:scale-105">
                 <FolderSync className="h-4 w-4" />
               </span>
             </div>
-            <div className="mt-3 flex items-baseline gap-2">
-              <span className="text-2xl font-bold font-mono text-slate-900 dark:text-zinc-50">
+            <div className="mt-3 flex items-baseline gap-2 tabular-nums">
+              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-zinc-50">
                 {overview?.enabled_tasks ?? 0} / {overview?.total_tasks ?? 0}
               </span>
-              <span className="text-xs text-slate-400">任务启用</span>
+              <span className="text-xs text-slate-400 dark:text-zinc-500">任务启用</span>
             </div>
-            <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400">
+            <div className="mt-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
               联动组件 {activeIntegrations} 项（Emby {config.emby_servers.length} · Rclone{' '}
               {config.rclone_targets.length}）
             </div>
-          </div>
+          </button>
         </div>
       </div>
 
@@ -517,7 +521,17 @@ export function DashboardPanel({
           </div>
         }
       >
-        {!mediaData?.emby_connected ? (
+        {loadingMedia && !mediaData ? (
+          <div className="flex gap-3.5 overflow-hidden pb-1.5">
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+              <div key={idx} className="w-[116px] shrink-0 space-y-2">
+                <Skeleton className="aspect-[2/3] w-full rounded-lg" />
+                <Skeleton className="h-3 w-4/5" />
+                <Skeleton className="h-2.5 w-1/2" />
+              </div>
+            ))}
+          </div>
+        ) : !mediaData?.emby_connected ? (
           <div className="py-8 text-center space-y-2">
             <div className="text-sm text-slate-500 dark:text-zinc-400">
               暂未连接到 Emby 媒体服务器
@@ -551,7 +565,7 @@ export function DashboardPanel({
                     wallExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
                   }`}
                 >
-                  <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-800/80 shadow-sm">
+                  <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-100 dark:bg-zinc-800/80 shadow-card group-hover:shadow-card-hover group-hover:border-blue-400/60 dark:group-hover:border-blue-500/50 transition-all duration-200">
                     {posterSrc && !imgBroken ? (
                       <img
                         src={posterSrc}
@@ -639,8 +653,20 @@ export function DashboardPanel({
             </button>
           }
         >
-          <div className="divide-y divide-slate-100 dark:divide-zinc-800 max-h-[420px] overflow-y-auto">
-            {!mediaData?.recent_added?.length ? (
+          <div className="divide-y divide-slate-100 dark:divide-zinc-800/80 max-h-[420px] overflow-y-auto">
+            {loadingMedia && !mediaData ? (
+              <div className="p-5 space-y-3">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="flex items-center gap-3.5">
+                    <Skeleton className="h-14 w-10 rounded-md shrink-0" />
+                    <div className="flex-1 space-y-2">
+                      <Skeleton className="h-3.5 w-2/3" />
+                      <Skeleton className="h-3 w-1/2" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : !mediaData?.recent_added?.length ? (
               <div className="py-12 text-center text-sm text-slate-400">
                 暂无新增入库动态
               </div>
@@ -674,8 +700,20 @@ export function DashboardPanel({
             </button>
           }
         >
-          <div className="divide-y divide-slate-100 dark:divide-zinc-800 max-h-[420px] overflow-y-auto">
-            {!mediaData?.recent_deleted?.length ? (
+          <div className="divide-y divide-slate-100 dark:divide-zinc-800/80 max-h-[420px] overflow-y-auto">
+            {loadingMedia && !mediaData ? (
+              <div className="p-5 space-y-3">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="flex items-center gap-3.5">
+                    <Skeleton className="h-14 w-10 rounded-md shrink-0" />
+                    <div className="flex-1 space-y-2">
+                      <Skeleton className="h-3.5 w-2/3" />
+                      <Skeleton className="h-3 w-1/2" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : !mediaData?.recent_deleted?.length ? (
               <div className="py-12 text-center text-sm text-slate-400">
                 暂无删除与回收记录
               </div>
@@ -774,7 +812,7 @@ export function DashboardPanel({
                     <tr
                       key={t.id}
                       onClick={() => onNavigate('tasks')}
-                      className="cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors"
+                      className="cursor-pointer hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors duration-150"
                     >
                       <td className={`${tableTdCls} font-medium whitespace-nowrap`}>
                         <span className="inline-flex items-center gap-2">

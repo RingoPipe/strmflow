@@ -92,7 +92,7 @@ async fn main() -> Result<()> {
     spawn_background_schedulers(coord.clone());
 
     let api_state = ApiState {
-        coord,
+        coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         metrics_handle,
@@ -127,6 +127,7 @@ async fn main() -> Result<()> {
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    coord.shutdown_log_writer().await;
     Ok(())
 }
 
