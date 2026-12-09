@@ -1,0 +1,1261 @@
+use crate::engine::SyncCoordinator;
+use crate::strm::safe_join_under_root;
+use anyhow::{anyhow, bail, Result};
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+use walkdir::WalkDir;
+
+pub fn validate_single_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        bail!("文件名 '{}' 不合法（不能包含路径分隔符或为空）", name);
+    }
+    Ok(trimmed.to_string())
+}
+
+pub const ACCESS_DENIED_PREFIX: &str = "访问被拒绝：";
+
+pub fn is_access_denied_error(msg: &str) -> bool {
+    msg.starts_with(ACCESS_DENIED_PREFIX)
+}
+
+const PROTECTED_UNIX_ROOTS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys",
+    "/usr", "/var",
+];
+
+fn lexical_normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Prefix(pref) => out.push(pref.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    // Only push `..` for relative paths when we can't pop further
+                    if !p.is_absolute() {
+                        out.push("..");
+                    }
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
+/// Strips Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`)
+/// so canonicalized paths work consistently in protected-path checks, breadcrumbs, and JSON output.
+pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return format!(r"\\{}", rest);
+    }
+    if let Some(rest) = raw
+        .strip_prefix("//?/UNC/")
+        .or_else(|| raw.strip_prefix("//?/unc/"))
+    {
+        return format!("//{}", rest);
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
+pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let stripped = strip_windows_verbatim_prefix_str(&s);
+    if stripped.len() == s.len() {
+        p.to_path_buf()
+    } else {
+        PathBuf::from(stripped)
+    }
+}
+
+pub fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p).map(|c| strip_windows_verbatim_prefix(&c))
+}
+
+pub fn path_to_display_slash(p: &Path) -> String {
+    strip_windows_verbatim_prefix_str(&p.to_string_lossy()).replace('\\', "/")
+}
+
+fn is_windows_drive_root_str(trimmed: &str) -> bool {
+    trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+}
+
+fn resolve_best_effort_canonical(p: &Path) -> PathBuf {
+    let clean_p = strip_windows_verbatim_prefix(p);
+    if let Ok(canon) = canonicalize_clean(&clean_p) {
+        return canon;
+    }
+    let norm = lexical_normalize(&clean_p);
+    let mut suffix: Vec<OsString> = Vec::new();
+    let mut cur = norm.as_path();
+    while !cur.as_os_str().is_empty() {
+        if let Ok(canon) = canonicalize_clean(cur) {
+            let mut full = canon;
+            for seg in suffix.into_iter().rev() {
+                full.push(seg);
+            }
+            return full;
+        }
+        let Some(fname) = cur.file_name() else {
+            break;
+        };
+        suffix.push(fname.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    norm
+}
+
+pub fn is_protected_system_path(p: &Path) -> bool {
+    let s = path_to_display_slash(p);
+    let norm_str = s.trim().trim_end_matches('/');
+    if norm_str.is_empty() || norm_str == "/" {
+        return true;
+    }
+    // Windows drive root like "C:" or "E:" (including after stripping `\\?\` / `//?/`)
+    if is_windows_drive_root_str(norm_str) {
+        return true;
+    }
+
+    let clean_p = strip_windows_verbatim_prefix(p);
+    let lex = lexical_normalize(&clean_p);
+    let canon = resolve_best_effort_canonical(&clean_p);
+
+    for candidate in [&lex, &canon] {
+        let cs = path_to_display_slash(candidate);
+        let ctrim = cs.trim().trim_end_matches('/');
+        if ctrim.is_empty() || ctrim == "/" {
+            return true;
+        }
+        if is_windows_drive_root_str(ctrim) {
+            return true;
+        }
+        for sys in PROTECTED_UNIX_ROOTS {
+            let sys_p = Path::new(sys);
+            if candidate.starts_with(sys_p) {
+                return true;
+            }
+            if let Ok(canon_sys) = canonicalize_clean(sys_p) {
+                if candidate.starts_with(&canon_sys) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
+    let Some(data_dir) = data_dir else {
+        return false;
+    };
+    let clean_p = strip_windows_verbatim_prefix(p);
+    let clean_dd = strip_windows_verbatim_prefix(data_dir);
+    if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
+        return true;
+    }
+    if let Ok(canon_dd) = canonicalize_clean(&clean_dd) {
+        if clean_p == canon_dd || clean_p.starts_with(&canon_dd) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
+    is_in_data_dir_path(coord.db.data_dir(), p)
+}
+
+pub fn has_operator_allowed_local_roots(coord: &SyncCoordinator) -> bool {
+    coord
+        .allowed_local_roots
+        .iter()
+        .any(|p| !p.to_string_lossy().trim().is_empty())
+}
+
+pub fn resolve_operator_allowed_local_bases(coord: &SyncCoordinator) -> Vec<PathBuf> {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    for raw in &coord.allowed_local_roots {
+        let raw_s = raw.to_string_lossy();
+        let trimmed = raw_s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(canon) = canonicalize_clean(Path::new(trimmed)) else {
+            continue;
+        };
+        if !canon.is_dir() {
+            continue;
+        }
+        if is_protected_system_path(&canon) || is_in_data_dir(coord, &canon) {
+            continue;
+        }
+        if !bases.contains(&canon) {
+            bases.push(canon);
+        }
+    }
+    bases
+}
+
+fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, PathBuf)> {
+    let path = Path::new(trimmed);
+    let mut suffix: Vec<OsString> = Vec::new();
+    let mut cur = path;
+    loop {
+        if std::fs::symlink_metadata(cur).is_ok() {
+            break;
+        }
+        let Some(fname) = cur.file_name() else {
+            bail!(
+                "{}路径 '{}' 包含非法遍历或不在允许的本地根目录范围内",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        };
+        suffix.push(fname.to_os_string());
+        let Some(parent) = cur.parent() else {
+            bail!(
+                "{}路径 '{}' 不在允许的本地根目录范围内",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        };
+        if parent == cur || parent.as_os_str().is_empty() {
+            bail!(
+                "{}路径 '{}' 不在允许的本地根目录范围内",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        cur = parent;
+    }
+
+    // Reject any `..`, root, or prefix components in the non-existent suffix
+    let rel_suffix = path.strip_prefix(cur).map_err(|_| {
+        anyhow!(
+            "{}路径 '{}' 包含非法遍历组件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        )
+    })?;
+    for comp in rel_suffix.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                bail!(
+                    "{}路径 '{}' 包含禁止的父目录遍历组件",
+                    ACCESS_DENIED_PREFIX,
+                    trimmed
+                );
+            }
+        }
+    }
+
+    let canon_ancestor = canonicalize_clean(cur).map_err(|_| {
+        anyhow!(
+            "{}祖先目录不可访问或符号链接无效: '{}'",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        )
+    })?;
+    if !canon_ancestor.is_dir() {
+        bail!(
+            "父路径 '{}' 不是目录",
+            path_to_display_slash(&canon_ancestor)
+        );
+    }
+
+    let mut resolved = canon_ancestor.clone();
+    for seg in suffix.into_iter().rev() {
+        resolved.push(seg);
+    }
+    Ok((canon_ancestor, resolved))
+}
+
+/// Strips trailing path separators (`/` and `\`) and trailing `/.` / `\.` segments
+/// while preserving filesystem roots (`/` and Windows drive roots like `C:\`, `C:/`, `\\?\C:\`).
+/// This prevents POSIX `lstat()` (`std::fs::symlink_metadata`) from dereferencing a symlinked
+/// directory when a trailing slash is present (e.g. `/allowed/link_in/`).
+pub fn strip_trailing_separators(p: &Path) -> PathBuf {
+    let Some(s) = p.to_str() else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = p.as_os_str().as_bytes();
+            let trimmed = match bytes.iter().rposition(|&b| b != b'/') {
+                Some(last_non_slash) => &bytes[..=last_non_slash],
+                None if !bytes.is_empty() => &bytes[..1],
+                None => bytes,
+            };
+            return PathBuf::from(std::ffi::OsStr::from_bytes(trimmed));
+        }
+        #[cfg(not(unix))]
+        {
+            return p.to_path_buf();
+        }
+    };
+    if s.is_empty() {
+        return PathBuf::new();
+    }
+    let mut cur = s;
+    loop {
+        let next = cur.trim_end_matches(|c| c == '/' || c == '\\');
+        if let Some(without_dot) = next.strip_suffix("/.").or_else(|| next.strip_suffix(r"\.")) {
+            if !without_dot.is_empty() {
+                cur = without_dot;
+                continue;
+            }
+        }
+        cur = next;
+        break;
+    }
+    if cur.is_empty() {
+        // Path was all separators (e.g. "/" or "///" or "\")
+        let first = if s.starts_with('\\') { "\\" } else { "/" };
+        return PathBuf::from(first);
+    }
+    // Preserve Windows drive root like "C:\", "C:/", "\\?\C:\"
+    if is_windows_drive_root_str(cur)
+        || cur
+            .strip_prefix(r"\\?\")
+            .or_else(|| cur.strip_prefix("//?/"))
+            .is_some_and(is_windows_drive_root_str)
+    {
+        if let Some(rest) = s.get(cur.len()..) {
+            if rest.starts_with('\\') {
+                return PathBuf::from(format!(r"{}\", cur));
+            }
+            if rest.starts_with('/') {
+                return PathBuf::from(format!("{}/", cur));
+            }
+        }
+        return PathBuf::from(cur);
+    }
+    PathBuf::from(cur)
+}
+
+/// Returns `true` if `p` itself is a symlink, safely stripping trailing separators
+/// so POSIX `lstat()` does not follow a trailing `/` on symlinked directories.
+pub fn is_direct_symlink(p: &Path) -> bool {
+    let stripped = strip_trailing_separators(p);
+    std::fs::symlink_metadata(&stripped)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Returns the canonical path of the default `./logs` directory relative to the
+/// process working directory (e.g. `/app/logs` in Docker).
+fn default_log_dir_canonical() -> Option<PathBuf> {
+    let default_raw = crate::models::LoggingConfig::default().log_dir;
+    let default_rel = Path::new(default_raw.trim());
+    let cwd = std::env::current_dir().ok()?;
+    let canon_cwd = canonicalize_clean(&cwd).ok()?;
+    let mut resolved = canon_cwd;
+    for comp in default_rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => resolved.push(seg),
+            _ => return None,
+        }
+    }
+    Some(resolved)
+}
+
+/// Validates a configured local root (for `POST /api/fm/roots`, `PUT /api/config`,
+/// `POST/PUT /api/tasks`, and `collect_allowed_local_roots`).
+/// Always blocks protected system paths and `--data-dir`. When `STRMFLOW_ALLOWED_LOCAL_ROOTS`
+/// is explicitly configured, also requires the path (or its nearest existing ancestor + target
+/// when `require_existing` is false) to fall within the operator allowlist.
+pub fn validate_configured_local_root(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    require_existing: bool,
+) -> Result<PathBuf> {
+    validate_local_root_inner(coord, raw_path, require_existing, None)
+}
+
+fn validate_local_root_inner(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    require_existing: bool,
+    extra_allowed_exact: Option<&Path>,
+) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let path = Path::new(trimmed);
+    if is_protected_system_path(path) {
+        bail!(
+            "{}禁止将受保护的系统目录 '{}' 配置为本地根目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    let operator_restricted = has_operator_allowed_local_roots(coord);
+    let operator_bases = if operator_restricted {
+        resolve_operator_allowed_local_bases(coord)
+    } else {
+        Vec::new()
+    };
+
+    let stripped = strip_trailing_separators(path);
+    if std::fs::symlink_metadata(&stripped).is_ok() {
+        let canon = canonicalize_clean(&stripped)
+            .map_err(|_| anyhow!("{}无法解析目录 '{}'", ACCESS_DENIED_PREFIX, trimmed))?;
+        if !canon.is_dir() {
+            bail!("目录 '{}' 不是文件夹", trimmed);
+        }
+        if is_protected_system_path(&canon) {
+            bail!(
+                "{}禁止将受保护的系统目录 '{}' 配置为本地根目录",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        if is_in_data_dir(coord, &canon) {
+            bail!(
+                "{}禁止将应用数据目录 '{}' 配置为本地根目录",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| canon == extra);
+        if operator_restricted
+            && !allowed_by_extra
+            && (operator_bases.is_empty()
+                || !operator_bases.iter().any(|base| canon.starts_with(base)))
+        {
+            bail!(
+                "{}目录 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        return Ok(canon);
+    }
+
+    if require_existing {
+        bail!("目录 '{}' 不存在或不是文件夹", trimmed);
+    }
+
+    let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor(trimmed)?;
+    if is_protected_system_path(&resolved) {
+        bail!(
+            "{}禁止将受保护的系统目录 '{}' 配置为本地根目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    if is_in_data_dir(coord, &canon_ancestor) || is_in_data_dir(coord, &resolved) {
+        bail!(
+            "{}禁止将应用数据目录 '{}' 配置为本地根目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| resolved == extra);
+    if operator_restricted
+        && !allowed_by_extra
+        && (operator_bases.is_empty()
+            || !operator_bases
+                .iter()
+                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
+    {
+        bail!(
+            "{}目录 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    Ok(resolved)
+}
+
+/// Validates a configured `logging.log_dir` path against protected system paths,
+/// `--data-dir`, direct symlinks (including trailing-slash symlinks), and operator
+/// `STRMFLOW_ALLOWED_LOCAL_ROOTS`, while explicitly permitting the canonical default
+/// `./logs` directory so self-hosted / Docker deployments work out of the box when
+/// `STRMFLOW_ALLOWED_LOCAL_ROOTS` is set.
+pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}日志目录不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let path = Path::new(trimmed);
+    if is_direct_symlink(path) {
+        bail!(
+            "{}禁止将符号链接 '{}' 配置为日志目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    let default_log_dir = default_log_dir_canonical();
+    validate_local_root_inner(coord, trimmed, false, default_log_dir.as_deref())
+}
+
+pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
+    let cfg = coord.db.load_config()?;
+    let tasks = coord.db.list_tasks().await?;
+
+    let mut candidates: Vec<String> = Vec::new();
+    for r in &cfg.file_manager_roots {
+        if !r.path.trim().is_empty() {
+            candidates.push(r.path.trim().to_string());
+        }
+    }
+    if Path::new("/Media").exists() {
+        candidates.push("/Media".to_string());
+    }
+    for t in &tasks {
+        if !t.strm_output_dir.trim().is_empty() {
+            candidates.push(t.strm_output_dir.trim().to_string());
+        }
+        if !t.local_mount_root.trim().is_empty() {
+            candidates.push(t.local_mount_root.trim().to_string());
+        }
+    }
+    if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
+        candidates.push(
+            cfg.strm_defaults
+                .default_strm_output_root
+                .trim()
+                .to_string(),
+        );
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for raw in candidates {
+        let Ok(resolved) = validate_configured_local_root(coord, &raw, false) else {
+            continue;
+        };
+        if seen.insert(resolved.clone()) {
+            roots.push(resolved);
+        }
+    }
+    Ok(roots)
+}
+
+pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        bail!("目录路径不能为空");
+    }
+    let resolved = validate_configured_local_root(coord, trimmed, false)?;
+    let allowed = collect_allowed_local_roots(coord).await?;
+    if !allowed.iter().any(|root| root == &resolved) {
+        bail!(
+            "{}仅允许初始化已配置的本地根目录: '{}'",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    tokio::fs::create_dir_all(&resolved).await?;
+    Ok(path_to_display_slash(&resolved))
+}
+
+pub(super) fn is_path_within_allowed_roots_for_data_dir(
+    data_dir: Option<&Path>,
+    canonical_path: &Path,
+    allowed_roots: &[PathBuf],
+) -> bool {
+    !is_protected_system_path(canonical_path)
+        && !is_in_data_dir_path(data_dir, canonical_path)
+        && allowed_roots
+            .iter()
+            .any(|root| canonical_path.starts_with(root))
+}
+
+pub(super) fn is_path_within_allowed_roots(
+    coord: &SyncCoordinator,
+    canonical_path: &Path,
+    allowed_roots: &[PathBuf],
+) -> bool {
+    is_path_within_allowed_roots_for_data_dir(coord.db.data_dir(), canonical_path, allowed_roots)
+}
+
+pub(super) fn resolve_allowed_existing_path_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let canon = match canonicalize_clean(Path::new(trimmed)) {
+        Ok(c) => c,
+        Err(_) => {
+            if std::fs::symlink_metadata(trimmed).is_ok() {
+                bail!(
+                    "{}符号链接 '{}' 指向无效或越界目标",
+                    ACCESS_DENIED_PREFIX,
+                    trimmed
+                );
+            }
+            // Check whether the non-existent path would even fall inside an allowed root
+            // so outside probes always receive an access-denied error instead of NotFound.
+            let _ = resolve_allowed_target_path_with_roots_for_data_dir(
+                data_dir,
+                trimmed,
+                allowed_roots,
+            )?;
+            bail!("本地路径 '{}' 不存在", trimmed);
+        }
+    };
+    if is_protected_system_path(&canon) {
+        bail!(
+            "{}禁止访问受保护的系统路径 '{}'",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    if is_in_data_dir_path(data_dir, &canon) {
+        bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
+    }
+    if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+        bail!(
+            "{}路径 '{}' 不在允许的本地根目录范围内",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    Ok(canon)
+}
+
+pub(super) fn resolve_allowed_existing_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_existing_path_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
+pub async fn resolve_allowed_existing_path(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+) -> Result<PathBuf> {
+    let allowed_roots = collect_allowed_local_roots(coord).await?;
+    resolve_allowed_existing_path_with_roots(coord, raw_path, &allowed_roots)
+}
+
+pub(super) fn resolve_allowed_target_path_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let path = Path::new(trimmed);
+    if std::fs::symlink_metadata(path).is_ok() {
+        let canon = canonicalize_clean(path).map_err(|_| {
+            anyhow!(
+                "{}符号链接 '{}' 指向无效或越界目标",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            )
+        })?;
+        if !is_path_within_allowed_roots_for_data_dir(data_dir, &canon, allowed_roots) {
+            bail!(
+                "{}路径 '{}' 不在允许的本地根目录范围内",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        return Ok(canon);
+    }
+
+    let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor(trimmed)?;
+    if is_in_data_dir_path(data_dir, &canon_ancestor) {
+        bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
+    }
+    if !is_path_within_allowed_roots_for_data_dir(data_dir, &resolved, allowed_roots) {
+        bail!(
+            "{}目标路径 '{}' 不在允许的本地根目录范围内",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    Ok(resolved)
+}
+
+pub(super) fn resolve_allowed_target_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_target_path_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
+pub async fn resolve_allowed_target_path(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+) -> Result<PathBuf> {
+    let allowed_roots = collect_allowed_local_roots(coord).await?;
+    resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
+}
+
+pub(super) fn check_symlink_confined_for_data_dir(
+    data_dir: Option<&Path>,
+    p: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<bool> {
+    let meta = std::fs::symlink_metadata(p)?;
+    if meta.file_type().is_symlink() {
+        let canon = canonicalize_clean(p).map_err(|_| {
+            anyhow!(
+                "{}拒绝跟随无效或越界符号链接 '{}'",
+                ACCESS_DENIED_PREFIX,
+                p.display()
+            )
+        })?;
+        if !is_path_within_allowed_roots_for_data_dir(data_dir, &canon, allowed_roots) {
+            bail!(
+                "{}拒绝跟随指向允许根目录之外的符号链接 '{}'",
+                ACCESS_DENIED_PREFIX,
+                p.display()
+            );
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn check_symlink_confined(
+    coord: &SyncCoordinator,
+    p: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<bool> {
+    check_symlink_confined_for_data_dir(coord.db.data_dir(), p, allowed_roots)
+}
+
+pub(super) fn ensure_tree_has_no_escaping_symlinks(
+    coord: &SyncCoordinator,
+    root: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<()> {
+    for entry in WalkDir::new(root).follow_links(false) {
+        let entry = entry?;
+        let _ = check_symlink_confined(coord, entry.path(), allowed_roots)?;
+    }
+    Ok(())
+}
+
+pub(super) fn join_rel_path(base: &Path, rel: &str) -> Result<PathBuf> {
+    safe_join_under_root(base, rel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use super::*;
+    use crate::db::Database;
+    use crate::models::*;
+
+    #[test]
+    fn test_protected_system_path_guard() {
+        assert!(is_protected_system_path(Path::new("/")));
+        assert!(is_protected_system_path(Path::new("/etc")));
+        assert!(is_protected_system_path(Path::new("/etc/passwd")));
+        assert!(is_protected_system_path(Path::new("/var/log/syslog")));
+        assert!(is_protected_system_path(Path::new("/Media/../etc/passwd")));
+        assert!(is_protected_system_path(Path::new("C:\\")));
+        assert!(is_protected_system_path(Path::new(r"\\?\C:\")));
+        assert!(is_protected_system_path(Path::new("//?/C:/")));
+        assert!(is_protected_system_path(Path::new(r"\\?\D:")));
+        assert!(!is_protected_system_path(Path::new("/Media/strm")));
+        assert!(!is_protected_system_path(Path::new(r"\\?\C:\Media\strm")));
+
+        // Windows verbatim prefix stripping & breadcrumbs normalization
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\C:\Media\strm"),
+            r"C:\Media\strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\UNC\nas\media\strm"),
+            r"\\nas\media\strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str("//?/C:/Media/strm"),
+            "C:/Media/strm"
+        );
+        let crumbs = super::super::browse::build_local_breadcrumbs(Path::new(r"\\?\C:\Media\strm"));
+        let crumb_paths: Vec<&str> = crumbs.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(crumb_paths, vec!["C:/", "C:/Media", "C:/Media/strm"]);
+    }
+
+    #[tokio::test]
+    async fn test_local_confinement_helpers_symlink_escapes_and_strm_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_root = tmp.path().join("allowed");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(allowed_root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_secret = outside_dir.join("secret.txt");
+        std::fs::write(&outside_secret, "TOP_SECRET").unwrap();
+        let allowed_file = allowed_root.join("sub").join("movie.mkv");
+        std::fs::write(&allowed_file, "fake-video").unwrap();
+        let strm_outside = allowed_root.join("probe_outside.strm");
+        std::fs::write(&strm_outside, outside_secret.to_string_lossy().as_bytes()).unwrap();
+        let strm_inside = allowed_root.join("probe_inside.strm");
+        std::fs::write(&strm_inside, allowed_file.to_string_lossy().as_bytes()).unwrap();
+
+        let db_path = data_dir.join("strmflow.db");
+        let db = Database::open(&db_path).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r1".into(),
+            name: "Allowed".into(),
+            path: allowed_root.to_string_lossy().to_string(),
+        });
+        // Attempting to smuggle data_dir or /etc into config must still be filtered out
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-bad-data".into(),
+            name: "Data".into(),
+            path: data_dir.to_string_lossy().to_string(),
+        });
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-bad-sys".into(),
+            name: "Etc".into(),
+            path: "/etc".into(),
+        });
+        db.save_config(&cfg).await.unwrap();
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let roots = collect_allowed_local_roots(&coord).await.unwrap();
+        let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
+        let canon_data = canonicalize_clean(&data_dir).unwrap();
+        assert!(roots.contains(&canon_allowed));
+        assert!(!roots.contains(&canon_data));
+        assert!(!roots.iter().any(|r| is_protected_system_path(r)));
+
+        // Valid existing and non-existent target paths succeed
+        assert!(
+            resolve_allowed_existing_path(&coord, &allowed_file.to_string_lossy())
+                .await
+                .is_ok()
+        );
+        assert!(resolve_allowed_target_path(
+            &coord,
+            &allowed_root.join("new_dir/a.txt").to_string_lossy()
+        )
+        .await
+        .is_ok());
+
+        // Outside path, data_dir, and `..` traversal are rejected
+        assert!(
+            resolve_allowed_existing_path(&coord, &outside_secret.to_string_lossy())
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_allowed_existing_path(&coord, &db_path.to_string_lossy())
+                .await
+                .is_err()
+        );
+        let traversal = format!("{}/../outside/secret.txt", allowed_root.display());
+        assert!(resolve_allowed_existing_path(&coord, &traversal)
+            .await
+            .is_err());
+        let non_exist_traversal = format!(
+            "{}/nonexistent/../../outside/new.txt",
+            allowed_root.display()
+        );
+        assert!(resolve_allowed_target_path(&coord, &non_exist_traversal)
+            .await
+            .is_err());
+
+        // `.strm` preview must NOT probe files outside allowed roots
+        let prev_out = preview_file(
+            &coord,
+            &FmPreviewQuery {
+                medium: "local".into(),
+                drive_id: String::new(),
+                item_id: strm_outside.to_string_lossy().to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(prev_out.strm_target_exists, None);
+
+        // `.strm` preview DOES check existence for targets inside allowed roots
+        let prev_in = preview_file(
+            &coord,
+            &FmPreviewQuery {
+                medium: "local".into(),
+                drive_id: String::new(),
+                item_id: strm_inside.to_string_lossy().to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(prev_in.strm_target_exists, Some(true));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let evil_file_link = allowed_root.join("evil_secret.txt");
+            symlink(&outside_secret, &evil_file_link).unwrap();
+            let evil_dir_link = allowed_root.join("sub").join("evil_dir");
+            symlink(&outside_dir, &evil_dir_link).unwrap();
+            let dangling_link = allowed_root.join("dangling.txt");
+            symlink(outside_dir.join("will_be_created.txt"), &dangling_link).unwrap();
+
+            // Direct symlink escapes and dangling symlinks rejected
+            assert!(
+                resolve_allowed_existing_path(&coord, &evil_file_link.to_string_lossy())
+                    .await
+                    .is_err()
+            );
+            assert!(
+                resolve_allowed_target_path(&coord, &dangling_link.to_string_lossy())
+                    .await
+                    .is_err()
+            );
+
+            // search_files skips escaping symlinks
+            let search = search_files(
+                &coord,
+                &FmSearchQuery {
+                    medium: "local".into(),
+                    drive_id: String::new(),
+                    root_path: allowed_root.to_string_lossy().to_string(),
+                    q: "secret".into(),
+                    kind: "all".into(),
+                    limit: 50,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(search.entries.is_empty());
+
+            // copy_local_recursive rejects directory containing escaping symlink
+            let copy_dst = allowed_root.join("copy_dst");
+            std::fs::create_dir_all(&copy_dst).unwrap();
+            let copy_res = transfer_items(
+                &coord,
+                &FmTransferReq {
+                    src_medium: "local".into(),
+                    src_drive_id: String::new(),
+                    item_ids: vec![allowed_root.join("sub").to_string_lossy().to_string()],
+                    dst_medium: "local".into(),
+                    dst_drive_id: String::new(),
+                    dst_folder_id: String::new(),
+                    dst_path: copy_dst.to_string_lossy().to_string(),
+                    delete_source: false,
+                },
+                false,
+            )
+            .await;
+            assert!(copy_res.is_err());
+
+            // delete_items rejects deleting escaping symlink or directory containing escaping symlink
+            let del_link = delete_items(
+                &coord,
+                &FmDeleteReq {
+                    medium: "local".into(),
+                    drive_id: String::new(),
+                    item_ids: vec![evil_file_link.to_string_lossy().to_string()],
+                },
+            )
+            .await;
+            assert!(del_link.is_err());
+            assert!(outside_secret.exists());
+
+            let del_dir = delete_items(
+                &coord,
+                &FmDeleteReq {
+                    medium: "local".into(),
+                    drive_id: String::new(),
+                    item_ids: vec![allowed_root.join("sub").to_string_lossy().to_string()],
+                },
+            )
+            .await;
+            assert!(del_dir.is_err());
+            assert!(outside_secret.exists());
+
+            // organize_local_dir refuses to follow or delete escaping symlinks
+            let org_res = organize_local_dir(
+                &coord,
+                &FmLocalOrganizeReq {
+                    root_path: allowed_root.to_string_lossy().to_string(),
+                    dry_run: false,
+                    clean_empty_dirs: true,
+                    clean_orphan_metas: true,
+                    clean_zero_files: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!org_res.errors.is_empty());
+            assert!(outside_secret.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_operator_allowlist_and_nonexistent_configured_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("allowed_base");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allow_base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        // Configured task STRM output directory does not yet exist on disk
+        let new_task_strm = allow_base.join("strm_not_created_yet").join("Anime");
+        let new_default_strm = allow_base.join("default_not_created_yet");
+
+        let db = Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-outside".into(),
+            name: "SmuggledOutside".into(),
+            path: outside_dir.to_string_lossy().to_string(),
+        });
+        cfg.strm_defaults.default_strm_output_root = new_default_strm.to_string_lossy().to_string();
+        db.save_config(&cfg).await.unwrap();
+
+        let task = SyncTask {
+            id: "task-initial".into(),
+            name: "InitialSync".into(),
+            enabled: true,
+            drive_id: "drv-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv-1".into(),
+            local_mount_root: outside_dir.to_string_lossy().to_string(),
+            strm_output_dir: new_task_strm.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).await.unwrap();
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher)
+            .with_allowed_local_roots(vec![allow_base.clone()]);
+
+        let roots = collect_allowed_local_roots(&coord).await.unwrap();
+        let canon_outside = canonicalize_clean(&outside_dir).unwrap();
+        let canon_base = canonicalize_clean(&allow_base).unwrap();
+        let expected_task_strm = canon_base.join("strm_not_created_yet").join("Anime");
+        let expected_default_strm = canon_base.join("default_not_created_yet");
+
+        // Smuggled outside roots (from file_manager_roots and task.local_mount_root) MUST be excluded
+        assert!(!roots.contains(&canon_outside));
+        // Non-existent configured strm_output_dir and default_strm_output_root under allow_base MUST be preserved
+        assert!(roots.contains(&expected_task_strm));
+        assert!(roots.contains(&expected_default_strm));
+
+        // Target resolution for initial sync / compare-strm inside non-existent configured root MUST succeed
+        assert!(
+            resolve_allowed_target_path(&coord, &new_task_strm.to_string_lossy())
+                .await
+                .is_ok()
+        );
+        assert!(resolve_allowed_target_path(
+            &coord,
+            &new_task_strm.join("Show/S01E01.strm").to_string_lossy()
+        )
+        .await
+        .is_ok());
+        // Sibling outside the configured non-existent root is still rejected
+        assert!(resolve_allowed_target_path(
+            &coord,
+            &allow_base
+                .join("unconfigured_other/a.strm")
+                .to_string_lossy()
+        )
+        .await
+        .is_err());
+        // Outside dir is rejected
+        assert!(
+            resolve_allowed_existing_path(&coord, &outside_dir.to_string_lossy())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_join_rel_path_rejects_traversal_and_enforces_containment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("out");
+        std::fs::create_dir_all(&base).unwrap();
+
+        for bad in [
+            r"..\canary.mkv",
+            "../canary.mkv",
+            "..",
+            ".",
+            "a/../../b.mkv",
+            "/etc/passwd",
+            "bad\0.nfo",
+        ] {
+            assert!(
+                join_rel_path(&base, bad).is_err(),
+                "join_rel_path must reject '{}'",
+                bad
+            );
+        }
+
+        let ok = join_rel_path(&base, "ShowA/Season 1/E01.nfo").unwrap();
+        assert_eq!(ok, base.join("ShowA").join("Season 1").join("E01.nfo"));
+    }
+
+    #[test]
+    fn test_validate_single_name_rejects_separators_traversal_and_empty() {
+        assert_eq!(validate_single_name("Movie.mkv").unwrap(), "Movie.mkv");
+        assert_eq!(validate_single_name("  Season 1  ").unwrap(), "Season 1");
+        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "../etc", "bad\0name"] {
+            assert!(
+                validate_single_name(bad).is_err(),
+                "validate_single_name must reject '{}'",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_strip_trailing_separators_preserves_roots_and_detects_trailing_slash_symlinks() {
+        assert_eq!(
+            strip_trailing_separators(Path::new("/")),
+            PathBuf::from("/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("///")),
+            PathBuf::from("/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"C:\")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"C:\\\")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("C:/")),
+            PathBuf::from("C:/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"\\?\C:\")),
+            PathBuf::from(r"\\?\C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("/allowed/link_in/")),
+            PathBuf::from("/allowed/link_in")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("/allowed/link_in///")),
+            PathBuf::from("/allowed/link_in")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("/allowed/link_in/.")),
+            PathBuf::from("/allowed/link_in")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("./logs/")),
+            PathBuf::from("./logs")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(".")),
+            PathBuf::from(".")
+        );
+        assert_eq!(strip_trailing_separators(Path::new("")), PathBuf::from(""));
+
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let real_dir = tmp.path().join("real_dir");
+            let link_dir = tmp.path().join("link_in");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+            let with_slash = PathBuf::from(format!("{}/", link_dir.display()));
+            let with_dot = PathBuf::from(format!("{}/.", link_dir.display()));
+            assert!(is_direct_symlink(&link_dir));
+            assert!(
+                is_direct_symlink(&with_slash),
+                "trailing slash must not bypass symlink detection on POSIX"
+            );
+            assert!(
+                is_direct_symlink(&with_dot),
+                "trailing /. must not bypass symlink detection on POSIX"
+            );
+            assert!(!is_direct_symlink(&real_dir));
+        }
+    }
+}
