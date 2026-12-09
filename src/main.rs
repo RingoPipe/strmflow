@@ -116,6 +116,9 @@ async fn main() -> Result<()> {
         workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::BLOCKING_FS_CONCURRENCY,
+        )),
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());

@@ -51,6 +51,7 @@ const MAX_OAUTH_STATES: usize = 128;
 const POOL_ACCOUNT_TEST_CONCURRENCY: usize = 16;
 pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
 pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize = 16;
+pub const BLOCKING_FS_CONCURRENCY: usize = 8;
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_ACTIVE_SESSIONS: usize = 128;
@@ -166,6 +167,7 @@ pub struct ApiState {
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
+    pub blocking_fs_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -4292,8 +4294,19 @@ async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
-    let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
-        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let raw_sqlite_path = req.sqlite_path.clone();
+    let import_root = st.import_root.clone();
+    let fs_permit = Arc::clone(&st.blocking_fs_semaphore)
+        .acquire_owned()
+        .await
+        .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "blocking fs semaphore closed"))?;
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        let _permit = fs_permit;
+        resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("sqlite import path check failed: {}", e)))?
+    .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
 
     let (drives_imported, total_imported) = st
         .coord
@@ -4783,18 +4796,41 @@ async fn handle_emby_inbound_webhook(
                 .unwrap_or(false);
             if is_strm_candidate {
                 let tasks = st.coord.db.list_tasks().unwrap_or_default();
-                let allowed_roots = collect_canonical_strm_roots(&cfg, &tasks);
-                if let Some((matched_root, canonical_strm)) =
-                    resolve_confined_strm_path(&pb, &allowed_roots)
-                {
-                    if std::fs::remove_file(&canonical_strm).is_ok() {
-                        let _ = gc_after_strm_deleted(
-                            &matched_root,
-                            &canonical_strm,
-                            false,
-                            false,
-                            false,
-                        );
+                let Ok(fs_permit) = Arc::clone(&st.blocking_fs_semaphore).acquire_owned().await
+                else {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                };
+                enum EmbyDeleteOutcome {
+                    Deleted(PathBuf),
+                    NotFound,
+                    Rejected,
+                }
+                let cfg_bg = cfg.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let _permit = fs_permit;
+                    let allowed_roots = collect_canonical_strm_roots(&cfg_bg, &tasks);
+                    if let Some((matched_root, canonical_strm)) =
+                        resolve_confined_strm_path(&pb, &allowed_roots)
+                    {
+                        if std::fs::remove_file(&canonical_strm).is_ok() {
+                            let _ = gc_after_strm_deleted(
+                                &matched_root,
+                                &canonical_strm,
+                                false,
+                                false,
+                                false,
+                            );
+                            EmbyDeleteOutcome::Deleted(canonical_strm)
+                        } else {
+                            EmbyDeleteOutcome::NotFound
+                        }
+                    } else {
+                        EmbyDeleteOutcome::Rejected
+                    }
+                })
+                .await;
+                match outcome {
+                    Ok(EmbyDeleteOutcome::Deleted(canonical_strm)) => {
                         st.coord.emit_log(
                             "INFO",
                             "EmbyDeleteSync",
@@ -4804,12 +4840,14 @@ async fn handle_emby_inbound_webhook(
                             ),
                         );
                     }
-                } else {
-                    st.coord.emit_log(
-                        "WARN",
-                        "EmbyDeleteSync",
-                        format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
-                    );
+                    Ok(EmbyDeleteOutcome::Rejected) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
+                        );
+                    }
+                    Ok(EmbyDeleteOutcome::NotFound) | Err(_) => {}
                 }
             }
         }
@@ -6088,6 +6126,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
         };
         let app = build_router(state);
 
@@ -6577,6 +6618,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
         };
         let app = build_router(state);
 
@@ -6764,6 +6808,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
         });
         let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
@@ -6835,6 +6882,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
         };
         let app = build_router(state);
@@ -7845,6 +7895,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
         }
     }
@@ -10168,6 +10221,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
         };
 
         coord.emit_log("INFO", "ClearLogsTest", "before-clear-entry");
@@ -11739,5 +11795,159 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_emby_delete_webhook_respects_blocking_fs_semaphore_and_confinement() {
+        use tower::ServiceExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm_root");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let confined_strm = strm_root.join("Movie.strm");
+        let outside_strm = outside_dir.join("Secret.strm");
+        std::fs::write(&confined_strm, "/mnt/media/Movie.mkv").unwrap();
+        std::fs::write(&outside_strm, "/mnt/media/Secret.mkv").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_webhook.callback_secret = "sem_secret".into();
+        cfg.emby_webhook.sync_delete_enabled = true;
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby1".into(),
+            name: "Emby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![PathRule {
+                from_prefix: strm_root.to_string_lossy().to_string(),
+                to_prefix: "/emby_strm".into(),
+            }],
+        });
+
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let task = sample_sync_task("t_emby_sem", &strm_root.to_string_lossy());
+        state.coord.db.upsert_task(&task).unwrap();
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        // Hold the sole semaphore permit so the webhook must wait before running blocking FS ops.
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let app = build_router(state);
+
+        let confined_payload = json!({
+            "Event": "library.deleted",
+            "Item": {
+                "Name": "Movie",
+                "Path": "/emby_strm/Movie.strm"
+            }
+        });
+        let app_req = app.clone();
+        let mut handle = tokio::spawn(async move {
+            app_req
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/webhook/emby?token=sem_secret")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(confined_payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut handle)
+                .await
+                .is_err(),
+            "Emby delete webhook must wait when blocking_fs_semaphore is exhausted"
+        );
+        assert!(confined_strm.exists());
+
+        drop(held_permit);
+        let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Emby delete webhook must complete once permit is released")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!confined_strm.exists());
+
+        // Confinement check: outside STRM must remain untouched.
+        let outside_payload = json!({
+            "Event": "library.deleted",
+            "Item": {
+                "Name": "Secret",
+                "Path": outside_strm.to_string_lossy().to_string()
+            }
+        });
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby?token=sem_secret")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(outside_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert!(
+            outside_strm.exists(),
+            "Emby delete webhook must preserve STRM root confinement"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_respects_blocking_fs_semaphore() {
+        use tower::ServiceExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let app = build_router(state);
+
+        let payload = json!({
+            "sqlite_path": "../escape.db",
+            "account_id": "acc1"
+        });
+        let mut handle = tokio::spawn(async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drives/import-bench-db")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut handle)
+                .await
+                .is_err(),
+            "import_existing_sqlite_tree must wait when blocking_fs_semaphore is exhausted"
+        );
+
+        drop(held_permit);
+        let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("import_existing_sqlite_tree must complete once permit is released")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }
