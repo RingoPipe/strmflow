@@ -1123,6 +1123,311 @@ impl BlockingWriteDb {
         tx.commit()?;
         Ok(())
     }
+
+    pub fn import_service_accounts_tx(
+        &self,
+        items: &[ServiceAccountImportItem],
+        pool_id: &str,
+        new_pool_name: &str,
+    ) -> Result<(usize, usize, Vec<String>, Option<String>)> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let existing_accounts: Vec<GoogleAccount> = {
+            let mut stmt = tx.prepare("SELECT json FROM gd_accounts ORDER BY rowid ASC")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                if let Ok(a) = serde_json::from_str::<GoogleAccount>(&r?) {
+                    out.push(a);
+                }
+            }
+            out
+        };
+
+        let mut added_ids = Vec::with_capacity(items.len());
+        let mut updated_count = 0usize;
+        let mut created_count = 0usize;
+
+        {
+            let mut upsert_stmt = tx.prepare(
+                "INSERT OR REPLACE INTO gd_accounts (id, json) VALUES (?1, ?2)",
+            )?;
+            for item in items {
+                let existing = existing_accounts
+                    .iter()
+                    .find(|a| a.is_service_account() && a.email.eq_ignore_ascii_case(&item.email));
+
+                let acc = GoogleAccount {
+                    id: existing
+                        .map(|e| e.id.clone())
+                        .unwrap_or_else(|| format!("sa-{}", uuid::Uuid::new_v4().simple())),
+                    name: existing
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| item.default_label.clone()),
+                    email: item.email.clone(),
+                    auth_type: GoogleAuthType::ServiceAccount,
+                    client_id: item.client_id.clone(),
+                    client_secret: String::new(),
+                    refresh_token: String::new(),
+                    sa_private_key: item.sa_private_key.clone(),
+                    sa_project_id: item.sa_project_id.clone(),
+                    sa_token_uri: item.sa_token_uri.clone(),
+                    oauth_scopes: String::new(),
+                    qps_limit: item.qps_limit,
+                    enabled: true,
+                    read_only_lock: item.read_only_lock,
+                    created_at: existing.map(|e| e.created_at).unwrap_or_else(Utc::now),
+                };
+
+                let s = serde_json::to_string(&acc)?;
+                upsert_stmt.execute(params![acc.id, s])?;
+
+                added_ids.push(acc.id);
+                if existing.is_some() {
+                    updated_count += 1;
+                } else {
+                    created_count += 1;
+                }
+            }
+        }
+
+        let mut attached_pool_id: Option<String> = None;
+        if !pool_id.is_empty() {
+            let raw_pool: Option<String> = tx
+                .query_row(
+                    "SELECT json FROM gd_account_pools WHERE id = ?1",
+                    params![pool_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(mut pool) = raw_pool.and_then(|s| serde_json::from_str::<AccountPool>(&s).ok()) {
+                for aid in &added_ids {
+                    if !pool.account_ids.contains(aid) {
+                        pool.account_ids.push(aid.clone());
+                    }
+                }
+                let s = serde_json::to_string(&pool)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO gd_account_pools (id, json) VALUES (?1, ?2)",
+                    params![pool.id, s],
+                )?;
+                attached_pool_id = Some(pool.id);
+            }
+        } else if !new_pool_name.is_empty() && !added_ids.is_empty() {
+            let pool = AccountPool {
+                id: format!("pool-{}", uuid::Uuid::new_v4().simple()),
+                name: new_pool_name.to_string(),
+                description: format!("由 {} 个 Service Account 自动创建", added_ids.len()),
+                account_ids: added_ids.clone(),
+                strategy: PoolScheduleStrategy::LeastInflight,
+                max_concurrency: 0,
+                cooldown_base_secs: 15,
+                created_at: Utc::now(),
+            };
+            let s = serde_json::to_string(&pool)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO gd_account_pools (id, json) VALUES (?1, ?2)",
+                params![pool.id, s],
+            )?;
+            attached_pool_id = Some(pool.id);
+        }
+
+        tx.commit()?;
+        Ok((created_count, updated_count, added_ids, attached_pool_id))
+    }
+
+    pub fn cleanup_remove_from_pool_tx(
+        &self,
+        pool_id: &str,
+        targets: &HashSet<String>,
+        prune_dangling: bool,
+    ) -> Result<Option<(usize, usize)>> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let raw_pool: Option<String> = tx
+            .query_row(
+                "SELECT json FROM gd_account_pools WHERE id = ?1",
+                params![pool_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(mut pool) = raw_pool.and_then(|s| serde_json::from_str::<AccountPool>(&s).ok()) else {
+            return Ok(None);
+        };
+
+        let existing_ids: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM gd_accounts")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = HashSet::new();
+            for r in rows {
+                out.insert(r?);
+            }
+            out
+        };
+
+        let mut removed = 0usize;
+        let mut pruned = 0usize;
+        let mut next_ids = Vec::with_capacity(pool.account_ids.len());
+        for aid in &pool.account_ids {
+            if targets.contains(aid) {
+                removed += 1;
+            } else if prune_dangling && !existing_ids.contains(aid) {
+                pruned += 1;
+            } else {
+                next_ids.push(aid.clone());
+            }
+        }
+        pool.account_ids = next_ids;
+        let s = serde_json::to_string(&pool)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO gd_account_pools (id, json) VALUES (?1, ?2)",
+            params![pool.id, s],
+        )?;
+        tx.commit()?;
+        Ok(Some((removed, pruned)))
+    }
+
+    pub fn cleanup_delete_accounts_tx(
+        &self,
+        targets: &HashSet<String>,
+        allow_bound: bool,
+        prune_dangling: bool,
+        target_pool_id: &str,
+    ) -> Result<(Vec<String>, usize, Vec<serde_json::Value>)> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let mut primary_drive_names: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT account_id, drive_name FROM gd_drives ORDER BY rowid ASC")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (account_id, drive_name) = r?;
+                if !account_id.trim().is_empty() {
+                    primary_drive_names
+                        .entry(account_id)
+                        .or_default()
+                        .push(drive_name);
+                }
+            }
+        }
+
+        let existing_accounts: HashMap<String, String> = {
+            let mut stmt = tx.prepare("SELECT id, json FROM gd_accounts")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = HashMap::new();
+            for r in rows {
+                let (id, raw) = r?;
+                if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&raw) {
+                    out.insert(id, acc.name);
+                }
+            }
+            out
+        };
+
+        let mut deleted_acc: Vec<String> = Vec::new();
+        let mut skipped: Vec<serde_json::Value> = Vec::new();
+
+        {
+            let mut del_acc_stmt = tx.prepare("DELETE FROM gd_accounts WHERE id = ?1")?;
+            let mut del_roles_stmt =
+                tx.prepare("DELETE FROM gd_account_drive_roles WHERE account_id = ?1")?;
+            let mut clear_watch_stmt = tx.prepare(
+                "UPDATE gd_drives SET watch_account_id = '' WHERE watch_account_id = ?1",
+            )?;
+
+            for aid in targets {
+                if !allow_bound {
+                    if let Some(dnames) = primary_drive_names.get(aid) {
+                        let name = existing_accounts
+                            .get(aid)
+                            .cloned()
+                            .unwrap_or_else(|| aid.clone());
+                        skipped.push(serde_json::json!({
+                            "account_id": aid,
+                            "name": name,
+                            "drives": dnames,
+                        }));
+                        continue;
+                    }
+                }
+                if existing_accounts.contains_key(aid) {
+                    del_acc_stmt.execute(params![aid])?;
+                    del_roles_stmt.execute(params![aid])?;
+                    clear_watch_stmt.execute(params![aid])?;
+                    deleted_acc.push(aid.clone());
+                }
+            }
+        }
+
+        let mut pruned = 0usize;
+        if !deleted_acc.is_empty() || prune_dangling {
+            let deleted_set: HashSet<&str> = deleted_acc.iter().map(|s| s.as_str()).collect();
+            let remaining_existing_ids: HashSet<&str> = existing_accounts
+                .keys()
+                .map(|s| s.as_str())
+                .filter(|id| !deleted_set.contains(*id))
+                .collect();
+
+            let pool_rows: Vec<(String, String)> = {
+                let mut stmt =
+                    tx.prepare("SELECT id, json FROM gd_account_pools ORDER BY rowid ASC")?;
+                let collected = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                collected
+            };
+
+            let mut update_pool_stmt =
+                tx.prepare("UPDATE gd_account_pools SET json = ?2 WHERE id = ?1")?;
+            for (pid, raw) in pool_rows {
+                if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
+                    let mut changed = false;
+                    if !deleted_set.is_empty() {
+                        let before_del = pool.account_ids.len();
+                        pool.account_ids
+                            .retain(|id| !deleted_set.contains(id.as_str()));
+                        if pool.account_ids.len() != before_del {
+                            changed = true;
+                        }
+                    }
+                    if prune_dangling && (target_pool_id.is_empty() || pool.id == target_pool_id) {
+                        let before_prune = pool.account_ids.len();
+                        pool.account_ids
+                            .retain(|id| remaining_existing_ids.contains(id.as_str()));
+                        let diff = before_prune - pool.account_ids.len();
+                        if diff > 0 {
+                            pruned += diff;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let s = serde_json::to_string(&pool)?;
+                        update_pool_stmt.execute(params![pid, s])?;
+                    }
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok((deleted_acc, pruned, skipped))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ServiceAccountImportItem {
+    pub email: String,
+    pub default_label: String,
+    pub client_id: String,
+    pub sa_private_key: String,
+    pub sa_project_id: String,
+    pub sa_token_uri: String,
+    pub qps_limit: Option<f64>,
+    pub read_only_lock: bool,
 }
 
 impl BlockingReadDb {
@@ -2971,6 +3276,46 @@ impl BlockingWriteDb {
              VALUES (?1, ?2, ?3)",
             params![file_id, md5_checksum, Utc::now().timestamp()],
         )?;
+        Ok(())
+    }
+
+    pub fn record_self_uploads_and_upsert_nodes(&self, nodes: &[CloudNode]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let uploaded_at = Utc::now().timestamp();
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut self_up_stmt = tx.prepare(
+                "INSERT OR REPLACE INTO self_uploads (file_id, md5_checksum, uploaded_at)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            let mut upsert_stmt = tx.prepare(
+                "INSERT OR REPLACE INTO gd_nodes (
+                    id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for n in nodes {
+                self_up_stmt.execute(params![n.id, n.md5_checksum, uploaded_at])?;
+                upsert_stmt.execute(params![
+                    n.id,
+                    n.drive_id,
+                    n.parent_id,
+                    n.name,
+                    n.mime_type,
+                    if n.is_dir { 1 } else { 0 },
+                    n.size,
+                    n.md5_checksum,
+                    n.modified_time,
+                    n.shortcut_target_id,
+                    n.shortcut_target_mime,
+                    if n.trashed { 1 } else { 0 },
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 }
@@ -6641,6 +6986,83 @@ mod tests {
         while let Some(res) = join_set.join_next().await {
             res.expect("concurrent duplicate inspection task must succeed");
         }
+    }
+
+    #[tokio::test]
+    async fn test_record_self_uploads_and_upsert_nodes_atomic_batch() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("batch_upload.db")).unwrap();
+        let drive = sample_drive("drv_up", "UploadDrive");
+        db.upsert_drive(&drive).await.unwrap();
+
+        let n1 = CloudNode {
+            md5_checksum: "md5_1".to_string(),
+            ..sample_node("meta_1", "drv_up", "drv_up", "a.nfo", false)
+        };
+        let n2 = CloudNode {
+            md5_checksum: "md5_2".to_string(),
+            ..sample_node("meta_2", "drv_up", "drv_up", "b.nfo", false)
+        };
+        let nodes = vec![n1.clone(), n2.clone()];
+
+        db.run_blocking_write(move |bdb| bdb.record_self_uploads_and_upsert_nodes(&nodes))
+            .await
+            .unwrap();
+
+        let (got1, got2, self1, self2) = db
+            .run_blocking(|bdb| {
+                Ok((
+                    bdb.get_node("meta_1")?,
+                    bdb.get_node("meta_2")?,
+                    bdb.is_self_upload("meta_1", "md5_1")?,
+                    bdb.is_self_upload("meta_2", "md5_2")?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert!(got1.is_some());
+        assert!(got2.is_some());
+        assert!(self1);
+        assert!(self2);
+
+        // Inject a SQLite trigger failure on the 2nd node in a batch and verify full rollback.
+        {
+            let conn = db.lock_writer_raw();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_meta_bad BEFORE INSERT ON gd_nodes
+                 WHEN NEW.id = 'meta_bad'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected_node_fail');
+                 END;",
+            )
+            .unwrap();
+        }
+        let n3 = CloudNode {
+            md5_checksum: "md5_3".to_string(),
+            ..sample_node("meta_3", "drv_up", "drv_up", "c.nfo", false)
+        };
+        let n_bad = CloudNode {
+            md5_checksum: "md5_bad".to_string(),
+            ..sample_node("meta_bad", "drv_up", "drv_up", "bad.nfo", false)
+        };
+        let failing_batch = vec![n3, n_bad];
+        let err = db
+            .run_blocking_write(move |bdb| bdb.record_self_uploads_and_upsert_nodes(&failing_batch))
+            .await
+            .expect_err("trigger failure must abort batch transaction");
+        assert!(err.to_string().contains("injected_node_fail"));
+
+        let (got3, self3) = db
+            .run_blocking(|bdb| {
+                Ok((
+                    bdb.get_node("meta_3")?,
+                    bdb.is_self_upload("meta_3", "md5_3")?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert!(got3.is_none(), "rolled-back node must not persist in gd_nodes");
+        assert!(!self3, "rolled-back self_upload must not persist");
     }
 
     #[test]

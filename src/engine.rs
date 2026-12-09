@@ -6661,10 +6661,7 @@ impl SyncCoordinator {
                             let _ = self
                                 .db
                                 .run_blocking_write(move |db| {
-                                    for n in &uploaded_nodes {
-                                        let _ = db.upsert_node(n);
-                                    }
-                                    Ok(())
+                                    db.record_self_uploads_and_upsert_nodes(&uploaded_nodes)
                                 })
                                 .await;
                         }
@@ -7002,10 +6999,7 @@ impl SyncCoordinator {
                         let _ = self
                             .db
                             .run_blocking_write(move |db| {
-                                for n in &uploaded_nodes {
-                                    let _ = db.upsert_node(n);
-                                }
-                                Ok(())
+                                db.record_self_uploads_and_upsert_nodes(&uploaded_nodes)
                             })
                             .await;
                     }
