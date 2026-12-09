@@ -1,8 +1,8 @@
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
-use anyhow::Result;
+use anyhow::{anyhow, bail, Result};
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Characters to percent-encode inside each URL path segment (`#`, `?`, `%`, space, etc.)
 const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -184,18 +184,153 @@ pub fn build_strm_content(
     }
 }
 
-/// Maps `rel_path` (`孤独摇滚/Season 1/S01E01.mkv`) -> `<strm_output_dir>/孤独摇滚/Season 1/S01E01.strm`
-pub fn target_strm_file_path(strm_output_dir: &Path, rel_path: &str) -> PathBuf {
-    let mut out = strm_output_dir.to_path_buf();
-    for seg in rel_path
-        .replace('\\', "/")
-        .split('/')
-        .filter(|s| !s.is_empty())
-    {
-        out.push(seg);
+fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut suffix = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if cur.exists() {
+            let mut resolved = std::fs::canonicalize(cur)?;
+            for comp in suffix.into_iter().rev() {
+                resolved.push(comp);
+            }
+            return Ok(resolved);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                suffix.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return Ok(abs),
+        }
     }
+}
+
+fn verify_path_contained_in_root(base: &Path, resolved_base: &Path, candidate: &Path) -> Result<()> {
+    if !candidate.starts_with(base) || candidate == base {
+        bail!(
+            "path '{}' escapes root '{}'",
+            candidate.display(),
+            base.display()
+        );
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
+        if meta.file_type().is_symlink() {
+            let canon = std::fs::canonicalize(candidate).map_err(|e| {
+                anyhow!(
+                    "path '{}' traverses unresolvable symlink: {}",
+                    candidate.display(),
+                    e
+                )
+            })?;
+            if !canon.starts_with(resolved_base) || canon == resolved_base {
+                bail!(
+                    "symlink '{}' escapes root '{}'",
+                    candidate.display(),
+                    base.display()
+                );
+            }
+        }
+    }
+
+    let resolved_candidate = resolve_with_existing_ancestor(candidate)?;
+    if !resolved_candidate.starts_with(resolved_base) || resolved_candidate == resolved_base {
+        bail!(
+            "resolved path '{}' escapes root '{}'",
+            candidate.display(),
+            base.display()
+        );
+    }
+    Ok(())
+}
+
+/// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
+/// absolute/root/prefix components, NUL bytes, and symlink escapes.
+pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
+    if rel.contains('\0') {
+        bail!("relative path contains NUL byte");
+    }
+    if rel.starts_with('/') || rel.starts_with('\\') {
+        bail!("relative path must not be absolute: '{}'", rel);
+    }
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Prefix(_) => bail!("relative path contains prefix component: '{}'", rel),
+            Component::RootDir => bail!("relative path contains root component: '{}'", rel),
+            Component::ParentDir => bail!("relative path contains parent traversal '..': '{}'", rel),
+            Component::CurDir => bail!("relative path contains current-dir '.': '{}'", rel),
+            Component::Normal(_) => {}
+        }
+    }
+
+    let normalized = rel.replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in normalized.split('/').filter(|s| !s.is_empty()) {
+        if seg == "." || seg == ".." {
+            bail!("relative path contains unsafe segment '{}': '{}'", seg, rel);
+        }
+        for comp in Path::new(seg).components() {
+            match comp {
+                Component::Normal(_) => {}
+                _ => bail!("relative path contains invalid component '{}': '{}'", seg, rel),
+            }
+        }
+        segments.push(seg);
+    }
+
+    if segments.is_empty() {
+        bail!("relative path is empty");
+    }
+
+    let resolved_base = resolve_with_existing_ancestor(base)?;
+    let mut out = base.to_path_buf();
+    for seg in segments {
+        out.push(seg);
+        if let Ok(meta) = std::fs::symlink_metadata(&out) {
+            if meta.file_type().is_symlink() {
+                let canon = std::fs::canonicalize(&out).map_err(|e| {
+                    anyhow!(
+                        "path '{}' traverses unresolvable symlink: {}",
+                        out.display(),
+                        e
+                    )
+                })?;
+                if !canon.starts_with(&resolved_base) || canon == resolved_base {
+                    bail!(
+                        "symlink '{}' escapes root '{}'",
+                        out.display(),
+                        base.display()
+                    );
+                }
+            } else {
+                let canon = std::fs::canonicalize(&out)?;
+                if !canon.starts_with(&resolved_base) || canon == resolved_base {
+                    bail!(
+                        "resolved path '{}' escapes root '{}'",
+                        out.display(),
+                        base.display()
+                    );
+                }
+            }
+        }
+    }
+
+    verify_path_contained_in_root(base, &resolved_base, &out)?;
+    Ok(out)
+}
+
+/// Maps `rel_path` (`孤独摇滚/Season 1/S01E01.mkv`) -> `<strm_output_dir>/孤独摇滚/Season 1/S01E01.strm`
+pub fn target_strm_file_path(strm_output_dir: &Path, rel_path: &str) -> Result<PathBuf> {
+    let mut out = safe_join_under_root(strm_output_dir, rel_path)?;
     out.set_extension("strm");
-    out
+    let resolved_base = resolve_with_existing_ancestor(strm_output_dir)?;
+    verify_path_contained_in_root(strm_output_dir, &resolved_base, &out)?;
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,5 +452,72 @@ mod tests {
             "孤独摇滚 Vol.1/BDMV/STREAM/00001.m2ts"
         ));
         assert!(!is_bdmv_or_dvd_fragment("孤独摇滚/Season 1/S01E01.mkv"));
+    }
+
+    #[test]
+    fn test_safe_join_under_root_and_target_strm_reject_traversal_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("strm_out").join("sub");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let bad_inputs = [
+            r"..\canary.mkv",
+            "../canary.mkv",
+            "..",
+            ".",
+            "a/../../b.mkv",
+            "a/./b.mkv",
+            "/etc/passwd",
+            r"\windows\system32",
+            "good/bad\0name.mkv",
+            "",
+        ];
+        for bad in bad_inputs {
+            assert!(
+                safe_join_under_root(&base, bad).is_err(),
+                "safe_join_under_root must reject '{}'",
+                bad
+            );
+            assert!(
+                target_strm_file_path(&base, bad).is_err(),
+                "target_strm_file_path must reject '{}'",
+                bad
+            );
+        }
+
+        // Valid nested Unicode path stays strictly contained
+        let valid = target_strm_file_path(&base, "孤独摇滚/Season 1/S01E01.mkv").unwrap();
+        assert_eq!(valid, base.join("孤独摇滚").join("Season 1").join("S01E01.strm"));
+        assert!(valid.starts_with(&base));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_safe_join_under_root_blocks_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("strm_out").join("sub");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // 1) Directory symlink pointing outside root
+        let evil_dir = base.join("escape_dir");
+        symlink(&outside, &evil_dir).unwrap();
+        assert!(safe_join_under_root(&base, "escape_dir/canary.mkv").is_err());
+        assert!(target_strm_file_path(&base, "escape_dir/canary.mkv").is_err());
+
+        // 2) Dangling symlink pointing outside root
+        let dangling = base.join("dangling_link");
+        symlink(outside.join("nonexistent"), &dangling).unwrap();
+        assert!(safe_join_under_root(&base, "dangling_link/canary.mkv").is_err());
+
+        // 3) Pre-existing .strm file symlink pointing outside root
+        let outside_file = outside.join("target.strm");
+        std::fs::write(&outside_file, "secret").unwrap();
+        let evil_strm = base.join("movie.strm");
+        symlink(&outside_file, &evil_strm).unwrap();
+        assert!(target_strm_file_path(&base, "movie.mkv").is_err());
     }
 }

@@ -1,0 +1,236 @@
+import React, { useCallback } from 'react';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../types';
+import { api } from '../../api';
+
+export function useFilePaneActions({
+  activeMedium,
+  listing,
+  readOnly,
+  selectedItems,
+  mkdirName,
+  setMkdirName,
+  setMkdirBusy,
+  setShowMkdir,
+  renameTarget,
+  renameDraft,
+  setRenameTarget,
+  setRenameBusy,
+  setBusyAction,
+  setSelectedIds,
+  refreshCurrent,
+  onAnyPaneShouldReload,
+  onMediaChanged,
+  notify,
+}: {
+  activeMedium: FmStorageMedium | null;
+  listing: FmListResp | null;
+  readOnly: boolean;
+  selectedItems: FmEntry[];
+  mkdirName: string;
+  setMkdirName: React.Dispatch<React.SetStateAction<string>>;
+  setMkdirBusy: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowMkdir: React.Dispatch<React.SetStateAction<boolean>>;
+  renameTarget: FmEntry | null;
+  renameDraft: string;
+  setRenameTarget: React.Dispatch<React.SetStateAction<FmEntry | null>>;
+  setRenameBusy: React.Dispatch<React.SetStateAction<boolean>>;
+  setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
+  setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
+  refreshCurrent: (live?: boolean) => Promise<void>;
+  onAnyPaneShouldReload: () => void;
+  onMediaChanged: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const handleMkdir = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMedium || !listing || !mkdirName.trim()) return;
+    setMkdirBusy(true);
+    try {
+      await api.fmMkdir({
+        medium: activeMedium.medium,
+        drive_id: activeMedium.drive_id,
+        parent_path: listing.current_path,
+        parent_id: listing.current_id,
+        name: mkdirName.trim(),
+      });
+      notify('success', `已新建文件夹「${mkdirName.trim()}」`);
+      setMkdirName('');
+      setShowMkdir(false);
+      await refreshCurrent(false);
+    } catch (err: any) {
+      notify('error', err.message || '新建文件夹失败');
+    } finally {
+      setMkdirBusy(false);
+    }
+  };
+
+  const handleSingleRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMedium || !renameTarget || !renameDraft.trim()) return;
+    setRenameBusy(true);
+    try {
+      await api.fmRename({
+        medium: activeMedium.medium,
+        drive_id: activeMedium.drive_id,
+        item_id: renameTarget.id,
+        new_name: renameDraft.trim(),
+      });
+      notify('success', `已重命名为「${renameDraft.trim()}」`);
+      setRenameTarget(null);
+      await refreshCurrent(false);
+    } catch (err: any) {
+      notify('error', err.message || '重命名失败');
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
+  const handleDelete = useCallback(
+    async (itemsToDelete: FmEntry[]) => {
+      if (!activeMedium || itemsToDelete.length === 0) return;
+      const gd = activeMedium.medium === 'gdrive';
+      const actionText = gd ? '移入 Google Drive 回收站' : '永久删除';
+      const names = itemsToDelete
+        .slice(0, 3)
+        .map((i) => i.name)
+        .join('、');
+      const extra = itemsToDelete.length > 3 ? ` 等共 ${itemsToDelete.length} 项` : '';
+      if (!window.confirm(`确定要将「${names}${extra}」${actionText}吗？`)) return;
+
+      setBusyAction(true);
+      try {
+        const res = await api.fmDelete({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          item_ids: itemsToDelete.map((i) => i.id),
+        });
+        if (res.failed > 0) {
+          notify('error', `删除完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`);
+        } else {
+          notify('success', `已${gd ? '移入回收站' : '删除'} ${res.succeeded} 个项目`);
+        }
+        await refreshCurrent(false);
+      } catch (err: any) {
+        notify('error', err.message || '删除失败');
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [activeMedium, notify, refreshCurrent]
+  );
+
+  const executeTransfer = useCallback(
+    async (
+      action: 'copy' | 'move',
+      src: { medium: string; drive_id: string; item_ids: string[] },
+      target: { medium: string; drive_id: string; path: string; folder_id: string }
+    ) => {
+      if (src.item_ids.length === 0) return;
+      setBusyAction(true);
+      try {
+        const payload = {
+          src_medium: src.medium,
+          src_drive_id: src.drive_id,
+          item_ids: src.item_ids,
+          dst_medium: target.medium,
+          dst_drive_id: target.drive_id,
+          dst_path: target.path,
+          dst_folder_id: target.folder_id,
+        };
+        const res = action === 'move' ? await api.fmMove(payload) : await api.fmCopy(payload);
+        if (res.failed > 0) {
+          notify(
+            'error',
+            `${action === 'move' ? '移动' : '复制'}完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`
+          );
+        } else {
+          notify('success', `已${action === 'move' ? '移动' : '复制'} ${res.succeeded} 个项目`);
+        }
+        onAnyPaneShouldReload();
+      } catch (err: any) {
+        notify('error', err.message || `${action === 'move' ? '移动' : '复制'}失败`);
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [notify, onAnyPaneShouldReload]
+  );
+
+  const handleTransferSelectedTo = async (
+    action: 'copy' | 'move',
+    target: { medium: string; drive_id: string; path: string; folder_id: string }
+  ) => {
+    if (!activeMedium || selectedItems.length === 0) return;
+    await executeTransfer(
+      action,
+      {
+        medium: activeMedium.medium,
+        drive_id: activeMedium.drive_id,
+        item_ids: selectedItems.map((i) => i.id),
+      },
+      target
+    );
+  };
+
+  const handleNotifyRefresh = async (
+    refreshRclone: boolean,
+    refreshEmby: boolean,
+    overridePaths?: string[]
+  ) => {
+    if (!activeMedium || !listing) return;
+    const paths =
+      overridePaths && overridePaths.length > 0
+        ? overridePaths
+        : selectedItems.length > 0
+          ? selectedItems.map((i) => i.path)
+          : [listing.current_path];
+    setBusyAction(true);
+    try {
+      const res = await api.fmNotifyRefresh({
+        medium: activeMedium.medium,
+        drive_id: activeMedium.drive_id,
+        paths,
+        refresh_rclone: refreshRclone,
+        refresh_emby: refreshEmby,
+      });
+      notify('success', res.messages[0] || '刷新通知已发送');
+    } catch (err: any) {
+      notify('error', err.message || '触发刷新失败');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRemoveCustomRoot = async () => {
+    if (!activeMedium || !activeMedium.removable) return;
+    if (!window.confirm(`确定从快捷目录移除「${activeMedium.label}」吗？（不会删除磁盘文件）`)) return;
+    try {
+      await api.fmDeleteRoot(activeMedium.id);
+      notify('info', `已移除快捷目录「${activeMedium.label}」`);
+      await onMediaChanged();
+    } catch (err: any) {
+      notify('error', err.message || '移除失败');
+    }
+  };
+
+  const handleCopyPath = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('info', `已复制路径：${text}`);
+    } catch {
+      notify('info', text);
+    }
+  };
+
+
+  return {
+    handleMkdir,
+    handleSingleRename,
+    handleDelete,
+    executeTransfer,
+    handleTransferSelectedTo,
+    handleNotifyRefresh,
+    handleRemoveCustomRoot,
+    handleCopyPath,
+  };
+}
