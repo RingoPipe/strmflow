@@ -234,6 +234,7 @@ pub struct SyncCoordinator {
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    strm_dir_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     drain_notify: Arc<tokio::sync::Notify>,
@@ -289,6 +290,7 @@ struct TreeRebuildOutcome {
     drive: DriveRecord,
     token_before: String,
     window_change_count: usize,
+    needs_reconcile: bool,
     rclone_hints: Vec<RcloneRefreshHint>,
     changed_paths: Vec<String>,
     has_unresolved_delete: bool,
@@ -485,6 +487,69 @@ impl StagedTreeOverlay {
         Ok(out)
     }
 
+    pub(crate) fn find_folder_id_by_path(
+        &self,
+        db: &Database,
+        drive_id: &str,
+        cloud_path: &str,
+    ) -> Result<Option<String>> {
+        let trimmed = cloud_path.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            return Ok(Some(drive_id.to_string()));
+        }
+        let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+        let Some(root_node) = self.get_effective_node(db, drive_id)? else {
+            return Ok(None);
+        };
+        let mut idx = 0;
+        if !segments.is_empty() && segments[0] == root_node.name {
+            idx = 1;
+        }
+        let mut cur_id = drive_id.to_string();
+        for seg in &segments[idx..] {
+            let mut found: Option<String> = None;
+            for ov in self.upserted.values() {
+                if ov.drive_id == drive_id
+                    && ov.parent_id == cur_id
+                    && ov.is_dir
+                    && !ov.trashed
+                    && !self.deleted_id_set.contains(&ov.id)
+                    && (ov.name == *seg || Database::sanitize_drive_segment(&ov.name) == *seg)
+                {
+                    found = Some(ov.id.clone());
+                    break;
+                }
+            }
+            if found.is_none() {
+                for db_child in db.list_direct_children_alive(drive_id, &cur_id)? {
+                    if self.deleted_id_set.contains(&db_child.id) {
+                        continue;
+                    }
+                    if let Some(ov) = self.upserted.get(&db_child.id) {
+                        if ov.trashed || ov.parent_id != cur_id || !ov.is_dir {
+                            continue;
+                        }
+                        if ov.name == *seg || Database::sanitize_drive_segment(&ov.name) == *seg {
+                            found = Some(ov.id.clone());
+                            break;
+                        }
+                    } else if db_child.is_dir
+                        && (db_child.name == *seg
+                            || Database::sanitize_drive_segment(&db_child.name) == *seg)
+                    {
+                        found = Some(db_child.id);
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(nid) => cur_id = nid,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(cur_id))
+    }
+
     pub(crate) fn ordered_upserts(&self) -> Vec<CloudNode> {
         let mut v: Vec<CloudNode> = self.upserted.values().cloned().collect();
         // Directories first so parent rows exist before children
@@ -591,6 +656,7 @@ impl SyncCoordinator {
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
+            strm_dir_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
@@ -967,11 +1033,69 @@ impl SyncCoordinator {
         self.log_ring.lock().clear();
     }
 
+    /// Per-drive SQLite state lock (innermost lock).
+    /// Lock ordering invariant (strict 4-lock hierarchy):
+    ///   1. `drive_maintenance_locks` OR `drive_incremental_locks` (never nested with each other)
+    ///   2. `strm_dir_locks` (multiple dirs always acquired in sorted lexicographical order)
+    ///   3. `drive_locks` (ALWAYS innermost — never acquire any other lock while holding `drive_locks`)
     fn lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.drive_locks.lock();
         map.entry(drive_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    fn normalize_strm_dir_key(dir: &Path) -> String {
+        let raw = dir.to_string_lossy().replace('\\', "/");
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty() && raw.trim().starts_with('/') {
+            "/".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    /// Per-`strm_output_dir` async lock serializing local disk writers (full sync, incremental
+    /// apply, tree-rebuild reconcile, and `approve_pending_batch`) without blocking `drive_locks`
+    /// for dedupe snapshots or cloud fetches.
+    /// Lock ordering invariant: ALWAYS acquire `strm_dir_locks` BEFORE `drive_locks`, and AFTER
+    /// `drive_maintenance_locks` / `drive_incremental_locks`.
+    fn lock_for_strm_dir(&self, dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let key = Self::normalize_strm_dir_key(dir);
+        let mut map = self.strm_dir_locks.lock();
+        map.entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Acquires `strm_dir_locks` for a set of output directories in deterministic sorted order
+    /// (deduplicated, skipping empty paths) to prevent AB-BA deadlocks across multi-task syncs.
+    async fn lock_for_strm_dirs(
+        &self,
+        dirs: &[PathBuf],
+    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let mut keys: Vec<String> = dirs
+            .iter()
+            .map(|d| Self::normalize_strm_dir_key(d))
+            .filter(|k| !k.is_empty())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let mutexes: Vec<Arc<tokio::sync::Mutex<()>>> = {
+            let mut map = self.strm_dir_locks.lock();
+            keys.into_iter()
+                .map(|k| {
+                    map.entry(k)
+                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                        .clone()
+                })
+                .collect()
+        };
+        let mut guards = Vec::with_capacity(mutexes.len());
+        for m in mutexes {
+            guards.push(m.lock_owned().await);
+        }
+        guards
     }
 
     /// Per-drive maintenance lock serializing heavy full-tree pulls and cloud dedupe runs
@@ -1212,7 +1336,7 @@ impl SyncCoordinator {
 
         let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
         let mut reconcile_all_ok = true;
-        if had_prior_token && outcome.window_change_count > 0 {
+        if had_prior_token && (outcome.window_change_count > 0 || outcome.needs_reconcile) {
             let cfg = self.db.load_config()?;
             let tasks: Vec<SyncTask> = self
                 .db
@@ -1786,10 +1910,11 @@ impl SyncCoordinator {
 
     /// Two-phase lockless full-tree pull.
     /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`.
-    /// Phase 1 fetches Google Drive listing pages without holding `drive_locks`;
-    /// Phase 2a acquires `drive_locks` ONLY to commit the base tree at `token_before` and immediately drops it;
-    /// Phase 2b fetches window changes outside `drive_locks`;
-    /// Phase 2c reacquires `drive_locks` with a `start_page_token` CAS check to commit/stage window changes.
+    /// Phase 1a fetches Google Drive listing pages without holding `drive_locks`;
+    /// Phase 1b fetches `[token_before -> T_win]` window changes without holding `drive_locks`
+    /// BEFORE mutating SQLite (so concurrent incremental syncs never observe a half-replaced tree);
+    /// Phase 2 acquires `drive_locks` ONCE (zero network I/O) to atomically commit `replace_drive_tree`
+    /// and stage/commit window changes without ever regressing `start_page_token` backwards.
     /// When `maintenance_lock_held` is false, acquires `maintenance_lock_for_drive(drive_id)`
     /// so heavy maintenance jobs cannot overlap on the same drive.
     async fn pull_drive_full_tree_two_phase(
@@ -1810,12 +1935,13 @@ impl SyncCoordinator {
             .db
             .get_drive(drive_id)?
             .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+        let initial_db_token = drive.start_page_token.clone();
         let acc = self
             .db
             .get_account(&drive.account_id)?
             .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
 
-        // Phase 1: Pull Google Drive listing pages WITHOUT holding `drive_locks`.
+        // Phase 1a: Pull Google Drive listing pages WITHOUT holding `drive_locks`.
         let t0 = Instant::now();
         let Some((token_before, nodes, job_id, _owned_guard)) = self
             .fetch_drive_tree_pages_controlled(&drive, &acc, existing_job_id, continue_calibrate)
@@ -1824,9 +1950,57 @@ impl SyncCoordinator {
             return Ok(None);
         };
 
-        // Phase 2a: Acquire `drive_locks` ONLY for atomic base SQLite tree commit, then immediately drop it.
+        // Phase 1b (unlocked) + Phase 2 (single atomic `drive_locks` SQLite commit, zero network I/O).
+        // Fetching window changes BEFORE `replace_drive_tree` guarantees no concurrent incremental sync
+        // can interleave between `replace_drive_tree` and window staging/commit.
         let lock = self.lock_for_drive(drive_id);
-        let (latest_drive, watch_acc) = {
+        const MAX_WINDOW_ATTEMPTS: usize = 3;
+        for attempt in 0..MAX_WINDOW_ATTEMPTS {
+            if self
+                .get_job_control(&job_id)
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false)
+            {
+                self.emit_log(
+                    "WARN",
+                    "TreeSync",
+                    format!(
+                        "网盘 '{}' 全量拉取已手动停止，原有目录树与游标保持不变",
+                        drive.drive_name
+                    ),
+                );
+                return Ok(None);
+            }
+
+            let cur_drive_pre = self
+                .db
+                .get_drive(drive_id)?
+                .ok_or_else(|| anyhow!("Drive '{}' was deleted during full-tree pull", drive_id))?;
+            let token_before_1b = cur_drive_pre.start_page_token.clone();
+            let cur_acc = self
+                .db
+                .get_account(&cur_drive_pre.account_id)?
+                .ok_or_else(|| anyhow!("Google account '{}' not found", cur_drive_pre.account_id))?;
+            let watch_acc = if cur_drive_pre.effective_watch_account_id() != cur_drive_pre.account_id {
+                self.db
+                    .get_account(cur_drive_pre.effective_watch_account_id())?
+                    .unwrap_or_else(|| cur_acc.clone())
+            } else {
+                cur_acc.clone()
+            };
+
+            // Phase 1b: Catch up any changes that occurred during the full-tree listing window OUTSIDE `drive_locks`.
+            let window_fetch_res = self
+                .gdrive
+                .fetch_incremental_changes(
+                    &watch_acc,
+                    &cur_drive_pre.drive_id,
+                    cur_drive_pre.is_team_drive,
+                    &token_before,
+                )
+                .await;
+
+            // Phase 2: Acquire `drive_locks` ONCE for atomic base tree + window staging/commit.
             let _guard = lock.lock().await;
             if self
                 .get_job_control(&job_id)
@@ -1843,22 +2017,30 @@ impl SyncCoordinator {
                 );
                 return Ok(None);
             }
-            // Re-fetch DriveRecord & GoogleAccount under `drive_locks` in case the drive was
-            // edited or deleted during Phase 1 (prevents overwriting edits or resurrecting a deleted drive).
+
+            // Re-fetch DriveRecord under `drive_locks` in case it was edited, deleted, or advanced
+            // by a concurrent incremental sync during Phase 1a/1b.
             let mut latest_drive = self
                 .db
                 .get_drive(drive_id)?
                 .ok_or_else(|| anyhow!("Drive '{}' was deleted during full-tree pull", drive_id))?;
-            let latest_acc = self
-                .db
-                .get_account(&latest_drive.account_id)?
-                .ok_or_else(|| anyhow!("Google account '{}' not found", latest_drive.account_id))?;
-            let watch_acc = if latest_drive.effective_watch_account_id() != latest_drive.account_id {
-                self.db
-                    .get_account(latest_drive.effective_watch_account_id())?
-                    .unwrap_or_else(|| latest_acc.clone())
+
+            let changed_during_1b = latest_drive.start_page_token != token_before_1b;
+            if changed_during_1b && attempt + 1 < MAX_WINDOW_ATTEMPTS {
+                // A concurrent incremental sync advanced `start_page_token` during Phase 1b;
+                // drop `drive_locks` and re-fetch Phase 1b so `T_win >= latest_drive.start_page_token`.
+                drop(_guard);
+                continue;
+            }
+
+            let concurrent_sync_during_pull = !latest_drive.start_page_token.is_empty()
+                && latest_drive.start_page_token != initial_db_token;
+            // Never regress `start_page_token` backwards to `token_before` if concurrent incremental
+            // syncs advanced the cursor while Phase 1 was running.
+            let base_commit_token = if concurrent_sync_during_pull {
+                latest_drive.start_page_token.clone()
             } else {
-                latest_acc.clone()
+                token_before.clone()
             };
 
             self.update_job_progress(
@@ -1868,38 +2050,39 @@ impl SyncCoordinator {
                 Some(nodes.len()),
             );
 
-            latest_drive.start_page_token = token_before.clone();
+            latest_drive.start_page_token = base_commit_token.clone();
             let drive_for_write = latest_drive.clone();
             self.db
                 .run_blocking(move |db| db.replace_drive_tree(&drive_for_write, &nodes))
                 .await?;
-            (latest_drive, watch_acc)
-        };
 
-        // Phase 2b: Catch up any changes that occurred during the full-tree listing window OUTSIDE `drive_locks`.
-        let window_fetch_res = self
-            .gdrive
-            .fetch_incremental_changes(
-                &watch_acc,
-                &latest_drive.drive_id,
-                latest_drive.is_team_drive,
-                &token_before,
-            )
-            .await;
+            // If retries were exhausted while a concurrent incremental sync was still advancing
+            // the cursor during Phase 1b, do not advance/regress token from a potentially stale fetch;
+            // keep `base_commit_token` and force `TreeRebuildReconcile` to reconcile local disk.
+            let effective_window_fetch = if changed_during_1b {
+                Err(anyhow!(
+                    "并发增量同步在窗口拉取期间持续推进游标，保持当前游标并触发全量对账"
+                ))
+            } else {
+                window_fetch_res
+            };
 
-        // Phase 2c: Reacquire `drive_locks` with a `start_page_token` CAS check to commit/stage window changes.
-        let outcome = {
-            let _guard = lock.lock().await;
-            self.commit_tree_pull_window_locked(
-                latest_drive,
-                t0,
-                token_before,
-                defer_window_token,
-                window_fetch_res,
-            )
-            .await?
-        };
-        Ok(Some(outcome))
+            let mut outcome = self
+                .commit_tree_pull_window_locked(
+                    latest_drive,
+                    t0,
+                    base_commit_token,
+                    defer_window_token,
+                    effective_window_fetch,
+                )
+                .await?;
+            if concurrent_sync_during_pull || changed_during_1b {
+                outcome.needs_reconcile = true;
+                outcome.has_unresolved_delete = true;
+            }
+            return Ok(Some(outcome));
+        }
+        unreachable!("pull_drive_full_tree_two_phase retry loop always returns on final attempt")
     }
 
     /// Caller MUST hold `self.lock_for_drive(&drive.drive_id)`!
@@ -2025,6 +2208,7 @@ impl SyncCoordinator {
             drive: updated,
             token_before,
             window_change_count,
+            needs_reconcile: false,
             rclone_hints,
             changed_paths,
             has_unresolved_delete,
@@ -2176,8 +2360,15 @@ impl SyncCoordinator {
     }
 
     /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`!
-    /// Acquires `drive_locks` only for the initial deferred window DB commit and for the final
-    /// CAS-checked cursor advancement, running task reconciliation unlocked in between.
+    /// Never exposes SQLite split-brain (`gd_nodes @ T_win` vs `start_page_token @ T_0`):
+    /// 1) Builds an in-memory read-only `StagedTreeOverlay` from `deferred_window_changes`
+    ///    without mutating SQLite,
+    /// 2) Reconciles every healthy task against the overlay (or against live `gd_nodes` if a
+    ///    concurrent incremental sync already advanced the cursor) while holding each task's
+    ///    `strm_dir_locks` and keeping `drive_locks` free during disk/metadata I/O, and
+    /// 3) ONLY AFTER all healthy tasks succeed, acquires `drive_locks` and atomically commits
+    ///    BOTH `deferred_window_changes` AND `pending_window_token` together in a single
+    ///    CAS-checked SQLite transaction.
     #[allow(clippy::too_many_arguments)]
     async fn reconcile_tree_rebuild_window(
         &self,
@@ -2191,19 +2382,31 @@ impl SyncCoordinator {
         allow_window_commit: bool,
     ) -> Result<(bool, Vec<PendingTaskDownstream>)> {
         let lock = self.lock_for_drive(drive_id);
-        let applied = if allow_window_commit {
-            let _guard = lock.lock().await;
-            self.commit_deferred_window_changes_cas_locked(
-                drive_id,
-                drive_name,
-                expected_token_before,
-                deferred_window_changes,
-                None,
-            )
-            .await?
-        } else {
-            false
-        };
+
+        // Step 1 (read-only): build an in-memory overlay of `deferred_window_changes` without
+        // mutating `gd_nodes`, so `gd_nodes` and `start_page_token` remain consistent across
+        // the unlocked task reconciliation phase.
+        let window_overlay: Option<StagedTreeOverlay> =
+            if allow_window_commit && !deferred_window_changes.is_empty() {
+                let _guard = lock.lock().await;
+                let cur_token = self
+                    .db
+                    .get_drive(drive_id)?
+                    .map(|d| d.start_page_token)
+                    .unwrap_or_default();
+                if cur_token == expected_token_before {
+                    let preview_input = deferred_window_changes.clone();
+                    let (overlay, _, _, _) = self
+                        .db
+                        .run_blocking(move |db| Self::stage_window_changes(&db, preview_input))
+                        .await?;
+                    Some(overlay)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
         let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
         let mut reconcile_all_ok = true;
@@ -2219,6 +2422,9 @@ impl SyncCoordinator {
                 None,
                 None,
                 false,
+                window_overlay
+                    .as_ref()
+                    .map(|ov| (expected_token_before, ov)),
             ))
             .await
             {
@@ -2256,34 +2462,32 @@ impl SyncCoordinator {
             }
         }
 
-        if allow_window_commit && applied {
-            if let Some(wtok) = pending_window_token {
-                if reconcile_all_ok {
-                    let _guard = lock.lock().await;
-                    let cur_token = self
-                        .db
-                        .get_drive(drive_id)?
-                        .map(|d| d.start_page_token)
-                        .unwrap_or_default();
-                    if cur_token == expected_token_before {
-                        let drive_id_owned = drive_id.to_string();
-                        let wtok_owned = wtok.to_string();
-                        self.db
-                            .run_blocking(move |db| {
-                                db.refresh_drive_stats_and_token(&drive_id_owned, &wtok_owned)
-                            })
-                            .await?;
-                    }
-                } else {
-                    self.emit_log(
-                        "WARN",
-                        "TreeRebuildReconcile",
-                        format!(
-                            "网盘 '{}' 建树窗口期部分任务对账失败，暂缓推进游标至 {}，待下轮增量自动补齐",
-                            drive_name, wtok
-                        ),
-                    );
-                }
+        // Step 3 (atomic CAS commit): commit BOTH `deferred_window_changes` AND `pending_window_token`
+        // in one SQLite transaction ONLY if all healthy tasks succeeded and the cursor still matches.
+        if allow_window_commit
+            && (!deferred_window_changes.is_empty() || pending_window_token.is_some())
+        {
+            if reconcile_all_ok {
+                let _guard = lock.lock().await;
+                let _ = self
+                    .commit_deferred_window_changes_cas_locked(
+                        drive_id,
+                        drive_name,
+                        expected_token_before,
+                        deferred_window_changes,
+                        pending_window_token,
+                    )
+                    .await?;
+            } else {
+                self.emit_log(
+                    "WARN",
+                    "TreeRebuildReconcile",
+                    format!(
+                        "网盘 '{}' 建树窗口期部分任务对账失败，暂缓应用窗口变更与推进游标至 {}，待下轮增量自动补齐",
+                        drive_name,
+                        pending_window_token.unwrap_or(expected_token_before)
+                    ),
+                );
             }
         }
 
@@ -3038,13 +3242,45 @@ impl SyncCoordinator {
                 }
             }
 
-            // Apply changes to tasks (disk I/O + metadata downloads/uploads) OUTSIDE `drive_locks`.
+            // Acquire per-`strm_output_dir` async locks (sorted to prevent AB-BA deadlocks) BEFORE
+            // pre-apply CAS check and hold them across `apply_changes_to_task_with_pool` AND Step 10's
+            // CAS-checked `drive_locks` commit (strict ordering: `drive_incremental_locks` -> `strm_dir_locks` -> `drive_locks`).
+            // This prevents concurrent full syncs or `approve_pending_batch` from racing on local disk
+            // while keeping `drive_locks` free during disk/metadata I/O.
+            let task_strm_dirs: Vec<PathBuf> = tasks
+                .iter()
+                .map(|t| PathBuf::from(&t.strm_output_dir))
+                .collect();
+            let _fs_guards = self.lock_for_strm_dirs(&task_strm_dirs).await;
+
+            // Verify cursor was not advanced by another sync (e.g. full-tree rebuild) before
+            // mutating local disk.
+            {
+                let _drive_guard = lock.lock().await;
+                let cur_token = self
+                    .db
+                    .get_drive(drive_id)?
+                    .map(|d| d.start_page_token)
+                    .unwrap_or_default();
+                if cur_token != base_token {
+                    drop(_drive_guard);
+                    drop(_fs_guards);
+                    continue;
+                }
+            }
+
+            // Apply changes to tasks (disk I/O + metadata downloads/uploads) OUTSIDE `drive_locks`
+            // while `_fs_guards` serializes local disk writers per `strm_output_dir`.
+            // All SQLite mutations (`PendingApprovalBatch` and uploaded metadata `CloudNode`s) are
+            // deferred until Step 10's CAS-checked `drive_locks` commit.
             let mut all_reports = Vec::new();
             let mut task_updates: Vec<(SyncTask, SyncExecutionStats)> = Vec::new();
             let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
+            let mut pending_approval_batches: Vec<PendingApprovalBatch> = Vec::new();
+            let mut uploaded_meta_nodes: Vec<CloudNode> = Vec::new();
             let mut cached_read_pool: Option<ResolvedReadPool> = None;
             for mut task in tasks.clone() {
-                let (rep, pd) = self
+                let (rep, pd, maybe_batch, mut up_nodes) = self
                     .apply_changes_to_task_with_pool(
                         &task,
                         &acc,
@@ -3060,6 +3296,10 @@ impl SyncCoordinator {
                 if let Some(pd) = pd {
                     pending_downstream.push(pd);
                 }
+                if let Some(batch) = maybe_batch {
+                    pending_approval_batches.push(batch);
+                }
+                uploaded_meta_nodes.append(&mut up_nodes);
                 let has_effective_activity = rep.strm_created > 0
                     || rep.strm_updated > 0
                     || rep.strm_deleted > 0
@@ -3083,8 +3323,9 @@ impl SyncCoordinator {
             }
 
             // Atomic single-transaction CAS-checked commit under short `drive_locks`:
-            // verify `start_page_token == base_token`, then persist ALL staged node mutations AND
-            // advance `start_page_token` together ONLY AFTER every task succeeded.
+            // verify `start_page_token == base_token`, then persist ALL staged node mutations
+            // (including uploaded metadata nodes), `PendingApprovalBatch` rows, AND advance
+            // `start_page_token` together ONLY AFTER every task succeeded.
             if !dry_run {
                 let committed = {
                     let _drive_guard = lock.lock().await;
@@ -3096,6 +3337,9 @@ impl SyncCoordinator {
                     if cur_token != base_token {
                         false
                     } else {
+                        for up_node in uploaded_meta_nodes {
+                            overlay.upsert(up_node);
+                        }
                         let ordered_upserts = overlay.ordered_upserts();
                         let deleted_dir_ids = overlay.deleted_dir_ids;
                         let deleted_file_ids = overlay.deleted_file_ids;
@@ -3116,6 +3360,9 @@ impl SyncCoordinator {
                                 )
                             })
                             .await?;
+                        for batch in &pending_approval_batches {
+                            self.db.save_pending_approval(batch)?;
+                        }
                         for (task, rep) in &task_updates {
                             let _ = self.db.upsert_task(task);
                             let _ = self.db.append_history(rep);
@@ -3135,7 +3382,9 @@ impl SyncCoordinator {
                 };
                 if !committed {
                     // Another sync or full-tree commit advanced the cursor during the unlocked window;
-                    // retry cleanly from the latest token.
+                    // drop `_fs_guards` and retry cleanly from the latest token without having
+                    // persisted any stale overlay, uploaded nodes, or PendingApprovalBatch rows.
+                    drop(_fs_guards);
                     continue;
                 }
                 if trigger_source != "WorkflowIncremental" {
@@ -3170,7 +3419,8 @@ impl SyncCoordinator {
                 }
             }
 
-            // Release `drive_incremental_locks` BEFORE deferred Rclone/Alist and downstream dispatch!
+            // Release `_fs_guards` and `drive_incremental_locks` BEFORE deferred Rclone/Alist and downstream dispatch!
+            drop(_fs_guards);
             drop(inc_guard.take());
 
             if deferred_rclone_alist {
@@ -3228,18 +3478,26 @@ impl SyncCoordinator {
         dry_run: bool,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let mut cached_read_pool: Option<ResolvedReadPool> = None;
-        self.apply_changes_to_task_with_pool(
-            task,
-            acc,
-            drive,
-            changes,
-            overlay,
-            cfg,
-            mode_label,
-            dry_run,
-            &mut cached_read_pool,
-        )
-        .await
+        let (stats, pd, maybe_batch, uploaded_nodes) = self
+            .apply_changes_to_task_with_pool(
+                task,
+                acc,
+                drive,
+                changes,
+                overlay,
+                cfg,
+                mode_label,
+                dry_run,
+                &mut cached_read_pool,
+            )
+            .await?;
+        if let Some(batch) = maybe_batch {
+            self.db.save_pending_approval(&batch)?;
+        }
+        for up_node in uploaded_nodes {
+            let _ = self.db.upsert_node(&up_node);
+        }
+        Ok((stats, pd))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3254,9 +3512,16 @@ impl SyncCoordinator {
         mode_label: &str,
         dry_run: bool,
         cached_read_pool: &mut Option<ResolvedReadPool>,
-    ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
+    ) -> Result<(
+        SyncExecutionStats,
+        Option<PendingTaskDownstream>,
+        Option<PendingApprovalBatch>,
+        Vec<CloudNode>,
+    )> {
         let t0 = Instant::now();
         let mut extra_broadcasts: Vec<PendingBroadcast> = Vec::new();
+        let mut deferred_pending_approval: Option<PendingApprovalBatch> = None;
+        let mut deferred_uploaded_nodes: Vec<CloudNode> = Vec::new();
         let mut stats = SyncExecutionStats {
             task_id: task.id.clone(),
             task_name: task.name.clone(),
@@ -3847,7 +4112,6 @@ impl SyncCoordinator {
                     .map(|(p, _, _, _, _)| p.to_string_lossy().to_string())
                     .collect(),
             };
-            self.db.save_pending_approval(&batch)?;
             stats.circuit_breaker_triggered = true;
             stats.pending_approval_id = Some(batch.id.clone());
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
@@ -3856,6 +4120,7 @@ impl SyncCoordinator {
                 title: "StrmFlow 删除阈值拦截告警".into(),
                 body: batch.reason.clone(),
             });
+            deferred_pending_approval = Some(batch);
         } else {
             let meta_exts_bg = meta_exts.clone();
             let protect_subs = task.protect_subtitles_on_delete;
@@ -4034,6 +4299,7 @@ impl SyncCoordinator {
                         &mut stats,
                         &mut pending_meta_dls,
                         &mut staged_meta_dsts,
+                        &mut deferred_uploaded_nodes,
                     )
                     .await
                 {
@@ -4125,7 +4391,12 @@ impl SyncCoordinator {
             None
         };
 
-        Ok((stats, pending_downstream))
+        Ok((
+            stats,
+            pending_downstream,
+            deferred_pending_approval,
+            deferred_uploaded_nodes,
+        ))
     }
 
     pub async fn run_task_full_sync(
@@ -4470,6 +4741,7 @@ impl SyncCoordinator {
                 Some((task_job_id, task_ctrl)),
                 pre_sync_tree_notice,
                 false,
+                None,
             )
             .await?;
 
@@ -4507,16 +4779,22 @@ impl SyncCoordinator {
             existing_job,
             pre_sync_tree_notice,
             true,
+            None,
         )
         .await
     }
 
     /// Core full sync body.
-    /// When `drive_lock_held` is false, acquires `drive_locks` ONLY for:
-    /// 1) a short initial SQLite snapshot read (drive, account, and subtree nodes), and
-    /// 2) short SQLite commits (uploaded nodes, pending approval batch, task status/history),
-    /// keeping `drive_locks` completely free during `FullLocal` disk scans, `FullTree`
-    /// reconciliation, pooled metadata transfers, and orphan cleanups.
+    /// When `drive_lock_held` is false:
+    /// - Acquires `strm_dir_locks` for `task.strm_output_dir` BEFORE any `drive_locks` acquisition
+    ///   and holds it across the snapshot read, local disk scan/writes, orphan cleanup, and short
+    ///   SQLite commits (serializing local disk writers without blocking `drive_locks`).
+    /// - Acquires `drive_locks` ONLY for:
+    ///   1) a short initial SQLite snapshot read (drive, account, and subtree nodes — optionally
+    ///      applying an in-memory `window_overlay` when `start_page_token` matches), and
+    ///   2) short SQLite commits (uploaded nodes, pending approval batch, task status/history),
+    ///   keeping `drive_locks` completely free during `FullLocal` disk scans, `FullTree`
+    ///   reconciliation, pooled metadata transfers, and orphan cleanups.
     #[allow(clippy::too_many_arguments)]
     async fn run_task_full_sync_body_inner(
         &self,
@@ -4530,6 +4808,7 @@ impl SyncCoordinator {
         existing_job: Option<(String, Arc<JobControl>)>,
         pre_sync_tree_notice: Option<String>,
         drive_lock_held: bool,
+        window_overlay: Option<(&str, &StagedTreeOverlay)>,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let friendly_action = if dry_run {
             "全量演练 (Dry-Run)"
@@ -4585,6 +4864,15 @@ impl SyncCoordinator {
         let mut last_progress_report = Instant::now();
 
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        // Acquire per-`strm_output_dir` async lock BEFORE any `drive_locks` acquisition when
+        // `!drive_lock_held` (strict ordering: `strm_dir_locks` -> `drive_locks`).
+        // Holding `_fs_guard` across the snapshot read + disk reconciliation prevents a stale
+        // full-sync snapshot from racing with concurrent incremental syncs or `approve_pending_batch`.
+        let _fs_guard = if !drive_lock_held && !task.strm_output_dir.trim().is_empty() {
+            Some(self.lock_for_strm_dir(&base_strm_root).lock_owned().await)
+        } else {
+            None
+        };
         if !dry_run {
             let base_to_create = base_strm_root.clone();
             tokio::task::spawn_blocking(move || std::fs::create_dir_all(&base_to_create))
@@ -4639,9 +4927,25 @@ impl SyncCoordinator {
                         drive.drive_name
                     );
                 }
+                let active_overlay = window_overlay.and_then(|(exp_tok, ov)| {
+                    if drive.start_page_token == exp_tok {
+                        Some(ov)
+                    } else {
+                        None
+                    }
+                });
                 for m in &mappings {
                     let root_folder_id = if !m.cloud_folder_id.trim().is_empty() {
                         m.cloud_folder_id.trim().to_string()
+                    } else if let Some(ov) = active_overlay {
+                        ov.find_folder_id_by_path(&self.db, &drive.drive_id, &m.cloud_path)?
+                            .ok_or_else(|| {
+                                anyhow!(
+                                    "在网盘 '{}' 目录树中未找到路径 '{}'",
+                                    drive.drive_name,
+                                    m.cloud_path
+                                )
+                            })?
                     } else {
                         self.db
                             .find_folder_id_by_path(&drive.drive_id, &m.cloud_path)?
@@ -4653,9 +4957,12 @@ impl SyncCoordinator {
                                 )
                             })?
                     };
-                    let subtree_items = self
-                        .db
-                        .list_subtree_files_with_rel_path(&drive.drive_id, &root_folder_id)?;
+                    let subtree_items = if let Some(ov) = active_overlay {
+                        ov.list_subtree_files_with_rel_path(&self.db, &drive.drive_id, &root_folder_id)?
+                    } else {
+                        self.db
+                            .list_subtree_files_with_rel_path(&drive.drive_id, &root_folder_id)?
+                    };
                     subtrees.push(Some((root_folder_id, subtree_items)));
                 }
             }
@@ -6226,6 +6533,7 @@ impl SyncCoordinator {
         stats: &mut SyncExecutionStats,
         pending_meta_dls: &mut Vec<PendingMetaDl>,
         staged_meta_dsts: &mut HashSet<PathBuf>,
+        deferred_uploaded_nodes: &mut Vec<CloudNode>,
     ) -> Option<usize> {
         let dst = match Self::join_rel(strm_root, rel_path) {
             Ok(p) => p,
@@ -6337,7 +6645,7 @@ impl SyncCoordinator {
                             let _ = self
                                 .db
                                 .record_self_upload(&up_node.id, &up_node.md5_checksum);
-                            let _ = self.db.upsert_node(&up_node);
+                            deferred_uploaded_nodes.push(up_node);
                             stats.meta_uploaded += 1;
                         }
                         Err(e) => stats.errors.push(e.to_string()),
@@ -6373,8 +6681,16 @@ impl SyncCoordinator {
             .as_ref()
             .map(|t| t.drive_id.clone())
             .unwrap_or_default();
-        // Briefly acquire and release `drive_locks` so any in-flight locked SQLite commit on this
-        // drive finishes before local deletions begin, without holding `drive_locks` across disk I/O.
+        // Acquire per-`strm_output_dir` async lock FIRST (strict ordering: `strm_dir_locks` -> `drive_locks`)
+        // and hold it across the ENTIRE `spawn_blocking` deletion loop so local deletions are serialized
+        // against concurrent full syncs and incremental syncs.
+        let _fs_guard = if !strm_root.as_os_str().is_empty() {
+            Some(self.lock_for_strm_dir(&strm_root).lock_owned().await)
+        } else {
+            None
+        };
+        // Briefly acquire and release `drive_locks` as a write-barrier so any in-flight locked SQLite
+        // commit on this drive finishes before local deletions begin, without holding `drive_locks` across disk I/O.
         if !drive_id.is_empty() {
             let lock = self.lock_for_drive(&drive_id);
             let _drive_guard = lock.lock_owned().await;
@@ -11431,7 +11747,7 @@ mod tests {
         let task2 = make_test_meta_task(&drive.drive_id, &strm_dir_2, &mount_dir);
         let mut shared_pool: Option<ResolvedReadPool> = None;
         db.reset_query_stats();
-        let (s1, _) = coord
+        let (s1, _, _, _) = coord
             .apply_changes_to_task_with_pool(
                 &task,
                 &primary_acc,
@@ -11445,7 +11761,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let (s2, _) = coord
+        let (s2, _, _, _) = coord
             .apply_changes_to_task_with_pool(
                 &task2,
                 &primary_acc,
@@ -12774,7 +13090,12 @@ mod tests {
             .await
             .expect("full sync must reach metadata transfer network call");
 
-        // 1. Dedupe-style snapshot under `drive_locks` MUST complete promptly while full sync is mid-transfer.
+        // 1. Dedupe-style snapshot under `drive_locks` MUST complete promptly while full sync is mid-transfer,
+        //    while `strm_dir_locks` MUST be held to serialize concurrent local disk writers on `strm_dir`.
+        assert!(
+            coord.lock_for_strm_dir(&strm_dir).try_lock().is_err(),
+            "strm_dir_locks must be held during full sync to prevent concurrent local FS races"
+        );
         let dedupe_nodes = tokio::time::timeout(Duration::from_millis(200), async {
             let lock = coord.lock_for_drive("drv_full_conc");
             let _guard = lock.lock().await;
@@ -12888,7 +13209,7 @@ mod tests {
         );
 
         release.notify_waiters();
-        let _ = tokio::time::timeout(Duration::from_secs(5), inc_handle)
+        let _ = tokio::time::timeout(Duration::from_secs(20), inc_handle)
             .await
             .expect("incremental sync must exit after barrier release")
             .unwrap();
@@ -13000,6 +13321,471 @@ mod tests {
         assert_eq!(committed.window_change_count, 1);
         assert_eq!(committed.drive.start_page_token, "tok_250");
         assert!(db.get_node("file_win_1").unwrap().is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic_commit_on_success() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_rec_nosb_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let mount_dir = tmp_dir.join("mount");
+        let valid_strm_dir = tmp_dir.join("strm_ok");
+        let blocking_file = tmp_dir.join("not_a_dir");
+        std::fs::create_dir_all(&mount_dir).unwrap();
+        std::fs::create_dir_all(&valid_strm_dir).unwrap();
+        std::fs::write(&blocking_file, "blocker").unwrap();
+        std::fs::write(valid_strm_dir.join("Old.strm"), "/mount/Movies/Old.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let cfg = AppConfig::default();
+        db.save_config(&cfg).unwrap();
+        db.upsert_account(&make_test_sa_account("acc_nosb", "proj-nosb", true))
+            .unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv_nosb".into(),
+            drive_name: "NoSbDrive".into(),
+            account_id: "acc_nosb".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: false,
+            start_page_token: "tok_100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 3,
+        };
+        let initial_nodes = vec![
+            CloudNode {
+                id: "drv_nosb".into(),
+                drive_id: "drv_nosb".into(),
+                parent_id: String::new(),
+                name: "NoSbDrive".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_nosb".into(),
+                parent_id: "drv_nosb".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_old".into(),
+                drive_id: "drv_nosb".into(),
+                parent_id: "dir_movies".into(),
+                name: "Old.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: "md5old".into(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+
+        let mk_task = |id: &str, out_dir: &std::path::Path| SyncTask {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            drive_id: "drv_nosb".into(),
+            cloud_monitor_path: "/NoSbDrive/Movies".into(),
+            cloud_monitor_folder_id: "dir_movies".into(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            strm_output_dir: out_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 200,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let failing_task = mk_task("task_nosb_fail", &blocking_file);
+        let ok_task = mk_task("task_nosb_ok", &valid_strm_dir);
+        db.upsert_task(&failing_task).unwrap();
+        db.upsert_task(&ok_task).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let deferred = vec![
+            DriveChangeEntry {
+                file_id: "file_new".into(),
+                removed_or_trashed: false,
+                node: Some(CloudNode {
+                    id: "file_new".into(),
+                    drive_id: "drv_nosb".into(),
+                    parent_id: "dir_movies".into(),
+                    name: "New.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 2048,
+                    md5_checksum: "md5new".into(),
+                    modified_time: 2000,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+            },
+            DriveChangeEntry {
+                file_id: "file_old".into(),
+                removed_or_trashed: true,
+                node: None,
+            },
+        ];
+
+        // 1. Failing task: neither `gd_nodes` nor `start_page_token` is mutated (ZERO SQLite split-brain).
+        let (all_ok_fail, _) = coord
+            .reconcile_tree_rebuild_window(
+                "drv_nosb",
+                "NoSbDrive",
+                "tok_100",
+                deferred.clone(),
+                Some("tok_150"),
+                vec![failing_task],
+                &cfg,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(!all_ok_fail);
+        assert!(
+            db.get_node("file_new").unwrap().is_none(),
+            "gd_nodes must NOT be mutated to T_win while start_page_token stays at T_0"
+        );
+        assert!(
+            db.get_node("file_old").unwrap().is_some(),
+            "gd_nodes must remain consistent at T_0 when reconcile fails"
+        );
+        assert_eq!(
+            db.get_drive("drv_nosb").unwrap().unwrap().start_page_token,
+            "tok_100"
+        );
+
+        // 2. Healthy task: reconciles local disk against in-memory overlay, then atomically commits
+        //    BOTH `gd_nodes` AND `start_page_token = tok_150` together.
+        let (all_ok_pass, _) = coord
+            .reconcile_tree_rebuild_window(
+                "drv_nosb",
+                "NoSbDrive",
+                "tok_100",
+                deferred,
+                Some("tok_150"),
+                vec![ok_task],
+                &cfg,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(all_ok_pass);
+        assert!(valid_strm_dir.join("New.strm").exists());
+        assert!(!valid_strm_dir.join("Old.strm").exists());
+        assert!(db.get_node("file_new").unwrap().is_some());
+        assert!(db.get_node("file_old").unwrap().is_none());
+        assert_eq!(
+            db.get_drive("drv_nosb").unwrap().unwrap().start_page_token,
+            "tok_150"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_drive_lock_free() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_approve_fs_lock_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let target = strm_dir.join("ToDelete.strm");
+        std::fs::write(&target, "/mount/ToDelete.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let task = SyncTask {
+            id: "task_appr_fs".into(),
+            name: "ApprFsTask".into(),
+            enabled: true,
+            drive_id: "drv_appr_fs".into(),
+            cloud_monitor_path: "/ApprFs/Movies".into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: tmp_dir.to_string_lossy().to_string(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 200,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).unwrap();
+        let batch = PendingApprovalBatch {
+            id: "batch_fs_1".into(),
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "test fs lock".into(),
+            delete_strm_paths: vec![target.to_string_lossy().to_string()],
+            delete_folder_paths: vec![],
+        };
+        db.save_pending_approval(&batch).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let fs_lock = coord.lock_for_strm_dir(&strm_dir);
+        let fs_guard = fs_lock.lock().await;
+
+        let c = coord.clone();
+        let mut handle = tokio::spawn(async move { c.approve_pending_batch("batch_fs_1").await });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut handle)
+                .await
+                .is_err(),
+            "approve_pending_batch must wait while strm_dir_locks is held"
+        );
+        assert!(target.exists(), "target file must not be deleted while strm_dir_locks is held");
+        assert!(
+            coord.lock_for_drive("drv_appr_fs").try_lock().is_ok(),
+            "drive_locks must remain free while approve_pending_batch waits on strm_dir_locks"
+        );
+
+        drop(fs_guard);
+        let stats = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("approve_pending_batch must finish after strm_dir_locks release")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.strm_deleted, 1);
+        assert!(!target.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_commit() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_defer_batch_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        std::fs::write(strm_dir.join("A.strm"), "/mount/A.mkv").unwrap();
+        std::fs::write(strm_dir.join("B.strm"), "/mount/B.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let cfg = AppConfig::default();
+        let acc = make_test_sa_account("acc_defer", "proj-defer", true);
+        let drive = DriveRecord {
+            drive_id: "drv_defer".into(),
+            drive_name: "DeferDrive".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: false,
+            start_page_token: "tok_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 2,
+        };
+        let task = SyncTask {
+            id: "task_defer".into(),
+            name: "DeferTask".into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/DeferDrive/Movies".into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: tmp_dir.to_string_lossy().to_string(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: true,
+            max_delete_count: 1,
+            max_delete_ratio: 0.1,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let changes = vec![
+            ResolvedCloudChange {
+                file_id: "f1".into(),
+                is_dir: false,
+                old_path: Some("/DeferDrive/Movies/A.mkv".into()),
+                new_path: None,
+                old_parent_id: "dir_m".into(),
+                old_name: "A.mkv".into(),
+                old_md5: String::new(),
+                old_size: 100,
+                new_node: None,
+                deleted_subtree_files: 0,
+            },
+            ResolvedCloudChange {
+                file_id: "f2".into(),
+                is_dir: false,
+                old_path: Some("/DeferDrive/Movies/B.mkv".into()),
+                new_path: None,
+                old_parent_id: "dir_m".into(),
+                old_name: "B.mkv".into(),
+                old_md5: String::new(),
+                old_size: 100,
+                new_node: None,
+                deleted_subtree_files: 0,
+            },
+        ];
+        let overlay = StagedTreeOverlay::default();
+        let mut cached_pool = None;
+        let (stats, _, maybe_batch, _) = coord
+            .apply_changes_to_task_with_pool(
+                &task,
+                &acc,
+                &drive,
+                &changes,
+                &overlay,
+                &cfg,
+                "RealtimeWebhook",
+                false,
+                &mut cached_pool,
+            )
+            .await
+            .unwrap();
+        assert!(stats.circuit_breaker_triggered);
+        assert!(maybe_batch.is_some());
+        assert!(
+            db.list_pending_approvals().unwrap().is_empty(),
+            "apply_changes_to_task_with_pool must NOT persist PendingApprovalBatch before Step 10 CAS check"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
