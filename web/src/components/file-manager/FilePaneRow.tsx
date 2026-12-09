@@ -1,0 +1,260 @@
+import React, { memo } from 'react';
+import { Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
+import type { FmEntry } from '../../types';
+import { formatBytes } from './formatBytes';
+import { EntryIcon, formatUnixTime } from './fileManagerTypes';
+
+export interface FilePaneRowProps {
+  idx: number;
+  entry: FmEntry;
+  checked: boolean;
+  compact: boolean;
+  readOnly: boolean;
+  isGdrive: boolean;
+  busyAction: boolean;
+  showGlobalPath: boolean;
+  isDropFolder: boolean;
+  isMenuOpen: boolean;
+  measureElement: (node: HTMLTableRowElement | null) => void;
+  onRowSelect: (
+    idx: number,
+    entry: FmEntry,
+    ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+    fromCheckbox?: boolean
+  ) => void;
+  onOpenEntry: (entry: FmEntry) => void;
+  onStartRename: (entry: FmEntry) => void;
+  onDeleteEntry: (items: FmEntry[]) => Promise<void>;
+  onOpenRowContextMenu: (e: React.MouseEvent, idx: number, entry: FmEntry) => void;
+  onOpenRowContextMenuFromElement: (anchorEl: HTMLElement, idx: number, entry: FmEntry) => void;
+  onCloseContextMenu: (restoreFocus?: boolean) => void;
+  onRowDragStart: (e: React.DragEvent, idx: number, entry: FmEntry) => void;
+  onRowDragEnd: () => void;
+  onDragOverTarget: (
+    e: React.DragEvent,
+    targetKey: string,
+    targetPath: string,
+    targetFolderId: string
+  ) => void;
+  onClearDropHighlight: (targetKey: string) => void;
+  onDropOnTarget: (e: React.DragEvent, targetPath: string, targetFolderId: string) => void;
+}
+
+export const FilePaneRow = memo(function FilePaneRow({
+  idx,
+  entry,
+  checked,
+  compact,
+  readOnly,
+  isGdrive,
+  busyAction,
+  showGlobalPath,
+  isDropFolder,
+  isMenuOpen,
+  measureElement,
+  onRowSelect,
+  onOpenEntry,
+  onStartRename,
+  onDeleteEntry,
+  onOpenRowContextMenu,
+  onOpenRowContextMenuFromElement,
+  onCloseContextMenu,
+  onRowDragStart,
+  onRowDragEnd,
+  onDragOverTarget,
+  onClearDropHighlight,
+  onDropOnTarget,
+}: FilePaneRowProps) {
+  const rowKey = `dir:${entry.id}`;
+
+  return (
+    <tr
+      data-index={idx}
+      ref={measureElement}
+      tabIndex={0}
+      aria-selected={checked}
+      draggable={!busyAction}
+      onClick={(e) => onRowSelect(idx, entry, e, false)}
+      onDoubleClick={() => onOpenEntry(entry)}
+      onContextMenu={(e) => onOpenRowContextMenu(e, idx, entry)}
+      onKeyDown={(e) => {
+        if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+          e.preventDefault();
+          e.stopPropagation();
+          const trigger = e.target instanceof HTMLElement ? e.target : e.currentTarget;
+          onOpenRowContextMenuFromElement(trigger, idx, entry);
+          return;
+        }
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onOpenEntry(entry);
+        } else if (e.key === ' ') {
+          e.preventDefault();
+          onRowSelect(idx, entry, e, true);
+        }
+      }}
+      onDragStart={(e) => onRowDragStart(e, idx, entry)}
+      onDragEnd={onRowDragEnd}
+      onDragOver={(e) => {
+        if (entry.is_dir) {
+          onDragOverTarget(e, rowKey, entry.path, entry.id);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (entry.is_dir && !e.currentTarget.contains(e.relatedTarget as Node)) {
+          onClearDropHighlight(rowKey);
+        }
+      }}
+      onDrop={(e) => {
+        if (entry.is_dir) {
+          onDropOnTarget(e, entry.path, entry.id);
+        }
+      }}
+      className={`group/row cursor-pointer border-b border-slate-100 dark:border-zinc-800/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/60 ${
+        isDropFolder
+          ? 'bg-blue-100/80 dark:bg-blue-900/50 outline outline-2 -outline-offset-2 outline-blue-500'
+          : checked
+            ? 'bg-blue-50/70 dark:bg-blue-950/35'
+            : 'hover:bg-slate-50/80 dark:hover:bg-zinc-800/50'
+      }`}
+    >
+      <td
+        className="px-3 py-2 align-middle"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) {
+            onRowSelect(idx, entry, e, true);
+          }
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        <input
+          type="checkbox"
+          aria-label={`选择 ${entry.name}`}
+          checked={checked}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const nativeEv = e.nativeEvent as MouseEvent | KeyboardEvent;
+            onRowSelect(
+              idx,
+              entry,
+              {
+                ctrlKey: false,
+                metaKey: false,
+                shiftKey: Boolean('shiftKey' in nativeEv && nativeEv.shiftKey),
+              },
+              true
+            );
+          }}
+          className="rounded border-slate-300 text-blue-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+        />
+      </td>
+      <td className="px-2 py-2 align-middle min-w-0 overflow-hidden">
+        <div className="flex items-start gap-2 text-left min-w-0 w-full">
+          <span className="mt-0.5 shrink-0" aria-hidden="true">
+            <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
+          </span>
+          <span className="min-w-0 flex-1 overflow-hidden">
+            <span
+              className={`block truncate font-medium transition-colors ${
+                checked
+                  ? 'text-blue-700 dark:text-blue-300'
+                  : 'text-slate-800 dark:text-zinc-200 group-hover/row:text-blue-600 dark:group-hover/row:text-blue-400'
+              }`}
+              title={`${entry.name}（双击或聚焦行按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
+            >
+              {entry.name}
+            </span>
+            {showGlobalPath && (
+              <span
+                className="block truncate text-[11px] font-mono text-ink-muted"
+                title={entry.path}
+              >
+                {entry.path}
+              </span>
+            )}
+            {!showGlobalPath && entry.strm_target && (
+              <span
+                className="block truncate text-[11px] font-mono text-emerald-600/80 dark:text-emerald-400/75"
+                title={entry.strm_target}
+              >
+                → {entry.strm_target}
+              </span>
+            )}
+          </span>
+        </div>
+      </td>
+      <td className="px-2 py-2 align-middle text-right font-mono text-xs text-ink-muted whitespace-nowrap">
+        {entry.is_dir ? '-' : formatBytes(entry.size)}
+      </td>
+      {!compact && (
+        <td className="px-2 py-2 align-middle font-mono text-[11px] text-ink-muted whitespace-nowrap">
+          {formatUnixTime(entry.modified_time)}
+        </td>
+      )}
+      <td
+        className="px-2.5 py-2 align-middle text-right whitespace-nowrap"
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={() => onOpenEntry(entry)}
+            title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
+            aria-label={entry.is_dir ? `进入文件夹 ${entry.name}` : `预览或编辑 ${entry.name}`}
+            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+          >
+            {entry.is_dir ? (
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartRename(entry)}
+                title="重命名 (F2)"
+                aria-label={`重命名 ${entry.name}`}
+                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+              >
+                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDeleteEntry([entry])}
+                title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
+                aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
+                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            data-ctx-menu-trigger="true"
+            aria-label={`更多操作 ${entry.name}`}
+            title="更多操作 (Shift+F10)"
+            aria-haspopup="menu"
+            aria-expanded={isMenuOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isMenuOpen) {
+                onCloseContextMenu(true);
+              } else {
+                onOpenRowContextMenuFromElement(e.currentTarget, idx, entry);
+              }
+            }}
+            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+          >
+            <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
