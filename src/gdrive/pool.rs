@@ -535,4 +535,66 @@ impl GoogleDriveHub {
         )
         .await
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_folder_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行目录创建操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.create_folder(&acc, drive_id, parent_id, name).await
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn copy_file_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+        dst_parent_id: &str,
+        new_name: Option<&str>,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行文件复制操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.copy_file(&acc, drive_id, file_id, dst_parent_id, new_name)
+                    .await
+            },
+        )
+        .await
+    }
 }

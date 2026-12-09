@@ -4843,18 +4843,11 @@ async fn test_rclone_target(
 
 async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let mut results = Vec::new();
-    for rc in cfg.rclone_targets.iter().filter(|r| r.enabled) {
-        match st
-            .coord
-            .dispatcher
-            .test_or_full_refresh_rclone(rc, true)
-            .await
-        {
-            Ok(m) => results.push(m),
-            Err(e) => results.push(format!("Rclone [{}] 失败: {}", rc.name, e)),
-        }
-    }
+    let results = st
+        .coord
+        .dispatcher
+        .full_refresh_rclone_targets(&cfg.rclone_targets)
+        .await;
     if results.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "未配置任何已启用的 Rclone 实例"));
     }
@@ -11738,6 +11731,69 @@ mod tests {
                     bad_url
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_action_rclone_full_refresh_runs_targets_in_parallel_and_preserves_order() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        let mut handles = Vec::new();
+        let delays_ms = [180u64, 30, 180];
+
+        for (idx, delay) in delays_ms.iter().copied().enumerate() {
+            let app = Router::new().route(
+                "/vfs/refresh",
+                post(move || async move {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    StatusCode::OK
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            cfg.rclone_targets.push(RcloneTarget {
+                id: format!("api-rc-{}", idx),
+                name: format!("ApiRC-{}", idx),
+                enabled: true,
+                host: format!("http://{}", addr),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                clear_password: false,
+                timeout_seconds: 15,
+                wait_sync: true,
+                regex_mappings: vec![],
+                mappings: vec![],
+            });
+        }
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let t0 = std::time::Instant::now();
+        let Json(body) = action_rclone_full_refresh(State(state)).await.unwrap();
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert!(
+            elapsed < Duration::from_millis(320),
+            "action_rclone_full_refresh must run targets concurrently (<320ms vs serial >=390ms), took {:?}",
+            elapsed
+        );
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        for (idx, item) in results.iter().enumerate() {
+            let s = item.as_str().unwrap();
+            assert!(
+                s.contains(&format!("Rclone [ApiRC-{}]", idx)),
+                "expected ordered result at idx {}, got: {}",
+                idx,
+                s
+            );
         }
     }
 }

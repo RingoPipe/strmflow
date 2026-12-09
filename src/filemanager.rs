@@ -2650,8 +2650,8 @@ pub async fn transfer_items(
                     // Recursive folder copy using SQLite subtree
                     match copy_cloud_folder_recursive(
                         coord,
+                        &dst_drive,
                         &dst_acc,
-                        &dst_drive.drive_id,
                         &node,
                         &dst_fid,
                     )
@@ -3015,14 +3015,32 @@ pub async fn transfer_items(
 
 async fn copy_cloud_folder_recursive(
     coord: &SyncCoordinator,
+    dst_drive: &DriveRecord,
     dst_acc: &GoogleAccount,
-    dst_drive_id: &str,
     src_folder: &CloudNode,
     dst_parent_id: &str,
 ) -> Result<(usize, CloudNode)> {
+    use futures::stream::{self, StreamExt};
+
+    let (w_accts, w_pkey, w_strat, w_cd) =
+        coord.resolve_drive_write_pool(dst_drive, dst_acc, None, false);
+    if w_accts.is_empty() {
+        bail!("目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法复制目录");
+    }
+    let max_streams = crate::gdrive::auto_cloud_write_streams(w_accts.len(), 0).max(1);
+    let dst_drive_id = dst_drive.drive_id.as_str();
+
     let new_root = coord
         .gdrive
-        .create_folder(dst_acc, dst_drive_id, dst_parent_id, &src_folder.name)
+        .create_folder_pooled(
+            &w_accts,
+            &w_pkey,
+            w_strat,
+            w_cd,
+            dst_drive_id,
+            dst_parent_id,
+            &src_folder.name,
+        )
         .await?;
     coord.db.upsert_node(&new_root)?;
 
@@ -3043,40 +3061,91 @@ async fn copy_cloud_folder_recursive(
     }
 
     let mut copied = 1usize;
-    // Create dirs top-down
+    // Create dirs top-down, parallelizing sibling folders within each level while preserving
+    // parent-before-child ordering and safely updating SQLite + id_map on the driver task.
     let mut remaining_dirs = dirs;
     for _ in 0..32 {
         if remaining_dirs.is_empty() {
             break;
         }
-        let mut next_round = Vec::new();
-        let mut progressed = false;
+        let mut ready: Vec<(CloudNode, String)> = Vec::new();
+        let mut next_round: Vec<CloudNode> = Vec::new();
         for d in remaining_dirs {
             if let Some(mapped_parent) = id_map.get(&d.parent_id).cloned() {
-                let created = coord
-                    .gdrive
-                    .create_folder(dst_acc, dst_drive_id, &mapped_parent, &d.name)
-                    .await?;
-                coord.db.upsert_node(&created)?;
-                id_map.insert(d.id.clone(), created.id);
-                copied += 1;
-                progressed = true;
+                ready.push((d, mapped_parent));
             } else {
                 next_round.push(d);
             }
         }
         remaining_dirs = next_round;
-        if !progressed {
+        if ready.is_empty() {
             break;
+        }
+
+        let level_concurrency = max_streams.min(ready.len()).max(1);
+        let w_accts_ref = &w_accts;
+        let w_pkey_ref = w_pkey.as_str();
+        let mut level_stream = stream::iter(ready)
+            .map(|(d, mapped_parent)| async move {
+                let created = coord
+                    .gdrive
+                    .create_folder_pooled(
+                        w_accts_ref,
+                        w_pkey_ref,
+                        w_strat,
+                        w_cd,
+                        dst_drive_id,
+                        &mapped_parent,
+                        &d.name,
+                    )
+                    .await?;
+                Ok::<(String, CloudNode), anyhow::Error>((d.id, created))
+            })
+            .buffer_unordered(level_concurrency);
+
+        while let Some(res) = level_stream.next().await {
+            let (src_id, created) = res?;
+            coord.db.upsert_node(&created)?;
+            id_map.insert(src_id, created.id);
+            copied += 1;
         }
     }
 
-    for f in files.into_iter().take(300) {
-        if let Some(mapped_parent) = id_map.get(&f.parent_id).cloned() {
-            let cf = coord
-                .gdrive
-                .copy_file(dst_acc, dst_drive_id, &f.id, &mapped_parent, Some(&f.name))
-                .await?;
+    let file_jobs: Vec<(CloudNode, String)> = files
+        .into_iter()
+        .take(300)
+        .filter_map(|f| {
+            id_map
+                .get(&f.parent_id)
+                .cloned()
+                .map(|mapped_parent| (f, mapped_parent))
+        })
+        .collect();
+
+    if !file_jobs.is_empty() {
+        let file_concurrency = max_streams.min(file_jobs.len()).max(1);
+        let w_accts_ref = &w_accts;
+        let w_pkey_ref = w_pkey.as_str();
+        let mut file_stream = stream::iter(file_jobs)
+            .map(|(f, mapped_parent)| async move {
+                coord
+                    .gdrive
+                    .copy_file_pooled(
+                        w_accts_ref,
+                        w_pkey_ref,
+                        w_strat,
+                        w_cd,
+                        dst_drive_id,
+                        &f.id,
+                        &mapped_parent,
+                        Some(&f.name),
+                    )
+                    .await
+            })
+            .buffer_unordered(file_concurrency);
+
+        while let Some(res) = file_stream.next().await {
+            let cf = res?;
             coord.db.upsert_node(&cf)?;
             copied += 1;
         }
@@ -5490,5 +5559,388 @@ mod tests {
         let err = init_local_root(&coord, &unconfigured.to_string_lossy()).unwrap_err();
         assert!(err.to_string().contains(ACCESS_DENIED_PREFIX));
         assert!(!unconfigured.exists());
+    }
+
+    #[tokio::test]
+    async fn test_copy_cloud_folder_recursive_pooled_level_parallel_and_bounded() {
+        use axum::{
+            extract::Path as AxumPath,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+            Json, Router,
+        };
+        use parking_lot::Mutex;
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("fm_pool_copy.db")).unwrap();
+
+        let make_acc = |id: &str, read_only: bool| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@example.com", id),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(200.0),
+            enabled: true,
+            read_only_lock: read_only,
+            created_at: chrono::Utc::now(),
+        };
+
+        let acc_primary = make_acc("acc_primary", true); // read-only primary; pool accounts should be used
+        let acc_w1 = make_acc("acc_w1", false);
+        let acc_w2 = make_acc("acc_w2", false);
+        db.upsert_account(&acc_primary).unwrap();
+        db.upsert_account(&acc_w1).unwrap();
+        db.upsert_account(&acc_w2).unwrap();
+
+        let pool = AccountPool {
+            id: "pool_copy_w".into(),
+            name: "CopyWritePool".into(),
+            description: String::new(),
+            account_ids: vec![acc_w1.id.clone(), acc_w2.id.clone()],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 8,
+            cooldown_base_secs: 5,
+            created_at: chrono::Utc::now(),
+        };
+        db.upsert_pool(&pool).unwrap();
+
+        let dst_drive = DriveRecord {
+            drive_id: "drv_dst".into(),
+            drive_name: "DstDrive".into(),
+            account_id: acc_primary.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: pool.id.clone(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 0,
+        };
+        db.upsert_drive(&dst_drive).unwrap();
+
+        // Seed 3-level source tree in SQLite: root -> 8 level-1 dirs -> 8 level-2 dirs -> 16 files.
+        let src_root = CloudNode {
+            id: "src_root".into(),
+            drive_id: "drv_src".into(),
+            parent_id: "drv_src".into(),
+            name: "MediaPack".into(),
+            is_dir: true,
+            size: 0,
+            mime_type: "application/vnd.google-apps.folder".into(),
+            md5_checksum: String::new(),
+            modified_time: 0,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        };
+        db.upsert_node(&src_root).unwrap();
+
+        for i in 0..8usize {
+            let l1_id = format!("src_l1_{}", i);
+            db.upsert_node(&CloudNode {
+                id: l1_id.clone(),
+                drive_id: "drv_src".into(),
+                parent_id: src_root.id.clone(),
+                name: format!("Show_{}", i),
+                is_dir: true,
+                size: 0,
+                mime_type: "application/vnd.google-apps.folder".into(),
+                md5_checksum: String::new(),
+                modified_time: 0,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            })
+            .unwrap();
+
+            let l2_id = format!("src_l2_{}", i);
+            db.upsert_node(&CloudNode {
+                id: l2_id.clone(),
+                drive_id: "drv_src".into(),
+                parent_id: l1_id,
+                name: "Season 1".into(),
+                is_dir: true,
+                size: 0,
+                mime_type: "application/vnd.google-apps.folder".into(),
+                md5_checksum: String::new(),
+                modified_time: 0,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            })
+            .unwrap();
+
+            for j in 0..2usize {
+                db.upsert_node(&CloudNode {
+                    id: format!("src_f_{}_{}", i, j),
+                    drive_id: "drv_src".into(),
+                    parent_id: l2_id.clone(),
+                    name: format!("E{:02}.mkv", j + 1),
+                    is_dir: false,
+                    size: 1024,
+                    mime_type: "video/x-matroska".into(),
+                    md5_checksum: String::new(),
+                    modified_time: 0,
+                    trashed: false,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                })
+                .unwrap();
+            }
+        }
+
+        // Mock Google Drive API tracking concurrency, parent-before-child ordering, and account distribution.
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let next_id = Arc::new(AtomicUsize::new(1));
+        let created_ids = Arc::new(Mutex::new(HashSet::from(["dst_parent".to_string()])));
+        let parent_order_violations = Arc::new(AtomicUsize::new(0));
+        let seen_tokens = Arc::new(Mutex::new(HashSet::<String>::new()));
+
+        let app = Router::new()
+            .route(
+                "/files",
+                post({
+                    let cur = in_flight.clone();
+                    let mx = max_in_flight.clone();
+                    let seq = next_id.clone();
+                    let known = created_ids.clone();
+                    let violations = parent_order_violations.clone();
+                    let tokens = seen_tokens.clone();
+                    move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                        let cur = cur.clone();
+                        let mx = mx.clone();
+                        let seq = seq.clone();
+                        let known = known.clone();
+                        let violations = violations.clone();
+                        let tokens = tokens.clone();
+                        async move {
+                            let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                            mx.fetch_max(now, Ordering::SeqCst);
+                            if let Some(auth) = headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                            {
+                                tokens.lock().insert(auth.to_string());
+                            }
+                            let parent = body["parents"][0].as_str().unwrap_or("").to_string();
+                            if !known.lock().contains(&parent) {
+                                violations.fetch_add(1, Ordering::SeqCst);
+                            }
+                            tokio::time::sleep(Duration::from_millis(45)).await;
+                            let id = format!("dst_dir_{}", seq.fetch_add(1, Ordering::SeqCst));
+                            known.lock().insert(id.clone());
+                            cur.fetch_sub(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": id,
+                                    "name": body["name"],
+                                    "parents": [parent],
+                                    "mimeType": "application/vnd.google-apps.folder",
+                                    "size": "0"
+                                })),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/files/:id/copy",
+                post({
+                    let cur = in_flight.clone();
+                    let mx = max_in_flight.clone();
+                    let seq = next_id.clone();
+                    let known = created_ids.clone();
+                    let violations = parent_order_violations.clone();
+                    let tokens = seen_tokens.clone();
+                    move |AxumPath(_src_id): AxumPath<String>,
+                          headers: HeaderMap,
+                          Json(body): Json<serde_json::Value>| {
+                        let cur = cur.clone();
+                        let mx = mx.clone();
+                        let seq = seq.clone();
+                        let known = known.clone();
+                        let violations = violations.clone();
+                        let tokens = tokens.clone();
+                        async move {
+                            let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                            mx.fetch_max(now, Ordering::SeqCst);
+                            if let Some(auth) = headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                            {
+                                tokens.lock().insert(auth.to_string());
+                            }
+                            let parent = body["parents"][0].as_str().unwrap_or("").to_string();
+                            if !known.lock().contains(&parent) {
+                                violations.fetch_add(1, Ordering::SeqCst);
+                            }
+                            tokio::time::sleep(Duration::from_millis(45)).await;
+                            let id = format!("dst_file_{}", seq.fetch_add(1, Ordering::SeqCst));
+                            cur.fetch_sub(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": id,
+                                    "name": body["name"],
+                                    "parents": [parent],
+                                    "mimeType": "video/x-matroska",
+                                    "size": "1024"
+                                })),
+                            )
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 200.0).unwrap();
+        gdrive.set_drive_api_base_for_test(format!("http://{}", addr));
+        gdrive.seed_cached_token_for_test(&acc_w1.id, "tok_w1");
+        gdrive.seed_cached_token_for_test(&acc_w2.id, "tok_w2");
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let expected_stream_cap = crate::gdrive::auto_cloud_write_streams(2, 0);
+        let t0 = Instant::now();
+        let (copied, new_root) =
+            copy_cloud_folder_recursive(&coord, &dst_drive, &acc_primary, &src_root, "dst_parent")
+                .await
+                .unwrap();
+        let elapsed = t0.elapsed();
+        srv_handle.abort();
+
+        assert_eq!(copied, 33, "expected 1 root + 8 L1 + 8 L2 + 16 files = 33");
+        assert_eq!(new_root.name, "MediaPack");
+        assert_eq!(
+            parent_order_violations.load(Ordering::SeqCst),
+            0,
+            "every folder and file must reference an already-created parent"
+        );
+        let peak = max_in_flight.load(Ordering::SeqCst);
+        assert!(peak > 1, "expected parallel folder/file writes, peak={}", peak);
+        assert!(
+            peak <= expected_stream_cap,
+            "peak in-flight {} exceeded auto_cloud_write_streams(2, 0) = {}",
+            peak,
+            expected_stream_cap
+        );
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "pooled parallel copy should finish much faster than serial (~1.48s), took {:?}",
+            elapsed
+        );
+        let tokens = seen_tokens.lock();
+        assert!(
+            tokens.contains("Bearer tok_w1") && tokens.contains("Bearer tok_w2"),
+            "writes must be distributed across both write-pool accounts, saw: {:?}",
+            *tokens
+        );
+
+        let persisted = coord
+            .db
+            .list_subtree_files_with_rel_path(&dst_drive.drive_id, &new_root.id)
+            .unwrap();
+        assert_eq!(persisted.len(), 32, "expected 32 descendant nodes persisted in SQLite");
+    }
+
+    #[tokio::test]
+    async fn test_copy_cloud_folder_recursive_respects_read_only_primary_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("fm_ro_copy.db")).unwrap();
+
+        let acc_ro = GoogleAccount {
+            id: "acc_ro".into(),
+            name: "ReadOnlyPrimary".into(),
+            email: "ro@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(10.0),
+            enabled: true,
+            read_only_lock: true,
+            created_at: chrono::Utc::now(),
+        };
+        db.upsert_account(&acc_ro).unwrap();
+
+        let dst_drive = DriveRecord {
+            drive_id: "drv_ro".into(),
+            drive_name: "RODrive".into(),
+            account_id: acc_ro.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 0,
+        };
+        db.upsert_drive(&dst_drive).unwrap();
+
+        let src_root = CloudNode {
+            id: "src_root_ro".into(),
+            drive_id: "drv_src".into(),
+            parent_id: "drv_src".into(),
+            name: "Protected".into(),
+            is_dir: true,
+            size: 0,
+            mime_type: "application/vnd.google-apps.folder".into(),
+            md5_checksum: String::new(),
+            modified_time: 0,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        };
+
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 10.0).unwrap(),
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+        let err = copy_cloud_folder_recursive(&coord, &dst_drive, &acc_ro, &src_root, "dst_parent")
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("无可用可写账号"),
+            "expected read-only protection error, got: {}",
+            err
+        );
     }
 }

@@ -67,6 +67,8 @@ struct HubInner {
     rr_cursors: HashMap<String, usize>,
     #[cfg(test)]
     retry_backoff_override_ms: Option<u64>,
+    #[cfg(test)]
+    drive_api_base_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,8 +216,34 @@ impl GoogleDriveHub {
                 rr_cursors: HashMap::new(),
                 #[cfg(test)]
                 retry_backoff_override_ms: None,
+                #[cfg(test)]
+                drive_api_base_override: None,
             })),
         })
+    }
+
+    pub(super) fn drive_v3_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self.state.lock().drive_api_base_override.as_deref() {
+            return format!("{}{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://www.googleapis.com/drive/v3{}", path)
+    }
+
+    #[cfg(test)]
+    pub fn set_drive_api_base_for_test(&self, base: impl Into<String>) {
+        self.state.lock().drive_api_base_override = Some(base.into());
+    }
+
+    #[cfg(test)]
+    pub fn seed_cached_token_for_test(&self, account_id: &str, token: impl Into<String>) {
+        self.state.lock().tokens.insert(
+            account_id.to_string(),
+            CachedToken {
+                access_token: token.into(),
+                obtained_at: Instant::now(),
+            },
+        );
     }
 
     fn build_http_client(proxy_url: &str) -> Result<Client> {
