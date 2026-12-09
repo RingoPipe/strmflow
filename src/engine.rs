@@ -80,7 +80,7 @@ impl JobControl {
                 return true;
             }
             if !self.paused.load(Ordering::SeqCst) {
-                return false;
+                return self.cancelled.load(Ordering::SeqCst);
             }
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -89,7 +89,7 @@ impl JobControl {
                 return true;
             }
             if !self.paused.load(Ordering::SeqCst) {
-                return false;
+                return self.cancelled.load(Ordering::SeqCst);
             }
             notified.await;
         }
