@@ -149,12 +149,15 @@ export function useUnsavedChangesGuard(
   options: UnsavedGuardOptions = {}
 ): void {
   const ctx = useContext(UnsavedChangesContext);
+  const setGuard = ctx?.setGuard;
+  const removeGuard = ctx?.removeGuard;
+  const hasProvider = ctx !== null;
   const guardId = useId();
   const { label, title, message, confirmLabel, cancelLabel, danger } = options;
 
   useEffect(() => {
-    if (!ctx) return;
-    ctx.setGuard(guardId, isDirty, {
+    if (!setGuard) return;
+    setGuard(guardId, isDirty, {
       label,
       title,
       message,
@@ -162,18 +165,18 @@ export function useUnsavedChangesGuard(
       cancelLabel,
       danger,
     });
-  }, [ctx, guardId, isDirty, label, title, message, confirmLabel, cancelLabel, danger]);
+  }, [setGuard, guardId, isDirty, label, title, message, confirmLabel, cancelLabel, danger]);
 
   useEffect(() => {
-    if (!ctx) return;
+    if (!removeGuard) return;
     return () => {
-      ctx.removeGuard(guardId);
+      removeGuard(guardId);
     };
-  }, [ctx, guardId]);
+  }, [removeGuard, guardId]);
 
   // Standalone fallback when no UnsavedChangesProvider is mounted
   useEffect(() => {
-    if (ctx || !isDirty) return;
+    if (hasProvider || !isDirty) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
@@ -182,5 +185,5 @@ export function useUnsavedChangesGuard(
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [ctx, isDirty]);
+  }, [hasProvider, isDirty]);
 }
