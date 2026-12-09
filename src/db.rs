@@ -2182,7 +2182,7 @@ impl BlockingReadDb {
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-             FROM gd_nodes
+             FROM gd_nodes INDEXED BY idx_nodes_drive_parent_dir_name
              WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0
              ORDER BY is_dir DESC, name ASC
              LIMIT 1000",
@@ -6323,7 +6323,7 @@ mod tests {
                 "EXPLAIN QUERY PLAN
                  SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                         md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                 FROM gd_nodes
+                 FROM gd_nodes INDEXED BY idx_nodes_drive_parent_dir_name
                  WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0
                  ORDER BY is_dir DESC, name ASC
                  LIMIT 1000",
