@@ -180,9 +180,7 @@ export function GcpApiEnableCard({
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-ink-muted truncate">
-                      {item.desc}
-                    </div>
+                    <div className="text-[10px] text-ink-muted truncate">{item.desc}</div>
                   </div>
                   <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-blue-600 dark:text-blue-400 group-hover:underline">
                     去启用 <ExternalLink className="h-3 w-3" />
@@ -194,12 +192,7 @@ export function GcpApiEnableCard({
 
           {onRetry && (
             <div className="flex items-center justify-end gap-2 pt-0.5">
-              <button
-                type="button"
-                disabled={retrying}
-                onClick={onRetry}
-                className={btnPrimaryCls}
-              >
+              <button type="button" disabled={retrying} onClick={onRetry} className={btnPrimaryCls}>
                 {retrying ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (

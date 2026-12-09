@@ -1,11 +1,6 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 
 export interface MkdirModalProps {
   name: string;
@@ -15,13 +10,7 @@ export interface MkdirModalProps {
   onClose: () => void;
 }
 
-export function MkdirModal({
-  name,
-  busy,
-  onNameChange,
-  onSubmit,
-  onClose,
-}: MkdirModalProps) {
+export function MkdirModal({ name, busy, onNameChange, onSubmit, onClose }: MkdirModalProps) {
   return (
     <Modal
       title="新建文件夹"
@@ -45,7 +34,9 @@ export function MkdirModal({
       }
     >
       <form onSubmit={(e) => void onSubmit(e)}>
-        <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">文件夹名称</label>
+        <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">
+          文件夹名称
+        </label>
         <input
           value={name}
           onChange={(e) => onNameChange(e.target.value)}

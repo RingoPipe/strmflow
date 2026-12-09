@@ -100,11 +100,7 @@ export function TaskReportModal({
                 </button>
               )}
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className={btnSecondaryCls}
-            >
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
               {dupSkippedCount > 0 ? '保持忽略这部分 STRM' : '关闭'}
             </button>
           </div>
@@ -125,9 +121,7 @@ export function TaskReportModal({
             { k: '下载元数据', v: report.meta_downloaded, warn: false },
             { k: '上传元数据', v: report.meta_uploaded, warn: false },
             { k: '清理元数据', v: report.meta_deleted_or_gc, warn: false },
-            ...(dupSkippedCount > 0
-              ? [{ k: '跳过重名', v: dupSkippedCount, warn: true }]
-              : []),
+            ...(dupSkippedCount > 0 ? [{ k: '跳过重名', v: dupSkippedCount, warn: true }] : []),
           ].map((x, idx) => (
             <div
               key={idx}
@@ -139,9 +133,7 @@ export function TaskReportModal({
             >
               <div
                 className={`text-[11px] ${
-                  x.warn
-                    ? 'text-amber-700 dark:text-amber-300 font-medium'
-                    : 'text-ink-muted'
+                  x.warn ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-ink-muted'
                 }`}
               >
                 {x.k}

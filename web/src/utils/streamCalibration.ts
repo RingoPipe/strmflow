@@ -8,7 +8,10 @@ export interface CarrierSummary {
 }
 
 export function extractGcpProjectFromSaEmail(email: string): string | null {
-  const m = (email || '').trim().toLowerCase().match(/@([a-z0-9-]+)\.iam\.gserviceaccount\.com$/);
+  const m = (email || '')
+    .trim()
+    .toLowerCase()
+    .match(/@([a-z0-9-]+)\.iam\.gserviceaccount\.com$/);
   return m ? m[1] : null;
 }
 
@@ -51,9 +54,7 @@ export function resolveCarrierSummary(
       poolName: pool.name,
     };
   }
-  const primary = primaryAccountId
-    ? accounts.find((a) => a.id === primaryAccountId)
-    : undefined;
+  const primary = primaryAccountId ? accounts.find((a) => a.id === primaryAccountId) : undefined;
   return {
     accountCount: 1,
     projectCount: primary ? countDistinctProjects([primary]) : 1,
@@ -99,7 +100,11 @@ export function autoMetaDownloadStreams(
       ? Math.max(1, Math.min(capOverride, hard))
       : recommendedMetaDownloadStreamCap(nAccounts, nProjects);
   const base =
-    nAccounts <= 1 ? 16 : nAccounts <= 10 ? Math.min(48, nAccounts * 6) : Math.min(96, nAccounts * 4);
+    nAccounts <= 1
+      ? 16
+      : nAccounts <= 10
+        ? Math.min(48, nAccounts * 6)
+        : Math.min(96, nAccounts * 4);
   return Math.max(1, Math.min(base, cap));
 }
 

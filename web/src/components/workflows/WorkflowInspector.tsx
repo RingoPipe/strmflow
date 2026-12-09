@@ -72,7 +72,7 @@ export function WorkflowInspector({
   onCopyWebhook: (message: string) => void;
   onRotateWebhookToken: () => void;
   onUpdateSelectedNode: (patch: Partial<WorkflowNode>, commitHistory?: boolean) => void;
-  onUpdateSelectedNodeConfig: (patch: Record<string, any>) => void;
+  onUpdateSelectedNodeConfig: (patch: Record<string, unknown>) => void;
   onConnectNodes: (source: string, sourcePort: string, target: string) => void;
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;

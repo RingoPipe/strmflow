@@ -63,8 +63,8 @@ export function createEmptyTask(
       presetMappings.length === 1
         ? presetMappings[0].strm_sub_dir || '同步任务'
         : presetMappings.length > 1
-        ? `多目录同步 (${presetMappings.length})`
-        : '新建同步任务',
+          ? `多目录同步 (${presetMappings.length})`
+          : '新建同步任务',
     enabled: true,
     drive_id: driveId,
     cloud_monitor_path: firstPath,
@@ -86,8 +86,7 @@ export function createEmptyTask(
     cloud_url_suffix: defs?.default_cloud_url_suffix || '',
     strm_strip_prefix: '',
     strm_exts:
-      defs?.default_strm_exts ||
-      '.mkv;.mp4;.avi;.ts;.m2ts;.iso;.mov;.wmv;.flv;.rmvb;.webm',
+      defs?.default_strm_exts || '.mkv;.mp4;.avi;.ts;.m2ts;.iso;.mov;.wmv;.flv;.rmvb;.webm',
     min_video_size_mb: defs?.default_min_video_size_mb ?? 10,
     exclude_keywords: defs?.default_exclude_keywords ?? 'sample;预告;@eaDir',
     skip_bdmv_fragments: true,
@@ -95,8 +94,7 @@ export function createEmptyTask(
     download_missing_meta: true,
     meta_download_source: 'drive_api',
     meta_exts:
-      defs?.default_meta_exts ||
-      '.nfo;.jpg;.jpeg;.png;.webp;.tbn;.svg;.ass;.srt;.ssa;.sup',
+      defs?.default_meta_exts || '.nfo;.jpg;.jpeg;.png;.webp;.tbn;.svg;.ass;.srt;.ssa;.sup',
     conflict_policy: 'keep_local',
     local_only_policy: 'keep_local',
     upload_meta_whitelist:

@@ -1,9 +1,4 @@
-import type {
-  AccountDriveRole,
-  AccountPool,
-  DriveRecord,
-  GoogleAccount,
-} from '../../types';
+import type { AccountDriveRole, AccountPool, DriveRecord, GoogleAccount } from '../../types';
 
 export interface PoolWriteSummary {
   writableReady: number;
@@ -27,9 +22,7 @@ export function resolveDedupeWriteAccess({
   pools: AccountPool[];
   accountDriveRoles: AccountDriveRole[];
 }) {
-  const primaryAcc = dupDrv
-    ? accounts.find((a) => a.id === dupDrv.account_id)
-    : undefined;
+  const primaryAcc = dupDrv ? accounts.find((a) => a.id === dupDrv.account_id) : undefined;
   const roleKey = (aid: string) =>
     accountDriveRoles.find((r) => r.account_id === aid && r.drive_id === dupDriveId);
 
@@ -54,12 +47,8 @@ export function resolveDedupeWriteAccess({
     return { writableReady, contentMgrs, viewers, total: pool.account_ids.length };
   };
 
-  const chosenWritePool = writePoolId
-    ? pools.find((p) => p.id === writePoolId)
-    : undefined;
-  const boundPool = dupDrv?.pool_id
-    ? pools.find((p) => p.id === dupDrv.pool_id)
-    : undefined;
+  const chosenWritePool = writePoolId ? pools.find((p) => p.id === writePoolId) : undefined;
+  const boundPool = dupDrv?.pool_id ? pools.find((p) => p.id === dupDrv.pool_id) : undefined;
 
   let effectiveWritableCount = 0;
   let writeSourceDesc = '';

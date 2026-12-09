@@ -1,15 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Loader2,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
-import type {
-  AccountAuditResp,
-  CleanupInvalidAccountsResp,
-} from '../types';
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../types';
 import { api } from '../api';
 import {
   Modal,
@@ -67,7 +58,9 @@ export function InvalidAccountAuditModal({
   const [loading, setLoading] = useState(true);
   const confirmDialog = useConfirm();
   const [audit, setAudit] = useState<AccountAuditResp | null>(null);
-  const [filterMode, setFilterMode] = useState<'abnormal' | 'dead' | 'no_drive' | 'all'>('abnormal');
+  const [filterMode, setFilterMode] = useState<'abnormal' | 'dead' | 'no_drive' | 'all'>(
+    'abnormal'
+  );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [cleanupMode, setCleanupMode] = useState<'remove_from_pool' | 'delete_accounts'>(
     poolId ? 'remove_from_pool' : 'delete_accounts'
@@ -86,11 +79,7 @@ export function InvalidAccountAuditModal({
         .filter((it) => it.status === 'dead' && !it.is_drive_primary)
         .map((it) => it.account_id);
       setSelectedIds(autoPick);
-      if (
-        res.dead_count === 0 &&
-        res.no_drive_count === 0 &&
-        res.transient_count === 0
-      ) {
+      if (res.dead_count === 0 && res.no_drive_count === 0 && res.transient_count === 0) {
         setFilterMode('all');
       } else {
         setFilterMode('abnormal');
@@ -172,7 +161,8 @@ export function InvalidAccountAuditModal({
           <div className="text-xs text-ink-muted">
             {audit && (
               <>
-                已勾选 <b className="text-slate-800 dark:text-zinc-100">{selectedIds.length}</b> 个账号
+                已勾选 <b className="text-slate-800 dark:text-zinc-100">{selectedIds.length}</b>{' '}
+                个账号
                 {hasDangling && (
                   <span className="ml-2 text-amber-600 dark:text-amber-400">
                     + {audit.dangling_account_ids.length} 条悬空池引用将自动修剪
@@ -191,12 +181,7 @@ export function InvalidAccountAuditModal({
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               重新检测
             </button>
-            <button
-              type="button"
-              disabled={cleaning}
-              onClick={onClose}
-              className={btnSecondaryCls}
-            >
+            <button type="button" disabled={cleaning} onClick={onClose} className={btnSecondaryCls}>
               关闭
             </button>
             <button
@@ -213,8 +198,8 @@ export function InvalidAccountAuditModal({
               {cleaning
                 ? '清理中...'
                 : cleanupMode === 'remove_from_pool'
-                ? `移出号池 (${selectedIds.length})`
-                : `清理所选账号 (${selectedIds.length})`}
+                  ? `移出号池 (${selectedIds.length})`
+                  : `清理所选账号 (${selectedIds.length})`}
             </button>
           </div>
         </div>
@@ -266,7 +251,8 @@ export function InvalidAccountAuditModal({
               <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-slate-700 dark:text-zinc-200">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  检测到 <b>{audit.dangling_account_ids.length}</b> 条号池悬空账号引用（指向已被删除的账号 ID），点击右下角清理按钮将一并自动修剪。
+                  检测到 <b>{audit.dangling_account_ids.length}</b>{' '}
+                  条号池悬空账号引用（指向已被删除的账号 ID），点击右下角清理按钮将一并自动修剪。
                 </span>
               </div>
             )}
@@ -276,7 +262,8 @@ export function InvalidAccountAuditModal({
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <span>
                   上次清理完成：删除本地账号 <b>{cleanRes.deleted_count}</b>，移出号池{' '}
-                  <b>{cleanRes.removed_from_pool}</b>，修剪悬空引用 <b>{cleanRes.dangling_pruned}</b>
+                  <b>{cleanRes.removed_from_pool}</b>，修剪悬空引用{' '}
+                  <b>{cleanRes.dangling_pruned}</b>
                   {cleanRes.skipped_bound.length > 0 && (
                     <span className="ml-2 text-amber-700 dark:text-amber-300">
                       （已跳过 {cleanRes.skipped_bound.length} 个正在充当网盘主账号的受保护记录）
@@ -406,9 +393,7 @@ export function InvalidAccountAuditModal({
                                     prev.includes(it.account_id) ? prev : [...prev, it.account_id]
                                   );
                                 } else {
-                                  setSelectedIds((prev) =>
-                                    prev.filter((x) => x !== it.account_id)
-                                  );
+                                  setSelectedIds((prev) => prev.filter((x) => x !== it.account_id));
                                 }
                               }}
                               className="rounded border-slate-300 text-red-600 focus:ring-red-500 disabled:opacity-40"

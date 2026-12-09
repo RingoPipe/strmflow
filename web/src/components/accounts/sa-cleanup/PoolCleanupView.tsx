@@ -57,7 +57,8 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
   return (
     <div className="space-y-3">
       <div className="text-xs text-ink-muted">
-        按共享盘、域名群组、GCP 云端 SA、本地记录顺序清理；需先执行 Dry-Run 预览核对清单，不删个人管理员或 GCP 项目。
+        按共享盘、域名群组、GCP 云端 SA、本地记录顺序清理；需先执行 Dry-Run
+        预览核对清单，不删个人管理员或 GCP 项目。
       </div>
 
       <CleanupStageList
@@ -204,7 +205,8 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 {isFreeGroupEmailInput ? (
                   <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      免费 <code>@googlegroups.com</code> 群组可通过阶段 1 从共享盘移出；如需删除群成员请前往网页端。
+                      免费 <code>@googlegroups.com</code> 群组可通过阶段 1
+                      从共享盘移出；如需删除群成员请前往网页端。
                     </span>
                     <a
                       href={freeGroupManageUrl}

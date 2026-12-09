@@ -1,11 +1,6 @@
 import { useState } from 'react';
 import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
-import type {
-  AppConfig,
-  EmbyServerConfig,
-  EmbyTestResult,
-  SyncTask,
-} from '../types';
+import type { AppConfig, EmbyServerConfig, EmbyTestResult, SyncTask } from '../types';
 import { api } from '../api';
 import { useConfigArrayModal } from '../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../hooks/useConfigDraft';
@@ -113,9 +108,10 @@ export function EmbyPluginPanel({
     }
   };
 
-  const inboundBase = `${
-    (config.server.public_url?.trim() || window.location.origin).replace(/\/+$/, '')
-  }/api/webhook/emby`;
+  const inboundBase = `${(config.server.public_url?.trim() || window.location.origin).replace(
+    /\/+$/,
+    ''
+  )}/api/webhook/emby`;
   const hasVisibleWebhookSecret = webhookCfg.callback_secret.trim().length > 0;
   const inboundUrl = hasVisibleWebhookSecret
     ? `${inboundBase}?token=${encodeURIComponent(webhookCfg.callback_secret.trim())}`
@@ -410,9 +406,7 @@ export function EmbyPluginPanel({
               <div className="pt-1">
                 <Switch
                   checked={webhookCfg.push_library_new_to_notify}
-                  onChange={(v) =>
-                    setWebhookCfg({ ...webhookCfg, push_library_new_to_notify: v })
-                  }
+                  onChange={(v) => setWebhookCfg({ ...webhookCfg, push_library_new_to_notify: v })}
                 />
               </div>
             </FormRow>
@@ -522,9 +516,7 @@ export function EmbyPluginPanel({
           >
             <SecretInput
               value={editSrv.item.api_key}
-              onChange={(v) =>
-                setEditSrv({ ...editSrv, item: { ...editSrv.item, api_key: v } })
-              }
+              onChange={(v) => setEditSrv({ ...editSrv, item: { ...editSrv.item, api_key: v } })}
               placeholder={editSrv.idx >= 0 ? '留空保持不变' : '请输入 Emby API Key'}
             />
           </FormRow>
@@ -573,7 +565,8 @@ export function EmbyPluginPanel({
           <FormRow
             label="路径映射"
             tip="将本软件生成的本地 STRM 路径前缀替换为 Emby 容器内的挂载路径前缀"
-           group>
+            group
+          >
             <div className="space-y-2">
               <PathRulesEditor
                 rules={editSrv.item.path_mappings}

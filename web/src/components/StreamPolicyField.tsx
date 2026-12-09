@@ -189,8 +189,8 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                       </span>
                     ) : (
                       <span>
-                        保底生效 <span className="font-mono font-medium">{lockedVal}</span> 流 · 上限{' '}
-                        <span className="font-mono">{effCap}</span> 流 · 均摊{' '}
+                        保底生效 <span className="font-mono font-medium">{lockedVal}</span> 流 ·
+                        上限 <span className="font-mono">{effCap}</span> 流 · 均摊{' '}
                         <span className="font-mono font-medium">
                           {formatPerAccountLoad(lockedVal, carrier.accountCount)}
                         </span>
@@ -310,8 +310,8 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
     const effCap = isLocalMount
       ? 16
       : hasCustomCap
-      ? Math.max(1, Math.min(streamCap, hardCap))
-      : recCap;
+        ? Math.max(1, Math.min(streamCap, hardCap))
+        : recCap;
     const isAuto = !streams || streams <= 0;
     const autoEff = autoMetaDownloadStreams(
       carrier.accountCount,
@@ -445,15 +445,8 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
   }
 
   if (props.mode === 'meta_stream' && props.direction === 'upload') {
-    const {
-      label,
-      tip,
-      writableCount,
-      streams,
-      streamCap,
-      onStreamsChange,
-      onStreamCapChange,
-    } = props;
+    const { label, tip, writableCount, streams, streamCap, onStreamsChange, onStreamCapChange } =
+      props;
 
     const effN = Math.max(1, writableCount);
     const recCap = recommendedCloudWriteStreamCap(effN);
@@ -631,9 +624,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
         {isAuto ? (
           <div className="text-[13px] text-slate-700 dark:text-zinc-200">
             当前自动 <span className="font-mono font-medium">{autoWrite}</span> 流 · 均摊{' '}
-            <span className="font-mono font-medium">
-              {formatPerAccountLoad(activeWrite, effN)}
-            </span>
+            <span className="font-mono font-medium">{formatPerAccountLoad(activeWrite, effN)}</span>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
@@ -671,16 +662,12 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
         )}
 
         {warningText && (
-          <div className="text-xs text-amber-600 dark:text-amber-400">
-            {warningText}
-          </div>
+          <div className="text-xs text-amber-600 dark:text-amber-400">{warningText}</div>
         )}
 
         <div
           className={`text-xs ${
-            writeBlocked
-              ? 'text-amber-600 dark:text-amber-400'
-              : 'text-ink-muted'
+            writeBlocked ? 'text-amber-600 dark:text-amber-400' : 'text-ink-muted'
           }`}
         >
           {writeSourceDesc} · 推荐上限 <span className="font-mono">{recWriteCap}</span> 流

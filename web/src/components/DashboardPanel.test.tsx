@@ -164,9 +164,7 @@ describe('DashboardPanel accessibility', () => {
             movie_count: 12,
             series_count: 4,
             episode_count: 48,
-            libraries: [
-              { id: 'lib-1', name: 'Movies', collection_type: 'movies', item_count: 12 },
-            ],
+            libraries: [{ id: 'lib-1', name: 'Movies', collection_type: 'movies', item_count: 12 }],
           },
         ],
         latest_items: [

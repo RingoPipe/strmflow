@@ -1,12 +1,6 @@
 import { ArrowRight, Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types';
-import {
-  Modal,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
@@ -50,7 +44,8 @@ export function BatchRenameModal({
               </span>
             ) : (
               <span>
-                将修改 <strong className="text-slate-800 dark:text-zinc-100">{changedCount}</strong> / {rows.length} 项
+                将修改 <strong className="text-slate-800 dark:text-zinc-100">{changedCount}</strong>{' '}
+                / {rows.length} 项
               </span>
             )}
           </div>
@@ -61,10 +56,20 @@ export function BatchRenameModal({
             <button
               type="button"
               onClick={() => void handleExecute()}
-              disabled={executing || loading || conflictCount > 0 || changedCount === 0 || Boolean(previewErr)}
+              disabled={
+                executing ||
+                loading ||
+                conflictCount > 0 ||
+                changedCount === 0 ||
+                Boolean(previewErr)
+              }
               className={btnPrimaryCls}
             >
-              {executing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+              {executing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5" />
+              )}
               执行重命名 ({changedCount})
             </button>
           </div>
@@ -97,7 +102,9 @@ export function BatchRenameModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">季号 (S)</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                季号 (S)
+              </label>
               <input
                 type="number"
                 min={0}
@@ -109,7 +116,9 @@ export function BatchRenameModal({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">集数偏移</label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  集数偏移
+                </label>
                 <input
                   type="number"
                   value={ruleState.epOffset}
@@ -118,7 +127,9 @@ export function BatchRenameModal({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">补零位数</label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  补零位数
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -156,7 +167,9 @@ export function BatchRenameModal({
         {ruleState.mode === 'replace' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">查找内容</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                查找内容
+              </label>
               <input
                 value={ruleState.find}
                 onChange={(e) => setRuleField('find', e.target.value)}
@@ -165,7 +178,9 @@ export function BatchRenameModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">替换为</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                替换为
+              </label>
               <input
                 value={ruleState.replace}
                 onChange={(e) => setRuleField('replace', e.target.value)}
@@ -208,7 +223,9 @@ export function BatchRenameModal({
         {ruleState.mode === 'affix' && (
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">添加前缀</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                添加前缀
+              </label>
               <input
                 value={ruleState.prefix}
                 onChange={(e) => setRuleField('prefix', e.target.value)}
@@ -216,7 +233,9 @@ export function BatchRenameModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">添加后缀（扩展名前）</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                添加后缀（扩展名前）
+              </label>
               <input
                 value={ruleState.suffix}
                 onChange={(e) => setRuleField('suffix', e.target.value)}
@@ -224,7 +243,9 @@ export function BatchRenameModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">裁去开头字符数</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                裁去开头字符数
+              </label>
               <input
                 type="number"
                 min={0}
@@ -234,7 +255,9 @@ export function BatchRenameModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">裁去末尾字符数</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                裁去末尾字符数
+              </label>
               <input
                 type="number"
                 min={0}
@@ -249,7 +272,9 @@ export function BatchRenameModal({
         {ruleState.mode === 'sequence' && (
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">名称前缀 ({'{title}'})</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                名称前缀 ({'{title}'})
+              </label>
               <input
                 value={ruleState.title}
                 onChange={(e) => setRuleField('title', e.target.value)}
@@ -258,7 +283,9 @@ export function BatchRenameModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">起始序号</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                起始序号
+              </label>
               <input
                 type="number"
                 min={0}
@@ -269,7 +296,9 @@ export function BatchRenameModal({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">步长</label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  步长
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -279,7 +308,9 @@ export function BatchRenameModal({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">补零</label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  补零
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -291,7 +322,9 @@ export function BatchRenameModal({
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">模板</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                模板
+              </label>
               <input
                 value={ruleState.seqTpl}
                 onChange={(e) => setRuleField('seqTpl', e.target.value)}
@@ -324,7 +357,10 @@ export function BatchRenameModal({
                       : ''
                 }`}
               >
-                <div className="truncate font-mono text-slate-600 dark:text-zinc-400" title={r.old_name}>
+                <div
+                  className="truncate font-mono text-slate-600 dark:text-zinc-400"
+                  title={r.old_name}
+                >
                   {r.old_name}
                 </div>
                 <ArrowRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
@@ -342,7 +378,9 @@ export function BatchRenameModal({
                     {r.new_name}
                   </div>
                   {r.conflict && (
-                    <div className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">{r.conflict}</div>
+                    <div className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">
+                      {r.conflict}
+                    </div>
                   )}
                 </div>
               </div>

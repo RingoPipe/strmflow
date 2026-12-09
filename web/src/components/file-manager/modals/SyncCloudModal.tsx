@@ -1,17 +1,6 @@
 import { FolderSync, Loader2, Play } from 'lucide-react';
-import type {
-  FmEntry,
-  MetaConflictPolicy,
-  MetaDownloadSource,
-  SyncTask,
-} from '../../../types';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import type { FmEntry, MetaConflictPolicy, MetaDownloadSource, SyncTask } from '../../../types';
+import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../UiPrimitives';
 import { SyncCloudAdvancedSection } from './SyncCloudAdvancedSection';
 import { type SyncPresetKey, useSyncCloudModal } from './useSyncCloudModal';
 
@@ -32,22 +21,15 @@ export function SyncCloudModal({
   onDone?: () => void;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const {
-    driveTasks,
-    state,
-    setField,
-    toggleAdvanced,
-    applyPreset,
-    handleTaskSelect,
-    runSync,
-  } = useSyncCloudModal({
-    driveId,
-    selectedItems,
-    tasks,
-    defaultOutputDir,
-    onDone,
-    notify,
-  });
+  const { driveTasks, state, setField, toggleAdvanced, applyPreset, handleTaskSelect, runSync } =
+    useSyncCloudModal({
+      driveId,
+      selectedItems,
+      tasks,
+      defaultOutputDir,
+      onDone,
+      notify,
+    });
 
   const presetCards: { key: SyncPresetKey; title: string; desc: string; disabled?: boolean }[] = [
     {
@@ -93,7 +75,11 @@ export function SyncCloudModal({
               onClick={() => void runSync(true)}
               className={btnSecondaryCls}
             >
-              {state.running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              {state.running ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
               先预演 (Dry-Run)
             </button>
             <button
@@ -136,14 +122,14 @@ export function SyncCloudModal({
                 >
                   <div
                     className={`text-xs font-semibold ${
-                      active ? 'text-blue-700 dark:text-blue-300' : 'text-slate-800 dark:text-zinc-200'
+                      active
+                        ? 'text-blue-700 dark:text-blue-300'
+                        : 'text-slate-800 dark:text-zinc-200'
                     }`}
                   >
                     {p.title}
                   </div>
-                  <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">
-                    {p.desc}
-                  </div>
+                  <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">{p.desc}</div>
                 </button>
               );
             })}
@@ -156,7 +142,11 @@ export function SyncCloudModal({
             <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
               关联同步任务
             </label>
-            <select value={state.taskId} onChange={(e) => handleTaskSelect(e.target.value)} className={selectCls}>
+            <select
+              value={state.taskId}
+              onChange={(e) => handleTaskSelect(e.target.value)}
+              className={selectCls}
+            >
               <option value="">-- 不关联任务，使用自定义参数 --</option>
               {driveTasks.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -172,7 +162,11 @@ export function SyncCloudModal({
             <input
               value={state.outputDir}
               onChange={(e) => setField('outputDir', e.target.value)}
-              placeholder={state.taskId ? '留空自动写入任务输出目录，填路径则改输出到该处' : '/Media/strm/自定义目录'}
+              placeholder={
+                state.taskId
+                  ? '留空自动写入任务输出目录，填路径则改输出到该处'
+                  : '/Media/strm/自定义目录'
+              }
               className={`${inputCls} font-mono`}
             />
           </div>
@@ -270,12 +264,12 @@ export function SyncCloudModal({
                       type="number"
                       min={1}
                       value={state.concurrency}
-                      onChange={(e) => setField('concurrency', Math.max(1, Number(e.target.value) || 1))}
+                      onChange={(e) =>
+                        setField('concurrency', Math.max(1, Number(e.target.value) || 1))
+                      }
                       className={`${inputCls} w-28 font-mono text-xs`}
                     />
-                    <span className="text-[11px] text-ink-muted">
-                      自动调度绑定 SA 号池并发拉取
-                    </span>
+                    <span className="text-[11px] text-ink-muted">自动调度绑定 SA 号池并发拉取</span>
                   </div>
                 </div>
               )}
@@ -295,7 +289,8 @@ export function SyncCloudModal({
                   className={`${inputCls} font-mono text-xs`}
                 />
               </div>
-              {(state.conflictPolicy === 'local_upload' || state.conflictPolicy === 'newer_wins') && (
+              {(state.conflictPolicy === 'local_upload' ||
+                state.conflictPolicy === 'newer_wins') && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     允许回传云端白名单

@@ -1,11 +1,5 @@
 import type { CloudLinkType, StrmMode, SyncTask } from '../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, inputCls, selectCls } from '../UiPrimitives';
 import { previewStrmLine } from './taskFormHelpers';
 
 export function TaskStrmTab({
@@ -20,9 +14,7 @@ export function TaskStrmTab({
       <FormRow label="内容生成模式" required>
         <FieldSelect
           value={editing.strm_mode}
-          onChange={(e) =>
-            onChange({ ...editing, strm_mode: e.target.value as StrmMode })
-          }
+          onChange={(e) => onChange({ ...editing, strm_mode: e.target.value as StrmMode })}
           className={selectCls}
         >
           <option value="local">本地挂载路径</option>
@@ -51,9 +43,7 @@ export function TaskStrmTab({
           <FormRow label="服务地址 (Base URL)" required>
             <FieldInput
               value={editing.cloud_base_url}
-              onChange={(e) =>
-                onChange({ ...editing, cloud_base_url: e.target.value })
-              }
+              onChange={(e) => onChange({ ...editing, cloud_base_url: e.target.value })}
               placeholder="http://192.168.1.10:5244"
               className={`${inputCls} font-mono text-xs`}
             />
@@ -61,18 +51,14 @@ export function TaskStrmTab({
           <FormRow label="附加路径或参数">
             <FieldInput
               value={editing.cloud_url_suffix}
-              onChange={(e) =>
-                onChange({ ...editing, cloud_url_suffix: e.target.value })
-              }
+              onChange={(e) => onChange({ ...editing, cloud_url_suffix: e.target.value })}
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
           <FormRow label="剥离网盘前缀" tip="拼接 URL 前从云端路径开头剥离的字符串">
             <FieldInput
               value={editing.strm_strip_prefix}
-              onChange={(e) =>
-                onChange({ ...editing, strm_strip_prefix: e.target.value })
-              }
+              onChange={(e) => onChange({ ...editing, strm_strip_prefix: e.target.value })}
               placeholder="可选，如 /my-drive"
               className={`${inputCls} font-mono text-xs`}
             />

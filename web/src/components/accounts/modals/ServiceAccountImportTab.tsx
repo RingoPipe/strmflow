@@ -72,10 +72,7 @@ export function ServiceAccountImportTab({
         pool_id: poolMode === 'existing' ? targetPoolId : '',
         new_pool_name: poolMode === 'new' ? newPoolName.trim() : '',
       });
-      notify(
-        'success',
-        `导入完成：新增 ${res.created} 个，更新 ${res.updated} 个 Service Account`
-      );
+      notify('success', `导入完成：新增 ${res.created} 个，更新 ${res.updated} 个 Service Account`);
       setSaText('');
       setLoadedFileCount(0);
       await onImported();
@@ -165,7 +162,11 @@ export function ServiceAccountImportTab({
             <Switch
               checked={readOnlyLock}
               onChange={setReadOnlyLock}
-              label={readOnlyLock ? '开启只读锁（签发 drive.readonly 令牌）' : '允许读写（签发 drive 令牌）'}
+              label={
+                readOnlyLock
+                  ? '开启只读锁（签发 drive.readonly 令牌）'
+                  : '允许读写（签发 drive 令牌）'
+              }
             />
           </div>
         </FormRow>
@@ -238,7 +239,11 @@ export function ServiceAccountImportTab({
             onClick={() => void handleImport()}
             className={btnPrimaryCls}
           >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderUp className="h-3.5 w-3.5" />}
+            {busy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FolderUp className="h-3.5 w-3.5" />
+            )}
             校验私钥并批量导入
           </button>
         </div>

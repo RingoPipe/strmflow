@@ -32,12 +32,7 @@ export function TaskMetaTab({
   onChange: (next: SyncTask) => void;
 }) {
   const drv = drives.find((d) => d.drive_id === editing.drive_id);
-  const carrier = resolveCarrierSummary(
-    drv?.pool_id,
-    drv?.account_id,
-    pools,
-    accounts
-  );
+  const carrier = resolveCarrierSummary(drv?.pool_id, drv?.account_id, pools, accounts);
 
   return (
     <div className="space-y-1">
@@ -132,12 +127,8 @@ export function TaskMetaTab({
           isLocalMount={editing.meta_download_source === 'local_mount'}
           streams={editing.num_threads || 0}
           streamCap={editing.meta_download_cap || 0}
-          onStreamsChange={(next) =>
-            onChange({ ...editing, num_threads: next })
-          }
-          onStreamCapChange={(next) =>
-            onChange({ ...editing, meta_download_cap: next })
-          }
+          onStreamsChange={(next) => onChange({ ...editing, num_threads: next })}
+          onStreamCapChange={(next) => onChange({ ...editing, meta_download_cap: next })}
         />
       )}
       <FormRow label="差异冲突处理" tip="本地与网盘同名元数据内容不一致时的策略">
@@ -157,10 +148,7 @@ export function TaskMetaTab({
           <option value="local_upload">保留本地并上传覆盖网盘</option>
         </FieldSelect>
       </FormRow>
-      <FormRow
-        label="本地独有元数据"
-        tip="视频存在但仅本地有元数据时的处理策略"
-      >
+      <FormRow label="本地独有元数据" tip="视频存在但仅本地有元数据时的处理策略">
         <FieldSelect
           value={editing.local_only_policy}
           onChange={(e) =>
@@ -187,9 +175,7 @@ export function TaskMetaTab({
       <FormRow label="允许上传后缀" fullWidth>
         <FieldInput
           value={editing.upload_meta_whitelist}
-          onChange={(e) =>
-            onChange({ ...editing, upload_meta_whitelist: e.target.value })
-          }
+          onChange={(e) => onChange({ ...editing, upload_meta_whitelist: e.target.value })}
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>

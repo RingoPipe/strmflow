@@ -13,13 +13,7 @@ import type {
   SyncTask,
 } from '../types';
 
-export type AppDomainKey =
-  | 'overview'
-  | 'config'
-  | 'accounts'
-  | 'drives'
-  | 'tasks'
-  | 'approvals';
+export type AppDomainKey = 'overview' | 'config' | 'accounts' | 'drives' | 'tasks' | 'approvals';
 
 export function domainsForCompletedJobs(jobKinds: Iterable<string>): AppDomainKey[] {
   const domains = new Set<AppDomainKey>(['overview']);
@@ -187,9 +181,7 @@ export function useAppDomains(onUnauthorized: () => void) {
           return false;
         }
         const msg =
-          e instanceof Error && e.message
-            ? e.message
-            : '无法连接到后端服务，请检查服务状态后重试';
+          e instanceof Error && e.message ? e.message : '无法连接到后端服务，请检查服务状态后重试';
         setBootstrapError(msg);
         return false;
       } finally {

@@ -3,7 +3,14 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 Write-Host "==> [1/3] Building StrmFlow SaaS Web UI..." -ForegroundColor Cyan
 Set-Location "$root\web"
-pnpm install
+if (Get-Command corepack -ErrorAction SilentlyContinue) {
+    try {
+        corepack enable *> $null
+    } catch {
+        # Ignore if corepack cannot create shims in restricted environments
+    }
+}
+pnpm install --frozen-lockfile
 pnpm run build
 
 Write-Host "==> [2/3] Running Rust Unit Tests & Compiling Release Binary..." -ForegroundColor Cyan
@@ -17,10 +24,10 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 if (Test-Path $vswhere) {
     $vsPath = & $vswhere -latest -property installationPath
     $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
-    cmd /c "`"$vcvars`" && cargo test && cargo build --release"
+    cmd /c "`"$vcvars`" && cargo test --locked && cargo build --release --locked"
 } else {
-    cargo test
-    cargo build --release
+    cargo test --locked
+    cargo build --release --locked
 }
 
 Write-Host "`nBuild Complete! Single executable: $root\target\release\strmflow.exe" -ForegroundColor Green

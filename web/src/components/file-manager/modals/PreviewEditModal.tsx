@@ -1,20 +1,8 @@
 import { useEffect, useState } from 'react';
-import {
-  CheckCircle2,
-  FileCode2,
-  FileText,
-  Image as ImageIcon,
-  Loader2,
-  Save,
-} from 'lucide-react';
+import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { api } from '../../../api';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  textareaCls,
-} from '../../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, textareaCls } from '../../UiPrimitives';
 import { formatBytes } from '../formatBytes';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -93,7 +81,9 @@ export function PreviewEditModal({
       onClose={() => !saving && onClose()}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <span className="text-xs font-mono text-ink-muted truncate">{data?.path || item.path}</span>
+          <span className="text-xs font-mono text-ink-muted truncate">
+            {data?.path || item.path}
+          </span>
           <div className="flex items-center gap-2 shrink-0">
             <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
               关闭
@@ -105,7 +95,11 @@ export function PreviewEditModal({
                 disabled={saving || !canSave}
                 className={btnPrimaryCls}
               >
-                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
                 保存修改
               </button>
             )}

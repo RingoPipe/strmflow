@@ -9,10 +9,7 @@ export function SyncCloudAdvancedSection({
   toggleAdvanced,
 }: {
   state: SyncCloudState;
-  setField: <K extends keyof SyncCloudFormFields>(
-    field: K,
-    value: SyncCloudFormFields[K]
-  ) => void;
+  setField: <K extends keyof SyncCloudFormFields>(field: K, value: SyncCloudFormFields[K]) => void;
   toggleAdvanced: () => void;
 }) {
   return (
@@ -28,13 +25,19 @@ export function SyncCloudAdvancedSection({
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />
             高级 STRM 与过滤参数（模式、链接格式、扩展名、最小体积、排除词）
           </span>
-          {state.showAdvanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          {state.showAdvanced ? (
+            <ChevronDown className="h-4 w-4" />
+          ) : (
+            <ChevronRight className="h-4 w-4" />
+          )}
         </button>
 
         {state.showAdvanced && (
           <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">STRM 模式</label>
+              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                STRM 模式
+              </label>
               <select
                 value={state.strmMode}
                 onChange={(e) => setField('strmMode', e.target.value as StrmMode)}
@@ -163,10 +166,12 @@ export function SyncCloudAdvancedSection({
             }`}
           >
             <span>
-              {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：{state.result.output_dir}
+              {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：
+              {state.result.output_dir}
             </span>
             <span className="font-mono">
-              STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据 ↓{state.result.meta_downloaded}/↑
+              STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据 ↓
+              {state.result.meta_downloaded}/↑
               {state.result.meta_uploaded} · 跳过 {state.result.skipped}
               {state.result.failed > 0 ? ` · 失败 ${state.result.failed}` : ''}
             </span>
@@ -174,7 +179,10 @@ export function SyncCloudAdvancedSection({
           {(state.result.messages.length > 0 || state.result.errors.length > 0) && (
             <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/70 text-[11px] font-mono">
               {state.result.errors.map((err, i) => (
-                <div key={`e-${i}`} className="px-3.5 py-1.5 text-red-600 dark:text-red-400 bg-red-50/40 dark:bg-red-950/20">
+                <div
+                  key={`e-${i}`}
+                  className="px-3.5 py-1.5 text-red-600 dark:text-red-400 bg-red-50/40 dark:bg-red-950/20"
+                >
                   [失败] {err}
                 </div>
               ))}

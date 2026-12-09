@@ -26,12 +26,7 @@ export function PoolDeleteModal({
       onClose={() => !busy && onClose()}
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onClose}
-            className={btnSecondaryCls}
-          >
+          <button type="button" disabled={busy} onClick={onClose} className={btnSecondaryCls}>
             取消
           </button>
           <button
@@ -85,7 +80,8 @@ export function PoolDeleteModal({
                 删除号池 + 同步删除池内本地 SA 记录（仅删本地，不动云端）
               </div>
               <div className="text-[11px] text-ink-muted">
-                仅删除本池独享的 Service Account 本地记录（绝不删个人 OAuth 账号或被其他号池/网盘引用的账号）。
+                仅删除本池独享的 Service Account 本地记录（绝不删个人 OAuth
+                账号或被其他号池/网盘引用的账号）。
               </div>
             </div>
           </label>

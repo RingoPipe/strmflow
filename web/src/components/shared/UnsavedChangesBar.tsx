@@ -39,20 +39,10 @@ export function UnsavedChangesBar({
           <span className="truncate">{message}</span>
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onDiscard}
-            className={btnSecondaryCls}
-          >
+          <button type="button" disabled={saving} onClick={onDiscard} className={btnSecondaryCls}>
             {discardLabel}
           </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onSave}
-            className={btnPrimaryCls}
-          >
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
             <Save className="h-3.5 w-3.5" aria-hidden="true" />
             {saving ? '保存中...' : saveLabel}
           </button>
