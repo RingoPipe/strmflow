@@ -166,7 +166,12 @@ fn collect_due_cron_nodes(
 pub fn tick_cron_workflows(
     coord: &SyncCoordinator,
     fired_minutes: &mut HashMap<String, String>,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+    tasks: &mut tokio::task::JoinSet<()>,
 ) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
     let now_local = Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
     let Ok(workflows) = coord.db.list_workflows() else {
@@ -175,6 +180,9 @@ pub fn tick_cron_workflows(
 
     let sem = coord.workflow_semaphore();
     for wf in workflows.into_iter().filter(|w| w.enabled) {
+        if *shutdown_rx.borrow() {
+            break;
+        }
         let due_nodes = collect_due_cron_nodes(&wf, &now_local, &minute_key, fired_minutes);
         if due_nodes.is_empty() {
             continue;
@@ -182,10 +190,22 @@ pub fn tick_cron_workflows(
         let c = coord.clone();
         let mk = minute_key.clone();
         let sem = std::sync::Arc::clone(&sem);
-        tokio::spawn(async move {
-            let Ok(_permit) = sem.acquire_owned().await else {
+        let mut rx = shutdown_rx.clone();
+        tasks.spawn(async move {
+            if *rx.borrow() {
                 return;
+            }
+            let _permit = tokio::select! {
+                biased;
+                _ = rx.wait_for(|v| *v) => return,
+                res = sem.acquire_owned() => match res {
+                    Ok(p) => p,
+                    Err(_) => return,
+                }
             };
+            if *rx.borrow() {
+                return;
+            }
             let _ = execute_workflow(
                 &c,
                 &wf,

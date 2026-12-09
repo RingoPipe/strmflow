@@ -784,7 +784,9 @@ async fn spawn_concurrency_tracking_server(
                 tokio::time::sleep(hold).await;
                 a.fetch_sub(1, Ordering::SeqCst);
                 let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                    )
                     .await;
             });
         }
@@ -944,22 +946,12 @@ async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
     }
 
     let mut fired_minutes = HashMap::new();
-    tick_cron_workflows(&coord, &mut fired_minutes);
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut cron_tasks = tokio::task::JoinSet::new();
+    tick_cron_workflows(&coord, &mut fired_minutes, &shutdown_rx, &mut cron_tasks);
 
     tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let done = (0..5)
-                .filter(|i| {
-                    db.list_workflow_runs(&format!("wf_cron_cap_{}", i), 5)
-                        .map(|r| !r.is_empty())
-                        .unwrap_or(false)
-                })
-                .count();
-            if done == 5 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        while cron_tasks.join_next().await.is_some() {}
     })
     .await
     .expect("all 5 cron workflows must complete");
