@@ -745,52 +745,63 @@ pub fn validate_mount_sign_file(coord: &SyncCoordinator, raw_path: &str) -> Resu
 pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
     let cfg = coord.db.load_config()?;
     let tasks = coord.db.list_tasks().await?;
+    let coord_c = coord.clone();
 
-    let mut candidates: Vec<String> = Vec::new();
-    for r in &cfg.file_manager_roots {
-        if !r.path.trim().is_empty() {
-            candidates.push(r.path.trim().to_string());
+    tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>> {
+        let mut candidates: Vec<String> = Vec::new();
+        for r in &cfg.file_manager_roots {
+            if !r.path.trim().is_empty() {
+                candidates.push(r.path.trim().to_string());
+            }
         }
-    }
-    if Path::new("/Media").exists() {
-        candidates.push("/Media".to_string());
-    }
-    for t in &tasks {
-        if !t.strm_output_dir.trim().is_empty() {
-            candidates.push(t.strm_output_dir.trim().to_string());
+        if Path::new("/Media").exists() {
+            candidates.push("/Media".to_string());
         }
-        if !t.local_mount_root.trim().is_empty() {
-            candidates.push(t.local_mount_root.trim().to_string());
+        for t in &tasks {
+            if !t.strm_output_dir.trim().is_empty() {
+                candidates.push(t.strm_output_dir.trim().to_string());
+            }
+            if !t.local_mount_root.trim().is_empty() {
+                candidates.push(t.local_mount_root.trim().to_string());
+            }
         }
-    }
-    if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
-        candidates.push(
-            cfg.strm_defaults
-                .default_strm_output_root
-                .trim()
-                .to_string(),
-        );
-    }
+        if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
+            candidates.push(
+                cfg.strm_defaults
+                    .default_strm_output_root
+                    .trim()
+                    .to_string(),
+            );
+        }
 
-    let mut roots: Vec<PathBuf> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    for raw in candidates {
-        let Ok(resolved) = validate_configured_local_root(coord, &raw, false) else {
-            continue;
-        };
-        if seen.insert(resolved.clone()) {
-            roots.push(resolved);
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        for raw in candidates {
+            let Ok(resolved) = validate_configured_local_root(&coord_c, &raw, false) else {
+                continue;
+            };
+            if seen.insert(resolved.clone()) {
+                roots.push(resolved);
+            }
         }
-    }
-    Ok(roots)
+        Ok(roots)
+    })
+    .await
+    .map_err(|e| anyhow!("收集允许本地根目录任务异常: {}", e))?
 }
 
 pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
-    let trimmed = raw_path.trim();
+    let trimmed = raw_path.trim().to_string();
     if trimmed.is_empty() {
         bail!("目录路径不能为空");
     }
-    let resolved = validate_configured_local_root(coord, trimmed, false)?;
+    let coord_c = coord.clone();
+    let trimmed_c = trimmed.clone();
+    let resolved = tokio::task::spawn_blocking(move || {
+        validate_configured_local_root(&coord_c, &trimmed_c, false)
+    })
+    .await
+    .map_err(|e| anyhow!("校验初始化根目录任务异常: {}", e))??;
     let allowed = collect_allowed_local_roots(coord).await?;
     if !allowed.iter().any(|root| root == &resolved) {
         bail!(

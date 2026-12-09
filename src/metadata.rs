@@ -113,6 +113,14 @@ pub fn compute_file_md5(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Async wrapper around [`compute_file_md5`] that offloads streaming file I/O and MD5 hashing
+/// onto Tokio's blocking thread pool.
+pub async fn compute_file_md5_async(path: PathBuf) -> Result<String> {
+    tokio::task::spawn_blocking(move || compute_file_md5(&path))
+        .await
+        .map_err(|e| anyhow::anyhow!("文件 MD5 异步计算任务异常: {}", e))?
+}
+
 const KNOWN_DASH_SUFFIXES: &[&str] = &[
     "-thumb.",
     "-poster.",
@@ -769,6 +777,31 @@ pub fn gc_after_strms_deleted_batch(
     Ok(removed)
 }
 
+/// Async wrapper around [`gc_after_strms_deleted_batch`] that offloads paired orphan GC
+/// directory scans and deletions onto Tokio's blocking thread pool.
+pub async fn gc_after_strms_deleted_batch_async(
+    strm_root: PathBuf,
+    deleted_strm_paths: Vec<PathBuf>,
+    protect_subtitles: bool,
+    clean_empty_folders: bool,
+    dry_run: bool,
+) -> Result<Vec<PathBuf>> {
+    if deleted_strm_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    tokio::task::spawn_blocking(move || {
+        gc_after_strms_deleted_batch(
+            &strm_root,
+            &deleted_strm_paths,
+            protect_subtitles,
+            clean_empty_folders,
+            dry_run,
+        )
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("批量孤儿元数据 GC 异步任务异常: {}", e))?
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SmartFolderDeleteResult {
     pub used_direct_fastpath: bool,
@@ -882,6 +915,30 @@ pub fn smart_delete_local_folder_subtree(
         }
     }
     Ok(res)
+}
+
+/// Async wrapper around [`smart_delete_local_folder_subtree`] that offloads WalkDir subtree
+/// inspection and deletion onto Tokio's blocking thread pool.
+pub async fn smart_delete_local_folder_subtree_async(
+    strm_root: PathBuf,
+    target_folder: PathBuf,
+    managed_meta_exts: HashSet<String>,
+    protect_subtitles: bool,
+    allow_fastpath: bool,
+    dry_run: bool,
+) -> Result<SmartFolderDeleteResult> {
+    tokio::task::spawn_blocking(move || {
+        smart_delete_local_folder_subtree(
+            &strm_root,
+            &target_folder,
+            &managed_meta_exts,
+            protect_subtitles,
+            allow_fastpath,
+            dry_run,
+        )
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("本地目录智能删除异步任务异常: {}", e))?
 }
 
 fn clean_folder_public_assets_from_entries(
@@ -1366,5 +1423,61 @@ mod tests {
         assert!(!show.join("tvshow.nfo").exists());
         assert!(s1.join("CascadeShow - S01E01 - 1080p.zh.ass").exists());
         assert!(!has_any_surviving_main_strm(&show));
+    }
+
+    #[tokio::test]
+    async fn test_metadata_async_wrappers_match_sync_behavior() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // 1. compute_file_md5_async
+        let sample = root.join("sample.nfo");
+        std::fs::write(&sample, b"<movie><title>Async</title></movie>").unwrap();
+        let sync_md5 = compute_file_md5(&sample).unwrap();
+        let async_md5 = compute_file_md5_async(sample.clone()).await.unwrap();
+        assert_eq!(async_md5, sync_md5);
+
+        // 2. smart_delete_local_folder_subtree_async
+        let show = root.join("ShowAsync");
+        std::fs::create_dir_all(show.join("Season 1")).unwrap();
+        std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+        std::fs::write(show.join("Season 1/E01.strm"), b"http://example.com/1").unwrap();
+        std::fs::write(show.join("Season 1/E01.nfo"), b"<ep/>").unwrap();
+        let exts: HashSet<String> = [".nfo".into(), ".jpg".into()].into_iter().collect();
+        let del_res = smart_delete_local_folder_subtree_async(
+            root.to_path_buf(),
+            show.clone(),
+            exts,
+            false,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(del_res.used_direct_fastpath);
+        assert_eq!(del_res.deleted_strm_count, 1);
+        assert!(!show.exists());
+
+        // 3. gc_after_strms_deleted_batch_async
+        let show2 = root.join("ShowGc");
+        let s1 = show2.join("Season 1");
+        std::fs::create_dir_all(&s1).unwrap();
+        let ep = s1.join("ShowGc - S01E01.strm");
+        let nfo = s1.join("ShowGc - S01E01.nfo");
+        std::fs::write(&ep, b"http://example.com/2").unwrap();
+        std::fs::write(&nfo, b"<ep/>").unwrap();
+        std::fs::remove_file(&ep).unwrap();
+
+        let removed = gc_after_strms_deleted_batch_async(
+            root.to_path_buf(),
+            vec![ep],
+            false,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(removed.iter().any(|p| p == &nfo));
+        assert!(!nfo.exists());
     }
 }

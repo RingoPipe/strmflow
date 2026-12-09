@@ -461,11 +461,9 @@ impl MetadataTransferPipeline {
                 }
             }
             let hub = self.gdrive.clone();
-            let db = self.db.clone();
             let accts = w_accts.clone();
             let pkey = write_pool.pool_key.clone();
             let use_resumable = opts.use_resumable;
-            let upsert_now = opts.upsert_node_immediately;
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let upload_res = if use_resumable {
@@ -507,21 +505,7 @@ impl MetadataTransferPipeline {
                 };
 
                 match upload_res {
-                    Ok(up_node) => {
-                        let id_for_rec = up_node.id.clone();
-                        let md5_for_rec = up_node.md5_checksum.clone();
-                        let node_for_upsert = upsert_now.then(|| up_node.clone());
-                        let _ = db
-                            .run_blocking_write(move |db| {
-                                let _ = db.record_self_upload(&id_for_rec, &md5_for_rec);
-                                if let Some(ref n) = node_for_upsert {
-                                    let _ = db.upsert_node(n);
-                                }
-                                Ok(())
-                            })
-                            .await;
-                        (item.rel_path, Ok(up_node))
-                    }
+                    Ok(up_node) => (item.rel_path, Ok(up_node)),
                     Err(e) => (item.rel_path, Err(e.to_string())),
                 }
             }));
@@ -534,6 +518,17 @@ impl MetadataTransferPipeline {
                     Err(err) => errors.push((rel_path, err)),
                 }
             }
+        }
+
+        if opts.upsert_node_immediately && !uploaded_items.is_empty() {
+            let nodes: Vec<CloudNode> = uploaded_items
+                .iter()
+                .map(|(_, node)| node.clone())
+                .collect();
+            let _ = self
+                .db
+                .run_blocking_write(move |db| db.record_self_uploads_and_upsert_nodes(&nodes))
+                .await;
         }
 
         MetaUploadOutcome {
