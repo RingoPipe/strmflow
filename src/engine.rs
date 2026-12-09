@@ -15,7 +15,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
@@ -26,6 +26,7 @@ pub struct JobControl {
     paused: AtomicBool,
     notify: tokio::sync::Notify,
     timing: Mutex<(u64, Option<Instant>)>,
+    children: Mutex<Vec<Weak<JobControl>>>,
 }
 
 impl JobControl {
@@ -35,6 +36,20 @@ impl JobControl {
             paused: AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
             timing: Mutex::new((0, Some(Instant::now()))),
+            children: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Registers a child `JobControl` so that cancelling `self` immediately cancels `child`.
+    /// If `self` is already cancelled, `child` is cancelled immediately with no TOCTOU gap.
+    pub fn link_child(&self, child: &Arc<JobControl>) {
+        {
+            let mut guard = self.children.lock();
+            guard.retain(|w| w.strong_count() > 0);
+            guard.push(Arc::downgrade(child));
+        }
+        if self.is_cancelled() {
+            child.cancel();
         }
     }
 
@@ -65,9 +80,19 @@ impl JobControl {
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        let was_cancelled = self.cancelled.swap(true, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
         self.notify.notify_waiters();
+        if !was_cancelled {
+            let children: Vec<Arc<JobControl>> = {
+                let mut guard = self.children.lock();
+                guard.retain(|w| w.strong_count() > 0);
+                guard.iter().filter_map(|w| w.upgrade()).collect()
+            };
+            for child in children {
+                child.cancel();
+            }
+        }
     }
 
     pub fn elapsed_seconds(&self) -> u64 {
@@ -219,6 +244,8 @@ impl AdaptiveSlotLimiter {
     }
 }
 
+pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -236,6 +263,7 @@ pub struct SyncCoordinator {
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
@@ -260,6 +288,7 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
+        self.control.cancel();
         {
             let mut state = self.state.lock();
             state.jobs.retain(|j| j.id != self.id);
@@ -267,6 +296,24 @@ impl Drop for ActiveJobGuard {
         }
         self.drain_notify.notify_waiters();
         crate::metrics::dec_active_job(&self.kind);
+    }
+}
+
+async fn lock_mutex_cancellable<'a>(
+    mutex: &'a tokio::sync::Mutex<()>,
+    ctrl: Option<&JobControl>,
+) -> Result<tokio::sync::MutexGuard<'a, ()>> {
+    if let Some(c) = ctrl {
+        if c.is_cancelled() {
+            bail!("任务已取消");
+        }
+        tokio::select! {
+            biased;
+            _ = c.cancelled() => bail!("任务已取消"),
+            guard = mutex.lock() => Ok(guard),
+        }
+    } else {
+        Ok(mutex.lock().await)
     }
 }
 
@@ -593,6 +640,7 @@ impl SyncCoordinator {
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             allowed_local_roots: Vec::new(),
         }
@@ -601,6 +649,16 @@ impl SyncCoordinator {
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_local_roots = roots;
         self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_workflow_concurrency(mut self, max_concurrent: usize) -> Self {
+        self.workflow_semaphore = Arc::new(Semaphore::new(max_concurrent.max(1)));
+        self
+    }
+
+    pub fn workflow_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.workflow_semaphore)
     }
 
     pub fn with_log_filter_reloader(self, reloader: LogFilterReloader) -> Self {
@@ -661,8 +719,11 @@ impl SyncCoordinator {
         phase: &str,
     ) -> ActiveJobGuard {
         let id = Uuid::new_v4().to_string();
-        let can_pause = matches!(kind, "tree_pull" | "sa_provision");
-        let can_cancel = matches!(kind, "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision");
+        let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
+        let can_cancel = matches!(
+            kind,
+            "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision" | "workflow"
+        );
         let job = ActiveJob {
             id: id.clone(),
             kind: kind.to_string(),
@@ -978,7 +1039,7 @@ impl SyncCoordinator {
     /// without blocking `drive_locks` for real-time webhooks or incremental syncs.
     /// Lock ordering invariant: ALWAYS acquire `drive_maintenance_locks` BEFORE `drive_locks`,
     /// and NEVER nest `drive_maintenance_locks` with `drive_incremental_locks`.
-    fn maintenance_lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn maintenance_lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.drive_maintenance_locks.lock();
         map.entry(drive_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -1169,7 +1230,7 @@ impl SyncCoordinator {
             let _guard = job_guard;
             let jid = _guard.id().to_string();
             if let Err(e) = coord
-                .pull_drive_full_tree_with_job(&did, Some(&jid), continue_calibrate)
+                .pull_drive_full_tree_with_job(&did, Some(&jid), continue_calibrate, None)
                 .await
             {
                 coord.emit_log("ERROR", "TreeSync", format!("拉取目录树失败 ({}): {}", did, e));
@@ -1178,8 +1239,18 @@ impl SyncCoordinator {
         Ok(true)
     }
 
+    #[allow(dead_code)]
     pub async fn pull_drive_full_tree(&self, drive_id: &str) -> Result<DriveRecord> {
-        self.pull_drive_full_tree_with_job(drive_id, None, false).await
+        self.pull_drive_full_tree_with_control(drive_id, None).await
+    }
+
+    pub async fn pull_drive_full_tree_with_control(
+        &self,
+        drive_id: &str,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<DriveRecord> {
+        self.pull_drive_full_tree_with_job(drive_id, None, false, parent_ctrl)
+            .await
     }
 
     async fn pull_drive_full_tree_with_job(
@@ -1187,9 +1258,10 @@ impl SyncCoordinator {
         drive_id: &str,
         existing_job_id: Option<&str>,
         continue_calibrate: bool,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<DriveRecord> {
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
-        let _maint_guard = maint_lock.lock().await;
+        let _maint_guard = lock_mutex_cancellable(&maint_lock, parent_ctrl).await?;
 
         let drive = self
             .db
@@ -1198,17 +1270,21 @@ impl SyncCoordinator {
         let had_prior_token = !drive.start_page_token.trim().is_empty();
 
         let Some(outcome) = self
-            .pull_drive_full_tree_two_phase(
+            .pull_drive_full_tree_two_phase_with_control(
                 drive_id,
                 existing_job_id,
                 continue_calibrate,
                 had_prior_token,
                 true,
+                parent_ctrl,
             )
             .await?
         else {
             return Ok(drive);
         };
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
 
         let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
         let mut reconcile_all_ok = true;
@@ -1373,15 +1449,20 @@ impl SyncCoordinator {
         acc: &GoogleAccount,
         existing_job_id: Option<&str>,
         continue_calibrate: bool,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<Option<(String, Vec<CloudNode>, String, Option<ActiveJobGuard>)>> {
         let owned_job_guard = if existing_job_id.is_none() {
-            Some(self.begin_job(
+            let g = self.begin_job(
                 "tree_pull",
                 &drive.drive_id,
                 &drive.drive_name,
                 "全量拉取目录树",
                 "正在从 Google Drive 拉取节点列表...",
-            ))
+            );
+            if let Some(p) = parent_ctrl {
+                p.link_child(&g.control());
+            }
+            Some(g)
         } else {
             None
         };
@@ -1392,6 +1473,9 @@ impl SyncCoordinator {
         let ctrl = self
             .get_job_control(&job_id)
             .unwrap_or_else(|| Arc::new(JobControl::new()));
+        if let Some(p) = parent_ctrl {
+            p.link_child(&ctrl);
+        }
 
         let prev_total = if drive.total_nodes > 0 {
             Some(drive.total_nodes as usize)
@@ -1802,10 +1886,43 @@ impl SyncCoordinator {
         defer_window_token: bool,
         maintenance_lock_held: bool,
     ) -> Result<Option<TreeRebuildOutcome>> {
+        self.pull_drive_full_tree_two_phase_with_control(
+            drive_id,
+            existing_job_id,
+            continue_calibrate,
+            defer_window_token,
+            maintenance_lock_held,
+            None,
+        )
+        .await
+    }
+
+    async fn pull_drive_full_tree_two_phase_with_control(
+        &self,
+        drive_id: &str,
+        existing_job_id: Option<&str>,
+        continue_calibrate: bool,
+        defer_window_token: bool,
+        maintenance_lock_held: bool,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<Option<TreeRebuildOutcome>> {
         let _maint_guard = if maintenance_lock_held {
             None
         } else {
-            Some(self.maintenance_lock_for_drive(drive_id).lock_owned().await)
+            let maint_lock = self.maintenance_lock_for_drive(drive_id);
+            if let Some(p) = parent_ctrl {
+                if p.is_cancelled() {
+                    bail!("任务已取消");
+                }
+                let g = tokio::select! {
+                    biased;
+                    _ = p.cancelled() => bail!("任务已取消"),
+                    guard = maint_lock.lock_owned() => guard,
+                };
+                Some(g)
+            } else {
+                Some(maint_lock.lock_owned().await)
+            }
         };
 
         let drive = self
@@ -1820,7 +1937,13 @@ impl SyncCoordinator {
         // Phase 1: Pull Google Drive listing pages WITHOUT holding `drive_locks`.
         let t0 = Instant::now();
         let Some((token_before, nodes, job_id, _owned_guard)) = self
-            .fetch_drive_tree_pages_controlled(&drive, &acc, existing_job_id, continue_calibrate)
+            .fetch_drive_tree_pages_controlled(
+                &drive,
+                &acc,
+                existing_job_id,
+                continue_calibrate,
+                parent_ctrl,
+            )
             .await?
         else {
             return Ok(None);
@@ -2310,7 +2433,18 @@ impl SyncCoordinator {
         trigger_source: &str,
         dry_run: bool,
     ) -> Result<Vec<SyncExecutionStats>> {
-        self.run_drive_incremental_sync_with_job(drive_id, trigger_source, dry_run, None)
+        self.run_drive_incremental_sync_with_control(drive_id, trigger_source, dry_run, None)
+            .await
+    }
+
+    pub async fn run_drive_incremental_sync_with_control(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        dry_run: bool,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<Vec<SyncExecutionStats>> {
+        self.run_drive_incremental_sync_with_job(drive_id, trigger_source, dry_run, None, parent_ctrl)
             .await
     }
 
@@ -2324,7 +2458,11 @@ impl SyncCoordinator {
         trigger_source: &str,
         dry_run: bool,
         existing_job_id: Option<&str>,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<Vec<SyncExecutionStats>> {
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         let initial_drive = self
             .db
             .get_drive(drive_id)?
@@ -2374,13 +2512,17 @@ impl SyncCoordinator {
                 "ManualIncremental" | "WorkflowIncremental" | "TaskIncremental"
             );
         let inc_job = if show_inc_job {
-            Some(self.begin_job(
+            let g = self.begin_job(
                 "drive_inc",
                 &initial_drive.drive_id,
                 &initial_drive.drive_name,
                 if dry_run { "增量演练" } else { "增量同步" },
                 "正在拉取云端增量变更...",
-            ))
+            );
+            if let Some(p) = parent_ctrl {
+                p.link_child(&g.control());
+            }
+            Some(g)
         } else {
             None
         };
@@ -2395,12 +2537,12 @@ impl SyncCoordinator {
         // across an Rclone barrier wait never causes a thundering herd of duplicate `[T0 -> T1]`
         // fetches/refreshes, while still keeping `drive_locks` free for other drive operations.
         let inc_lock = self.incremental_lock_for_drive(drive_id);
-        let mut inc_guard = Some(inc_lock.lock().await);
+        let mut inc_guard = Some(lock_mutex_cancellable(&inc_lock, parent_ctrl).await?);
         let lock = self.lock_for_drive(drive_id);
 
         const MAX_CAS_ATTEMPTS: usize = 3;
         for _attempt in 0..MAX_CAS_ATTEMPTS {
-            let mut drive_guard = Some(lock.lock().await);
+            let mut drive_guard = Some(lock_mutex_cancellable(&lock, parent_ctrl).await?);
 
             let drive = self
                 .db
@@ -2482,17 +2624,21 @@ impl SyncCoordinator {
                     drop(drive_guard.take());
                     drop(inc_guard.take());
                     let _ = self
-                        .pull_drive_full_tree_two_phase(
+                        .pull_drive_full_tree_two_phase_with_control(
                             drive_id,
                             inc_job_id.as_deref(),
                             false,
                             false,
                             false,
+                            parent_ctrl,
                         )
                         .await?
                         .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
                     let mut reconciled = Vec::new();
                     for t in &tasks {
+                        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                            bail!("任务已取消");
+                        }
                         if let Some(ref jid) = inc_job_id {
                             self.update_job_progress(
                                 jid,
@@ -2501,6 +2647,9 @@ impl SyncCoordinator {
                                 None,
                             );
                         }
+                        let task_existing_job = inc_job_id
+                            .as_ref()
+                            .and_then(|jid| self.get_job_control(jid).map(|c| (jid.clone(), c)));
                         match Box::pin(self.run_task_full_sync_core(
                             &t.id,
                             SyncTriggerMode::FullTree,
@@ -2509,7 +2658,7 @@ impl SyncCoordinator {
                             DuplicateStrmPolicy::Skip,
                             Some("TreeRebuildReconcile"),
                             true,
-                            None,
+                            task_existing_job,
                         ))
                         .await
                         {
@@ -3878,6 +4027,29 @@ impl SyncCoordinator {
         dry_run: bool,
         duplicate_policy: DuplicateStrmPolicy,
     ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_with_policy_and_control(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            None,
+        )
+        .await
+    }
+
+    pub async fn run_task_full_sync_with_policy_and_control(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<SyncExecutionStats> {
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         let task_meta = self
             .db
             .get_task(task_id)?
@@ -3903,7 +4075,11 @@ impl SyncCoordinator {
             friendly_action,
             initial_phase,
         );
-        let job_ctx = (task_job.id().to_string(), task_job.control());
+        let ctrl = task_job.control();
+        if let Some(p) = parent_ctrl {
+            p.link_child(&ctrl);
+        }
+        let job_ctx = (task_job.id().to_string(), ctrl);
 
         self.run_task_full_sync_core(
             task_id,
@@ -4079,6 +4255,7 @@ impl SyncCoordinator {
                             "PreTreeSyncCatchup",
                             false,
                             Some(&task_job_id),
+                            Some(&task_ctrl),
                         )
                         .await
                     {
@@ -4185,7 +4362,7 @@ impl SyncCoordinator {
 
         let (stats, pending_downstream) = if !task.drive_id.is_empty() {
             let lock = self.lock_for_drive(&task.drive_id);
-            let _guard = lock.lock().await;
+            let _guard = lock_mutex_cancellable(&lock, Some(&task_ctrl)).await?;
             self.run_task_full_sync_body_locked(
                 task,
                 cfg,
@@ -6438,7 +6615,7 @@ impl SyncCoordinator {
             let jid = _guard.id().to_string();
             let ctrl = _guard.control();
             if let Err(e) = coord
-                .reconcile_drive_duplicates_with_job(&did, &opts, Some((jid, ctrl)))
+                .reconcile_drive_duplicates_with_job(&did, &opts, Some((jid, ctrl)), None)
                 .await
             {
                 coord.emit_log(
@@ -6456,7 +6633,17 @@ impl SyncCoordinator {
         drive_id: &str,
         opts: &DriveDedupeOptions,
     ) -> Result<DriveDedupeReport> {
-        self.reconcile_drive_duplicates_with_job(drive_id, opts, None)
+        self.reconcile_drive_duplicates_with_control(drive_id, opts, None)
+            .await
+    }
+
+    pub async fn reconcile_drive_duplicates_with_control(
+        &self,
+        drive_id: &str,
+        opts: &DriveDedupeOptions,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<DriveDedupeReport> {
+        self.reconcile_drive_duplicates_with_job(drive_id, opts, None, parent_ctrl)
             .await
     }
 
@@ -6465,9 +6652,10 @@ impl SyncCoordinator {
         drive_id: &str,
         opts: &DriveDedupeOptions,
         existing_job: Option<(String, Arc<JobControl>)>,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<DriveDedupeReport> {
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
-        let _maint_guard = maint_lock.lock().await;
+        let _maint_guard = lock_mutex_cancellable(&maint_lock, parent_ctrl).await?;
 
         let drive = self
             .db
@@ -6508,6 +6696,9 @@ impl SyncCoordinator {
 
         let (_owned_dedupe_job, dedupe_job_id, dedupe_ctrl) = if let Some((jid, ctrl)) = existing_job
         {
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
             (None, Some(jid), Some(ctrl))
         } else if !opts.dry_run {
             let init_phase = format!(
@@ -6524,7 +6715,14 @@ impl SyncCoordinator {
             );
             let jid = g.id().to_string();
             let ctrl = g.control();
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
             (Some(g), Some(jid), Some(ctrl))
+        } else if let Some(p) = parent_ctrl {
+            let ctrl = Arc::new(JobControl::new());
+            p.link_child(&ctrl);
+            (None, None, Some(ctrl))
         } else {
             (None, None, None)
         };
@@ -6533,7 +6731,7 @@ impl SyncCoordinator {
         // then immediately drop `drive_locks` before running cloud dedupe mutations.
         let nodes_vec = {
             let lock = self.lock_for_drive(drive_id);
-            let _guard = lock.lock().await;
+            let _guard = lock_mutex_cancellable(&lock, dedupe_ctrl.as_deref()).await?;
             self.db.list_all_drive_nodes(drive_id)?
         };
         let (mut report, rclone_hints) = self
@@ -6668,6 +6866,7 @@ impl SyncCoordinator {
                             "DedupeCatchup",
                             false,
                             dedupe_job_id.as_deref(),
+                            dedupe_ctrl.as_deref(),
                         )
                         .await
                     {
