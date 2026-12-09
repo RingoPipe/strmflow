@@ -57,6 +57,16 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  docs-drift:
+    name: docs-drift
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check documentation and deployment parity
+        run: sh scripts/check-docs-drift.sh
+
   rust-fmt:
     name: rust-fmt
     runs-on: ubuntu-latest
@@ -100,7 +110,7 @@ jobs:
 
       - name: Run Clippy
         # Do not pass `-D warnings` until pre-existing Clippy warnings on `main` are resolved.
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets --locked
 
       - name: Run Rust tests
         run: cargo test --locked
