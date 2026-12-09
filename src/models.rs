@@ -171,6 +171,12 @@ pub struct ServerConfig {
     pub rclone_wait_seconds: u64,
     #[serde(default = "default_fallback_poll")]
     pub fallback_poll_minutes: u64,
+    #[serde(default = "default_metrics_enabled")]
+    pub metrics_enabled: bool,
+    #[serde(default)]
+    pub metrics_token: String,
+    #[serde(default)]
+    pub metrics_loopback_only: bool,
 }
 
 fn default_debounce() -> u64 {
@@ -181,6 +187,9 @@ fn default_rclone_wait() -> u64 {
 }
 fn default_fallback_poll() -> u64 {
     15
+}
+fn default_metrics_enabled() -> bool {
+    true
 }
 
 impl Default for ServerConfig {
@@ -196,6 +205,9 @@ impl Default for ServerConfig {
             debounce_seconds: 5,
             rclone_wait_seconds: 5,
             fallback_poll_minutes: 15,
+            metrics_enabled: true,
+            metrics_token: String::new(),
+            metrics_loopback_only: false,
         }
     }
 }

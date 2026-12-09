@@ -59,7 +59,9 @@ pub struct AccountCallGuard {
 impl AccountCallGuard {
     pub fn mark_success(mut self) {
         self.completed = true;
-        let ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
+        let elapsed = self.started_at.elapsed();
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        crate::metrics::record_gdrive_api_call("success", elapsed);
         let mut guard = self.state.lock();
         let st = guard.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
@@ -75,6 +77,8 @@ impl AccountCallGuard {
 
     pub fn mark_error(mut self) {
         self.completed = true;
+        let elapsed = self.started_at.elapsed();
+        crate::metrics::record_gdrive_api_call("error", elapsed);
         let mut guard = self.state.lock();
         let st = guard.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
@@ -87,6 +91,7 @@ impl AccountCallGuard {
 impl Drop for AccountCallGuard {
     fn drop(&mut self) {
         if !self.completed {
+            crate::metrics::record_gdrive_api_call("aborted", self.started_at.elapsed());
             let mut guard = self.state.lock();
             if let Some(st) = guard.health.get_mut(&self.account_id) {
                 st.inflight = st.inflight.saturating_sub(1);
@@ -560,6 +565,7 @@ impl GoogleDriveHub {
                 wait
             }
         };
+        crate::metrics::record_gdrive_rate_slot_wait(wait_dur);
         if !wait_dur.is_zero() {
             tokio::time::sleep(wait_dur).await;
         }
@@ -948,6 +954,7 @@ impl GoogleDriveHub {
                     }
                     let err_text = resp.text().await.unwrap_or_default();
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
+                        crate::metrics::record_gdrive_retry("GET", "401");
                         let _ = self.get_access_token(acc, true).await;
                         continue;
                     }
@@ -956,12 +963,19 @@ impl GoogleDriveHub {
                             || err_text.contains("userRateLimitExceeded")
                             || status == StatusCode::TOO_MANY_REQUESTS)
                     {
+                        let reason = if status == StatusCode::TOO_MANY_REQUESTS {
+                            "429"
+                        } else {
+                            "403_rate_limit"
+                        };
+                        crate::metrics::record_gdrive_retry("GET", reason);
                         let jitter = rand::thread_rng().gen_range(200..850);
                         let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
                         tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                         continue;
                     }
                     if status.is_server_error() {
+                        crate::metrics::record_gdrive_retry("GET", "5xx");
                         let jitter = rand::thread_rng().gen_range(200..700);
                         let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
                         tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -977,6 +991,7 @@ impl GoogleDriveHub {
                     if attempt == 6 {
                         return Err(e.into());
                     }
+                    crate::metrics::record_gdrive_retry("GET", "network");
                     tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
                 }
             }
@@ -1666,6 +1681,7 @@ impl GoogleDriveHub {
                     }
                     let err_text = resp.text().await.unwrap_or_default();
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
+                        crate::metrics::record_gdrive_retry("PATCH", "401");
                         let _ = self.get_access_token(acc, true).await;
                         continue;
                     }
@@ -1674,12 +1690,19 @@ impl GoogleDriveHub {
                             || err_text.contains("userRateLimitExceeded")
                             || status == StatusCode::TOO_MANY_REQUESTS)
                     {
+                        let reason = if status == StatusCode::TOO_MANY_REQUESTS {
+                            "429"
+                        } else {
+                            "403_rate_limit"
+                        };
+                        crate::metrics::record_gdrive_retry("PATCH", reason);
                         let jitter = rand::thread_rng().gen_range(200..850);
                         let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
                         tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                         continue;
                     }
                     if status.is_server_error() {
+                        crate::metrics::record_gdrive_retry("PATCH", "5xx");
                         let jitter = rand::thread_rng().gen_range(200..700);
                         let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
                         tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -1695,6 +1718,7 @@ impl GoogleDriveHub {
                     if attempt == 6 {
                         return Err(e.into());
                     }
+                    crate::metrics::record_gdrive_retry("PATCH", "network");
                     tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
                 }
             }
@@ -1793,6 +1817,7 @@ impl GoogleDriveHub {
                     }
                     let err_text = resp.text().await.unwrap_or_default();
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
+                        crate::metrics::record_gdrive_retry("POST", "401");
                         let _ = self.get_access_token(acc, true).await;
                         continue;
                     }
@@ -1801,12 +1826,19 @@ impl GoogleDriveHub {
                             || err_text.contains("userRateLimitExceeded")
                             || status == StatusCode::TOO_MANY_REQUESTS)
                     {
+                        let reason = if status == StatusCode::TOO_MANY_REQUESTS {
+                            "429"
+                        } else {
+                            "403_rate_limit"
+                        };
+                        crate::metrics::record_gdrive_retry("POST", reason);
                         let jitter = rand::thread_rng().gen_range(200..850);
                         let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
                         tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                         continue;
                     }
                     if status.is_server_error() {
+                        crate::metrics::record_gdrive_retry("POST", "5xx");
                         let jitter = rand::thread_rng().gen_range(200..700);
                         let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
                         tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -1821,6 +1853,7 @@ impl GoogleDriveHub {
                     if attempt == 6 {
                         return Err(e.into());
                     }
+                    crate::metrics::record_gdrive_retry("POST", "network");
                     tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
                 }
             }
@@ -2124,6 +2157,7 @@ impl GoogleDriveHub {
         cooldown_base_secs: u64,
         raw_err: &str,
     ) {
+        crate::metrics::record_gdrive_pool_error(kind);
         let mut guard = self.state.lock();
         let st = guard.health.entry(account_id.to_string()).or_default();
         let base = cooldown_base_secs.max(5);
