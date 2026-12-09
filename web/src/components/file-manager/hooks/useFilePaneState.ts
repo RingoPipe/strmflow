@@ -8,6 +8,7 @@ import type {
   FilePaneProps,
   SortKey,
 } from '../fileManagerTypes';
+import { getErrorMessage } from '../../../utils/error';
 
 export function useFilePaneState(props: FilePaneProps) {
   const {
@@ -83,6 +84,7 @@ export function useFilePaneState(props: FilePaneProps) {
 
   // Context menu & Drag-over visuals
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const ctxMenuTriggerRef = useRef<HTMLElement | null>(null);
 
   // Modals state
   const [showMkdir, setShowMkdir] = useState(false);
@@ -115,15 +117,24 @@ export function useFilePaneState(props: FilePaneProps) {
   // Clear drop highlight whenever drag finishes globally
 
 
+  const closeContextMenu = useCallback((restoreFocus = false) => {
+    setCtxMenu(null);
+    const trigger = ctxMenuTriggerRef.current;
+    ctxMenuTriggerRef.current = null;
+    if (restoreFocus && trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  }, []);
+
   // Dismiss context menu on scroll (outside click, Escape, Tab, and Arrow keys are handled by PopoverMenu)
   useEffect(() => {
     if (!ctxMenu) return;
-    const onScroll = () => setCtxMenu(null);
+    const onScroll = () => closeContextMenu(false);
     window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [ctxMenu]);
+  }, [ctxMenu, closeContextMenu]);
 
   const loadDirectory = useCallback(
     async (
@@ -172,10 +183,10 @@ export function useFilePaneState(props: FilePaneProps) {
           folderId: resp.current_id,
           readOnly: resp.read_only,
         });
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (isAbortError(e)) return;
         if (loadDirAbortRef.current === ctrl) {
-          setError(e.message || '加载目录失败');
+          setError(getErrorMessage(e, '加载目录失败'));
         }
       } finally {
         if (loadDirAbortRef.current === ctrl) {
@@ -238,8 +249,8 @@ export function useFilePaneState(props: FilePaneProps) {
       await api.fmInitRoot(activeMedium.root_path);
       notify('success', `已创建本地目录：${activeMedium.root_path}`);
       await onMediaChanged();
-    } catch (e: any) {
-      notify('error', e.message || '初始化本地目录失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '初始化本地目录失败'));
     } finally {
       setInitializingRoot(false);
     }
@@ -278,9 +289,9 @@ export function useFilePaneState(props: FilePaneProps) {
         truncated: res.truncated,
         entries: res.entries,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (isAbortError(err)) return;
-      notify('error', err.message || '全局搜索失败');
+      notify('error', getErrorMessage(err, '全局搜索失败'));
     } finally {
       if (searchAbortRef.current === ctrl) {
         setSearchingGlobal(false);
@@ -417,7 +428,6 @@ export function useFilePaneState(props: FilePaneProps) {
   } = useFilePaneActions({
     activeMedium,
     listing,
-    readOnly,
     selectedItems,
     mkdirName,
     setMkdirName,
@@ -428,7 +438,6 @@ export function useFilePaneState(props: FilePaneProps) {
     setRenameTarget,
     setRenameBusy,
     setBusyAction,
-    setSelectedIds,
     refreshCurrent,
     onAnyPaneShouldReload,
     onMediaChanged,
@@ -461,7 +470,7 @@ export function useFilePaneState(props: FilePaneProps) {
         e.preventDefault();
         void handleDelete(selectedItems);
       } else if (e.key === 'Escape') {
-        if (ctxMenu) setCtxMenu(null);
+        if (ctxMenu) closeContextMenu(true);
         else if (selectedIds.size > 0) {
           setSelectedIds(new Set());
           anchorIdxRef.current = null;
@@ -479,6 +488,7 @@ export function useFilePaneState(props: FilePaneProps) {
     selectedIds.size,
     busyAction,
     ctxMenu,
+    closeContextMenu,
     handleDelete,
   ]);
 
@@ -491,40 +501,59 @@ export function useFilePaneState(props: FilePaneProps) {
       setSelectedIds(new Set([entry.id]));
       anchorIdxRef.current = idx;
     }
+    const triggerEl =
+      (e.currentTarget instanceof HTMLElement ? e.currentTarget : null) ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    ctxMenuTriggerRef.current = triggerEl;
     const estW = 216;
     const estH = 340;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-    const triggerEl =
-      (e.currentTarget instanceof HTMLElement ? e.currentTarget : null) ??
-      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setCtxMenu({ x, y, kind: 'item', targetEntry: entry, triggerEl });
-  };
-
-  const openRowContextMenuFromKeyboard = (rowEl: HTMLElement, idx: number, entry: FmEntry) => {
-    onActivatePane();
-    if (!selectedIds.has(entry.id)) {
-      setSelectedIds(new Set([entry.id]));
-      anchorIdxRef.current = idx;
-    }
-    const rect = rowEl.getBoundingClientRect();
-    const estW = 216;
-    const estH = 340;
-    const x = Math.min(rect.left + 48, Math.max(8, window.innerWidth - estW - 8));
-    const y = Math.min(rect.bottom, Math.max(8, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'item', targetEntry: entry, triggerEl: rowEl });
   };
 
   const openBlankContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     onActivatePane();
+    const triggerEl =
+      (e.currentTarget instanceof HTMLElement ? e.currentTarget : null) ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    ctxMenuTriggerRef.current = triggerEl;
     const estW = 200;
     const estH = 210;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-    const triggerEl =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setCtxMenu({ x, y, kind: 'blank', triggerEl });
+  };
+
+  const openRowContextMenuFromElement = (
+    anchorEl: HTMLElement,
+    idx: number,
+    entry: FmEntry
+  ) => {
+    onActivatePane();
+    if (!selectedIds.has(entry.id)) {
+      setSelectedIds(new Set([entry.id]));
+      anchorIdxRef.current = idx;
+    }
+    ctxMenuTriggerRef.current = anchorEl;
+    const rect = anchorEl.getBoundingClientRect();
+    const estW = 216;
+    const estH = 340;
+    const x = Math.max(8, Math.min(rect.right - estW, window.innerWidth - estW - 8));
+    const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - estH - 8));
+    setCtxMenu({ x, y, kind: 'item', targetEntry: entry, triggerEl: anchorEl });
+  };
+
+  const openBlankContextMenuFromElement = (anchorEl: HTMLElement) => {
+    onActivatePane();
+    ctxMenuTriggerRef.current = anchorEl;
+    const rect = anchorEl.getBoundingClientRect();
+    const estW = 200;
+    const estH = 210;
+    const x = Math.max(8, Math.min(rect.left + 16, window.innerWidth - estW - 8));
+    const y = Math.max(8, Math.min(rect.top + 16, window.innerHeight - estH - 8));
+    setCtxMenu({ x, y, kind: 'blank', triggerEl: anchorEl });
   };
 
   const dnd = useDragDropController({
@@ -608,6 +637,7 @@ export function useFilePaneState(props: FilePaneProps) {
     setPathDraft,
     ctxMenu,
     setCtxMenu,
+    closeContextMenu,
     showMkdir,
     setShowMkdir,
     mkdirName,
@@ -651,8 +681,9 @@ export function useFilePaneState(props: FilePaneProps) {
     handleRemoveCustomRoot,
     handleCopyPath,
     openRowContextMenu,
-    openRowContextMenuFromKeyboard,
     openBlankContextMenu,
+    openRowContextMenuFromElement,
+    openBlankContextMenuFromElement,
     localMedia,
     mountMedia,
     gdriveMedia,

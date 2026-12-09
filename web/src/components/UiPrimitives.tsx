@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { PathRule, RegexMappingRule } from '../types';
 import { api } from '../api';
+import { getErrorMessage } from '../utils/error';
 
 export const inputCls =
   'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder:text-ink-subtle shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
@@ -83,6 +84,7 @@ export function Toolbar({
 
 export function Panel({
   title,
+  headingLevel = 'h2',
   right,
   children,
   noPad = false,
@@ -90,16 +92,19 @@ export function Panel({
   className = '',
 }: {
   title?: React.ReactNode;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   right?: React.ReactNode;
   children?: React.ReactNode;
   noPad?: boolean;
   collapsed?: boolean;
   className?: string;
 }) {
-  return (
-    <div
-      className={`w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`}
-    >
+  const headingId = useId();
+  const HeadingTag = headingLevel;
+  const containerClass = `w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`;
+
+  const content = (
+    <>
       {(title || right) && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 ${
@@ -107,9 +112,12 @@ export function Panel({
           }`}
         >
           {title && (
-            <div className="text-[13.5px] font-semibold leading-snug tracking-tight text-slate-800 dark:text-zinc-100">
+            <HeadingTag
+              id={headingId}
+              className="text-[13.5px] font-semibold leading-snug tracking-tight text-slate-800 dark:text-zinc-100"
+            >
               {title}
-            </div>
+            </HeadingTag>
           )}
           {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
         </div>
@@ -123,8 +131,25 @@ export function Panel({
           {children}
         </div>
       )}
-    </div>
+    </>
   );
+
+  if (title) {
+    return (
+      <section aria-labelledby={headingId} className={containerClass}>
+        {content}
+      </section>
+    );
+  }
+
+  return <div className={containerClass}>{content}</div>;
+}
+
+export interface UnderlineTabItem<T extends string> {
+  key: T;
+  label: string;
+  count?: number | string;
+  panelId?: string;
 }
 
 export function UnderlineTabs<T extends string>({
@@ -132,22 +157,60 @@ export function UnderlineTabs<T extends string>({
   active,
   onChange,
   right,
+  ariaLabel,
+  idPrefix,
 }: {
-  tabs: { key: T; label: string; count?: number | string }[];
+  tabs: UnderlineTabItem<T>[];
   active: T;
   onChange: (k: T) => void;
   right?: React.ReactNode;
+  ariaLabel?: string;
+  idPrefix?: string;
 }) {
+  const autoPrefix = useId();
+  const resolvedPrefix = idPrefix ?? autoPrefix;
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const activeIdx = tabs.findIndex((t) => t.key === active);
+  const focusableIdx = activeIdx >= 0 ? activeIdx : 0;
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (tabs.length === 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % tabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    onChange(tabs[nextIdx].key);
+    tabRefs.current[nextIdx]?.focus();
+  };
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 dark:border-zinc-800/90">
-      <div className="flex flex-wrap items-center gap-5">
-        {tabs.map((t) => {
+      <div role="tablist" aria-label={ariaLabel} className="flex flex-wrap items-center gap-5">
+        {tabs.map((t, idx) => {
           const isAct = active === t.key;
+          const tabId = `${resolvedPrefix}-tab-${t.key}`;
           return (
             <button
               key={t.key}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              id={tabId}
               type="button"
+              role="tab"
+              aria-selected={isAct}
+              aria-controls={isAct ? t.panelId : undefined}
+              tabIndex={idx === focusableIdx ? 0 : -1}
               onClick={() => onChange(t.key)}
+              onKeyDown={(e) => handleKeyDown(e, idx)}
               className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 isAct
                   ? 'text-blue-600 dark:text-blue-400 font-semibold'
@@ -167,6 +230,7 @@ export function UnderlineTabs<T extends string>({
                 </span>
               )}
               <span
+                aria-hidden="true"
                 className={`absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-200 ${
                   isAct
                     ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-x-100'
@@ -178,6 +242,27 @@ export function UnderlineTabs<T extends string>({
         })}
       </div>
       {right && <div className="pb-2 flex items-center gap-2">{right}</div>}
+    </div>
+  );
+}
+
+export function TabPanel({
+  id,
+  labelledBy,
+  hidden = false,
+  className = '',
+  children,
+}: {
+  id: string;
+  labelledBy?: string;
+  hidden?: boolean;
+  className?: string;
+  children?: React.ReactNode;
+}) {
+  if (hidden) return null;
+  return (
+    <div id={id} role="tabpanel" aria-labelledby={labelledBy} tabIndex={0} className={className}>
+      {children}
     </div>
   );
 }
@@ -1260,8 +1345,8 @@ export function RegexRulesEditor({
         rules,
       });
       setPreviewOut(res);
-    } catch (e: any) {
-      setPreviewErr(e.message || String(e));
+    } catch (e: unknown) {
+      setPreviewErr(getErrorMessage(e));
     }
   };
 

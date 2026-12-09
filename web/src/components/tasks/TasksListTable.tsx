@@ -40,6 +40,7 @@ import {
 } from '../UiPrimitives';
 import type { DryRunMenuState } from './DryRunMenu';
 import { getEffectiveMappings } from './taskFormHelpers';
+import { getErrorMessage } from '../../utils/error';
 
 export function TasksListTable({
   tasks,
@@ -348,8 +349,8 @@ export function TasksListTable({
                                     await api.cancelJob(activeJob.id);
                                     notify('info', `正在安全停止「${t.name}」...`);
                                     onTriggerJobPoll();
-                                  } catch (e: any) {
-                                    notify('error', e.message);
+                                  } catch (e: unknown) {
+                                    notify('error', getErrorMessage(e));
                                   }
                                 }}
                                 className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded border border-red-200 dark:border-red-800 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors"

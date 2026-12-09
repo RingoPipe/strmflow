@@ -3,7 +3,7 @@ use crate::strm::file_ext_lower;
 use anyhow::Result;
 use md5::{Digest, Md5};
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use walkdir::WalkDir;
@@ -235,8 +235,9 @@ fn is_subtitle_file(name: &str) -> bool {
 }
 
 #[cfg(test)]
-static COUNT_SURVIVING_CALLS_BY_DIR: OnceLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, usize>>> =
-    OnceLock::new();
+static COUNT_SURVIVING_CALLS_BY_DIR: OnceLock<
+    parking_lot::Mutex<std::collections::HashMap<PathBuf, usize>>,
+> = OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn test_count_surviving_calls_for_dir(dir: &Path) -> usize {
@@ -256,10 +257,45 @@ pub(crate) fn test_reset_count_surviving_calls_for_dir(dir: &Path) {
         .remove(dir);
 }
 
+#[cfg(test)]
+static READ_DIR_CALLS_BY_DIR: OnceLock<parking_lot::Mutex<HashMap<PathBuf, usize>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn test_read_dir_calls_for_dir(dir: &Path) -> usize {
+    READ_DIR_CALLS_BY_DIR
+        .get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+        .lock()
+        .get(dir)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) fn test_reset_read_dir_calls_for_dir(dir: &Path) {
+    READ_DIR_CALLS_BY_DIR
+        .get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+        .lock()
+        .remove(dir);
+}
+
+fn tracked_read_dir(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
+    #[cfg(test)]
+    {
+        let map = READ_DIR_CALLS_BY_DIR.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
+        *map.lock().entry(dir.to_path_buf()).or_insert(0) += 1;
+    }
+    std::fs::read_dir(dir)
+}
+
+fn is_ignored_aux_dirname(name_lower: &str) -> bool {
+    matches!(name_lower, "trailers" | "extras" | "sample")
+}
+
 fn is_ignored_auxiliary_subdir(dir: &Path, entry: &walkdir::DirEntry) -> bool {
     if entry.file_type().is_dir() && entry.path() != dir {
         let dn = entry.file_name().to_string_lossy().to_lowercase();
-        if dn == "trailers" || dn == "extras" || dn == "sample" {
+        if is_ignored_aux_dirname(&dn) {
             return true;
         }
     }
@@ -304,6 +340,11 @@ pub fn count_surviving_main_strms(dir: &Path) -> usize {
 /// Early-exit check returning `true` on the first surviving main `.strm` file inside `dir`,
 /// ignoring `trailers/`, `extras/`, and `sample/` subdirectories.
 pub fn has_surviving_main_strm(dir: &Path) -> bool {
+    has_any_surviving_main_strm(dir)
+}
+
+/// Short-circuits on the first surviving non-auxiliary `.strm` file inside `dir`.
+pub fn has_any_surviving_main_strm(dir: &Path) -> bool {
     has_surviving_main_strm_excluding(dir, None)
 }
 
@@ -328,6 +369,41 @@ fn has_surviving_main_strm_excluding(dir: &Path, exclude_path: Option<&Path>) ->
     false
 }
 
+fn has_surviving_main_strm_excluding_set(dir: &Path, excluded: &HashSet<&Path>) -> bool {
+    if !dir.exists() {
+        return false;
+    }
+    for entry in WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|e| !is_ignored_auxiliary_subdir(dir, e))
+        .flatten()
+    {
+        if is_strm_file_entry(&entry) {
+            if !excluded.is_empty() && excluded.contains(entry.path()) {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn matches_any_paired_stem(fname: &str, stems: &HashSet<String>) -> bool {
+    if stems.is_empty() {
+        return false;
+    }
+    for (idx, _) in fname.match_indices(['.', '-']) {
+        if idx == 0 {
+            continue;
+        }
+        let candidate_stem = &fname[..idx];
+        if stems.contains(candidate_stem) && is_paired_to_stem(fname, candidate_stem) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Executes **5-Tier Paired Orphan Metadata GC** after a `.strm` at `deleted_strm_path` has been removed!
 /// Returns list of deleted metadata/folder paths.
 pub fn gc_after_strm_deleted(
@@ -338,6 +414,7 @@ pub fn gc_after_strm_deleted(
     dry_run: bool,
 ) -> Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
+    let mut removed_set: HashSet<PathBuf> = HashSet::new();
     let Some(parent_dir) = deleted_strm_path.parent() else {
         return Ok(removed);
     };
@@ -348,16 +425,19 @@ pub fn gc_after_strm_deleted(
         return Ok(removed);
     };
 
-    // Collect current entries in `parent_dir`
+    // Collect current entries in `parent_dir` (single read_dir scan)
     let mut surviving_strms_in_dir: Vec<String> = Vec::new();
-    let mut entries: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(parent_dir)? {
+    let mut entries: Vec<(PathBuf, String, bool)> = Vec::new();
+    let mut non_ignored_subdirs: Vec<PathBuf> = Vec::new();
+    for entry in tracked_read_dir(parent_dir)? {
         let entry = entry?;
         let p = entry.path();
         if p == deleted_strm_path {
             continue;
         }
-        if p.is_file()
+        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if !is_dir
             && p.extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("strm"))
@@ -366,8 +446,10 @@ pub fn gc_after_strm_deleted(
             if let Some(st) = p.file_stem().and_then(|s| s.to_str()) {
                 surviving_strms_in_dir.push(st.to_string());
             }
+        } else if is_dir && !is_ignored_aux_dirname(&fname.to_lowercase()) {
+            non_ignored_subdirs.push(p.clone());
         }
-        entries.push(p);
+        entries.push((p, fname, is_dir));
     }
 
     // If an identical-stem `.strm` somehow still exists, stop immediately
@@ -376,16 +458,15 @@ pub fn gc_after_strm_deleted(
     }
 
     // -------- Tier 1: Version-Specific Stem Paired Metadata --------
-    for p in &entries {
-        let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
+    for (p, fname, _) in &entries {
         if is_paired_to_stem(fname, stem) {
             if protect_subtitles && is_subtitle_file(fname) {
                 continue;
             }
             remove_path(p, dry_run)?;
-            removed.push(p.clone());
+            if removed_set.insert(p.clone()) {
+                removed.push(p.clone());
+            }
         }
     }
 
@@ -397,19 +478,18 @@ pub fn gc_after_strm_deleted(
                     == Some(shared_prefix.as_str())
         });
         if !any_sibling_version_alive {
-            for p in &entries {
-                if removed.contains(p) || (!dry_run && !p.exists()) {
+            for (p, fname, _) in &entries {
+                if removed_set.contains(p) || (!dry_run && !p.exists()) {
                     continue;
                 }
-                let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
                 if is_paired_to_stem(fname, &shared_prefix) {
                     if protect_subtitles && is_subtitle_file(fname) {
                         continue;
                     }
                     remove_path(p, dry_run)?;
-                    removed.push(p.clone());
+                    if removed_set.insert(p.clone()) {
+                        removed.push(p.clone());
+                    }
                 }
             }
         }
@@ -421,15 +501,20 @@ pub fn gc_after_strm_deleted(
     } else {
         None
     };
-    let has_surviving_in_parent = has_surviving_main_strm_excluding(parent_dir, dry_run_excluded);
+    let has_surviving_in_parent = !surviving_strms_in_dir.is_empty()
+        || non_ignored_subdirs
+            .iter()
+            .any(|sd| has_surviving_main_strm_excluding(sd, dry_run_excluded));
 
     if !has_surviving_in_parent && parent_dir != strm_root && parent_dir.starts_with(strm_root) {
-        clean_folder_public_assets(
+        clean_folder_public_assets_from_entries(
             parent_dir,
+            &entries,
             protect_subtitles,
             clean_empty_folders,
             dry_run,
             &mut removed,
+            &mut removed_set,
         )?;
 
         // Check Tier 5 Show Root (Grandparent directory, e.g. `/Media/Anime/凡人修仙传` when `Season 1` just emptied!)
@@ -439,28 +524,245 @@ pub fn gc_after_strm_deleted(
                 if let Some(season_num) = parse_season_number(parent_dir) {
                     let s_prefix_a = format!("season{:02}-", season_num);
                     let s_prefix_b = format!("season{}-", season_num);
-                    if let Ok(rd) = std::fs::read_dir(show_root) {
+                    if let Ok(rd) = tracked_read_dir(show_root) {
                         for e in rd.flatten() {
                             let sp = e.path();
                             let sn = e.file_name().to_string_lossy().to_lowercase();
                             if sn.starts_with(&s_prefix_a) || sn.starts_with(&s_prefix_b) {
                                 remove_path(&sp, dry_run)?;
-                                removed.push(sp);
+                                if removed_set.insert(sp.clone()) {
+                                    removed.push(sp);
+                                }
                             }
                         }
                     }
                 }
 
                 if !has_surviving_main_strm_excluding(show_root, dry_run_excluded) {
-                    clean_folder_public_assets(
+                    clean_folder_public_assets_dedup(
                         show_root,
                         protect_subtitles,
                         clean_empty_folders,
                         dry_run,
                         &mut removed,
+                        &mut removed_set,
                     )?;
                 }
             }
+        }
+    }
+
+    Ok(removed)
+}
+
+/// Directory-grouped batch **5-Tier Paired Orphan Metadata GC** for bulk `.strm` deletions.
+/// Reads each affected `parent_dir` once and evaluates Tier 1 through Tier 5 per unique
+/// directory and `show_root`, avoiding repeated directory scans and recursive walks.
+pub fn gc_after_strms_deleted_batch(
+    strm_root: &Path,
+    deleted_strm_paths: &[PathBuf],
+    protect_subtitles: bool,
+    clean_empty_folders: bool,
+    dry_run: bool,
+) -> Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+    if deleted_strm_paths.is_empty() {
+        return Ok(removed);
+    }
+
+    let mut removed_set: HashSet<PathBuf> = HashSet::new();
+    let dry_run_excluded_set: HashSet<&Path> = if dry_run {
+        deleted_strm_paths.iter().map(PathBuf::as_path).collect()
+    } else {
+        HashSet::new()
+    };
+
+    // Group deleted `.strm` paths by `parent_dir`
+    let mut by_parent: HashMap<PathBuf, Vec<&Path>> = HashMap::new();
+    for p in deleted_strm_paths {
+        if let Some(parent_dir) = p.parent() {
+            by_parent
+                .entry(parent_dir.to_path_buf())
+                .or_default()
+                .push(p.as_path());
+        }
+    }
+
+    // Process deeper directories first so emptied child dirs are removed before checking parents
+    let mut grouped_dirs: Vec<(PathBuf, Vec<&Path>)> = by_parent.into_iter().collect();
+    grouped_dirs.sort_by(|a, b| {
+        b.0.components()
+            .count()
+            .cmp(&a.0.components().count())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    // Track unique Tier 5 show_roots and any emptied season numbers per show_root
+    let mut affected_show_roots: BTreeMap<PathBuf, BTreeSet<u32>> = BTreeMap::new();
+
+    for (parent_dir, deleted_in_dir) in grouped_dirs {
+        if !parent_dir.exists() {
+            continue;
+        }
+        let deleted_paths_in_dir: HashSet<&Path> = deleted_in_dir.iter().copied().collect();
+
+        // Single read_dir scan for this `parent_dir`
+        let mut surviving_strms_in_dir: HashSet<String> = HashSet::new();
+        let mut entries: Vec<(PathBuf, String, bool)> = Vec::new();
+        let mut non_ignored_subdirs: Vec<PathBuf> = Vec::new();
+        for entry in tracked_read_dir(&parent_dir)? {
+            let entry = entry?;
+            let p = entry.path();
+            if deleted_paths_in_dir.contains(p.as_path()) {
+                continue;
+            }
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if !is_dir
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("strm"))
+                    .unwrap_or(false)
+            {
+                if let Some(st) = p.file_stem().and_then(|s| s.to_str()) {
+                    surviving_strms_in_dir.insert(st.to_string());
+                }
+            } else if is_dir && !is_ignored_aux_dirname(&fname.to_lowercase()) {
+                non_ignored_subdirs.push(p.clone());
+            }
+            entries.push((p, fname, is_dir));
+        }
+
+        // Collect unique stems of deleted `.strm` files whose identical stem is not still alive
+        let mut active_stems: HashSet<String> = HashSet::new();
+        for p in &deleted_in_dir {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if !surviving_strms_in_dir.contains(stem) {
+                    active_stems.insert(stem.to_string());
+                }
+            }
+        }
+        if active_stems.is_empty() {
+            continue;
+        }
+
+        // -------- Tier 1: Version-Specific Stem Paired Metadata --------
+        for (p, fname, _) in &entries {
+            if matches_any_paired_stem(fname, &active_stems) {
+                if protect_subtitles && is_subtitle_file(fname) {
+                    continue;
+                }
+                remove_path(p, dry_run)?;
+                if removed_set.insert(p.clone()) {
+                    removed.push(p.clone());
+                }
+            }
+        }
+
+        // -------- Tier 3: Multi-Version Episode/Movie Shared Prefix Metadata --------
+        let mut surviving_shared_prefixes: HashSet<String> = HashSet::new();
+        for s in &surviving_strms_in_dir {
+            if let Some(pref) = extract_shared_episode_or_base_prefix(s) {
+                surviving_shared_prefixes.insert(pref);
+            }
+        }
+        let mut orphan_shared_prefixes: HashSet<String> = HashSet::new();
+        for stem in &active_stems {
+            if let Some(shared_prefix) = extract_shared_episode_or_base_prefix(stem) {
+                let any_sibling_version_alive = surviving_strms_in_dir.contains(&shared_prefix)
+                    || surviving_shared_prefixes.contains(&shared_prefix);
+                if !any_sibling_version_alive {
+                    orphan_shared_prefixes.insert(shared_prefix);
+                }
+            }
+        }
+        if !orphan_shared_prefixes.is_empty() {
+            for (p, fname, _) in &entries {
+                if removed_set.contains(p) || (!dry_run && !p.exists()) {
+                    continue;
+                }
+                if matches_any_paired_stem(fname, &orphan_shared_prefixes) {
+                    if protect_subtitles && is_subtitle_file(fname) {
+                        continue;
+                    }
+                    remove_path(p, dry_run)?;
+                    if removed_set.insert(p.clone()) {
+                        removed.push(p.clone());
+                    }
+                }
+            }
+        }
+
+        // -------- Tier 4: Season / Movie Folder Public Assets --------
+        let has_surviving_in_parent = !surviving_strms_in_dir.is_empty()
+            || non_ignored_subdirs
+                .iter()
+                .any(|sd| has_surviving_main_strm_excluding_set(sd, &dry_run_excluded_set));
+
+        if !has_surviving_in_parent
+            && parent_dir.as_path() != strm_root
+            && parent_dir.starts_with(strm_root)
+        {
+            clean_folder_public_assets_from_entries(
+                &parent_dir,
+                &entries,
+                protect_subtitles,
+                clean_empty_folders,
+                dry_run,
+                &mut removed,
+                &mut removed_set,
+            )?;
+
+            if let Some(show_root) = parent_dir.parent() {
+                if show_root != strm_root && show_root.starts_with(strm_root) && show_root.exists()
+                {
+                    let seasons = affected_show_roots
+                        .entry(show_root.to_path_buf())
+                        .or_default();
+                    if let Some(season_num) = parse_season_number(&parent_dir) {
+                        seasons.insert(season_num);
+                    }
+                }
+            }
+        }
+    }
+
+    // -------- Tier 5: Show-Root Public Assets (evaluated once per unique show_root) --------
+    for (show_root, emptied_seasons) in affected_show_roots {
+        if !show_root.exists() {
+            continue;
+        }
+        if !emptied_seasons.is_empty() {
+            let prefixes: Vec<String> = emptied_seasons
+                .iter()
+                .flat_map(|&num| [format!("season{:02}-", num), format!("season{}-", num)])
+                .collect();
+            if let Ok(rd) = tracked_read_dir(&show_root) {
+                for e in rd.flatten() {
+                    let sp = e.path();
+                    if removed_set.contains(&sp) {
+                        continue;
+                    }
+                    let sn = e.file_name().to_string_lossy().to_lowercase();
+                    if prefixes.iter().any(|pref| sn.starts_with(pref)) {
+                        remove_path(&sp, dry_run)?;
+                        if removed_set.insert(sp.clone()) {
+                            removed.push(sp);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !has_surviving_main_strm_excluding_set(&show_root, &dry_run_excluded_set) {
+            clean_folder_public_assets_dedup(
+                &show_root,
+                protect_subtitles,
+                clean_empty_folders,
+                dry_run,
+                &mut removed,
+                &mut removed_set,
+            )?;
         }
     }
 
@@ -582,24 +884,26 @@ pub fn smart_delete_local_folder_subtree(
     Ok(res)
 }
 
-fn clean_folder_public_assets(
+fn clean_folder_public_assets_from_entries(
     folder: &Path,
+    entries: &[(PathBuf, String, bool)],
     protect_subtitles: bool,
     clean_empty_folder: bool,
     dry_run: bool,
     removed: &mut Vec<PathBuf>,
+    removed_set: &mut HashSet<PathBuf>,
 ) -> Result<()> {
-    if !folder.exists() {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(folder)? {
-        let entry = entry?;
-        let p = entry.path();
-        let name_lower = entry.file_name().to_string_lossy().to_lowercase();
-        if p.is_dir() {
+    for (p, fname, is_dir) in entries {
+        if removed_set.contains(p) || (!dry_run && !p.exists()) {
+            continue;
+        }
+        let name_lower = fname.to_lowercase();
+        if *is_dir {
             if FOLDER_PUBLIC_SUBDIRS.contains(&name_lower.as_str()) {
-                remove_path(&p, dry_run)?;
-                removed.push(p);
+                remove_path(p, dry_run)?;
+                if removed_set.insert(p.clone()) {
+                    removed.push(p.clone());
+                }
             }
         } else {
             if protect_subtitles && is_subtitle_file(&name_lower) {
@@ -611,21 +915,69 @@ fn clean_folder_public_assets(
                 || name_lower.ends_with("-mediainfo.json")
                 || name_lower.ends_with(".bif")
             {
-                remove_path(&p, dry_run)?;
-                removed.push(p);
+                remove_path(p, dry_run)?;
+                if removed_set.insert(p.clone()) {
+                    removed.push(p.clone());
+                }
             }
         }
     }
 
-    if clean_empty_folder && !dry_run {
-        if let Ok(mut rd) = std::fs::read_dir(folder) {
-            if rd.next().is_none() {
-                let _ = std::fs::remove_dir(folder);
-                removed.push(folder.to_path_buf());
-            }
+    if clean_empty_folder && !dry_run && std::fs::remove_dir(folder).is_ok() {
+        let folder_buf = folder.to_path_buf();
+        if removed_set.insert(folder_buf.clone()) {
+            removed.push(folder_buf);
         }
     }
     Ok(())
+}
+
+fn clean_folder_public_assets_dedup(
+    folder: &Path,
+    protect_subtitles: bool,
+    clean_empty_folder: bool,
+    dry_run: bool,
+    removed: &mut Vec<PathBuf>,
+    removed_set: &mut HashSet<PathBuf>,
+) -> Result<()> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    let mut entries: Vec<(PathBuf, String, bool)> = Vec::new();
+    for entry in tracked_read_dir(folder)? {
+        let entry = entry?;
+        let p = entry.path();
+        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let fname = entry.file_name().to_string_lossy().to_string();
+        entries.push((p, fname, is_dir));
+    }
+    clean_folder_public_assets_from_entries(
+        folder,
+        &entries,
+        protect_subtitles,
+        clean_empty_folder,
+        dry_run,
+        removed,
+        removed_set,
+    )
+}
+
+fn clean_folder_public_assets(
+    folder: &Path,
+    protect_subtitles: bool,
+    clean_empty_folder: bool,
+    dry_run: bool,
+    removed: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let mut removed_set: HashSet<PathBuf> = removed.iter().cloned().collect();
+    clean_folder_public_assets_dedup(
+        folder,
+        protect_subtitles,
+        clean_empty_folder,
+        dry_run,
+        removed,
+        &mut removed_set,
+    )
 }
 
 fn parse_season_number(dir: &Path) -> Option<u32> {
@@ -830,5 +1182,189 @@ mod tests {
         assert!(s1.join("season.nfo").exists());
         assert_eq!(test_count_surviving_calls_for_dir(&s1), 0);
         assert_eq!(test_count_surviving_calls_for_dir(&root.join("Show")), 0);
+    }
+
+    #[test]
+    fn test_batch_gc_200_strms_matches_sequential_and_scans_dir_once() {
+        fn populate_season(root: &Path, include_surviving_ep: bool) -> (PathBuf, Vec<PathBuf>) {
+            let show = root.join("BigShow");
+            let s1 = show.join("Season 1");
+            std::fs::create_dir_all(&s1).unwrap();
+            std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+            std::fs::write(show.join("poster.jpg"), b"show-poster").unwrap();
+            std::fs::write(show.join("season01-poster.jpg"), b"s1-poster").unwrap();
+            std::fs::write(s1.join("season.nfo"), b"<season/>").unwrap();
+            std::fs::write(s1.join("poster.jpg"), b"s1-local").unwrap();
+
+            let mut strm_paths = Vec::with_capacity(200);
+            for i in 1..=200 {
+                let stem = format!("BigShow - S01E{:03} - 1080p", i);
+                let sp = s1.join(format!("{}.strm", stem));
+                std::fs::write(&sp, b"url").unwrap();
+                std::fs::write(s1.join(format!("{}.nfo", stem)), b"nfo").unwrap();
+                std::fs::write(s1.join(format!("{}-thumb.jpg", stem)), b"thumb").unwrap();
+                std::fs::write(s1.join(format!("{}.zh.ass", stem)), b"sub").unwrap();
+                std::fs::write(
+                    s1.join(format!("BigShow - S01E{:03}-poster.jpg", i)),
+                    b"shared",
+                )
+                .unwrap();
+                strm_paths.push(sp);
+            }
+            if include_surviving_ep {
+                let keep_stem = "BigShow - S01E201 - 1080p";
+                std::fs::write(s1.join(format!("{}.strm", keep_stem)), b"keep").unwrap();
+                std::fs::write(s1.join(format!("{}.nfo", keep_stem)), b"keep-nfo").unwrap();
+            }
+            (s1, strm_paths)
+        }
+
+        // Case A: 200 deleted `.strm` files with 1 surviving episode in the same folder
+        let seq_tmp = tempdir().unwrap();
+        let batch_tmp = tempdir().unwrap();
+        let (seq_s1, seq_strms) = populate_season(seq_tmp.path(), true);
+        let (batch_s1, batch_strms) = populate_season(batch_tmp.path(), true);
+
+        for sp in &seq_strms {
+            std::fs::remove_file(sp).unwrap();
+        }
+        for sp in &batch_strms {
+            std::fs::remove_file(sp).unwrap();
+        }
+
+        test_reset_read_dir_calls_for_dir(&seq_s1);
+        test_reset_read_dir_calls_for_dir(&batch_s1);
+
+        let mut seq_removed_rel: BTreeSet<PathBuf> = BTreeSet::new();
+        for sp in &seq_strms {
+            for p in gc_after_strm_deleted(seq_tmp.path(), sp, false, true, false).unwrap() {
+                seq_removed_rel.insert(p.strip_prefix(seq_tmp.path()).unwrap().to_path_buf());
+            }
+        }
+        let batch_removed =
+            gc_after_strms_deleted_batch(batch_tmp.path(), &batch_strms, false, true, false)
+                .unwrap();
+        let batch_removed_rel: BTreeSet<PathBuf> = batch_removed
+            .iter()
+            .map(|p| p.strip_prefix(batch_tmp.path()).unwrap().to_path_buf())
+            .collect();
+
+        assert_eq!(batch_removed_rel, seq_removed_rel);
+        assert_eq!(batch_removed_rel.len(), 200 * 4);
+        assert_eq!(test_read_dir_calls_for_dir(&seq_s1), 200);
+        assert_eq!(test_read_dir_calls_for_dir(&batch_s1), 1);
+        assert!(batch_s1.join("BigShow - S01E201 - 1080p.nfo").exists());
+        assert!(batch_s1.join("season.nfo").exists());
+
+        // Case B: All 200 `.strm` files deleted -> empties Season 1 and cascades to Show Root
+        let seq_tmp2 = tempdir().unwrap();
+        let batch_tmp2 = tempdir().unwrap();
+        let (_seq_s1_2, seq_strms2) = populate_season(seq_tmp2.path(), false);
+        let (batch_s1_2, batch_strms2) = populate_season(batch_tmp2.path(), false);
+
+        for sp in &seq_strms2 {
+            std::fs::remove_file(sp).unwrap();
+        }
+        for sp in &batch_strms2 {
+            std::fs::remove_file(sp).unwrap();
+        }
+
+        test_reset_read_dir_calls_for_dir(&batch_s1_2);
+        let mut seq_removed_rel2: BTreeSet<PathBuf> = BTreeSet::new();
+        for sp in &seq_strms2 {
+            for p in gc_after_strm_deleted(seq_tmp2.path(), sp, false, true, false).unwrap() {
+                seq_removed_rel2.insert(p.strip_prefix(seq_tmp2.path()).unwrap().to_path_buf());
+            }
+        }
+        let batch_removed2 =
+            gc_after_strms_deleted_batch(batch_tmp2.path(), &batch_strms2, false, true, false)
+                .unwrap();
+        let batch_removed_rel2: BTreeSet<PathBuf> = batch_removed2
+            .iter()
+            .map(|p| p.strip_prefix(batch_tmp2.path()).unwrap().to_path_buf())
+            .collect();
+
+        assert_eq!(batch_removed_rel2, seq_removed_rel2);
+        assert_eq!(test_read_dir_calls_for_dir(&batch_s1_2), 1);
+        assert!(!batch_tmp2.path().join("BigShow").exists());
+    }
+
+    #[test]
+    fn test_gc_after_strm_deleted_regression_multiversion_subtitles_dry_run_and_show_cascade() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let show = root.join("CascadeShow");
+        let s1 = show.join("Season 1");
+        let s2 = show.join("Season 2");
+        std::fs::create_dir_all(&s1).unwrap();
+        std::fs::create_dir_all(&s2).unwrap();
+
+        // Show-level and season-level metadata
+        std::fs::write(show.join("tvshow.nfo"), b"<tvshow/>").unwrap();
+        std::fs::write(show.join("season01-poster.jpg"), b"s1p").unwrap();
+        std::fs::write(show.join("season02-poster.jpg"), b"s2p").unwrap();
+        std::fs::write(s1.join("season.nfo"), b"<s1/>").unwrap();
+        std::fs::write(s2.join("season.nfo"), b"<s2/>").unwrap();
+
+        // Season 1: Multi-version E01 (1080p + 2160p) + protected subtitle + E010 false-positive guard
+        let e01_1080 = s1.join("CascadeShow - S01E01 - 1080p.strm");
+        let e01_2160 = s1.join("CascadeShow - S01E01 - 2160p.strm");
+        std::fs::write(&e01_1080, b"u1").unwrap();
+        std::fs::write(&e01_2160, b"u2").unwrap();
+        std::fs::write(s1.join("CascadeShow - S01E01 - 1080p.nfo"), b"n1").unwrap();
+        std::fs::write(s1.join("CascadeShow - S01E01 - 1080p.zh.ass"), b"sub1").unwrap();
+        std::fs::write(s1.join("CascadeShow - S01E01 - 2160p.nfo"), b"n2").unwrap();
+        std::fs::write(s1.join("CascadeShow - S01E01-thumb.jpg"), b"shared").unwrap();
+
+        // Season 2: One surviving episode
+        let s2_e01 = s2.join("CascadeShow - S02E01.strm");
+        std::fs::write(&s2_e01, b"u3").unwrap();
+        std::fs::write(s2.join("CascadeShow - S02E01.nfo"), b"n3").unwrap();
+        assert!(has_any_surviving_main_strm(&show));
+
+        // 1. dry_run = true on 1080p: reports paired files without deleting anything on disk
+        let dry_list = gc_after_strm_deleted(root, &e01_1080, true, true, true).unwrap();
+        assert!(dry_list
+            .iter()
+            .any(|p| p.ends_with("CascadeShow - S01E01 - 1080p.nfo")));
+        assert!(!dry_list
+            .iter()
+            .any(|p| p.ends_with("CascadeShow - S01E01 - 1080p.zh.ass")));
+        assert!(!dry_list
+            .iter()
+            .any(|p| p.ends_with("CascadeShow - S01E01-thumb.jpg")));
+        assert!(s1.join("CascadeShow - S01E01 - 1080p.nfo").exists());
+
+        // 2. Delete 1080p with protect_subtitles = true -> subtitle kept, 2160p & shared thumb kept
+        std::fs::remove_file(&e01_1080).unwrap();
+        gc_after_strm_deleted(root, &e01_1080, true, true, false).unwrap();
+        assert!(!s1.join("CascadeShow - S01E01 - 1080p.nfo").exists());
+        assert!(s1.join("CascadeShow - S01E01 - 1080p.zh.ass").exists());
+        assert!(s1.join("CascadeShow - S01E01 - 2160p.nfo").exists());
+        assert!(s1.join("CascadeShow - S01E01-thumb.jpg").exists());
+
+        // 3. Delete 2160p with protect_subtitles = true -> Season 1 empties, shared thumb + season.nfo +
+        //    season01-poster.jpg removed, protected subtitle preserved (so s1 dir stays), and
+        //    Show tvshow.nfo & Season 2 stay intact!
+        std::fs::remove_file(&e01_2160).unwrap();
+        gc_after_strm_deleted(root, &e01_2160, true, true, false).unwrap();
+        assert!(!s1.join("CascadeShow - S01E01 - 2160p.nfo").exists());
+        assert!(!s1.join("CascadeShow - S01E01-thumb.jpg").exists());
+        assert!(!s1.join("season.nfo").exists());
+        assert!(!show.join("season01-poster.jpg").exists());
+        assert!(s1.join("CascadeShow - S01E01 - 1080p.zh.ass").exists());
+        assert!(show.join("tvshow.nfo").exists());
+        assert!(show.join("season02-poster.jpg").exists());
+        assert!(s2.join("CascadeShow - S02E01.nfo").exists());
+
+        // 4. Delete Season 2 episode -> show_root cascades (tvshow.nfo & season02-poster removed,
+        //    s2 removed, show stays only because protected subtitle inside s1 remains)
+        std::fs::remove_file(&s2_e01).unwrap();
+        gc_after_strm_deleted(root, &s2_e01, true, true, false).unwrap();
+        assert!(!s2.exists());
+        assert!(!show.join("season02-poster.jpg").exists());
+        assert!(!show.join("tvshow.nfo").exists());
+        assert!(s1.join("CascadeShow - S01E01 - 1080p.zh.ass").exists());
+        assert!(!has_any_surviving_main_strm(&show));
     }
 }

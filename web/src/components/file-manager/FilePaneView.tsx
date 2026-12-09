@@ -33,7 +33,7 @@ export function FilePaneView(props: FilePaneProps) {
         isGdrive={ctrl.isGdrive}
         canTransferToPeer={ctrl.canTransferToPeer}
         peerLocation={ctrl.peerLocation}
-        onClose={() => ctrl.setCtxMenu(null)}
+        onClose={ctrl.closeContextMenu}
         onOpenEntry={ctrl.handleOpenEntry}
         onOpenSyncModal={() => ctrl.setShowSyncModal(true)}
         onOpenTransferPicker={(action) => ctrl.setTransferAction(action)}

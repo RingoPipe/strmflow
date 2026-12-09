@@ -16,6 +16,7 @@ import {
   textareaCls,
 } from '../../UiPrimitives';
 import { formatBytes } from '../formatBytes';
+import { getErrorMessage } from '../../../utils/error';
 
 export function PreviewEditModal({
   medium,
@@ -52,8 +53,8 @@ export function PreviewEditModal({
           setContent(res.content);
         }
       })
-      .catch((e: any) => {
-        if (!cancelled) setErr(e.message || '加载预览失败');
+      .catch((e: unknown) => {
+        if (!cancelled) setErr(getErrorMessage(e, '加载预览失败'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -78,8 +79,8 @@ export function PreviewEditModal({
       notify('success', `已保存 ${item.name}`);
       onSaved();
       onClose();
-    } catch (e: any) {
-      notify('error', e.message || '保存失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '保存失败'));
     } finally {
       setSaving(false);
     }
