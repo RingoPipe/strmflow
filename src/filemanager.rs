@@ -834,6 +834,13 @@ pub fn validate_configured_local_root(
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let path = Path::new(trimmed);
+    if is_protected_system_path(path) {
+        bail!(
+            "{}禁止将受保护的系统目录 '{}' 配置为本地根目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
     let operator_restricted = has_operator_allowed_local_roots(coord);
     let operator_bases = if operator_restricted {
         resolve_operator_allowed_local_bases(coord)
