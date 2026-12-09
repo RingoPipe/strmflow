@@ -28,13 +28,12 @@ import type {
 } from '../types';
 import { api, isAbortError } from '../api';
 import {
-  NODE_H,
-  NODE_W,
   WORKFLOW_NODE_CATALOG,
   WorkflowCanvas,
   getNodeMeta,
   isTriggerNode,
 } from './WorkflowCanvas';
+import { autoLayoutGraph } from '../utils/workflowHelpers';
 import {
   Switch,
   btnDangerCls,
@@ -47,51 +46,6 @@ import {
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function autoLayoutGraph(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
-  if (nodes.length === 0) return nodes;
-  const inDeg: Record<string, number> = {};
-  const adj: Record<string, string[]> = {};
-  for (const n of nodes) {
-    inDeg[n.id] = 0;
-    adj[n.id] = [];
-  }
-  for (const e of edges) {
-    if (adj[e.source] && inDeg[e.target] !== undefined) {
-      adj[e.source].push(e.target);
-      inDeg[e.target]++;
-    }
-  }
-  const layer: Record<string, number> = {};
-  const q: string[] = nodes.filter((n) => inDeg[n.id] === 0).map((n) => n.id);
-  for (const id of q) layer[id] = 0;
-  let head = 0;
-  while (head < q.length) {
-    const u = q[head++];
-    for (const v of adj[u] || []) {
-      layer[v] = Math.max(layer[v] ?? 0, (layer[u] ?? 0) + 1);
-      inDeg[v]--;
-      if (inDeg[v] <= 0) q.push(v);
-    }
-  }
-  const buckets: Record<number, WorkflowNode[]> = {};
-  for (const n of nodes) {
-    const l = layer[n.id] ?? 0;
-    if (!buckets[l]) buckets[l] = [];
-    buckets[l].push(n);
-  }
-  const pos: Record<string, { x: number; y: number }> = {};
-  for (const [lStr, group] of Object.entries(buckets)) {
-    const l = Number(lStr);
-    group.forEach((n, idx) => {
-      pos[n.id] = {
-        x: 40 + l * (NODE_W + 84),
-        y: 50 + idx * (NODE_H + 46),
-      };
-    });
-  }
-  return nodes.map((n) => (pos[n.id] ? { ...n, x: pos[n.id].x, y: pos[n.id].y } : n));
 }
 
 function buildStarterTemplate(
