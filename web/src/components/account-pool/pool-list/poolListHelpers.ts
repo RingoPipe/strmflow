@@ -1,0 +1,128 @@
+import type {
+  AccountDriveRole,
+  AccountHealthSnapshot,
+  AccountPool,
+  DriveRecord,
+  GoogleAccount,
+} from '../../../types';
+import type { EditingPoolDraft } from '../../accounts/modals/PoolEditorModal';
+import { recommendPoolSizing } from '../poolScalePresets';
+import type { AccountPoolsController } from '../useAccountPools';
+
+export type PoolTestReport = AccountPoolsController['testReports'][string];
+
+export interface RoleBreakdown {
+  roleMgr: number;
+  roleCm: number;
+  roleContrib: number;
+  roleViewer: number;
+  roleNoAccess: number;
+  roleUnknown: number;
+  writableUnlocked: number;
+  cloudWritableLocked: number;
+}
+
+export interface PoolDriveSelection {
+  boundDrives: DriveRecord[];
+  selectableDrives: DriveRecord[];
+  activeRoleDriveId: string;
+  activeRoleDrive: DriveRecord | undefined;
+  maxBoundNodes: number;
+  poolRec: ReturnType<typeof recommendPoolSizing> | null;
+}
+
+export function resolvePoolMembers(
+  pool: AccountPool,
+  accountMap: Map<string, GoogleAccount>
+): GoogleAccount[] {
+  return pool.account_ids
+    .map((aid) => accountMap.get(aid))
+    .filter((account): account is GoogleAccount => Boolean(account));
+}
+
+export function countHealthyMembers(
+  members: GoogleAccount[],
+  healthMap: Map<string, AccountHealthSnapshot>
+): number {
+  return members.filter(
+    (m) => (healthMap.get(m.id)?.status || 'healthy') === 'healthy' && m.enabled !== false
+  ).length;
+}
+
+export function resolvePoolDrives(
+  pool: AccountPool,
+  drives: DriveRecord[],
+  selectedDriveId?: string
+): PoolDriveSelection {
+  const boundDrives = drives.filter((d) => d.pool_id === pool.id);
+  const selectableDrives = boundDrives.length > 0 ? boundDrives : drives;
+  const activeRoleDriveId = selectedDriveId || selectableDrives[0]?.drive_id || '';
+  const activeRoleDrive = drives.find((d) => d.drive_id === activeRoleDriveId);
+  const maxBoundNodes = boundDrives.reduce((acc, d) => Math.max(acc, d.total_nodes || 0), 0);
+  const poolRec = maxBoundNodes > 0 ? recommendPoolSizing(maxBoundNodes) : null;
+
+  return {
+    boundDrives,
+    selectableDrives,
+    activeRoleDriveId,
+    activeRoleDrive,
+    maxBoundNodes,
+    poolRec,
+  };
+}
+
+export function computeRoleBreakdown(
+  members: GoogleAccount[],
+  activeRoleDriveId: string,
+  roleMap: Map<string, AccountDriveRole>
+): RoleBreakdown {
+  let roleMgr = 0;
+  let roleCm = 0;
+  let roleContrib = 0;
+  let roleViewer = 0;
+  let roleNoAccess = 0;
+  let roleUnknown = 0;
+  let writableUnlocked = 0;
+  let cloudWritableLocked = 0;
+
+  for (const m of members) {
+    const r = activeRoleDriveId ? roleMap.get(`${m.id}::${activeRoleDriveId}`) : undefined;
+    if (!r) {
+      roleUnknown++;
+    } else {
+      if (r.role === 'manager') roleMgr++;
+      else if (r.role === 'content_manager') roleCm++;
+      else if (r.role === 'contributor') roleContrib++;
+      else if (r.role === 'viewer' || r.role === 'commenter') roleViewer++;
+      else if (r.role === 'no_access') roleNoAccess++;
+      else roleUnknown++;
+
+      if (r.can_trash_move) {
+        if (m.enabled !== false && !m.read_only_lock) writableUnlocked++;
+        else if (m.read_only_lock) cloudWritableLocked++;
+      }
+    }
+  }
+
+  return {
+    roleMgr,
+    roleCm,
+    roleContrib,
+    roleViewer,
+    roleNoAccess,
+    roleUnknown,
+    writableUnlocked,
+    cloudWritableLocked,
+  };
+}
+
+export function buildEditingPoolDraft(pool: AccountPool): EditingPoolDraft {
+  return {
+    id: pool.id,
+    name: pool.name,
+    description: pool.description,
+    account_ids: [...pool.account_ids],
+    strategy: pool.strategy,
+    cooldown_base_secs: pool.cooldown_base_secs,
+  };
+}
