@@ -159,6 +159,94 @@ impl OutboundPolicy {
         Ok(parsed)
     }
 
+    /// Validates an outbound proxy URL (`http`, `https`, `socks5`, `socks5h`) against
+    /// SSRF blocking rules and the configured `OutboundPolicy`.
+    ///
+    /// Unlike `validate_url`, proxy URLs are permitted to use `socks5`/`socks5h` schemes
+    /// and may include proxy authentication credentials (`user:pass@host`).
+    pub fn validate_proxy_url(&self, raw_url: &str) -> Result<Url> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            bail!("Proxy URL is empty");
+        }
+        if trimmed.chars().any(|c| c.is_control()) {
+            bail!("Proxy URL contains invalid control characters");
+        }
+
+        let after_scheme = ["https://", "http://", "socks5h://", "socks5://"]
+            .into_iter()
+            .find_map(|prefix| {
+                trimmed
+                    .get(..prefix.len())
+                    .filter(|p| p.eq_ignore_ascii_case(prefix))
+                    .map(|_| &trimmed[prefix.len()..])
+            })
+            .ok_or_else(|| {
+                anyhow!(
+                    "Proxy URL scheme is not allowed (only http, https, socks5, socks5h are permitted)"
+                )
+            })?;
+        if after_scheme.is_empty() || after_scheme.starts_with('/') || after_scheme.starts_with('\\')
+        {
+            bail!("Proxy URL is missing a valid host");
+        }
+
+        let parsed = Url::parse(trimmed).map_err(|_| anyhow!("Invalid proxy URL"))?;
+        match parsed.scheme() {
+            "http" | "https" | "socks5" | "socks5h" => {}
+            scheme => {
+                bail!(
+                    "Proxy URL scheme '{}' is not allowed (only http, https, socks5, socks5h are permitted)",
+                    scheme
+                );
+            }
+        }
+
+        // Non-special URL schemes (`socks5`, `socks5h`) do not run WHATWG IPv4 host
+        // normalization in `url::Url`, which leaves literal IPs (including decimal/hex forms)
+        // as `Host::Domain`. Re-parse the authority with `http://` so IP literals are always
+        // classified and validated identically across all proxy schemes.
+        let host_check_url = match parsed.scheme() {
+            "socks5" | "socks5h" => Url::parse(&format!("http://{}", after_scheme))
+                .map_err(|_| anyhow!("Invalid proxy URL"))?,
+            _ => parsed.clone(),
+        };
+
+        let host = host_check_url
+            .host()
+            .ok_or_else(|| anyhow!("Proxy URL is missing a valid host"))?;
+
+        match host {
+            Host::Ipv4(v4) => {
+                self.check_ip(IpAddr::V4(v4), None)?;
+            }
+            Host::Ipv6(v6) => {
+                self.check_ip(IpAddr::V6(v6), None)?;
+            }
+            Host::Domain(domain) => {
+                let norm = normalize_hostname(domain);
+                if norm.is_empty()
+                    || norm.contains(char::is_whitespace)
+                    || norm.chars().any(|c| c.is_control())
+                {
+                    bail!("Proxy URL contains an invalid host");
+                }
+                if let Ok(ip) = norm.parse::<IpAddr>() {
+                    self.check_ip(ip, None)?;
+                } else if is_blocked_metadata_hostname(&norm) {
+                    bail!(
+                        "Outbound request blocked: destination host '{}' is a disallowed cloud metadata endpoint",
+                        norm
+                    );
+                } else if norm == "localhost" || norm.ends_with(".localhost") {
+                    self.check_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(&norm))?;
+                }
+            }
+        }
+
+        Ok(parsed)
+    }
+
     /// Validates a resolved or literal IP address against unconditional SSRF blocking rules
     /// and (when `block_private_outbound` is enabled) private/loopback rules + allowlist.
     pub fn check_ip(&self, ip: IpAddr, hostname: Option<&str>) -> Result<()> {
@@ -857,5 +945,80 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn validate_proxy_url_enforces_schemes_metadata_and_strict_mode() {
+        let default_policy = OutboundPolicy::default();
+
+        // Supported proxy schemes (including embedded proxy credentials and self-hosted LAN/loopback)
+        for ok in [
+            "http://127.0.0.1:7890",
+            "http://proxyuser:proxypass@127.0.0.1:7890",
+            "https://proxy.example.com:8443",
+            "socks5://192.168.1.50:1080",
+            "socks5h://proxy.internal:1080",
+            "http://localhost:7890",
+        ] {
+            assert!(
+                default_policy.validate_proxy_url(ok).is_ok(),
+                "expected proxy URL to be allowed in default mode: {}",
+                ok
+            );
+        }
+
+        // Disallowed schemes and unconditionally blocked cloud metadata / link-local / unspecified
+        for bad in [
+            "",
+            "ftp://proxy.example.com:21",
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:6379/_INFO",
+            "http:///no-host",
+            "http://169.254.169.254:80",
+            "socks5://169.254.169.254:1080",
+            "http://[::ffff:169.254.169.254]:80",
+            "http://[fd00:ec2::254]:80",
+            "http://metadata.google.internal:80",
+            "http://0.0.0.0:7890",
+        ] {
+            assert!(
+                default_policy.validate_proxy_url(bad).is_err(),
+                "expected proxy URL to be rejected in default mode: {}",
+                bad
+            );
+        }
+
+        // Strict mode blocks loopback and private IPs unless explicitly allowlisted
+        let strict_policy = OutboundPolicy::from_options(true, &[]);
+        for blocked in [
+            "http://127.0.0.1:7890",
+            "http://user:pass@127.0.0.1:7890",
+            "http://[::1]:7890",
+            "http://localhost:7890",
+            "http://sub.localhost:7890",
+            "http://10.0.0.1:7890",
+            "socks5://172.16.0.1:1080",
+            "socks5h://192.168.1.10:1080",
+        ] {
+            assert!(
+                strict_policy.validate_proxy_url(blocked).is_err(),
+                "expected proxy URL to be blocked in strict mode: {}",
+                blocked
+            );
+        }
+
+        let strict_allowlisted = OutboundPolicy::from_options(
+            true,
+            &["192.168.1.10".to_string(), "localhost".to_string()],
+        );
+        assert!(strict_allowlisted
+            .validate_proxy_url("socks5h://192.168.1.10:1080")
+            .is_ok());
+        assert!(strict_allowlisted
+            .validate_proxy_url("http://localhost:7890")
+            .is_ok());
+        assert!(strict_allowlisted
+            .validate_proxy_url("http://169.254.169.254:80")
+            .is_err());
     }
 }
