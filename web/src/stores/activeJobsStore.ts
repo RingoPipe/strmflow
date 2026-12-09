@@ -162,7 +162,7 @@ export function resetActiveJobsStore(): void {
   const hadActiveFlag = hasActiveJobsSnapshot;
   const hadAnnouncement = jobAnnouncementSnapshot !== '';
 
-  reqSeq = 0;
+  reqSeq += 1;
   prevActiveJobsMap = new Map();
   prevJobsSig = '';
   activeJobsSnapshot = [];

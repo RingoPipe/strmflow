@@ -9,6 +9,7 @@ import {
   pollActiveJobs,
   resetActiveJobsStore,
 } from './stores/activeJobsStore';
+import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
 import {
   type AppDomainKey,
@@ -71,6 +72,8 @@ export function App() {
   }, []);
 
   const handleUnauthorized = useCallback(() => {
+    resetOverviewStore();
+    resetActiveJobsStore();
     setAuthRequired(true);
   }, []);
 
@@ -241,6 +244,7 @@ export function App() {
         // Clear client auth state even if the session was already invalidated
       } finally {
         syncSseConnection(false);
+        resetOverviewStore();
         resetActiveJobsStore();
         setAuthRequired(true);
       }
