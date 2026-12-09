@@ -4253,7 +4253,11 @@ async fn fm_search(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmSearchQuery>,
 ) -> ApiResult<filemanager::FmSearchResp> {
-    let resp = filemanager::search_files(&st.coord, &q).map_err(internal_err)?;
+    let coord = st.coord.clone();
+    let resp = tokio::task::spawn_blocking(move || filemanager::search_files(&coord, &q))
+        .await
+        .map_err(|e| internal_err(anyhow::anyhow!("文件搜索任务异常: {}", e)))?
+        .map_err(internal_err)?;
     Ok(Json(resp))
 }
 
@@ -4376,7 +4380,13 @@ async fn fm_compare_strm(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmCompareStrmReq>,
 ) -> ApiResult<filemanager::FmCompareStrmResp> {
-    let resp = filemanager::compare_cloud_vs_local_strm(&st.coord, &req).map_err(internal_err)?;
+    let coord = st.coord.clone();
+    let resp = tokio::task::spawn_blocking(move || {
+        filemanager::compare_cloud_vs_local_strm(&coord, &req)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("STRM 对账任务异常: {}", e)))?
+    .map_err(internal_err)?;
     Ok(Json(resp))
 }
 
@@ -4393,7 +4403,10 @@ async fn fm_notify_refresh(
 async fn fm_local_organize(
     Json(req): Json<filemanager::FmLocalOrganizeReq>,
 ) -> ApiResult<filemanager::FmLocalOrganizeResp> {
-    let resp = filemanager::organize_local_dir(&req).map_err(internal_err)?;
+    let resp = tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&req))
+        .await
+        .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
+        .map_err(internal_err)?;
     Ok(Json(resp))
 }
 

@@ -98,9 +98,18 @@ pub fn evaluate_alive_metadata(
 }
 
 pub fn compute_file_md5(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path)?;
+    use std::io::{BufReader, Read};
+    let file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
     let mut hasher = Md5::new();
-    hasher.update(&bytes);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -225,38 +234,98 @@ fn is_subtitle_file(name: &str) -> bool {
     SUBTITLE_EXTS.contains(&ext.as_str())
 }
 
+#[cfg(test)]
+static COUNT_SURVIVING_CALLS_BY_DIR: OnceLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, usize>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn test_count_surviving_calls_for_dir(dir: &Path) -> usize {
+    COUNT_SURVIVING_CALLS_BY_DIR
+        .get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .get(dir)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) fn test_reset_count_surviving_calls_for_dir(dir: &Path) {
+    COUNT_SURVIVING_CALLS_BY_DIR
+        .get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .remove(dir);
+}
+
+fn is_ignored_auxiliary_subdir(dir: &Path, entry: &walkdir::DirEntry) -> bool {
+    if entry.file_type().is_dir() && entry.path() != dir {
+        let dn = entry.file_name().to_string_lossy().to_lowercase();
+        if dn == "trailers" || dn == "extras" || dn == "sample" {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_strm_file_entry(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_file()
+        && entry
+            .path()
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case("strm"))
+            .unwrap_or(false)
+}
+
 /// Counts surviving main `.strm` files inside `dir` (recursively),
 /// strictly ignoring `trailers/` subfolder so trailer `.strm`s never block folder GC!
 pub fn count_surviving_main_strms(dir: &Path) -> usize {
+    #[cfg(test)]
+    {
+        let map = COUNT_SURVIVING_CALLS_BY_DIR
+            .get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+        *map.lock().entry(dir.to_path_buf()).or_insert(0) += 1;
+    }
     if !dir.exists() {
         return 0;
     }
     let mut count = 0usize;
     for entry in WalkDir::new(dir)
         .into_iter()
-        .filter_entry(|e| {
-            if e.file_type().is_dir() && e.path() != dir {
-                let dn = e.file_name().to_string_lossy().to_lowercase();
-                if dn == "trailers" || dn == "extras" || dn == "sample" {
-                    return false;
-                }
-            }
-            true
-        })
+        .filter_entry(|e| !is_ignored_auxiliary_subdir(dir, e))
         .flatten()
     {
-        if entry.file_type().is_file()
-            && entry
-                .path()
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.eq_ignore_ascii_case("strm"))
-                .unwrap_or(false)
-        {
+        if is_strm_file_entry(&entry) {
             count += 1;
         }
     }
     count
+}
+
+/// Early-exit check returning `true` on the first surviving main `.strm` file inside `dir`,
+/// ignoring `trailers/`, `extras/`, and `sample/` subdirectories.
+pub fn has_surviving_main_strm(dir: &Path) -> bool {
+    has_surviving_main_strm_excluding(dir, None)
+}
+
+fn has_surviving_main_strm_excluding(dir: &Path, exclude_path: Option<&Path>) -> bool {
+    if !dir.exists() {
+        return false;
+    }
+    for entry in WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|e| !is_ignored_auxiliary_subdir(dir, e))
+        .flatten()
+    {
+        if is_strm_file_entry(&entry) {
+            if let Some(excluded) = exclude_path {
+                if entry.path() == excluded {
+                    continue;
+                }
+            }
+            return true;
+        }
+    }
+    false
 }
 
 /// Executes **5-Tier Paired Orphan Metadata GC** after a `.strm` at `deleted_strm_path` has been removed!
@@ -347,12 +416,14 @@ pub fn gc_after_strm_deleted(
     }
 
     // -------- Tier 4 & Tier 5: Season / Movie / Show-Root Public Assets --------
-    let mut surviving_in_parent = count_surviving_main_strms(parent_dir);
-    if dry_run && deleted_strm_path.exists() && surviving_in_parent > 0 {
-        surviving_in_parent -= 1;
-    }
+    let dry_run_excluded = if dry_run {
+        Some(deleted_strm_path)
+    } else {
+        None
+    };
+    let has_surviving_in_parent = has_surviving_main_strm_excluding(parent_dir, dry_run_excluded);
 
-    if surviving_in_parent == 0 && parent_dir != strm_root && parent_dir.starts_with(strm_root) {
+    if !has_surviving_in_parent && parent_dir != strm_root && parent_dir.starts_with(strm_root) {
         clean_folder_public_assets(
             parent_dir,
             protect_subtitles,
@@ -380,11 +451,7 @@ pub fn gc_after_strm_deleted(
                     }
                 }
 
-                let mut surviving_in_show = count_surviving_main_strms(show_root);
-                if dry_run && deleted_strm_path.exists() && surviving_in_show > 0 {
-                    surviving_in_show -= 1;
-                }
-                if surviving_in_show == 0 {
+                if !has_surviving_main_strm_excluding(show_root, dry_run_excluded) {
                     clean_folder_public_assets(
                         show_root,
                         protect_subtitles,
@@ -474,7 +541,7 @@ pub fn smart_delete_local_folder_subtree(
             if let Some(show_root) = target_folder.parent() {
                 if show_root != strm_root
                     && show_root.starts_with(strm_root)
-                    && count_surviving_main_strms(show_root) == 0
+                    && !has_surviving_main_strm(show_root)
                 {
                     let mut extra = Vec::new();
                     let _ = clean_folder_public_assets(
@@ -695,5 +762,73 @@ mod tests {
         assert!(!show_b.join("E01.strm").exists());
         assert!(!show_b.join("E01.nfo").exists());
         assert!(show_b.join("E01.ass").exists());
+    }
+
+    #[test]
+    fn test_compute_file_md5_streaming_matches_in_memory_digest() {
+        let tmp = tempdir().unwrap();
+
+        // Empty file
+        let empty = tmp.path().join("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            compute_file_md5(&empty).unwrap(),
+            "d41d8cd98f00b204e9800998ecf8427e"
+        );
+
+        // Small file
+        let small = tmp.path().join("small.txt");
+        std::fs::write(&small, b"hello world").unwrap();
+        assert_eq!(
+            compute_file_md5(&small).unwrap(),
+            "5eb63bbbe01eeed093cb22bb8f5acdc3"
+        );
+
+        // Multi-chunk file (> 64 KiB buffer)
+        let large = tmp.path().join("large.bin");
+        let payload: Vec<u8> = (0..(200 * 1024)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&large, &payload).unwrap();
+        let expected = format!("{:x}", Md5::digest(&payload));
+        assert_eq!(compute_file_md5(&large).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_has_surviving_main_strm_ignores_auxiliary_dirs_and_gc_uses_it() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+
+        assert!(!has_surviving_main_strm(&root.join("nonexistent")));
+        assert!(!has_surviving_main_strm(root));
+
+        // Auxiliary directories (trailers/extras/sample) must be ignored
+        std::fs::create_dir_all(root.join("Show/trailers")).unwrap();
+        std::fs::create_dir_all(root.join("Show/extras")).unwrap();
+        std::fs::create_dir_all(root.join("Show/sample")).unwrap();
+        std::fs::write(root.join("Show/trailers/t1.strm"), b"u").unwrap();
+        std::fs::write(root.join("Show/extras/e1.strm"), b"u").unwrap();
+        std::fs::write(root.join("Show/sample/s1.strm"), b"u").unwrap();
+        assert!(!has_surviving_main_strm(&root.join("Show")));
+
+        // Real main STRM triggers immediate true
+        let s1 = root.join("Show/Season 1");
+        std::fs::create_dir_all(&s1).unwrap();
+        let ep1 = s1.join("E01.strm");
+        std::fs::write(&ep1, b"u").unwrap();
+        assert!(has_surviving_main_strm(&root.join("Show")));
+        assert!(!has_surviving_main_strm_excluding(
+            &root.join("Show"),
+            Some(&ep1)
+        ));
+
+        // Verify gc_after_strm_deleted uses has_surviving_main_strm (0 count_surviving_main_strms calls)
+        test_reset_count_surviving_calls_for_dir(&s1);
+        test_reset_count_surviving_calls_for_dir(&root.join("Show"));
+        std::fs::write(s1.join("season.nfo"), b"<season/>").unwrap();
+        // Dry-run still sees folder would become empty without deleting files
+        let dry_removed = gc_after_strm_deleted(root, &ep1, false, true, true).unwrap();
+        assert!(dry_removed.iter().any(|p| p.ends_with("season.nfo")));
+        assert!(s1.join("season.nfo").exists());
+        assert_eq!(test_count_surviving_calls_for_dir(&s1), 0);
+        assert_eq!(test_count_surviving_calls_for_dir(&root.join("Show")), 0);
     }
 }

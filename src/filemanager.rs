@@ -3088,12 +3088,18 @@ pub async fn sync_selected_from_cloud(
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let res: Result<()> = async {
-                    if let Some(parent) = item.dst.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
                     if item.use_local_mount {
                         let src = join_rel_path(Path::new(&item.local_mount_root), &item.rel);
-                        std::fs::copy(&src, &item.dst)?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::copy(&src, &dst)?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
                     } else {
                         let bytes = hub
                             .download_file_bytes_pooled(
@@ -3105,7 +3111,16 @@ pub async fn sync_selected_from_cloud(
                                 &item.node.id,
                             )
                             .await?;
-                        std::fs::write(&item.dst, &bytes)?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&dst, &bytes)?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
                     }
                     Ok(())
                 }

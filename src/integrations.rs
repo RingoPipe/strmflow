@@ -353,14 +353,51 @@ impl IntegrationDispatcher {
     }
 
     // ---------------- Cloud Mount Health Probe (`掉盘检测`) ----------------
+    async fn probe_local_with_timeout<F>(
+        sign_file: &str,
+        timeout: Duration,
+        probe_fn: F,
+    ) -> Result<String>
+    where
+        F: FnOnce() -> bool + Send + 'static,
+    {
+        let probe = tokio::task::spawn_blocking(probe_fn);
+        match tokio::time::timeout(timeout, probe).await {
+            Ok(Ok(true)) => Ok(format!("本地标志文件正常 ({})", sign_file)),
+            Ok(Ok(false)) => bail!("本地标志文件不存在（疑似掉盘）: {}", sign_file),
+            Ok(Err(e)) => bail!("本地标志文件检测任务异常 ({}): {}", sign_file, e),
+            Err(_) => bail!(
+                "本地标志文件检测超时（{}s，疑似挂载卡死）: {}",
+                timeout.as_secs(),
+                sign_file
+            ),
+        }
+    }
+
+    async fn check_local_sign_file_with_timeout(
+        sign_file: &str,
+        timeout: Duration,
+    ) -> Result<String> {
+        let sign_path = std::path::PathBuf::from(sign_file);
+        Self::probe_local_with_timeout(sign_file, timeout, move || sign_path.exists()).await
+    }
+
     pub async fn check_mount_rule(&self, rule: &CloudStatusRule) -> Result<String> {
+        self.check_mount_rule_with_timeout(rule, Duration::from_secs(12))
+            .await
+    }
+
+    pub(crate) async fn check_mount_rule_with_timeout(
+        &self,
+        rule: &CloudStatusRule,
+        local_timeout: Duration,
+    ) -> Result<String> {
         let mut checks = Vec::new();
         if !rule.sign_file.trim().is_empty() {
-            let p = Path::new(rule.sign_file.trim());
-            if !p.exists() {
-                bail!("本地标志文件不存在（疑似掉盘）: {}", rule.sign_file);
-            }
-            checks.push(format!("本地标志文件正常 ({})", rule.sign_file));
+            let msg =
+                Self::check_local_sign_file_with_timeout(rule.sign_file.trim(), local_timeout)
+                    .await?;
+            checks.push(msg);
         }
         if !rule.sign_file_url.trim().is_empty() {
             let resp = self
@@ -2130,5 +2167,61 @@ mod tests {
                 "/gd/Anime/Show (2026)".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn test_check_mount_rule_local_sign_file_exists_missing_and_timeout() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let sign_path = tmp.path().join(".mount_ok");
+        std::fs::write(&sign_path, b"ok").unwrap();
+
+        let ok_rule = CloudStatusRule {
+            id: "r1".into(),
+            name: "LocalMount".into(),
+            enabled: true,
+            sign_file: sign_path.to_string_lossy().to_string(),
+            sign_file_url: String::new(),
+        };
+        let ok_msg = dispatcher.check_mount_rule(&ok_rule).await.unwrap();
+        assert!(ok_msg.contains("本地标志文件正常"));
+
+        let missing_rule = CloudStatusRule {
+            id: "r2".into(),
+            name: "MissingMount".into(),
+            enabled: true,
+            sign_file: tmp.path().join("does_not_exist").to_string_lossy().to_string(),
+            sign_file_url: String::new(),
+        };
+        let missing_err = dispatcher.check_mount_rule(&missing_rule).await.unwrap_err();
+        assert!(missing_err.to_string().contains("不存在"));
+
+        // Verify a stalled blocking probe times out cleanly without blocking concurrent Tokio tasks
+        let concurrent_ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticks_bg = concurrent_ticks.clone();
+        let ticker = tokio::spawn(async move {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                ticks_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let timeout_err = IntegrationDispatcher::probe_local_with_timeout(
+            "/mnt/stalled_fuse/.sign",
+            Duration::from_millis(80),
+            || {
+                std::thread::sleep(Duration::from_millis(300));
+                true
+            },
+        )
+        .await
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        ticker.await.unwrap();
+
+        assert!(timeout_err.to_string().contains("超时"));
+        assert!(elapsed < Duration::from_millis(250));
+        assert!(concurrent_ticks.load(std::sync::atomic::Ordering::Relaxed) >= 3);
     }
 }
