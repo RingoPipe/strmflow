@@ -728,7 +728,7 @@ export function WorkflowCanvas({
       )}
 
       {/* Bottom-left quick usage hint */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-slate-500 dark:text-zinc-400 shadow-sm backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
         方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 
@@ -1052,14 +1052,14 @@ export function WorkflowCanvas({
                     }}
                     className={`${
                       isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                    } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
+                    } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-ink-muted hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[11px] text-slate-500 dark:text-zinc-400">
+                  <span className="truncate text-[11px] text-ink-muted">
                     {summarizeNodeConfig(node, driveNameById, taskNameById)}
                   </span>
                   {run && (
@@ -1070,7 +1070,7 @@ export function WorkflowCanvas({
                           ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                           : run.status === 'failed'
                           ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                          : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
+                          : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
                       }`}
                     >
                       {run.status === 'success'

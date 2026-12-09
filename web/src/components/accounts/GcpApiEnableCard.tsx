@@ -119,9 +119,9 @@ export function GcpApiEnableCard({
           className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1"
         >
           {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           )}
           {mode === 'error' && (
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -136,7 +136,7 @@ export function GcpApiEnableCard({
           <button
             type="button"
             onClick={onDismiss}
-            className="text-[11px] text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-100 shrink-0"
+            className="text-[11px] text-ink-muted hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-100 shrink-0"
           >
             收起
           </button>
@@ -145,7 +145,7 @@ export function GcpApiEnableCard({
 
       {expanded && (
         <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5">
-          <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+          <div className="text-[11px] text-ink-muted leading-relaxed">
             {mode === 'error'
               ? '请先在客户端宿主项目控制台开启下列 API（无需重新 OAuth 授权，开启后约 1 分钟可重试）：'
               : '首次使用前需在宿主 GCP 项目手动启用以下 API，后续自动新建的子项目会自动开启：'}
@@ -175,12 +175,12 @@ export function GcpApiEnableCard({
                         </span>
                       )}
                       {!isFailed && item.optionalForOrg && (
-                        <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
+                        <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
                           {highlightOrgGroup ? '群组必开' : '群组可选'}
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                    <div className="text-[10px] text-ink-muted truncate">
                       {item.desc}
                     </div>
                   </div>

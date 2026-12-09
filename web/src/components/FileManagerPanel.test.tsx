@@ -7,7 +7,7 @@ import {
   CompareStrmModal,
   LocalOrganizeModal,
 } from './FileManagerModals';
-import { confirmMock } from '../test/setup';
+import { ConfirmProvider } from './UiPrimitives';
 import {
   installFetchRouter,
   makeDrive,
@@ -78,7 +78,11 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
       'POST /api/fm/move': () => ({ succeeded: 1, failed: 0, errors: [] }),
     });
 
-    render(<FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />);
+    render(
+      <ConfirmProvider>
+        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+      </ConfirmProvider>
+    );
 
     // Wait for file entry to render in left pane
     const rowText = await screen.findByText('Inception.mkv');
@@ -105,14 +109,14 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
       });
     });
 
-    // Delete canceled by window.confirm -> no POST /api/fm/delete
-    confirmMock.mockReturnValueOnce(false);
+    // Delete canceled via ConfirmDialog -> no POST /api/fm/delete
     await user.click(screen.getByTitle('移入回收站 (Del)'));
+    await user.click(await screen.findByRole('button', { name: '取消' }));
     expect(calls.filter((c) => c.url === '/api/fm/delete')).toHaveLength(0);
 
-    // Delete confirmed -> calls POST /api/fm/delete with item_ids
-    confirmMock.mockReturnValueOnce(true);
+    // Delete confirmed via ConfirmDialog -> calls POST /api/fm/delete with item_ids
     await user.click(screen.getByTitle('移入回收站 (Del)'));
+    await user.click(await screen.findByRole('button', { name: '移入回收站' }));
     await waitFor(() => {
       const delCall = calls.find((c) => c.method === 'POST' && c.url === '/api/fm/delete');
       expect(delCall?.body).toEqual({
@@ -252,14 +256,16 @@ describe('FileManagerModals destructive gates', () => {
     });
 
     render(
-      <CompareStrmModal
-        driveId="drv-1"
-        folderId="folder-1"
-        cloudPath="/Movies"
-        tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' })]}
-        onClose={vi.fn()}
-        notify={notify}
-      />
+      <ConfirmProvider>
+        <CompareStrmModal
+          driveId="drv-1"
+          folderId="folder-1"
+          cloudPath="/Movies"
+          tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' })]}
+          onClose={vi.fn()}
+          notify={notify}
+        />
+      </ConfirmProvider>
     );
 
     // Switch to orphan tab after initial auto-compare
@@ -267,14 +273,14 @@ describe('FileManagerModals destructive gates', () => {
     await user.click(orphanTab);
     expect(await screen.findByText('Orphan.strm')).toBeInTheDocument();
 
-    // Cancel confirmation -> no delete call
-    confirmMock.mockReturnValueOnce(false);
+    // Cancel confirmation via ConfirmDialog -> no delete call
     await user.click(screen.getByRole('button', { name: /清理全部孤儿/ }));
+    await user.click(await screen.findByRole('button', { name: '取消' }));
     expect(calls.filter((c) => c.url === '/api/fm/delete')).toHaveLength(0);
 
-    // Confirm -> calls POST /api/fm/delete with orphan paths
-    confirmMock.mockReturnValueOnce(true);
+    // Confirm via ConfirmDialog -> calls POST /api/fm/delete with orphan paths
     await user.click(screen.getByRole('button', { name: /清理全部孤儿/ }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       const delCall = calls.find((c) => c.url === '/api/fm/delete');
       expect(delCall?.body).toEqual({

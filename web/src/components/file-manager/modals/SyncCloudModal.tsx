@@ -330,7 +330,7 @@ export function SyncCloudModal({
       onClose={onClose}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+          <span className="text-[11px] text-ink-muted">
             可先点「预演」核对将生成的 STRM 与元数据变动，再执行落盘。
           </span>
           <div className="flex items-center gap-2 shrink-0">
@@ -391,7 +391,7 @@ export function SyncCloudModal({
                   >
                     {p.title}
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                  <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">
                     {p.desc}
                   </div>
                 </button>
@@ -523,7 +523,7 @@ export function SyncCloudModal({
                       onChange={(e) => setField('concurrency', Math.max(1, Number(e.target.value) || 1))}
                       className={`${inputCls} w-28 font-mono text-xs`}
                     />
-                    <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    <span className="text-[11px] text-ink-muted">
                       自动调度绑定 SA 号池并发拉取
                     </span>
                   </div>
@@ -569,7 +569,7 @@ export function SyncCloudModal({
             className="w-full flex items-center justify-between px-3.5 py-2.5 bg-slate-50/70 dark:bg-zinc-900/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
           >
             <span className="inline-flex items-center gap-1.5">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+              <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />
               高级 STRM 与过滤参数（模式、链接格式、扩展名、最小体积、排除词）
             </span>
             {state.showAdvanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}

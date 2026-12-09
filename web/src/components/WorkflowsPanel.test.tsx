@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowsPanel } from './WorkflowsPanel';
+import { ConfirmProvider } from './UiPrimitives';
 import { clipboardWriteTextMock } from '../test/setup';
 import {
   installFetchRouter,
@@ -57,13 +58,15 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     });
 
     render(
-      <WorkflowsPanel
-        config={makeConfig()}
-        drives={[makeDrive()]}
-        tasks={[makeTask()]}
-        onTriggerJobPoll={vi.fn()}
-        notify={notify}
-      />
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={notify}
+        />
+      </ConfirmProvider>
     );
 
     // Wait for workflow to load and display webhook URL in default inspector

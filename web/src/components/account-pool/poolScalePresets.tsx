@@ -144,7 +144,7 @@ export function HealthBadge({ health }: { health?: AccountHealthSnapshot }) {
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-[11px] font-medium text-ink-muted">
       已禁用
     </span>
   );

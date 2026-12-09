@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { TasksPanel } from './TasksPanel';
+import { ConfirmProvider } from './UiPrimitives';
 import {
   installFetchRouter,
   makeAccount,
@@ -35,20 +36,22 @@ describe('TasksPanel interactive flows', () => {
     });
 
     render(
-      <TasksPanel
-        tasks={[]}
-        drives={[makeDrive()]}
-        pools={[]}
-        accounts={[makeAccount()]}
-        config={cfg}
-        activeJobs={[]}
-        presetDraft={null}
-        onClearPresetDraft={vi.fn()}
-        onOpenDriveDuplicates={vi.fn()}
-        onRefreshAll={onRefreshAll}
-        onTriggerJobPoll={vi.fn()}
-        notify={notify}
-      />
+      <ConfirmProvider>
+        <TasksPanel
+          tasks={[]}
+          drives={[makeDrive()]}
+          pools={[]}
+          accounts={[makeAccount()]}
+          config={cfg}
+          activeJobs={[]}
+          presetDraft={null}
+          onClearPresetDraft={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRefreshAll={onRefreshAll}
+          onTriggerJobPoll={vi.fn()}
+          notify={notify}
+        />
+      </ConfirmProvider>
     );
 
     // Open New Task modal
@@ -117,20 +120,22 @@ describe('TasksPanel interactive flows', () => {
     });
 
     render(
-      <TasksPanel
-        tasks={[task]}
-        drives={[makeDrive()]}
-        pools={[]}
-        accounts={[makeAccount()]}
-        config={makeConfig()}
-        activeJobs={[]}
-        presetDraft={null}
-        onClearPresetDraft={vi.fn()}
-        onOpenDriveDuplicates={vi.fn()}
-        onRefreshAll={onRefreshAll}
-        onTriggerJobPoll={onTriggerJobPoll}
-        notify={notify}
-      />
+      <ConfirmProvider>
+        <TasksPanel
+          tasks={[task]}
+          drives={[makeDrive()]}
+          pools={[]}
+          accounts={[makeAccount()]}
+          config={makeConfig()}
+          activeJobs={[]}
+          presetDraft={null}
+          onClearPresetDraft={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRefreshAll={onRefreshAll}
+          onTriggerJobPoll={onTriggerJobPoll}
+          notify={notify}
+        />
+      </ConfirmProvider>
     );
 
     // Live full_tree sync

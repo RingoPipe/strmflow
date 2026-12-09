@@ -113,7 +113,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
           onClose={() => setShowDedupeModal(false)}
           footer={
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+              <div className="flex items-center gap-2 text-[11px] text-ink-muted">
                 {activeDedupeJob ? (
                   <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
                     <Loader2 className="h-3 w-3 animate-spin shrink-0" />
@@ -246,7 +246,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
                     合并同名文件夹
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-ink-muted">
                     将同名目录内容合并到同一文件夹，多余空目录移入回收站
                   </div>
                 </div>
@@ -265,7 +265,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
                     清理重复文件
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-ink-muted">
                     大小与 MD5 一致时保留最新一份，其余移入回收站
                   </div>
                 </div>
@@ -284,7 +284,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
                     清理 0 字节文件
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-ink-muted">
                     自动跳过 Google Docs 和快捷方式
                   </div>
                 </div>
@@ -303,7 +303,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
                     清理空文件夹
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-ink-muted">
                     移入回收站前会通过只读 SA 池再次确认云端目录为空
                   </div>
                 </div>
@@ -371,7 +371,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                       <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                         {opt.title}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">{opt.desc}</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted">{opt.desc}</div>
                     </button>
                   );
                 })}
@@ -431,33 +431,33 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <span className="font-semibold text-slate-900 dark:text-zinc-100">
                     {dedupeReport.dry_run ? '预览演练报告 (Dry-Run)' : '真实执行结果报告'}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-400">
+                  <span className="font-mono text-[11px] text-ink-muted">
                     耗时 {dedupeReport.duration_ms}ms · 剩余重名组 {dedupeReport.remaining_duplicate_groups}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                   <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
-                    <div className="text-[11px] text-slate-500">合并目录 / 移子项</div>
+                    <div className="text-[11px] text-ink-muted">合并目录 / 移子项</div>
                     <div className="font-mono font-semibold text-blue-600">
                       {dedupeReport.dirs_merged} / {dedupeReport.children_moved}
                     </div>
                   </div>
                   <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
-                    <div className="text-[11px] text-slate-500">回收重复目录 / 一致文件</div>
+                    <div className="text-[11px] text-ink-muted">回收重复目录 / 一致文件</div>
                     <div className="font-mono font-semibold text-emerald-600">
                       {dedupeReport.duplicate_dirs_trashed} / {dedupeReport.identical_files_trashed}
                     </div>
                   </div>
                   <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
-                    <div className="text-[11px] text-slate-500">差异冲突 (回收/改名/跳过)</div>
+                    <div className="text-[11px] text-ink-muted">差异冲突 (回收/改名/跳过)</div>
                     <div className="font-mono font-semibold text-rose-600">
                       {dedupeReport.mismatch_files_trashed} / {dedupeReport.mismatch_files_renamed} /{' '}
                       {dedupeReport.mismatch_groups_skipped}
                     </div>
                   </div>
                   <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
-                    <div className="text-[11px] text-slate-500">回收 0B文件 / 空目录</div>
+                    <div className="text-[11px] text-ink-muted">回收 0B文件 / 空目录</div>
                     <div className="font-mono font-semibold text-amber-600">
                       {dedupeReport.zero_byte_files_trashed} / {dedupeReport.empty_dirs_trashed}
                     </div>
@@ -474,7 +474,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
 
                 <div className="max-h-56 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800">
                   {dedupeReport.actions.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-slate-400">
+                    <div className="py-6 text-center text-xs text-ink-muted">
                       当前范围和选项下无需执行任何整合操作
                     </div>
                   ) : (
@@ -531,7 +531,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                               <td className="px-2 py-1.5 font-mono text-[11px] text-slate-700 dark:text-zinc-200 break-all">
                                 {act.path}
                               </td>
-                              <td className="px-2 py-1.5 text-[11px] text-slate-500">
+                              <td className="px-2 py-1.5 text-[11px] text-ink-muted">
                                 {act.detail}
                               </td>
                             </tr>
