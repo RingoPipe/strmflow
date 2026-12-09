@@ -1016,66 +1016,39 @@ impl SyncCoordinator {
                             ),
                         );
                     }
+                    if !healthy_tasks.is_empty() {
+                        let lock = self.lock_for_drive(drive_id);
+                        let _guard = lock.lock().await;
+                        let (_, mut pd_items) = self
+                            .reconcile_tree_rebuild_window_locked(
+                                drive_id,
+                                &outcome.drive.drive_name,
+                                &outcome.token_before,
+                                Vec::new(),
+                                None,
+                                healthy_tasks,
+                                &cfg,
+                                false,
+                            )
+                            .await?;
+                        pending_downstream.append(&mut pd_items);
+                    }
                 } else {
                     let lock = self.lock_for_drive(drive_id);
                     let _guard = lock.lock().await;
-                    let applied = self
-                        .commit_deferred_window_changes_cas_locked(
+                    let (_, mut pd_items) = self
+                        .reconcile_tree_rebuild_window_locked(
                             drive_id,
                             &outcome.drive.drive_name,
                             &outcome.token_before,
                             outcome.deferred_window_changes,
                             outcome.pending_window_token.as_deref(),
+                            healthy_tasks,
+                            &cfg,
+                            true,
                         )
                         .await?;
-                    if applied {
-                        for t in healthy_tasks {
-                            match Box::pin(self.run_task_full_sync_body_locked(
-                                t.clone(),
-                                cfg.clone(),
-                                SyncTriggerMode::FullTree,
-                                false,
-                                DuplicateStrmPolicy::Skip,
-                                Some("TreeRebuildReconcile"),
-                                true,
-                                None,
-                                None,
-                            ))
-                            .await
-                            {
-                                Ok((rep, pd)) => {
-                                    if let Some(pd) = pd {
-                                        pending_downstream.push(pd);
-                                    }
-                                    if rep.strm_created > 0
-                                        || rep.strm_deleted > 0
-                                        || rep.meta_downloaded > 0
-                                        || rep.meta_deleted_or_gc > 0
-                                    {
-                                        self.emit_log(
-                                            "SUCCESS",
-                                            "TreeRebuildReconcile",
-                                            format!(
-                                                "任务 '{}' 建树并发对账完成：+{} / -{} STRM，元数据 +{}/-{}",
-                                                rep.task_name,
-                                                rep.strm_created,
-                                                rep.strm_deleted,
-                                                rep.meta_downloaded,
-                                                rep.meta_deleted_or_gc
-                                            ),
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    self.emit_log(
-                                        "ERROR",
-                                        "TreeRebuildReconcile",
-                                        format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    pending_downstream.append(&mut pd_items);
                 }
             } else if !outcome.deferred_window_changes.is_empty()
                 || outcome.pending_window_token.is_some()
@@ -1877,6 +1850,115 @@ impl SyncCoordinator {
                 .await?;
         }
         Ok(true)
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// When `allow_window_commit` is true and the drive cursor still matches `expected_token_before`,
+    /// applies `deferred_window_changes` with `token_to_commit = None` first, then reconciles all
+    /// `healthy_tasks` REGARDLESS of whether the CAS matched (because Phase 2 already replaced
+    /// `gd_nodes` with the mid-flight listing snapshot, so a concurrent incremental sync that
+    /// advanced the cursor to `T_newer >= T_win` could not emit deletes for already-absent nodes or
+    /// creates for already-present nodes). Advances `start_page_token` to `pending_window_token`
+    /// ONLY if `allow_window_commit && applied && reconcile_all_ok`.
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_tree_rebuild_window_locked(
+        &self,
+        drive_id: &str,
+        drive_name: &str,
+        expected_token_before: &str,
+        deferred_window_changes: Vec<DriveChangeEntry>,
+        pending_window_token: Option<&str>,
+        healthy_tasks: Vec<SyncTask>,
+        cfg: &AppConfig,
+        allow_window_commit: bool,
+    ) -> Result<(bool, Vec<PendingTaskDownstream>)> {
+        let applied = if allow_window_commit {
+            self.commit_deferred_window_changes_cas_locked(
+                drive_id,
+                drive_name,
+                expected_token_before,
+                deferred_window_changes,
+                None,
+            )
+            .await?
+        } else {
+            false
+        };
+
+        let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
+        let mut reconcile_all_ok = true;
+        for t in healthy_tasks {
+            match Box::pin(self.run_task_full_sync_body_locked(
+                t.clone(),
+                cfg.clone(),
+                SyncTriggerMode::FullTree,
+                false,
+                DuplicateStrmPolicy::Skip,
+                Some("TreeRebuildReconcile"),
+                true,
+                None,
+                None,
+            ))
+            .await
+            {
+                Ok((rep, pd)) => {
+                    if let Some(pd) = pd {
+                        pending_downstream.push(pd);
+                    }
+                    if rep.strm_created > 0
+                        || rep.strm_deleted > 0
+                        || rep.meta_downloaded > 0
+                        || rep.meta_deleted_or_gc > 0
+                    {
+                        self.emit_log(
+                            "SUCCESS",
+                            "TreeRebuildReconcile",
+                            format!(
+                                "任务 '{}' 建树并发对账完成：+{} / -{} STRM，元数据 +{}/-{}",
+                                rep.task_name,
+                                rep.strm_created,
+                                rep.strm_deleted,
+                                rep.meta_downloaded,
+                                rep.meta_deleted_or_gc
+                            ),
+                        );
+                    }
+                }
+                Err(e) => {
+                    reconcile_all_ok = false;
+                    self.emit_log(
+                        "ERROR",
+                        "TreeRebuildReconcile",
+                        format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
+                    );
+                }
+            }
+        }
+
+        if allow_window_commit && applied {
+            if let Some(wtok) = pending_window_token {
+                if reconcile_all_ok {
+                    let drive_id_owned = drive_id.to_string();
+                    let wtok_owned = wtok.to_string();
+                    self.db
+                        .run_blocking(move |db| {
+                            db.refresh_drive_stats_and_token(&drive_id_owned, &wtok_owned)
+                        })
+                        .await?;
+                } else {
+                    self.emit_log(
+                        "WARN",
+                        "TreeRebuildReconcile",
+                        format!(
+                            "网盘 '{}' 建树窗口期部分任务对账失败，暂缓推进游标至 {}，待下轮增量自动补齐",
+                            drive_name, wtok
+                        ),
+                    );
+                }
+            }
+        }
+
+        Ok((reconcile_all_ok, pending_downstream))
     }
 
     fn apply_window_changes_to_db(
@@ -11511,6 +11593,457 @@ mod tests {
 
         drop(inc_guard);
         assert!(inc_lock_2.try_lock().is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_tree_rebuild_reconciles_healthy_tasks_even_when_cursor_already_advanced() {
+        let tmp_dir = std::env::temp_dir().join(format!("sf_tree_rec_adv_{}", Uuid::new_v4()));
+        let mount_dir = tmp_dir.join("mount");
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&mount_dir).unwrap();
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        // Pre-existing stale STRM on disk that must be cleaned up by TreeRebuildReconcile.
+        let old_strm = strm_dir.join("Old.strm");
+        std::fs::write(&old_strm, "/mount/Movies/Old.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let cfg = AppConfig::default();
+        db.save_config(&cfg).unwrap();
+        db.upsert_account(&GoogleAccount {
+            id: "acc1".into(),
+            name: "TestAcc".into(),
+            email: "test@local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+
+        // Phase 2 replaced `gd_nodes` with the mid-flight listing (New.mkv present, Old.mkv gone),
+        // and a concurrent incremental sync already advanced `start_page_token` from `tok_100` to `tok_200`.
+        let drive = DriveRecord {
+            drive_id: "drv_rec_adv".into(),
+            drive_name: "RecAdvDrive".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: false,
+            start_page_token: "tok_200".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 2,
+        };
+        let nodes = vec![
+            CloudNode {
+                id: "drv_rec_adv".into(),
+                drive_id: "drv_rec_adv".into(),
+                parent_id: String::new(),
+                name: "RecAdvDrive".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_rec_adv".into(),
+                parent_id: "drv_rec_adv".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_new".into(),
+                drive_id: "drv_rec_adv".into(),
+                parent_id: "dir_movies".into(),
+                name: "New.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 2048,
+                md5_checksum: "md5new".into(),
+                modified_time: 2000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        let task = SyncTask {
+            id: "task_rec_adv".into(),
+            name: "RecAdvTask".into(),
+            enabled: true,
+            drive_id: "drv_rec_adv".into(),
+            cloud_monitor_path: "/RecAdvDrive/Movies".into(),
+            cloud_monitor_folder_id: "dir_movies".into(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 200,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let lock = coord.lock_for_drive("drv_rec_adv");
+        let _guard = lock.lock().await;
+        let (all_ok, _) = coord
+            .reconcile_tree_rebuild_window_locked(
+                "drv_rec_adv",
+                "RecAdvDrive",
+                "tok_100",
+                vec![DriveChangeEntry {
+                    file_id: "file_stale".into(),
+                    removed_or_trashed: false,
+                    node: Some(CloudNode {
+                        id: "file_stale".into(),
+                        drive_id: "drv_rec_adv".into(),
+                        parent_id: "dir_movies".into(),
+                        name: "Stale.mkv".into(),
+                        mime_type: "video/x-matroska".into(),
+                        is_dir: false,
+                        size: 1024,
+                        md5_checksum: "md5stale".into(),
+                        modified_time: 1500,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                        trashed: false,
+                    }),
+                }],
+                Some("tok_150"),
+                vec![task],
+                &cfg,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(all_ok);
+
+        // Cursor must NOT be overwritten backwards from `tok_200` to `tok_150`, and stale deferred
+        // window changes must NOT be re-applied.
+        assert_eq!(
+            db.get_drive("drv_rec_adv").unwrap().unwrap().start_page_token,
+            "tok_200"
+        );
+        assert!(db.get_node("file_stale").unwrap().is_none());
+
+        // Crucially, `healthy_tasks` MUST still have been reconciled against `gd_nodes`:
+        // `New.strm` created and orphaned `Old.strm` removed.
+        assert!(
+            strm_dir.join("New.strm").exists(),
+            "New.strm must be created even when CAS returned applied=false"
+        );
+        assert!(
+            !old_strm.exists(),
+            "orphaned Old.strm must be deleted even when CAS returned applied=false"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_tree_rebuild_does_not_advance_token_when_task_reconcile_fails() {
+        let tmp_dir = std::env::temp_dir().join(format!("sf_tree_rec_fail_{}", Uuid::new_v4()));
+        let mount_dir = tmp_dir.join("mount");
+        let valid_strm_dir = tmp_dir.join("strm_ok");
+        // A regular file path used as `strm_output_dir` causes `run_task_full_sync_body_locked`
+        // to fail when creating the output directory.
+        let blocking_file = tmp_dir.join("not_a_dir");
+        std::fs::create_dir_all(&mount_dir).unwrap();
+        std::fs::create_dir_all(&valid_strm_dir).unwrap();
+        std::fs::write(&blocking_file, "blocker").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let cfg = AppConfig::default();
+        db.save_config(&cfg).unwrap();
+        db.upsert_account(&GoogleAccount {
+            id: "acc1".into(),
+            name: "TestAcc".into(),
+            email: "test@local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv_rec_fail".into(),
+            drive_name: "RecFailDrive".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: false,
+            start_page_token: "tok_100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 2,
+        };
+        let initial_nodes = vec![
+            CloudNode {
+                id: "drv_rec_fail".into(),
+                drive_id: "drv_rec_fail".into(),
+                parent_id: String::new(),
+                name: "RecFailDrive".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_rec_fail".into(),
+                parent_id: "drv_rec_fail".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_old".into(),
+                drive_id: "drv_rec_fail".into(),
+                parent_id: "dir_movies".into(),
+                name: "Old.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: "md5old".into(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+
+        let mk_task = |id: &str, out_dir: &std::path::Path| SyncTask {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            drive_id: "drv_rec_fail".into(),
+            cloud_monitor_path: "/RecFailDrive/Movies".into(),
+            cloud_monitor_folder_id: "dir_movies".into(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            strm_output_dir: out_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 200,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let failing_task = mk_task("task_fail", &blocking_file);
+        let ok_task = mk_task("task_ok", &valid_strm_dir);
+        db.upsert_task(&failing_task).unwrap();
+        db.upsert_task(&ok_task).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let deferred = vec![
+            DriveChangeEntry {
+                file_id: "file_new".into(),
+                removed_or_trashed: false,
+                node: Some(CloudNode {
+                    id: "file_new".into(),
+                    drive_id: "drv_rec_fail".into(),
+                    parent_id: "dir_movies".into(),
+                    name: "New.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 2048,
+                    md5_checksum: "md5new".into(),
+                    modified_time: 2000,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+            },
+            DriveChangeEntry {
+                file_id: "file_old".into(),
+                removed_or_trashed: true,
+                node: None,
+            },
+        ];
+
+        // 1. When a healthy task fails inside `run_task_full_sync_body_locked`, deferred window
+        //    changes are applied to `gd_nodes` with `token_to_commit = None`, and `start_page_token`
+        //    must NOT advance to `tok_150`.
+        let lock = coord.lock_for_drive("drv_rec_fail");
+        let _guard = lock.lock().await;
+        let (all_ok_fail, _) = coord
+            .reconcile_tree_rebuild_window_locked(
+                "drv_rec_fail",
+                "RecFailDrive",
+                "tok_100",
+                deferred,
+                Some("tok_150"),
+                vec![failing_task],
+                &cfg,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(!all_ok_fail);
+        assert!(db.get_node("file_new").unwrap().is_some());
+        assert!(db.get_node("file_old").unwrap().is_none());
+        assert_eq!(
+            db.get_drive("drv_rec_fail")
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_100",
+            "start_page_token must NOT advance when any healthy task fails reconciliation"
+        );
+
+        // 2. When all healthy tasks succeed, `start_page_token` advances to `tok_150`.
+        let (all_ok_pass, _) = coord
+            .reconcile_tree_rebuild_window_locked(
+                "drv_rec_fail",
+                "RecFailDrive",
+                "tok_100",
+                Vec::new(),
+                Some("tok_150"),
+                vec![ok_task],
+                &cfg,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(all_ok_pass);
+        assert!(valid_strm_dir.join("New.strm").exists());
+        assert_eq!(
+            db.get_drive("drv_rec_fail")
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_150",
+            "start_page_token must advance to pending_window_token once all healthy tasks succeed"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
