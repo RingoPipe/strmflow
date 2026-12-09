@@ -230,67 +230,64 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         "approval row must be removed after successful deletion"
     );
 
-    // 2. Partial-failure path: read-only directory blocks local delete -> returns Err AND
-    // retains the pending approval row in SQLite so retrying after fixing permissions works!
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
+    // 2. Partial-failure path: creating `locked_strm` as a directory causes `std::fs::remove_file`
+    // to fail deterministically on Linux (root & non-root), macOS, and Windows -> returns Err AND
+    // retains the pending approval row in SQLite so retrying after resolving the conflict works!
+    let locked_dir = h.strm_dir.join("LockedDir");
+    let locked_strm = locked_dir.join("Locked.strm");
+    std::fs::create_dir_all(&locked_strm).unwrap();
 
-        let locked_dir = h.strm_dir.join("LockedDir");
-        std::fs::create_dir_all(&locked_dir).unwrap();
-        let locked_strm = locked_dir.join("Locked.strm");
-        std::fs::write(&locked_strm, "url_locked").unwrap();
+    let removable_strm = h.strm_dir.join("Removable.strm");
+    std::fs::write(&removable_strm, "url_rem").unwrap();
 
-        let removable_strm = h.strm_dir.join("Removable.strm");
-        std::fs::write(&removable_strm, "url_rem").unwrap();
+    let fail_batch = PendingApprovalBatch {
+        id: "batch_partial_fail".to_string(),
+        task_id: "task_app".to_string(),
+        task_name: "Task-task_app".to_string(),
+        created_at: Utc::now(),
+        reason: "partial failure test".to_string(),
+        delete_strm_paths: vec![
+            removable_strm.to_string_lossy().to_string(),
+            locked_strm.to_string_lossy().to_string(),
+        ],
+        delete_folder_paths: Vec::new(),
+    };
+    h.db.save_pending_approval(&fail_batch).unwrap();
 
-        // Make LockedDir read-only (0o555) so unlinking Locked.strm fails for non-root user.
-        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let res = h.coord.approve_pending_batch("batch_partial_fail").await;
+    assert!(
+        res.is_err(),
+        "approve_pending_batch must return Err when local delete fails"
+    );
+    assert!(
+        !removable_strm.exists(),
+        "Removable.strm should have been deleted before the failing path"
+    );
+    assert!(
+        locked_strm.exists() && locked_strm.is_dir(),
+        "blocking directory at Locked.strm should still exist on disk after failed delete"
+    );
+    assert!(
+        h.db.get_pending_approval("batch_partial_fail")
+            .unwrap()
+            .is_some(),
+        "pending approval row MUST be retained in SQLite when local delete fails"
+    );
 
-        let fail_batch = PendingApprovalBatch {
-            id: "batch_partial_fail".to_string(),
-            task_id: "task_app".to_string(),
-            task_name: "Task-task_app".to_string(),
-            created_at: Utc::now(),
-            reason: "partial failure test".to_string(),
-            delete_strm_paths: vec![
-                removable_strm.to_string_lossy().to_string(),
-                locked_strm.to_string_lossy().to_string(),
-            ],
-            delete_folder_paths: Vec::new(),
-        };
-        h.db.save_pending_approval(&fail_batch).unwrap();
-
-        let res = h.coord.approve_pending_batch("batch_partial_fail").await;
-        assert!(
-            res.is_err(),
-            "approve_pending_batch must return Err when local delete fails"
-        );
-        assert!(
-            locked_strm.exists(),
-            "Locked.strm should still exist on disk after failed delete"
-        );
-        assert!(
-            h.db.get_pending_approval("batch_partial_fail")
-                .unwrap()
-                .is_some(),
-            "pending approval row MUST be retained in SQLite when local delete fails"
-        );
-
-        // Restore write permissions and retry — should now succeed and clear the row.
-        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let retry_stats = h
-            .coord
-            .approve_pending_batch("batch_partial_fail")
-            .await
-            .expect("retry after restoring permissions should succeed");
-        assert_eq!(retry_stats.strm_deleted, 1);
-        assert!(!locked_strm.exists());
-        assert!(
-            h.db.get_pending_approval("batch_partial_fail")
-                .unwrap()
-                .is_none(),
-            "pending approval row should be removed once retry succeeds"
-        );
-    }
+    // Replace the blocking directory with a regular file and retry — should now succeed and clear the row.
+    std::fs::remove_dir(&locked_strm).unwrap();
+    std::fs::write(&locked_strm, "url_locked").unwrap();
+    let retry_stats = h
+        .coord
+        .approve_pending_batch("batch_partial_fail")
+        .await
+        .expect("retry after replacing blocking directory with file should succeed");
+    assert_eq!(retry_stats.strm_deleted, 1);
+    assert!(!locked_strm.exists());
+    assert!(
+        h.db.get_pending_approval("batch_partial_fail")
+            .unwrap()
+            .is_none(),
+        "pending approval row should be removed once retry succeeds"
+    );
 }
