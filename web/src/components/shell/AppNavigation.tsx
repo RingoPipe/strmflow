@@ -24,6 +24,7 @@ interface SidebarBodyProps {
   navGroupIdBase: string;
   navGroups: NavGroup[];
   activeTab: ModuleTabKey;
+  hasUnsavedChanges?: boolean;
   onNavigate: (tab: ModuleTabKey) => void;
   onSelectTab?: () => void;
 }
@@ -33,6 +34,7 @@ const SidebarBody = memo(function SidebarBody({
   navGroupIdBase,
   navGroups,
   activeTab,
+  hasUnsavedChanges = false,
   onNavigate,
   onSelectTab,
 }: SidebarBodyProps) {
@@ -112,17 +114,27 @@ const SidebarBody = memo(function SidebarBody({
                           />
                           <span className="truncate">{item.label}</span>
                         </span>
-                        {item.badge !== undefined && item.badge > 0 && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
-                              active
-                                ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                                : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
-                            }`}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {active && hasUnsavedChanges && (
+                            <span
+                              aria-hidden="true"
+                              title="有未保存的修改"
+                              data-testid="sidebar-unsaved-dot"
+                              className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30"
+                            />
+                          )}
+                          {item.badge !== undefined && item.badge > 0 && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
+                                active
+                                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                                  : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </span>
                       </button>
                     </li>
                   );
@@ -148,6 +160,7 @@ const SidebarBody = memo(function SidebarBody({
 
 interface AppNavigationProps {
   activeTab: ModuleTabKey;
+  hasUnsavedChanges?: boolean;
   onNavigate: (tab: ModuleTabKey) => void;
   mobileNavOpen: boolean;
   onMobileNavOpenChange: (open: boolean) => void;
@@ -160,6 +173,7 @@ interface AppNavigationProps {
 
 export const AppNavigation = memo(function AppNavigation({
   activeTab,
+  hasUnsavedChanges = false,
   onNavigate,
   mobileNavOpen,
   onMobileNavOpenChange,
@@ -195,6 +209,7 @@ export const AppNavigation = memo(function AppNavigation({
           navGroupIdBase={navGroupIdBase}
           navGroups={navGroups}
           activeTab={activeTab}
+          hasUnsavedChanges={hasUnsavedChanges}
           onNavigate={onNavigate}
         />
       </aside>
@@ -219,6 +234,7 @@ export const AppNavigation = memo(function AppNavigation({
               navGroupIdBase={navGroupIdBase}
               navGroups={navGroups}
               activeTab={activeTab}
+              hasUnsavedChanges={hasUnsavedChanges}
               onNavigate={onNavigate}
               onSelectTab={handleCloseMobileNav}
             />

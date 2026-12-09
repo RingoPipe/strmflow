@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,12 @@ import {
   CompareStrmModal,
   LocalOrganizeModal,
 } from './FileManagerModals';
+import { FilePaneRow } from './file-manager/FilePaneRow';
+import {
+  compareFmEntries,
+  FILE_NAME_COLLATOR,
+  useFilePaneState,
+} from './file-manager/hooks/useFilePaneState';
 import { ConfirmProvider } from './UiPrimitives';
 import {
   installFetchRouter,
@@ -624,5 +631,357 @@ describe('FilePaneTable virtualization and memoized counts', () => {
     const dualPaneRows = document.querySelectorAll('tbody tr[data-index]');
     expect(dualPaneRows.length).toBeGreaterThan(0);
     expect(dualPaneRows.length).toBeLessThan(160);
+  });
+
+  it('sorts 2,000 and 5,000 entries with the hoisted Intl.Collator preserving zh-Hans-CN numeric case-insensitive order without calling localeCompare', () => {
+    const localeCompareSpy = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      const sample = [
+        makeFmEntry({ id: 'f1', name: 'Episode 10.mkv', is_dir: false }),
+        makeFmEntry({ id: 'f2', name: 'episode 2.mkv', is_dir: false }),
+        makeFmEntry({ id: 'd1', name: '电影 10', is_dir: true, media_kind: 'folder' }),
+        makeFmEntry({ id: 'd2', name: '电影 2', is_dir: true, media_kind: 'folder' }),
+        makeFmEntry({ id: 'f3', name: 'Alpha.mkv', is_dir: false }),
+        makeFmEntry({ id: 'f4', name: 'beta.mkv', is_dir: false }),
+      ];
+
+      const sortedAsc = [...sample].sort((a, b) => compareFmEntries(a, b, 'name', true));
+      expect(sortedAsc.map((e) => e.name)).toEqual([
+        '电影 2',
+        '电影 10',
+        'Alpha.mkv',
+        'beta.mkv',
+        'episode 2.mkv',
+        'Episode 10.mkv',
+      ]);
+
+      const sortedDesc = [...sample].sort((a, b) => compareFmEntries(a, b, 'name', false));
+      expect(sortedDesc.map((e) => e.name)).toEqual([
+        '电影 10',
+        '电影 2',
+        'Episode 10.mkv',
+        'episode 2.mkv',
+        'beta.mkv',
+        'Alpha.mkv',
+      ]);
+
+      for (const size of [2000, 5000]) {
+        const entries = Array.from({ length: size }, (_, i) => {
+          const idx = (i * 7919) % size;
+          return makeFmEntry({
+            id: `item-${idx}`,
+            name: idx % 2 === 0 ? `剧集-${idx}.mkv` : `Episode ${idx}.strm`,
+            is_dir: idx < 50,
+            media_kind: idx < 50 ? 'folder' : 'video',
+          });
+        });
+
+        const t0 = performance.now();
+        const sorted = [...entries].sort((a, b) => compareFmEntries(a, b, 'name', true));
+        const elapsedMs = performance.now() - t0;
+
+        // Verify directories come first and collator order is monotonic within each group
+        expect(sorted[0].is_dir).toBe(true);
+        expect(sorted[49].is_dir).toBe(true);
+        expect(sorted[50].is_dir).toBe(false);
+        for (let i = 1; i < 50; i += 1) {
+          expect(FILE_NAME_COLLATOR.compare(sorted[i - 1].name, sorted[i].name)).toBeLessThanOrEqual(0);
+        }
+        for (let i = 51; i < sorted.length; i += 1) {
+          expect(FILE_NAME_COLLATOR.compare(sorted[i - 1].name, sorted[i].name)).toBeLessThanOrEqual(0);
+        }
+        // Sanity check: hoisted collator stays far faster than per-call localeCompare
+        expect(elapsedMs).toBeLessThan(500);
+      }
+
+      expect(localeCompareSpy).not.toHaveBeenCalled();
+    } finally {
+      localeCompareSpy.mockRestore();
+    }
+  });
+
+  it('mounts fewer than 60 rows for 2,000 entries, updates visible rows on scroll, renders strm targets, and defers local filtering', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+
+    const entries = [
+      ...Array.from({ length: 100 }, (_, i) =>
+        makeFmEntry({
+          id: `dir-${i + 1}`,
+          name: `Dir-${String(i + 1).padStart(3, '0')}`,
+          path: `/data/strm/Dir-${String(i + 1).padStart(3, '0')}`,
+          is_dir: true,
+          media_kind: 'folder',
+          size: 0,
+        })
+      ),
+      ...Array.from({ length: 1900 }, (_, i) =>
+        makeFmEntry({
+          id: `strm-${i + 1}`,
+          name: `Show-${String(i + 1).padStart(4, '0')}.strm`,
+          path: `/data/strm/Show-${String(i + 1).padStart(4, '0')}.strm`,
+          is_dir: false,
+          media_kind: 'strm',
+          size: 128,
+          strm_target: `https://media.local/shows/${i + 1}.mkv`,
+        })
+      ),
+    ];
+
+    installFetchRouter({
+      'GET /api/fm/media': () => [localMedium],
+      'GET /api/fm/list': () => ({
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm',
+        current_id: '/data/strm',
+        source: 'local',
+        read_only: false,
+        breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+        entries,
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('Dir-001')).toBeInTheDocument();
+    expect(screen.getByText(/共 2000 项（文件夹 100，文件 1900）/)).toBeInTheDocument();
+
+    const initialRows = document.querySelectorAll('tbody tr[data-index]');
+    expect(initialRows.length).toBeGreaterThan(0);
+    expect(initialRows.length).toBeLessThan(60);
+
+    // Scroll down into the .strm entries region and verify visible rows update cleanly
+    const scrollContainer = document.querySelector('table')!.parentElement as HTMLDivElement;
+    Object.defineProperty(scrollContainer, 'scrollTop', { value: 12000, writable: true, configurable: true });
+    fireEvent.scroll(scrollContainer);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Dir-001')).not.toBeInTheDocument();
+    });
+    const scrolledRows = document.querySelectorAll('tbody tr[data-index]');
+    expect(scrolledRows.length).toBeGreaterThan(0);
+    expect(scrolledRows.length).toBeLessThan(60);
+
+    // Local filter narrows entries and updates footer counts
+    const filterInput = screen.getByLabelText('过滤当前目录');
+    await user.type(filterInput, 'Show-1899');
+    expect(await screen.findByText('Show-1899.strm')).toBeInTheDocument();
+    expect(screen.getByText('→ https://media.local/shows/1899.mkv')).toBeInTheDocument();
+    expect(screen.getByText(/共 1 项（文件夹 0，文件 1）/)).toBeInTheDocument();
+  });
+
+  it('does not re-render unaffected FilePaneRow instances when toggling a single row checkbox', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onActivatePane = vi.fn();
+    const onLocationChange = vi.fn();
+    const onDragPayloadChange = vi.fn();
+    const onAnyPaneShouldReload = vi.fn();
+    const onMediaChanged = vi.fn().mockResolvedValue(undefined);
+    const noopMeasure = vi.fn();
+
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+
+    const rowRenderCounts: Record<string, number> = {};
+    const entries = Array.from({ length: 5 }, (_, i) =>
+      makeFmEntry({
+        id: `row-${i}`,
+        name: `Movie-${i + 1}.mkv`,
+        path: `/data/strm/Movie-${i + 1}.mkv`,
+        size: (i + 1) * 1024,
+      })
+    );
+
+    installFetchRouter({
+      'GET /api/fm/list': () => ({
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm',
+        current_id: '/data/strm',
+        source: 'local',
+        read_only: false,
+        breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+        entries,
+      }),
+    });
+
+    function RowMemoHarness() {
+      const ctrl = useFilePaneState({
+        paneId: 'left',
+        isActivePane: true,
+        onActivatePane,
+        media: [localMedium],
+        tasks: [],
+        initialMediumId: localMedium.id,
+        compact: false,
+        peerLocation: null,
+        dragPayload: null,
+        onDragPayloadChange,
+        reloadSignal: 0,
+        onLocationChange,
+        onAnyPaneShouldReload,
+        onMediaChanged,
+        notify,
+      });
+
+      const trackedEntries = useMemo(
+        () =>
+          ctrl.displayedEntries.map(
+            (entry) =>
+              new Proxy(entry, {
+                get(target, prop, receiver) {
+                  if (prop === 'size') {
+                    rowRenderCounts[target.id] = (rowRenderCounts[target.id] ?? 0) + 1;
+                  }
+                  return Reflect.get(target, prop, receiver);
+                },
+              })
+          ),
+        [ctrl.displayedEntries]
+      );
+
+      return (
+        <table>
+          <tbody>
+            {trackedEntries.map((entry, idx) => (
+              <FilePaneRow
+                key={entry.id}
+                idx={idx}
+                entry={entry}
+                checked={ctrl.selectedIds.has(entry.id)}
+                compact={false}
+                readOnly={ctrl.readOnly}
+                isGdrive={ctrl.isGdrive}
+                busyAction={ctrl.busyAction}
+                showGlobalPath={Boolean(ctrl.globalResults)}
+                isDropFolder={false}
+                isMenuOpen={false}
+                measureElement={noopMeasure}
+                onRowSelect={ctrl.handleRowSelect}
+                onOpenEntry={ctrl.handleOpenEntry}
+                onStartRename={ctrl.handleStartRename}
+                onDeleteEntry={ctrl.handleDelete}
+                onOpenRowContextMenu={ctrl.openRowContextMenu}
+                onOpenRowContextMenuFromElement={ctrl.openRowContextMenuFromElement}
+                onCloseContextMenu={ctrl.closeContextMenu}
+                onRowDragStart={ctrl.handleRowDragStart}
+                onRowDragEnd={ctrl.handleRowDragEnd}
+                onDragOverTarget={ctrl.handleDragOverTarget}
+                onClearDropHighlight={ctrl.clearDropHighlightForKey}
+                onDropOnTarget={ctrl.handleDropOnTarget}
+              />
+            ))}
+          </tbody>
+        </table>
+      );
+    }
+
+    render(
+      <ConfirmProvider>
+        <RowMemoHarness />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('Movie-1.mkv')).toBeInTheDocument();
+    const beforeCounts = { ...rowRenderCounts };
+    expect(beforeCounts['row-0']).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('checkbox', { name: '选择 Movie-1.mkv' }));
+
+    expect(screen.getByRole('checkbox', { name: '选择 Movie-1.mkv' })).toBeChecked();
+    expect(rowRenderCounts['row-0']).toBe(beforeCounts['row-0'] + 1);
+    expect(rowRenderCounts['row-1']).toBe(beforeCounts['row-1']);
+    expect(rowRenderCounts['row-2']).toBe(beforeCounts['row-2']);
+    expect(rowRenderCounts['row-3']).toBe(beforeCounts['row-3']);
+    expect(rowRenderCounts['row-4']).toBe(beforeCounts['row-4']);
+  });
+
+  it('memoizes FileManagerPanel against unrelated parent re-renders when tasks and drives are unchanged', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const tasks = [makeTask()];
+    const rawDrives = [makeDrive()];
+    let panelRenderReads = 0;
+    const trackedDrives = new Proxy(rawDrives, {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          panelRenderReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+
+    installFetchRouter({
+      'GET /api/fm/media': () => [localMedium],
+      'GET /api/fm/list': () => ({
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm',
+        current_id: '/data/strm',
+        source: 'local',
+        read_only: false,
+        breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+        entries: [makeFmEntry({ id: 'f1', name: 'Matrix.mkv', path: '/data/strm/Matrix.mkv' })],
+      }),
+    });
+
+    function ParentHarness() {
+      const [tick, setTick] = useState(0);
+      return (
+        <div>
+          <button type="button" onClick={() => setTick((n) => n + 1)}>
+            unrelated-tick-{tick}
+          </button>
+          <FileManagerPanel tasks={tasks} drives={trackedDrives} notify={notify} />
+        </div>
+      );
+    }
+
+    render(
+      <ConfirmProvider>
+        <ParentHarness />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('Matrix.mkv')).toBeInTheDocument();
+    const baselineReads = panelRenderReads;
+    expect(baselineReads).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'unrelated-tick-0' }));
+    await user.click(screen.getByRole('button', { name: 'unrelated-tick-1' }));
+
+    expect(screen.getByRole('button', { name: 'unrelated-tick-2' })).toBeInTheDocument();
+    expect(panelRenderReads).toBe(baselineReads);
   });
 });

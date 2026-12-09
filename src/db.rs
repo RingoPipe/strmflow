@@ -2450,8 +2450,8 @@ impl BlockingReadDb {
                       AND parent_id != ''
                     UNION
                     SELECT g.parent_id
-                    FROM gd_nodes g
-                    JOIN non_empty ne ON g.id = ne.id
+                    FROM non_empty ne
+                    CROSS JOIN gd_nodes g ON g.id = ne.id
                     WHERE g.drive_id = ?1
                       AND g.trashed = 0
                       AND g.is_dir = 1
@@ -2485,7 +2485,7 @@ impl BlockingReadDb {
                  SELECT g.id, g.parent_id, g.name, g.mime_type, g.is_dir,
                         g.size, g.md5_checksum, g.modified_time, g.shortcut_target_id
                  FROM dup_groups d
-                 JOIN gd_nodes g
+                 CROSS JOIN gd_nodes g INDEXED BY idx_nodes_drive_active_parent_name_dir
                    ON g.drive_id = ?1
                   AND g.trashed = 0
                   AND g.id != ?1
@@ -5756,6 +5756,80 @@ mod tests {
             child_plan_joined.contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
             "direct child count should use covering partial index; plan was: {}",
             child_plan_joined
+        );
+
+        // 4. Full recursive non_empty CTE query must drive from `ne` and seek `gd_nodes` by primary key
+        let non_empty_plan = explain(
+            "WITH RECURSIVE non_empty(id) AS (
+                SELECT DISTINCT parent_id
+                FROM gd_nodes
+                WHERE drive_id = ?1
+                  AND trashed = 0
+                  AND id != ?1
+                  AND is_dir = 0
+                  AND parent_id != ''
+                UNION
+                SELECT g.parent_id
+                FROM non_empty ne
+                CROSS JOIN gd_nodes g ON g.id = ne.id
+                WHERE g.drive_id = ?1
+                  AND g.trashed = 0
+                  AND g.is_dir = 1
+                  AND g.id != ?1
+                  AND g.parent_id != ''
+             )
+             SELECT COUNT(*)
+             FROM gd_nodes d
+             LEFT JOIN non_empty ne ON ne.id = d.id
+             WHERE d.drive_id = ?1
+               AND d.trashed = 0
+               AND d.is_dir = 1
+               AND d.id != ?1
+               AND ne.id IS NULL",
+        );
+        let non_empty_plan_joined = non_empty_plan.join(" | ");
+        let scan_ne_pos = non_empty_plan_joined.find("SCAN ne");
+        let search_g_pk_pos = non_empty_plan_joined
+            .find("SEARCH g USING INDEX sqlite_autoindex_gd_nodes_1 (id=?)");
+        assert!(
+            matches!((scan_ne_pos, search_g_pk_pos), (Some(a), Some(b)) if a < b),
+            "recursive non_empty CTE must SCAN ne before seeking g by primary key; plan was: {}",
+            non_empty_plan_joined
+        );
+
+        // 5. Full dup_groups member join must drive from `d` and seek `g` via idx_nodes_drive_active_parent_name_dir
+        let dup_join_plan = explain(
+            "WITH dup_groups AS (
+                SELECT parent_id, name, is_dir
+                FROM gd_nodes
+                WHERE drive_id = ?1 AND trashed = 0 AND id != ?1
+                GROUP BY parent_id, name, is_dir
+                HAVING COUNT(*) > 1
+             )
+             SELECT g.id, g.parent_id, g.name, g.mime_type, g.is_dir,
+                    g.size, g.md5_checksum, g.modified_time, g.shortcut_target_id
+             FROM dup_groups d
+             CROSS JOIN gd_nodes g INDEXED BY idx_nodes_drive_active_parent_name_dir
+               ON g.drive_id = ?1
+              AND g.trashed = 0
+              AND g.id != ?1
+              AND g.parent_id = d.parent_id
+              AND g.name = d.name
+              AND g.is_dir = d.is_dir",
+        );
+        let dup_join_plan_joined = dup_join_plan.join(" | ");
+        let scan_d_pos = dup_join_plan_joined.find("SCAN d");
+        let search_g_idx_pos = dup_join_plan_joined
+            .find("SEARCH g USING INDEX idx_nodes_drive_active_parent_name_dir");
+        assert!(
+            matches!((scan_d_pos, search_g_idx_pos), (Some(a), Some(b)) if a < b),
+            "dup_groups join must SCAN d before seeking g via idx_nodes_drive_active_parent_name_dir; plan was: {}",
+            dup_join_plan_joined
+        );
+        assert!(
+            !dup_join_plan_joined.contains("AUTOMATIC COVERING INDEX"),
+            "dup_groups join must not create an automatic covering index; plan was: {}",
+            dup_join_plan_joined
         );
     }
 

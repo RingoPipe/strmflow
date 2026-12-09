@@ -17,6 +17,7 @@ import { getErrorMessage } from '../utils/error';
 import { copyToClipboard } from '../utils/clipboard';
 import { buildStarterTemplate, uid } from './workflows/starterTemplates';
 import { useWorkflowHistory } from './workflows/useWorkflowHistory';
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
 import { WorkflowListSidebar } from './workflows/WorkflowListSidebar';
 import { WorkflowEditorToolbar } from './workflows/WorkflowEditorToolbar';
 import { WorkflowInspector } from './workflows/WorkflowInspector';
@@ -33,14 +34,12 @@ export function WorkflowsPanel({
   tasks,
   onTriggerJobPoll,
   notify,
-  onRegisterNavGuard,
 }: {
   config: AppConfig;
   drives: DriveRecord[];
   tasks: SyncTask[];
   onTriggerJobPoll: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-  onRegisterNavGuard?: (guard: (() => Promise<boolean> | boolean) | null) => void;
 }) {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [activeId, setActiveId] = useState<string>('');
@@ -72,37 +71,14 @@ export function WorkflowsPanel({
   const [activeRunId, setActiveRunId] = useState<string>('');
   const runsAbortRef = useRef<AbortController | null>(null);
   const workflowsAbortRef = useRef<AbortController | null>(null);
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
 
-  // Register dirty-state tab navigation guard with App shell
-  useEffect(() => {
-    if (!onRegisterNavGuard) return;
-    onRegisterNavGuard(async () => {
-      if (!dirtyRef.current) return true;
-      return confirmDialog({
-        title: '离开工作流编排',
-        message: '当前工作流有未保存修改，确认离开吗？',
-        confirmLabel: '放弃修改并离开',
-      });
-    });
-    return () => {
-      onRegisterNavGuard(null);
-    };
-  }, [onRegisterNavGuard, confirmDialog]);
-
-  // Warn before browser reload/close when draft has unsaved changes
-  useEffect(() => {
-    if (!dirty) return;
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-    };
-  }, [dirty]);
+  useUnsavedChangesGuard(dirty, {
+    label: '工作流编排',
+    title: '离开工作流编排',
+    message: '当前工作流有未保存修改，确认离开吗？',
+    confirmLabel: '放弃修改并离开',
+    cancelLabel: '取消',
+  });
 
   // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z shortcuts
   useEffect(() => {
@@ -620,6 +596,7 @@ export function WorkflowsPanel({
               onUpdateSelectedNode={updateSelectedNode}
               onUpdateSelectedNodeConfig={updateSelectedNodeConfig}
               onConnectNodes={connectNodes}
+              onDeleteNode={deleteNodeById}
               onDeleteEdge={deleteEdgeById}
             />
           </div>

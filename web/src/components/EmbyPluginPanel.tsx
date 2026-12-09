@@ -4,10 +4,12 @@ import type {
   AppConfig,
   EmbyServerConfig,
   EmbyTestResult,
-  EmbyWebhookPluginConfig,
   SyncTask,
 } from '../types';
 import { api } from '../api';
+import { useConfigDraft } from '../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
+import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import {
   FieldInput,
   FieldSelect,
@@ -65,9 +67,28 @@ export function EmbyPluginPanel({
   const [forceLogs, setForceLogs] = useState<string[]>([]);
 
   // Webhook form
-  const [webhookCfg, setWebhookCfg] = useState<EmbyWebhookPluginConfig>(
-    () => config.emby_webhook
-  );
+  const {
+    draft: webhookCfg,
+    setDraft: setWebhookCfg,
+    isDirty,
+    reset,
+    runSave,
+  } = useConfigDraft(config.emby_webhook);
+  const [saving, setSaving] = useState(false);
+
+  useUnsavedChangesGuard(isDirty, { label: '媒体服务器' });
+
+  const saveWebhookConfig = async () => {
+    setSaving(true);
+    try {
+      await runSave(() => onSaveConfig({ ...config, emby_webhook: webhookCfg }));
+      notify('success', 'Emby Webhook 配置已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const saveServer = async () => {
     if (!editSrv) return;
@@ -140,13 +161,11 @@ export function EmbyPluginPanel({
           ) : tab === 'webhook' ? (
             <button
               type="button"
-              onClick={async () => {
-                await onSaveConfig({ ...config, emby_webhook: webhookCfg });
-                notify('success', 'Emby Webhook 配置已保存');
-              }}
+              disabled={saving || !isDirty}
+              onClick={saveWebhookConfig}
               className={btnPrimaryCls}
             >
-              <Save className="h-3.5 w-3.5" /> 保存配置
+              <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存配置'}
             </button>
           ) : undefined
         }
@@ -426,6 +445,14 @@ export function EmbyPluginPanel({
           </div>
         </Panel>
       )}
+
+      <UnsavedChangesBar
+        dirty={isDirty}
+        saving={saving}
+        onDiscard={reset}
+        onSave={saveWebhookConfig}
+        saveLabel="保存配置"
+      />
 
       {/* Emby 服务器编辑弹窗 */}
       {editSrv && (

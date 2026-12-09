@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { api, isAbortError } from '../../../api';
 import { useDragDropController } from './useDragDropController';
@@ -9,6 +9,29 @@ import type {
   SortKey,
 } from '../fileManagerTypes';
 import { getErrorMessage } from '../../../utils/error';
+
+export const FILE_NAME_COLLATOR = new Intl.Collator('zh-Hans-CN', {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export function compareFmEntries(
+  a: FmEntry,
+  b: FmEntry,
+  sortKey: SortKey,
+  sortAsc: boolean
+): number {
+  if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+  let cmp = 0;
+  if (sortKey === 'name') {
+    cmp = FILE_NAME_COLLATOR.compare(a.name, b.name);
+  } else if (sortKey === 'size') {
+    cmp = a.size - b.size;
+  } else {
+    cmp = a.modified_time - b.modified_time;
+  }
+  return sortAsc ? cmp : -cmp;
+}
 
 export function useFilePaneState(props: FilePaneProps) {
   const {
@@ -51,6 +74,8 @@ export function useFilePaneState(props: FilePaneProps) {
   const [initializingRoot, setInitializingRoot] = useState(false);
   const [liveMode, setLiveMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  selectedIdsRef.current = selectedIds;
   const anchorIdxRef = useRef<number | null>(null);
   const loadDirAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -68,6 +93,7 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const [searchMode, setSearchMode] = useState<'local' | 'global'>('local');
   const [searchInput, setSearchInput] = useState('');
+  const deferredSearchInput = useDeferredValue(searchInput);
   const [kindFilter, setKindFilter] = useState('all');
   const [globalResults, setGlobalResults] = useState<{
     query: string;
@@ -302,7 +328,7 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const displayedEntries = useMemo(() => {
     const raw = globalResults ? globalResults.entries : listing?.entries || [];
-    const q = !globalResults && searchMode === 'local' ? searchInput.trim().toLowerCase() : '';
+    const q = !globalResults && searchMode === 'local' ? deferredSearchInput.trim().toLowerCase() : '';
     const filtered = raw.filter((it) => {
       if (kindFilter !== 'all' && it.media_kind !== kindFilter) return false;
       if (q && !it.name.toLowerCase().includes(q) && !it.path.toLowerCase().includes(q)) {
@@ -310,19 +336,11 @@ export function useFilePaneState(props: FilePaneProps) {
       }
       return true;
     });
-    return [...filtered].sort((a, b) => {
-      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-      let cmp = 0;
-      if (sortKey === 'name') {
-        cmp = a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
-      } else if (sortKey === 'size') {
-        cmp = a.size - b.size;
-      } else {
-        cmp = a.modified_time - b.modified_time;
-      }
-      return sortAsc ? cmp : -cmp;
-    });
-  }, [globalResults, listing, searchMode, searchInput, kindFilter, sortKey, sortAsc]);
+    return [...filtered].sort((a, b) => compareFmEntries(a, b, sortKey, sortAsc));
+  }, [globalResults, listing, searchMode, deferredSearchInput, kindFilter, sortKey, sortAsc]);
+
+  const displayedEntriesRef = useRef<FmEntry[]>(displayedEntries);
+  displayedEntriesRef.current = displayedEntries;
 
   const entryCounts = useMemo(() => {
     let folders = 0;
@@ -365,47 +383,56 @@ export function useFilePaneState(props: FilePaneProps) {
   }, [displayedEntries, selectedIds.size]);
 
   // Windows Explorer style row selection (Click / Ctrl+Click / Shift+Click)
-  const handleRowSelect = (
-    idx: number,
-    entry: FmEntry,
-    ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
-    fromCheckbox = false
-  ) => {
-    onActivatePane();
-    const isCtrl = ev.ctrlKey || ev.metaKey;
-    const isShift = ev.shiftKey;
+  const handleRowSelect = useCallback(
+    (
+      idx: number,
+      entry: FmEntry,
+      ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+      fromCheckbox = false
+    ) => {
+      onActivatePane();
+      const isCtrl = ev.ctrlKey || ev.metaKey;
+      const isShift = ev.shiftKey;
+      const currentEntries = displayedEntriesRef.current;
 
-    if (isShift && anchorIdxRef.current !== null && displayedEntries.length > 0) {
-      const start = Math.min(anchorIdxRef.current, idx);
-      const end = Math.max(anchorIdxRef.current, idx);
-      const rangeIds = displayedEntries.slice(start, end + 1).map((e) => e.id);
+      if (isShift && anchorIdxRef.current !== null && currentEntries.length > 0) {
+        const start = Math.min(anchorIdxRef.current, idx);
+        const end = Math.max(anchorIdxRef.current, idx);
+        const rangeIds = currentEntries.slice(start, end + 1).map((e) => e.id);
+        if (isCtrl || fromCheckbox) {
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            rangeIds.forEach((id) => next.add(id));
+            return next;
+          });
+        } else {
+          setSelectedIds(new Set(rangeIds));
+        }
+        return;
+      }
+
       if (isCtrl || fromCheckbox) {
         setSelectedIds((prev) => {
           const next = new Set(prev);
-          rangeIds.forEach((id) => next.add(id));
+          if (next.has(entry.id)) next.delete(entry.id);
+          else next.add(entry.id);
           return next;
         });
-      } else {
-        setSelectedIds(new Set(rangeIds));
+        anchorIdxRef.current = idx;
+        return;
       }
-      return;
-    }
 
-    if (isCtrl || fromCheckbox) {
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(entry.id)) next.delete(entry.id);
-        else next.add(entry.id);
-        return next;
-      });
+      // Plain left-click on row: select single item & update anchor
+      setSelectedIds(new Set([entry.id]));
       anchorIdxRef.current = idx;
-      return;
-    }
+    },
+    [onActivatePane]
+  );
 
-    // Plain left-click on row: select single item & update anchor
-    setSelectedIds(new Set([entry.id]));
-    anchorIdxRef.current = idx;
-  };
+  const handleStartRename = useCallback((entry: FmEntry) => {
+    setRenameTarget(entry);
+    setRenameDraft(entry.name);
+  }, []);
 
   const handleOpenEntry = useCallback(
     (entry: FmEntry) => {
@@ -508,62 +535,70 @@ export function useFilePaneState(props: FilePaneProps) {
   ]);
 
   // Context menu openers
-  const openRowContextMenu = (e: React.MouseEvent, idx: number, entry: FmEntry) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onActivatePane();
-    if (!selectedIds.has(entry.id)) {
-      setSelectedIds(new Set([entry.id]));
-      anchorIdxRef.current = idx;
-    }
-    ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
-    const estW = 216;
-    const estH = 340;
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
-  };
+  const openRowContextMenu = useCallback(
+    (e: React.MouseEvent, idx: number, entry: FmEntry) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onActivatePane();
+      if (!selectedIdsRef.current.has(entry.id)) {
+        setSelectedIds(new Set([entry.id]));
+        anchorIdxRef.current = idx;
+      }
+      ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+      const estW = 216;
+      const estH = 340;
+      const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
+      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
+      setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
+    },
+    [onActivatePane]
+  );
 
-  const openBlankContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
-    onActivatePane();
-    ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
-    const estW = 200;
-    const estH = 210;
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'blank' });
-  };
+  const openBlankContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      onActivatePane();
+      ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+      const estW = 200;
+      const estH = 210;
+      const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
+      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
+      setCtxMenu({ x, y, kind: 'blank' });
+    },
+    [onActivatePane]
+  );
 
-  const openRowContextMenuFromElement = (
-    anchorEl: HTMLElement,
-    idx: number,
-    entry: FmEntry
-  ) => {
-    onActivatePane();
-    if (!selectedIds.has(entry.id)) {
-      setSelectedIds(new Set([entry.id]));
-      anchorIdxRef.current = idx;
-    }
-    ctxMenuTriggerRef.current = anchorEl;
-    const rect = anchorEl.getBoundingClientRect();
-    const estW = 216;
-    const estH = 340;
-    const x = Math.max(8, Math.min(rect.right - estW, window.innerWidth - estW - 8));
-    const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
-  };
+  const openRowContextMenuFromElement = useCallback(
+    (anchorEl: HTMLElement, idx: number, entry: FmEntry) => {
+      onActivatePane();
+      if (!selectedIdsRef.current.has(entry.id)) {
+        setSelectedIds(new Set([entry.id]));
+        anchorIdxRef.current = idx;
+      }
+      ctxMenuTriggerRef.current = anchorEl;
+      const rect = anchorEl.getBoundingClientRect();
+      const estW = 216;
+      const estH = 340;
+      const x = Math.max(8, Math.min(rect.right - estW, window.innerWidth - estW - 8));
+      const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - estH - 8));
+      setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
+    },
+    [onActivatePane]
+  );
 
-  const openBlankContextMenuFromElement = (anchorEl: HTMLElement) => {
-    onActivatePane();
-    ctxMenuTriggerRef.current = anchorEl;
-    const rect = anchorEl.getBoundingClientRect();
-    const estW = 200;
-    const estH = 210;
-    const x = Math.max(8, Math.min(rect.left + 16, window.innerWidth - estW - 8));
-    const y = Math.max(8, Math.min(rect.top + 16, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'blank' });
-  };
+  const openBlankContextMenuFromElement = useCallback(
+    (anchorEl: HTMLElement) => {
+      onActivatePane();
+      ctxMenuTriggerRef.current = anchorEl;
+      const rect = anchorEl.getBoundingClientRect();
+      const estW = 200;
+      const estH = 210;
+      const x = Math.max(8, Math.min(rect.left + 16, window.innerWidth - estW - 8));
+      const y = Math.max(8, Math.min(rect.top + 16, window.innerHeight - estH - 8));
+      setCtxMenu({ x, y, kind: 'blank' });
+    },
+    [onActivatePane]
+  );
 
   const dnd = useDragDropController({
     paneId,
@@ -632,6 +667,7 @@ export function useFilePaneState(props: FilePaneProps) {
     searchMode,
     setSearchMode,
     searchInput,
+    deferredSearchInput,
     setSearchInput,
     kindFilter,
     setKindFilter,
@@ -682,6 +718,7 @@ export function useFilePaneState(props: FilePaneProps) {
     toggleSort,
     toggleSelectAll,
     handleRowSelect,
+    handleStartRename,
     handleOpenEntry,
     handleGoParent,
     handleMkdir,

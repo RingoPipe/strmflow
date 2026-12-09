@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { FilePaneContextMenu } from './FilePaneContextMenu';
 import { FilePaneModals } from './FilePaneModals';
 import { FilePaneTable } from './FilePaneTable';
@@ -5,7 +6,7 @@ import { FilePaneToolbar } from './FilePaneToolbar';
 import type { FilePaneProps } from './fileManagerTypes';
 import { useFilePaneState } from './hooks/useFilePaneState';
 
-export function FilePaneView(props: FilePaneProps) {
+export const FilePaneView = memo(function FilePaneView(props: FilePaneProps) {
   const ctrl = useFilePaneState(props);
 
   return (
@@ -74,4 +75,4 @@ export function FilePaneView(props: FilePaneProps) {
       <FilePaneModals ctrl={ctrl} />
     </div>
   );
-}
+});
