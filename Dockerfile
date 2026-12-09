@@ -5,7 +5,7 @@
 # =============================================================================
 FROM node:22-alpine AS web-builder
 WORKDIR /build/web
-RUN corepack enable && corepack prepare pnpm@10 --activate
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir=/pnpm/store
@@ -16,17 +16,15 @@ RUN pnpm run build
 # Stage 2: Build Single-Binary Rust Backend with Embedded UI (`rust-embed`)
 # =============================================================================
 FROM rust:bookworm AS rust-builder
+ARG TARGETARCH
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
-COPY vendor/zerocopy ./vendor/zerocopy
-COPY vendor/rustversion ./vendor/rustversion
-COPY vendor/libc ./vendor/libc
-COPY vendor/autocfg ./vendor/autocfg
+COPY vendor ./vendor
 
 # Pre-compile third-party crates and bundled SQLite against Cargo.lock
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=cargo-target,target=/build/target \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/build/target \
     mkdir -p src && printf 'fn main() {}\n' > src/main.rs \
     && cargo build --release --locked \
     && rm -rf src /build/target/release/strmflow /build/target/release/deps/strmflow*
@@ -35,7 +33,7 @@ COPY src ./src
 COPY --from=web-builder /build/web/dist ./web/dist
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=cargo-target,target=/build/target \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/build/target \
     rm -rf /build/target/release/.fingerprint/strmflow-* /build/target/release/strmflow /build/target/release/deps/strmflow* \
     && touch src/main.rs \
     && cargo build --release --locked \

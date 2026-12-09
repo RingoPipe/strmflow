@@ -47,8 +47,9 @@ if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
         exec "$@"
     fi
 
+    chown "$TARGET_UID:$TARGET_GID" /app 2>/dev/null || true
     mkdir -p "$DATA_DIR"
-    find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown "$TARGET_UID:$TARGET_GID" {} +
+    find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} +
 
     # Only chown /Media non-recursively if it is an empty directory (e.g. freshly
     # auto-created by Docker daemon on `docker compose up`). Never recurse into /Media
