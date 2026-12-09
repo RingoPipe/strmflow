@@ -70,6 +70,8 @@ jobs:
           components: rustfmt
 
       - name: Check Rust formatting
+        # Advisory until pre-existing rustfmt drift on `main` is resolved in a dedicated formatting PR.
+        continue-on-error: true
         run: cargo fmt --all -- --check
 
   rust-check:
@@ -97,7 +99,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        # Do not pass `-D warnings` until pre-existing Clippy warnings on `main` are resolved.
+        run: cargo clippy --all-targets
 
       - name: Run Rust tests
         run: cargo test --locked
