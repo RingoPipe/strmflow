@@ -292,9 +292,15 @@ pub struct IntegrationDispatcher {
 }
 
 impl IntegrationDispatcher {
+    const MAX_CONCURRENT_EMBY_SERVERS: usize = 8;
+    const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
+    const MAX_CONCURRENT_WEBHOOK_TARGETS: usize = 8;
+    const MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET: usize = 4;
+
     pub fn new() -> Result<Self> {
         let lan_client = Client::builder()
             .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
@@ -850,6 +856,7 @@ impl IntegrationDispatcher {
             return logs;
         }
 
+        let mut server_jobs = Vec::new();
         for srv in servers
             .iter()
             .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
@@ -901,44 +908,68 @@ impl IntegrationDispatcher {
             if updates.is_empty() && optimized_deep.is_empty() {
                 continue;
             }
+            server_jobs.push((srv.clone(), updates, optimized_deep));
+        }
 
-            // Honor Symedia's `time_delay` (通知延迟秒数)
-            if srv.time_delay > 0 {
-                tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
-            }
+        let raw_event_count = events.len();
+        let per_server_logs: Vec<Vec<String>> = stream::iter(server_jobs)
+            .map(|(srv, updates, optimized_deep)| async move {
+                let mut srv_logs = Vec::new();
 
-            if !updates.is_empty() {
-                let url = format!(
-                    "{}/emby/Library/Media/Updated?api_key={}",
-                    srv.host.trim_end_matches('/'),
-                    srv.api_key.trim()
-                );
-                match self
-                    .lan_client
-                    .post(&url)
-                    .json(&json!({ "Updates": updates }))
-                    .send()
-                    .await
-                {
-                    Ok(r) if r.status().is_success() => {
-                        logs.push(format!(
-                            "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
-                            srv.name,
-                            updates.len(),
-                            events.len(),
-                            srv.time_delay
-                        ));
+                // Honor Symedia's `time_delay` (通知延迟秒数) concurrently per server
+                if srv.time_delay > 0 {
+                    tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
+                }
+
+                if !updates.is_empty() {
+                    let url = format!(
+                        "{}/emby/Library/Media/Updated?api_key={}",
+                        srv.host.trim_end_matches('/'),
+                        srv.api_key.trim()
+                    );
+                    match self
+                        .lan_client
+                        .post(&url)
+                        .json(&json!({ "Updates": updates }))
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {
+                            srv_logs.push(format!(
+                                "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                                srv.name,
+                                updates.len(),
+                                raw_event_count,
+                                srv.time_delay
+                            ));
+                        }
+                        Ok(r) => srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
+                        Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                     }
-                    Ok(r) => logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
-                    Err(e) => logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                 }
-            }
 
-            for p in optimized_deep {
-                if let Ok(msg) = self.force_refresh_single_server(srv, &p, true, false).await {
-                    logs.push(msg);
+                if !optimized_deep.is_empty() {
+                    let srv_ref = &srv;
+                    let deep_logs: Vec<Option<String>> = stream::iter(optimized_deep)
+                        .map(|p| async move {
+                            self.force_refresh_single_server(srv_ref, &p, true, false)
+                                .await
+                                .ok()
+                        })
+                        .buffer_unordered(Self::MAX_CONCURRENT_EMBY_DEEP_REFRESHES)
+                        .collect()
+                        .await;
+                    srv_logs.extend(deep_logs.into_iter().flatten());
                 }
-            }
+
+                srv_logs
+            })
+            .buffer_unordered(Self::MAX_CONCURRENT_EMBY_SERVERS)
+            .collect()
+            .await;
+
+        for srv_logs in per_server_logs {
+            logs.extend(srv_logs);
         }
         logs
     }
@@ -1430,6 +1461,7 @@ impl IntegrationDispatcher {
             return logs;
         }
 
+        let mut hook_jobs = Vec::new();
         for hook in hooks.iter().filter(|h| h.enabled && !h.url.trim().is_empty()) {
             let mut filtered_events = Vec::new();
             for ev in &optimized {
@@ -1510,55 +1542,74 @@ impl IntegrationDispatcher {
                 }
             };
 
-            let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
-            let total_batches = payloads.len();
-            for (batch_idx, body_bytes) in payloads.into_iter().enumerate() {
-                let mut req = self
-                    .lan_client
-                    .post(hook.url.trim())
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
+            hook_jobs.push((hook.clone(), payloads));
+        }
 
-                for (hk, hv) in &hook.headers {
-                    if !hk.trim().is_empty() {
-                        req = req.header(hk.trim(), hv.trim());
-                    }
-                }
-                if !hook.secret.trim().is_empty() {
-                    if let Ok(mut mac) = HmacSha256::new_from_slice(hook.secret.as_bytes()) {
-                        mac.update(&body_bytes);
-                        let sig = mac
-                            .finalize()
-                            .into_bytes()
-                            .iter()
-                            .map(|b| format!("{:02x}", b))
-                            .collect::<String>();
-                        req = req.header("X-StrmFlow-Signature", format!("sha256={}", sig));
-                    }
-                }
+        let per_hook_logs: Vec<Vec<String>> = stream::iter(hook_jobs)
+            .map(|(hook, payloads)| async move {
+                let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
+                let total_batches = payloads.len();
+                let hook_ref = &hook;
+                stream::iter(payloads.into_iter().enumerate())
+                    .map(|(batch_idx, body_bytes)| async move {
+                        let mut req = self
+                            .lan_client
+                            .post(hook_ref.url.trim())
+                            .timeout(timeout)
+                            .header("Content-Type", "application/json")
+                            .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
 
-                let batch_suffix = if total_batches > 1 {
-                    format!(" (批次 {}/{})", batch_idx + 1, total_batches)
-                } else {
-                    String::new()
-                };
-                match req.body(body_bytes).send().await {
-                    Ok(r) if r.status().is_success() => {
-                        logs.push(format!("下游管道 [{}] 投递成功{}", hook.name, batch_suffix));
-                    }
-                    Ok(r) => logs.push(format!(
-                        "下游管道 [{}] HTTP {}{}",
-                        hook.name,
-                        r.status(),
-                        batch_suffix
-                    )),
-                    Err(e) => logs.push(format!(
-                        "下游管道 [{}] 异常{}: {}",
-                        hook.name, batch_suffix, e
-                    )),
-                }
-            }
+                        for (hk, hv) in &hook_ref.headers {
+                            if !hk.trim().is_empty() {
+                                req = req.header(hk.trim(), hv.trim());
+                            }
+                        }
+                        if !hook_ref.secret.trim().is_empty() {
+                            if let Ok(mut mac) =
+                                HmacSha256::new_from_slice(hook_ref.secret.as_bytes())
+                            {
+                                mac.update(&body_bytes);
+                                let sig = mac
+                                    .finalize()
+                                    .into_bytes()
+                                    .iter()
+                                    .map(|b| format!("{:02x}", b))
+                                    .collect::<String>();
+                                req = req.header("X-StrmFlow-Signature", format!("sha256={}", sig));
+                            }
+                        }
+
+                        let batch_suffix = if total_batches > 1 {
+                            format!(" (批次 {}/{})", batch_idx + 1, total_batches)
+                        } else {
+                            String::new()
+                        };
+                        match req.body(body_bytes).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                format!("下游管道 [{}] 投递成功{}", hook_ref.name, batch_suffix)
+                            }
+                            Ok(r) => format!(
+                                "下游管道 [{}] HTTP {}{}",
+                                hook_ref.name,
+                                r.status(),
+                                batch_suffix
+                            ),
+                            Err(e) => format!(
+                                "下游管道 [{}] 异常{}: {}",
+                                hook_ref.name, batch_suffix, e
+                            ),
+                        }
+                    })
+                    .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET)
+                    .collect::<Vec<String>>()
+                    .await
+            })
+            .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_TARGETS)
+            .collect()
+            .await;
+
+        for hook_logs in per_hook_logs {
+            logs.extend(hook_logs);
         }
         logs
     }
@@ -2129,6 +2180,221 @@ mod tests {
                 "/gd/Anime".to_string(),
                 "/gd/Anime/Show (2026)".to_string()
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_lan_client_connect_timeout_fails_fast_on_unreachable_port() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        // Bind an ephemeral port and immediately drop the listener so TCP connect fails fast.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unused_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let t0 = std::time::Instant::now();
+        let res = dispatcher
+            .lan_client
+            .post(format!("http://127.0.0.1:{}/unreachable", unused_port))
+            .send()
+            .await;
+        assert!(res.is_err(), "request to closed port must fail");
+        let err = res.unwrap_err();
+        assert!(
+            err.is_connect() || err.is_timeout(),
+            "expected connect or timeout error, got: {}",
+            err
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "unreachable endpoint must fail fast, took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_emby_changes_dispatches_servers_concurrently() {
+        use axum::{routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let mut servers = Vec::new();
+        let mut handles = Vec::new();
+
+        // Spawn 3 mock Emby servers, each configured with time_delay = 1s.
+        // Sequential dispatch would take >= 3.0s; concurrent dispatch should finish in ~1.0s.
+        for i in 0..3 {
+            let hits_c = hits.clone();
+            let app = Router::new().route(
+                "/emby/Library/Media/Updated",
+                post(move || {
+                    let h = hits_c.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            servers.push(EmbyServerConfig {
+                id: format!("emby_{}", i),
+                name: format!("Emby-{}", i),
+                enabled: true,
+                host: format!("http://{}", addr),
+                public_host: String::new(),
+                api_key: "test-key".into(),
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                time_delay: 1,
+                path_mappings: vec![],
+            });
+        }
+
+        let events = vec![DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Movies/Test (2026)/Test.mkv".into(),
+            local_path: "/strm/Movies/Test (2026)/Test.strm".into(),
+            file_size: 1024,
+        }];
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = std::time::Instant::now();
+        let logs = dispatcher
+            .notify_emby_changes(&servers, &events, &["/strm/Movies".into()])
+            .await;
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(logs.len(), 3);
+        assert!(
+            elapsed < Duration::from_millis(2400),
+            "3 Emby servers with 1s delay each should run concurrently (<2.4s), took {:?}",
+            elapsed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_outbound_webhooks_dispatches_concurrently_and_preserves_hmac() {
+        use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let secret = "super-secret-hmac-key";
+        let hits = Arc::new(AtomicUsize::new(0));
+        let valid_sigs = Arc::new(AtomicUsize::new(0));
+        let mut hooks = Vec::new();
+        let mut handles = Vec::new();
+
+        // Spawn 3 mock webhook endpoints, each sleeping 300ms per POST.
+        // With 3 hooks x 2 CustomTemplate events = 6 POSTs:
+        // Sequential would take >= 1800ms; concurrent hooks + concurrent batches should finish in < 900ms.
+        for i in 0..3 {
+            let hits_c = hits.clone();
+            let sigs_c = valid_sigs.clone();
+            let app = Router::new().route(
+                "/hook",
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let h = hits_c.clone();
+                    let s = sigs_c.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if let Some(sig_hdr) = headers
+                            .get("X-StrmFlow-Signature")
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+                            mac.update(&body);
+                            let expected = format!(
+                                "sha256={}",
+                                mac.finalize()
+                                    .into_bytes()
+                                    .iter()
+                                    .map(|b| format!("{:02x}", b))
+                                    .collect::<String>()
+                            );
+                            if sig_hdr == expected {
+                                s.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            hooks.push(OutboundWebhookConfig {
+                id: format!("wh_{}", i),
+                name: format!("Hook-{}", i),
+                enabled: true,
+                url: format!("http://{}/hook", addr),
+                format: WebhookFormat::CustomTemplate,
+                custom_body_template: String::new(),
+                secret: secret.into(),
+                headers: HashMap::new(),
+                timeout_seconds: 10,
+                notify_unmatched: true,
+                expand_folder_delete: false,
+                regex_mappings: vec![],
+                path_mappings: vec![],
+            });
+        }
+
+        let events = vec![
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Drive/Movies/A/A.mkv".into(),
+                local_path: "/strm/Movies/A/A.strm".into(),
+                file_size: 100,
+            },
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Drive/Movies/B/B.mkv".into(),
+                local_path: "/strm/Movies/B/B.strm".into(),
+                file_size: 200,
+            },
+        ];
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = std::time::Instant::now();
+        let logs = dispatcher
+            .notify_outbound_webhooks(&hooks, "TaskA", "drv1", &events, &["/strm/Movies".into()])
+            .await;
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        assert_eq!(valid_sigs.load(Ordering::SeqCst), 6);
+        assert_eq!(logs.len(), 6);
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "3 hooks x 2 batches (300ms each) should dispatch concurrently (<1.2s), took {:?}",
+            elapsed
         );
     }
 }
