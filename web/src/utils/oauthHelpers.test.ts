@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildCustomOAuthScopes, parseAccountOAuthPerms } from './oauthHelpers';
+import {
+  buildCustomOAuthScopes,
+  parseAccountOAuthPerms,
+} from '../components/accounts/oauthScopeHelpers';
 import { makeAccount } from '../test/fixtures';
 
 describe('parseAccountOAuthPerms', () => {

@@ -12,10 +12,10 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { formatBytes } from '../FileManagerModals';
+import { formatBytes } from './formatBytes';
 import { Skeleton, btnDangerCls, btnGhostCls } from '../UiPrimitives';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
-import type { FilePaneController } from './useFilePane';
+import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
   const {

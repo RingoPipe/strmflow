@@ -1,6 +1,6 @@
 import React, { useCallback } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../types';
-import { api } from '../../api';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import { api } from '../../../api';
 
 export function useFilePaneActions({
   activeMedium,

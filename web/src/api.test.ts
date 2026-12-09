@@ -1,57 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { api, getStoredToken, setStoredToken, withAuthToken } from './api';
+import { api, purgeLegacyStoredToken } from './api';
 import { fetchMock } from './test/setup';
 import { jsonResponse } from './test/fixtures';
 
-describe('api token helpers', () => {
-  it('stores, retrieves, and clears token in localStorage', () => {
-    expect(getStoredToken()).toBe('');
-
-    setStoredToken('secret-tok-123');
-    expect(getStoredToken()).toBe('secret-tok-123');
-    expect(localStorage.getItem('strmflow_token')).toBe('secret-tok-123');
-
-    setStoredToken('');
-    expect(getStoredToken()).toBe('');
+describe('api legacy token cleanup', () => {
+  it('purges legacy strmflow_token from localStorage on demand and during login/logout', async () => {
+    localStorage.setItem('strmflow_token', 'legacy-secret-tok');
+    purgeLegacyStoredToken();
     expect(localStorage.getItem('strmflow_token')).toBeNull();
-  });
 
-  it('appends URL-encoded token with ? or & in withAuthToken', () => {
-    expect(withAuthToken(undefined)).toBeUndefined();
-    expect(withAuthToken(null)).toBeUndefined();
-    expect(withAuthToken('')).toBeUndefined();
+    localStorage.setItem('strmflow_token', 'legacy-before-login');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, username: 'admin' }));
+    const loginRes = await api.login('admin', 'secret');
+    expect(loginRes).toEqual({ ok: true, username: 'admin' });
+    expect(localStorage.getItem('strmflow_token')).toBeNull();
 
-    // Without token stored, returns URL unchanged
-    expect(withAuthToken('/api/events')).toBe('/api/events');
-    expect(withAuthToken('/api/fm/download?id=1')).toBe('/api/fm/download?id=1');
-
-    setStoredToken('a+b/c=1&x');
-    expect(withAuthToken('/api/events')).toBe(
-      `/api/events?token=${encodeURIComponent('a+b/c=1&x')}`
-    );
-    expect(withAuthToken('/api/fm/download?id=1')).toBe(
-      `/api/fm/download?id=1&token=${encodeURIComponent('a+b/c=1&x')}`
-    );
+    localStorage.setItem('strmflow_token', 'legacy-before-logout');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
+    const logoutRes = await api.logout();
+    expect(logoutRes).toEqual({ ok: true });
+    expect(localStorage.getItem('strmflow_token')).toBeNull();
   });
 });
 
 describe('api req() wrapper', () => {
-  it('injects Authorization Bearer header when token is present and omits it otherwise', async () => {
+  it('sends same-origin credentials and no-store cache without Authorization header', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true, username: 'admin' }));
-    const res1 = await api.authStatus();
-    expect(res1).toEqual({ auth_enabled: true, username: 'admin' });
-    const [, init1] = fetchMock.mock.calls[0];
-    expect((init1?.headers as Record<string, string>)['Authorization']).toBeUndefined();
-    expect((init1?.headers as Record<string, string>)['Content-Type']).toBe('application/json');
-    expect(init1?.cache).toBe('no-store');
-
-    setStoredToken('jwt-token-xyz');
-    fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true, username: 'admin' }));
-    await api.authStatus();
-    const [, init2] = fetchMock.mock.calls[1];
-    expect((init2?.headers as Record<string, string>)['Authorization']).toBe(
-      'Bearer jwt-token-xyz'
-    );
+    const res = await api.authStatus();
+    expect(res).toEqual({ auth_enabled: true, username: 'admin' });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/auth/status');
+    expect((init?.headers as Record<string, string>)['Authorization']).toBeUndefined();
+    expect((init?.headers as Record<string, string>)['Content-Type']).toBe('application/json');
+    expect(init?.cache).toBe('no-store');
+    expect(init?.credentials).toBe('same-origin');
   });
 
   it('throws UNAUTHORIZED on HTTP 401', async () => {

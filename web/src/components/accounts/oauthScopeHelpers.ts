@@ -1,14 +1,14 @@
-import type { GoogleAccount } from '../types';
+import type { GoogleAccount, OAuthAppDraft } from '../../types';
 
 export type DriveScopeChoice = 'readonly' | 'readwrite' | 'none';
 
-export interface AccountOAuthPerms {
+export interface OAuthPermSelection {
   driveScope: DriveScopeChoice;
   gcpSaBuilder: boolean;
   orgGroupAdmin: boolean;
 }
 
-export function parseAccountOAuthPerms(acc: GoogleAccount): AccountOAuthPerms {
+export function parseAccountOAuthPerms(acc: GoogleAccount): OAuthPermSelection {
   const raw = (acc.oauth_scopes || '').trim();
   const tokens = raw
     .split(/\s+/)
@@ -34,7 +34,7 @@ export function parseAccountOAuthPerms(acc: GoogleAccount): AccountOAuthPerms {
   };
 }
 
-export function buildCustomOAuthScopes(perms: AccountOAuthPerms): string[] {
+export function buildCustomOAuthScopes(perms: OAuthPermSelection): string[] {
   const scopes: string[] = [];
   if (perms.driveScope === 'readonly') {
     scopes.push('https://www.googleapis.com/auth/drive.readonly');
@@ -52,4 +52,28 @@ export function buildCustomOAuthScopes(perms: AccountOAuthPerms): string[] {
     );
   }
   return scopes;
+}
+
+export function scopeModeToOAuthPerms(scopeMode: string): OAuthPermSelection {
+  switch (scopeMode) {
+    case 'readwrite':
+      return { driveScope: 'readwrite', gcpSaBuilder: false, orgGroupAdmin: false };
+    case 'gcp_sa_builder':
+      return { driveScope: 'none', gcpSaBuilder: true, orgGroupAdmin: false };
+    case 'org_group_admin':
+      return { driveScope: 'none', gcpSaBuilder: false, orgGroupAdmin: true };
+    case 'full_admin_all':
+      return { driveScope: 'readwrite', gcpSaBuilder: true, orgGroupAdmin: true };
+    default:
+      return { driveScope: 'readonly', gcpSaBuilder: false, orgGroupAdmin: false };
+  }
+}
+
+export function permsToScopeMode(perms: OAuthPermSelection): OAuthAppDraft['scope_mode'] {
+  if (perms.driveScope === 'readwrite') {
+    return perms.gcpSaBuilder || perms.orgGroupAdmin ? 'full_admin_all' : 'readwrite';
+  }
+  if (perms.gcpSaBuilder) return 'gcp_sa_builder';
+  if (perms.orgGroupAdmin) return 'org_group_admin';
+  return 'readonly';
 }

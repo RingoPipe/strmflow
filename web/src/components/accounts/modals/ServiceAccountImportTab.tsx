@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { FolderUp, Loader2, ShieldCheck } from 'lucide-react';
-import type { AccountPool } from '../../types';
-import { api } from '../../api';
+import type { AccountPool } from '../../../types';
+import { api } from '../../../api';
 import {
   FieldInput,
   FieldTextarea,
@@ -13,7 +13,7 @@ import {
   inputCls,
   selectCls,
   textareaCls,
-} from '../UiPrimitives';
+} from '../../UiPrimitives';
 
 export function ServiceAccountImportTab({
   pools,

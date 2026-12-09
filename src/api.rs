@@ -48,6 +48,22 @@ const MAX_OAUTH_STATES: usize = 128;
 const POOL_ACCOUNT_TEST_CONCURRENCY: usize = 16;
 pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
 pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize = 16;
+const SESSION_COOKIE_NAME: &str = "strmflow_session";
+const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+const MAX_ACTIVE_SESSIONS: usize = 128;
+
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub auth_fingerprint: [u8; 32],
+    pub created_at: chrono::DateTime<Utc>,
+    pub expires_at: chrono::DateTime<Utc>,
+}
+
+impl AuthSession {
+    fn is_expired(&self, now: chrono::DateTime<Utc>) -> bool {
+        now >= self.expires_at
+    }
+}
 
 struct DebounceWorkerGuard {
     webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
@@ -140,6 +156,8 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
+    pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
@@ -155,7 +173,19 @@ fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Valu
     err_resp(StatusCode::BAD_REQUEST, e.to_string())
 }
 
-pub fn build_router(state: ApiState) -> Router {
+fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    if filemanager::is_access_denied_error(&msg) {
+        err_resp(StatusCode::FORBIDDEN, msg)
+    } else {
+        err_resp(StatusCode::BAD_REQUEST, msg)
+    }
+}
+
+pub fn build_router(mut state: ApiState) -> Router {
+    if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
+        state.coord.allowed_local_roots = state.allowed_local_roots.clone();
+    }
     let protected_api = Router::new()
         .route("/overview", get(get_overview))
         .route("/jobs/active", get(list_active_jobs))
@@ -279,6 +309,7 @@ pub fn build_router(state: ApiState) -> Router {
 
     Router::new()
         .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/status", get(auth_status))
         .route("/api/oauth/callback", get(handle_oauth_callback))
         .route("/api/webhook/emby", post(handle_emby_inbound_webhook))
@@ -287,6 +318,227 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/gd-webhook", post(handle_gd_webhook))
         .fallback(fallback_router)
         .with_state(state)
+}
+
+fn generate_session_token() -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use rand::{rngs::OsRng, RngCore};
+
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn auth_credentials_fingerprint(auth: &AuthConfig) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    for field in [&auth.username, &auth.password, &auth.api_token] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn is_https_request(headers: &HeaderMap, uri: &Uri) -> bool {
+    if uri
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    if let Some(proto) = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+    {
+        if proto
+            .split(',')
+            .next()
+            .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
+        {
+            return true;
+        }
+    }
+    if let Some(forwarded) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok()) {
+        if let Some(outermost_hop) = forwarded.split(',').next() {
+            for part in outermost_hop.split(';') {
+                if let Some((k, v)) = part.trim().split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("proto")
+                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn build_session_cookie(value: &str, max_age_secs: i64, secure: bool) -> header::HeaderValue {
+    let mut cookie = format!(
+        "{}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+        SESSION_COOKIE_NAME, value, max_age_secs
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    header::HeaderValue::from_str(&cookie).expect("valid Set-Cookie header value")
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    for raw in headers.get_all(header::COOKIE) {
+        let Ok(cookie_str) = raw.to_str() else {
+            continue;
+        };
+        for pair in cookie_str.split(';') {
+            let Some((name, val)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            if name.trim() == SESSION_COOKIE_NAME {
+                let token = val.trim();
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_state_changing_method(method: &axum::http::Method) -> bool {
+    matches!(
+        *method,
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::DELETE
+            | axum::http::Method::PATCH
+    )
+}
+
+fn normalize_host_for_scheme(host: &str, scheme: &str) -> String {
+    let trimmed = host.trim();
+    if scheme.eq_ignore_ascii_case("http") {
+        trimmed
+            .strip_suffix(":80")
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase()
+    } else if scheme.eq_ignore_ascii_case("https") {
+        trimmed
+            .strip_suffix(":443")
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn url_matches_request_origin(
+    raw_url: &str,
+    request_host: &str,
+    expected_scheme: Option<&str>,
+) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let scheme = parsed.scheme();
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    if let Some(expected) = expected_scheme {
+        if !scheme.eq_ignore_ascii_case(expected) {
+            return false;
+        }
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let origin_authority = match parsed.port() {
+        Some(port) => format!("{}:{}", host, port),
+        None => host.to_string(),
+    };
+    normalize_host_for_scheme(&origin_authority, scheme)
+        == normalize_host_for_scheme(request_host, scheme)
+}
+
+fn effective_request_host(headers: &HeaderMap) -> Option<&str> {
+    if let Some(xfh) = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(xfh);
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn validate_csrf_same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
+    let sec_fetch_site = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    if let Some(site) = sec_fetch_site {
+        if !site.eq_ignore_ascii_case("same-origin") && !site.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+
+    let expected_scheme = if sec_fetch_site.is_none() {
+        Some(if is_https_request(headers, uri) {
+            "https"
+        } else {
+            "http"
+        })
+    } else {
+        None
+    };
+
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let Some(host) = effective_request_host(headers) else {
+            return false;
+        };
+        return url_matches_request_origin(origin, host, expected_scheme);
+    }
+
+    if sec_fetch_site.is_some() {
+        return true;
+    }
+
+    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+        let Some(host) = effective_request_host(headers) else {
+            return false;
+        };
+        return url_matches_request_origin(referer, host, expected_scheme);
+    }
+
+    false
+}
+
+fn verify_session_cookie(
+    st: &ApiState,
+    headers: &HeaderMap,
+    auth_cfg: &AuthConfig,
+) -> bool {
+    let Some(token) = extract_session_cookie(headers) else {
+        return false;
+    };
+    let expected_fp = auth_credentials_fingerprint(auth_cfg);
+    let now = Utc::now();
+    let mut sessions = st.auth_sessions.lock();
+    let Some(session) = sessions.get(&token) else {
+        return false;
+    };
+    if session.is_expired(now) || !constant_time_eq(&session.auth_fingerprint, &expected_fp) {
+        sessions.remove(&token);
+        return false;
+    }
+    true
 }
 
 async fn auth_guard_middleware(
@@ -323,20 +575,21 @@ async fn auth_guard_middleware(
         .map(|t| constant_time_eq(t.as_bytes(), expected_token))
         .unwrap_or(false);
 
-    let query_ok = req
-        .uri()
-        .query()
-        .map(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .any(|(k, v)| k == "token" && constant_time_eq(v.as_bytes(), expected_token))
-        })
-        .unwrap_or(false);
-
-    if header_ok || query_ok {
-        next.run(req).await
-    } else {
-        err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
+    if header_ok {
+        return next.run(req).await;
     }
+
+    let cookie_ok = verify_session_cookie(&st, req.headers(), &cfg.auth);
+    if cookie_ok {
+        if is_state_changing_method(req.method())
+            && !validate_csrf_same_origin(req.headers(), req.uri())
+        {
+            return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
+        }
+        return next.run(req).await;
+    }
+
+    err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
 }
 
 #[derive(Deserialize)]
@@ -360,8 +613,10 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
 
 async fn auth_login(
     State(st): State<ApiState>,
+    headers: HeaderMap,
+    uri: Uri,
     Json(req): Json<LoginReq>,
-) -> ApiResult<serde_json::Value> {
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let cfg = st.coord.db.load_config().map_err(|err| {
         tracing::error!("Failed to load configuration in auth_login: {}", err);
         err_resp(
@@ -374,13 +629,59 @@ async fn auth_login(
         && constant_time_eq(req.username.as_bytes(), cfg.auth.username.as_bytes());
     let password_ok = verify_password(&req.password, &cfg.auth.password);
     if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
-        Ok(Json(json!({
-            "token": cfg.auth.api_token,
+        let session_token = generate_session_token();
+        let now = Utc::now();
+        let session = AuthSession {
+            auth_fingerprint: auth_credentials_fingerprint(&cfg.auth),
+            created_at: now,
+            expires_at: now + chrono::Duration::seconds(SESSION_TTL_SECS),
+        };
+        {
+            let mut sessions = st.auth_sessions.lock();
+            sessions.retain(|_, existing| !existing.is_expired(now));
+            if sessions.len() >= MAX_ACTIVE_SESSIONS {
+                if let Some(oldest_key) = sessions
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    sessions.remove(&oldest_key);
+                }
+            }
+            sessions.insert(session_token.clone(), session);
+        }
+        let secure = is_https_request(&headers, &uri);
+        let mut resp = Json(json!({
+            "ok": true,
             "username": cfg.auth.username
-        })))
+        }))
+        .into_response();
+        resp.headers_mut().append(
+            header::SET_COOKIE,
+            build_session_cookie(&session_token, SESSION_TTL_SECS, secure),
+        );
+        Ok(resp)
     } else {
         Err(err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误"))
     }
+}
+
+async fn auth_logout(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Some(token) = extract_session_cookie(&headers) {
+        if !validate_csrf_same_origin(&headers, &uri) {
+            return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
+        }
+        st.auth_sessions.lock().remove(&token);
+    }
+    let secure = is_https_request(&headers, &uri);
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    resp.headers_mut()
+        .append(header::SET_COOKIE, build_session_cookie("", 0, secure));
+    resp
 }
 
 #[derive(Serialize)]
@@ -841,6 +1142,37 @@ async fn put_config(
 ) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
     let cfg = merge_preserved_config_secrets(incoming, &existing);
+
+    for root in &cfg.file_manager_roots {
+        if !root.path.trim().is_empty() {
+            filemanager::validate_configured_local_root(&st.coord, &root.path, false)
+                .map_err(fm_err)?;
+        }
+    }
+    let new_default_strm = cfg.strm_defaults.default_strm_output_root.trim();
+    if !new_default_strm.is_empty() {
+        let unchanged_default =
+            new_default_strm == existing.strm_defaults.default_strm_output_root.trim();
+        if !unchanged_default {
+            filemanager::validate_configured_local_root(&st.coord, new_default_strm, false)
+                .map_err(fm_err)?;
+        } else {
+            let p = std::path::Path::new(new_default_strm);
+            if filemanager::is_protected_system_path(p)
+                || filemanager::is_in_data_dir(&st.coord, p)
+            {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{}禁止将受保护的系统目录或数据目录 '{}' 设为默认 STRM 输出目录",
+                        filemanager::ACCESS_DENIED_PREFIX,
+                        new_default_strm
+                    ),
+                ));
+            }
+        }
+    }
+
     st.coord
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
@@ -850,6 +1182,13 @@ async fn put_config(
         &cfg.server.outbound_allowlist,
     );
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
+    if cfg.auth.api_token != existing.auth.api_token
+        || cfg.auth.password != existing.auth.password
+        || cfg.auth.username != existing.auth.username
+        || (!existing.auth.enabled && cfg.auth.enabled)
+    {
+        st.auth_sessions.lock().clear();
+    }
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");
     Ok(Json(redact_config(cfg)))
@@ -3711,10 +4050,26 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().map_err(internal_err)?))
 }
 
+fn validate_task_local_roots(
+    coord: &SyncCoordinator,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if !task.strm_output_dir.trim().is_empty() {
+        filemanager::validate_configured_local_root(coord, &task.strm_output_dir, false)
+            .map_err(fm_err)?;
+    }
+    if !task.local_mount_root.trim().is_empty() {
+        filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
+            .map_err(fm_err)?;
+    }
+    Ok(())
+}
+
 async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_task_local_roots(&st.coord, &task)?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
@@ -3729,6 +4084,7 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_task_local_roots(&st.coord, &task)?;
     task.id = id;
     st.coord.db.upsert_task(&task).map_err(internal_err)?;
     st.coord
@@ -4814,16 +5170,13 @@ async fn fm_add_root(
     if raw_path.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    let p = PathBuf::from(raw_path);
-    if !p.exists() || !p.is_dir() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            format!("目录 '{}' 不存在或不是文件夹", raw_path),
-        ));
-    }
-    let norm_path = raw_path.replace('\\', "/");
+    let canon = filemanager::validate_configured_local_root(&st.coord, raw_path, true)
+        .map_err(fm_err)?;
+
+    let norm_path = filemanager::path_to_display_slash(&canon);
     let label = if req.name.trim().is_empty() {
-        p.file_name()
+        canon
+            .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| norm_path.clone())
@@ -4835,7 +5188,7 @@ async fn fm_add_root(
     if cfg
         .file_manager_roots
         .iter()
-        .any(|r| r.path.replace('\\', "/") == norm_path)
+        .any(|r| filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path)
     {
         return Err(err_resp(StatusCode::BAD_REQUEST, "该目录已存在于收藏根目录中"));
     }
@@ -4868,7 +5221,7 @@ async fn fm_list_dir(
 ) -> ApiResult<filemanager::FmListResp> {
     let resp = filemanager::list_directory(&st.coord, &q)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4880,7 +5233,7 @@ async fn fm_search(
     let resp = tokio::task::spawn_blocking(move || filemanager::search_files(&coord, &q))
         .await
         .map_err(|e| internal_err(anyhow::anyhow!("文件搜索任务异常: {}", e)))?
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4890,7 +5243,7 @@ async fn fm_mkdir(
 ) -> ApiResult<filemanager::FmEntry> {
     let entry = filemanager::mkdir(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(entry))
 }
 
@@ -4900,7 +5253,7 @@ async fn fm_rename(
 ) -> ApiResult<serde_json::Value> {
     filemanager::rename_item(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4908,7 +5261,7 @@ async fn fm_batch_rename_preview(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmBatchRenamePreviewReq>,
 ) -> ApiResult<Vec<filemanager::FmBatchRenamePreviewRow>> {
-    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(internal_err)?;
+    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(fm_err)?;
     Ok(Json(rows))
 }
 
@@ -4918,7 +5271,7 @@ async fn fm_batch_rename_execute(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::execute_batch_rename(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4928,7 +5281,7 @@ async fn fm_delete(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::delete_items(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4938,7 +5291,7 @@ async fn fm_copy(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::transfer_items(&st.coord, &req, false)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4948,7 +5301,7 @@ async fn fm_move(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::transfer_items(&st.coord, &req, true)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -4958,7 +5311,7 @@ async fn fm_preview(
 ) -> ApiResult<filemanager::FmPreviewResp> {
     let resp = filemanager::preview_file(&st.coord, &q)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -4968,7 +5321,7 @@ async fn fm_save_content(
 ) -> ApiResult<serde_json::Value> {
     filemanager::save_file_content(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4985,7 +5338,7 @@ async fn fm_raw_file(
             bytes,
         )
             .into_response(),
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => fm_err(e).into_response(),
     }
 }
 
@@ -4995,7 +5348,7 @@ async fn fm_sync_selected(
 ) -> ApiResult<filemanager::FmSyncSelectedResp> {
     let res = filemanager::sync_selected_from_cloud(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -5009,7 +5362,7 @@ async fn fm_compare_strm(
     })
     .await
     .map_err(|e| internal_err(anyhow::anyhow!("STRM 对账任务异常: {}", e)))?
-    .map_err(internal_err)?;
+    .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5019,17 +5372,20 @@ async fn fm_notify_refresh(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::notify_refresh_paths(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
 async fn fm_local_organize(
+    State(st): State<ApiState>,
     Json(req): Json<filemanager::FmLocalOrganizeReq>,
 ) -> ApiResult<filemanager::FmLocalOrganizeResp> {
-    let resp = tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&req))
-        .await
-        .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
-        .map_err(internal_err)?;
+    let coord = st.coord.clone();
+    let resp =
+        tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&coord, &req))
+            .await
+            .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
+            .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5236,6 +5592,826 @@ mod tests {
         assert_eq!(st4, "transient_error");
     }
 
+    #[tokio::test]
+    async fn test_api_fm_root_confinement_and_add_root_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("media_base");
+        let allowed_root = allow_base.join("library");
+        let addable_sub = allow_base.join("extra_root");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(allowed_root.join("nested")).unwrap();
+        std::fs::create_dir_all(&addable_sub).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let allowed_file = allowed_root.join("hello.txt");
+        std::fs::write(&allowed_file, "hello-world").unwrap();
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, "host-secret").unwrap();
+
+        #[cfg(unix)]
+        let symlink_escape = {
+            let p = allowed_root.join("escape_link.txt");
+            std::os::unix::fs::symlink(&outside_file, &p).unwrap();
+            p
+        };
+        #[cfg(unix)]
+        let symlink_dir_escape = {
+            let p = allowed_root.join("escape_dir");
+            std::os::unix::fs::symlink(&outside_dir, &p).unwrap();
+            p
+        };
+
+        let db_path = data_dir.join("strmflow.db");
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "root-lib".into(),
+            name: "Library".into(),
+            path: allowed_root.to_string_lossy().to_string(),
+        });
+        db.save_config(&cfg).unwrap();
+
+        // Seed a minimal DriveRecord for /fm/sync and /fm/compare-strm
+        db.upsert_account(&GoogleAccount {
+            id: "acc-fm".into(),
+            name: "Test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-fm".into(),
+            account_id: "acc-fm".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        })
+        .unwrap();
+
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: vec![allow_base.clone()],
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root,
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        };
+        let app = build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        let assert_rejected = |status: reqwest::StatusCode, label: &str| {
+            assert!(
+                status == reqwest::StatusCode::BAD_REQUEST
+                    || status == reqwest::StatusCode::FORBIDDEN,
+                "expected 400 or 403 for {}, got {}",
+                label,
+                status
+            );
+        };
+
+        // 1. POST /api/fm/roots policy tests
+        let r_data = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Data", "path": data_dir.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_data.status(), reqwest::StatusCode::FORBIDDEN);
+
+        #[cfg(unix)]
+        {
+            let r_sys = client
+                .post(format!("{}/api/fm/roots", base))
+                .json(&json!({ "name": "Etc", "path": "/etc" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        #[cfg(windows)]
+        {
+            let r_sys = client
+                .post(format!("{}/api/fm/roots", base))
+                .json(&json!({ "name": "CDrive", "path": "C:\\" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        let r_out = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Outside", "path": outside_dir.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_ok = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Extra", "path": addable_sub.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_ok.status(), reqwest::StatusCode::OK);
+
+        // Build disallowed path variants: outside, `..` traversal, data_dir, and symlink escape
+        let traversal_file = format!("{}/../../outside/secret.txt", allowed_root.display());
+        let traversal_dir = format!("{}/../../outside", allowed_root.display());
+        let mut bad_files = vec![
+            outside_file.to_string_lossy().to_string(),
+            traversal_file.clone(),
+            db_path.to_string_lossy().to_string(),
+        ];
+        let mut bad_dirs = vec![
+            outside_dir.to_string_lossy().to_string(),
+            traversal_dir.clone(),
+            data_dir.to_string_lossy().to_string(),
+        ];
+        #[cfg(unix)]
+        {
+            bad_files.push(symlink_escape.to_string_lossy().to_string());
+            bad_dirs.push(symlink_dir_escape.to_string_lossy().to_string());
+        }
+
+        // 2. GET /api/fm/raw
+        for p in &bad_files {
+            let resp = client
+                .get(format!("{}/api/fm/raw", base))
+                .query(&[("medium", "local"), ("item_id", p.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/raw {}", p));
+        }
+        let ok_raw = client
+            .get(format!("{}/api/fm/raw", base))
+            .query(&[
+                ("medium", "local"),
+                ("item_id", allowed_file.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_raw.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_raw.text().await.unwrap(), "hello-world");
+
+        // 3. GET /api/fm/preview
+        for p in &bad_files {
+            let resp = client
+                .get(format!("{}/api/fm/preview", base))
+                .query(&[("medium", "local"), ("item_id", p.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/preview {}", p));
+        }
+        let ok_prev = client
+            .get(format!("{}/api/fm/preview", base))
+            .query(&[
+                ("medium", "local"),
+                ("item_id", allowed_file.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_prev.status(), reqwest::StatusCode::OK);
+
+        // 4. GET /api/fm/list
+        for d in &bad_dirs {
+            let resp = client
+                .get(format!("{}/api/fm/list", base))
+                .query(&[("medium", "local"), ("path", d.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/list {}", d));
+        }
+        let ok_list = client
+            .get(format!("{}/api/fm/list", base))
+            .query(&[
+                ("medium", "local"),
+                ("path", allowed_root.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_list.status(), reqwest::StatusCode::OK);
+
+        // 5. GET /api/fm/search
+        for d in &bad_dirs {
+            let resp = client
+                .get(format!("{}/api/fm/search", base))
+                .query(&[("medium", "local"), ("root_path", d.as_str()), ("q", "secret")])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/search {}", d));
+        }
+        let ok_search = client
+            .get(format!("{}/api/fm/search", base))
+            .query(&[
+                ("medium", "local"),
+                ("root_path", allowed_root.to_string_lossy().as_ref()),
+                ("q", "hello"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_search.status(), reqwest::StatusCode::OK);
+
+        // 6. PUT /api/fm/file-content (save_file_content)
+        for p in &bad_files {
+            let resp = client
+                .put(format!("{}/api/fm/file-content", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_id": p,
+                    "content": "pwned"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("PUT /api/fm/file-content {}", p));
+        }
+        let new_allowed_file = allowed_root.join("created.txt");
+        let ok_save = client
+            .put(format!("{}/api/fm/file-content", base))
+            .json(&json!({
+                "medium": "local",
+                "item_id": new_allowed_file.to_string_lossy(),
+                "content": "saved-ok"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_save.status(), reqwest::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&new_allowed_file).unwrap(), "saved-ok");
+
+        // 7. POST /api/fm/mkdir
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/mkdir", base))
+                .json(&json!({
+                    "medium": "local",
+                    "parent_path": d,
+                    "name": "evil_sub"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/mkdir {}", d));
+        }
+        let ok_mkdir = client
+            .post(format!("{}/api/fm/mkdir", base))
+            .json(&json!({
+                "medium": "local",
+                "parent_path": allowed_root.to_string_lossy(),
+                "name": "good_sub"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_mkdir.status(), reqwest::StatusCode::OK);
+
+        // 8. POST /api/fm/rename
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/rename", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_id": p,
+                    "new_name": "renamed.txt"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/rename {}", p));
+        }
+        let ok_rename = client
+            .post(format!("{}/api/fm/rename", base))
+            .json(&json!({
+                "medium": "local",
+                "item_id": new_allowed_file.to_string_lossy(),
+                "new_name": "created_renamed.txt"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_rename.status(), reqwest::StatusCode::OK);
+
+        // 9. POST /api/fm/batch-rename/execute
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/batch-rename/execute", base))
+                .json(&json!({
+                    "medium": "local",
+                    "items": [{
+                        "id": p,
+                        "old_name": "secret.txt",
+                        "new_name": "hacked.txt",
+                        "changed": true,
+                        "conflict": null
+                    }]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/batch-rename/execute {}", p));
+        }
+
+        // 10. POST /api/fm/delete
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/delete", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_ids": [p]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/delete {}", p));
+        }
+        assert!(outside_file.exists());
+
+        // 11. POST /api/fm/copy & POST /api/fm/move
+        for p in &bad_files {
+            let resp_cp = client
+                .post(format!("{}/api/fm/copy", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [p],
+                    "dst_path": allowed_root.join("nested").to_string_lossy()
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_cp.status(), &format!("POST /api/fm/copy src {}", p));
+
+            let resp_mv = client
+                .post(format!("{}/api/fm/move", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [p],
+                    "dst_path": allowed_root.join("nested").to_string_lossy()
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_mv.status(), &format!("POST /api/fm/move src {}", p));
+        }
+        for d in &bad_dirs {
+            let resp_cp = client
+                .post(format!("{}/api/fm/copy", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [allowed_file.to_string_lossy()],
+                    "dst_path": d
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_cp.status(), &format!("POST /api/fm/copy dst {}", d));
+        }
+
+        // 12. POST /api/fm/sync (sync_selected_from_cloud)
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/sync", base))
+                .json(&json!({
+                    "drive_id": "drv-fm",
+                    "item_ids": [],
+                    "output_dir": d,
+                    "dry_run": true
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/sync {}", d));
+        }
+        let ok_sync = client
+            .post(format!("{}/api/fm/sync", base))
+            .json(&json!({
+                "drive_id": "drv-fm",
+                "item_ids": [],
+                "output_dir": allowed_root.join("sync_out").to_string_lossy(),
+                "dry_run": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_sync.status(), reqwest::StatusCode::OK);
+
+        // 13. POST /api/fm/compare-strm
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/compare-strm", base))
+                .json(&json!({
+                    "drive_id": "drv-fm",
+                    "local_strm_dir": d
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/compare-strm {}", d));
+        }
+        let ok_cmp = client
+            .post(format!("{}/api/fm/compare-strm", base))
+            .json(&json!({
+                "drive_id": "drv-fm",
+                "local_strm_dir": allowed_root.to_string_lossy()
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_cmp.status(), reqwest::StatusCode::OK);
+
+        // 14. POST /api/fm/local-organize
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/local-organize", base))
+                .json(&json!({
+                    "root_path": d,
+                    "dry_run": true
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/local-organize {}", d));
+        }
+        let ok_org = client
+            .post(format!("{}/api/fm/local-organize", base))
+            .json(&json!({
+                "root_path": allowed_root.to_string_lossy(),
+                "dry_run": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_org.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
+        // Part A: Explicit STRMFLOW_ALLOWED_LOCAL_ROOTS enforces confinement on PUT /api/config & POST/PUT /api/tasks
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("media_base");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allow_base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        db.save_config(&cfg).unwrap();
+
+        db.upsert_account(&GoogleAccount {
+            id: "acc-pol".into(),
+            name: "Test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-pol".into(),
+            account_id: "acc-pol".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        })
+        .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allow_base.clone()]);
+        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: vec![allow_base.clone()],
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root,
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        };
+        let app = build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        // 1. PUT /api/config rejects file_manager_roots outside allowlist
+        let mut bad_cfg = db.load_config().unwrap();
+        bad_cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-out".into(),
+            name: "Out".into(),
+            path: outside_dir.to_string_lossy().to_string(),
+        });
+        let r_cfg_out = client
+            .put(format!("{}/api/config", base))
+            .json(&bad_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cfg_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2. PUT /api/config rejects modified default_strm_output_root outside allowlist
+        let mut bad_default_cfg = db.load_config().unwrap();
+        bad_default_cfg.strm_defaults.default_strm_output_root =
+            outside_dir.to_string_lossy().to_string();
+        let r_def_out = client
+            .put(format!("{}/api/config", base))
+            .json(&bad_default_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_def_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. PUT /api/config accepts valid non-existent subdir under allow_base
+        let mut ok_cfg = db.load_config().unwrap();
+        ok_cfg.strm_defaults.default_strm_output_root =
+            allow_base.join("default_strm").to_string_lossy().to_string();
+        let r_cfg_ok = client
+            .put(format!("{}/api/config", base))
+            .json(&ok_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cfg_ok.status(), reqwest::StatusCode::OK);
+
+        // 4. POST /api/tasks rejects strm_output_dir and local_mount_root outside allowlist
+        let make_task = |strm_dir: String, mount_dir: String| SyncTask {
+            id: "t-policy".into(),
+            name: "PolicyTask".into(),
+            enabled: true,
+            drive_id: "drv-pol".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv-pol".into(),
+            local_mount_root: mount_dir,
+            strm_output_dir: strm_dir,
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let r_task_bad_strm = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_bad_strm.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_task_bad_mnt = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(
+                allow_base.join("strm_ok").to_string_lossy().to_string(),
+                outside_dir.to_string_lossy().to_string(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_bad_mnt.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 5. POST /api/tasks accepts non-existent strm_output_dir under allow_base, and initial /fm/compare-strm succeeds
+        let initial_strm_dir = allow_base.join("new_task_strm");
+        let r_task_ok = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(
+                initial_strm_dir.to_string_lossy().to_string(),
+                String::new(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_ok.status(), reqwest::StatusCode::OK);
+
+        // PUT /api/tasks/:id rejects updating to outside_dir
+        let r_task_put_bad = client
+            .put(format!("{}/api/tasks/t-policy", base))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_put_bad.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Initial compare-strm against non-existent configured task strm_output_dir succeeds (not 403)
+        let r_cmp = client
+            .post(format!("{}/api/fm/compare-strm", base))
+            .json(&json!({
+                "drive_id": "drv-pol",
+                "cloud_folder_id": "drv-pol",
+                "local_strm_dir": initial_strm_dir.to_string_lossy(),
+                "task_id": "t-policy"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cmp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+
+        // Part B: Unset STRMFLOW_ALLOWED_LOCAL_ROOTS allows non-system, non-data_dir roots via POST /api/fm/roots
+        let tmp2 = tempfile::tempdir().unwrap();
+        let data_dir2 = tmp2.path().join("data");
+        let custom_mount = tmp2.path().join("custom_rclone_mount");
+        std::fs::create_dir_all(&data_dir2).unwrap();
+        std::fs::create_dir_all(&custom_mount).unwrap();
+
+        let db2 = crate::db::Database::open(&data_dir2.join("strmflow.db")).unwrap();
+        let mut cfg2 = db2.load_config().unwrap();
+        cfg2.auth.enabled = false;
+        db2.save_config(&cfg2).unwrap();
+
+        let coord2 = SyncCoordinator::new(
+            db2,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let import_root2 = coord2.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let app2 = build_router(ApiState {
+            coord: coord2,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root: import_root2,
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        });
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, app2).await;
+        });
+        let base2 = format!("http://{}", addr2);
+
+        // Legitimate custom mount succeeds when STRMFLOW_ALLOWED_LOCAL_ROOTS is unset
+        let r_custom = client
+            .post(format!("{}/api/fm/roots", base2))
+            .json(&json!({ "name": "Rclone", "path": custom_mount.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_custom.status(), reqwest::StatusCode::OK);
+
+        // Data dir and protected system roots are STILL rejected with 403
+        let r_data2 = client
+            .post(format!("{}/api/fm/roots", base2))
+            .json(&json!({ "name": "Data", "path": data_dir2.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_data2.status(), reqwest::StatusCode::FORBIDDEN);
+
+        #[cfg(unix)]
+        {
+            let r_sys2 = client
+                .post(format!("{}/api/fm/roots", base2))
+                .json(&json!({ "name": "Etc", "path": "/etc" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys2.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+        #[cfg(windows)]
+        {
+            let r_sys2 = client
+                .post(format!("{}/api/fm/roots", base2))
+                .json(&json!({ "name": "CDrive", "path": "C:\\" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys2.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        server2.abort();
+    }
+
     fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
@@ -5246,6 +6422,8 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: std::fs::canonicalize(tmp.path())
                 .unwrap_or_else(|_| tmp.path().to_path_buf()),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -5350,8 +6528,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(valid_resp.status(), StatusCode::OK);
+        let set_cookie = valid_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header should be present")
+            .to_string();
+        assert!(set_cookie.contains("strmflow_session="));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("Path=/"));
         let body = read_json_body(valid_resp).await;
-        assert_eq!(body["token"], cfg.auth.api_token);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["username"], "admin");
+        assert!(body.get("token").is_none());
     }
 
     #[tokio::test]
@@ -5460,7 +6650,7 @@ mod tests {
             .unwrap();
         assert_eq!(old_tok_resp.status(), StatusCode::UNAUTHORIZED);
 
-        // Re-login to get the rotated token
+        // Re-login to verify session cookie works and api_token was rotated
         let login1 = app
             .clone()
             .oneshot(
@@ -5476,13 +6666,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login1.status(), StatusCode::OK);
-        let token_v2 = read_json_body(login1).await["token"]
-            .as_str()
+        let cookie_v1 = login1
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
             .unwrap()
             .to_string();
+        let body1 = read_json_body(login1).await;
+        assert!(body1.get("token").is_none());
+        let token_v2 = db.load_config().unwrap().auth.api_token;
         assert_ne!(token_v2, old_token);
 
-        // 2. Change password via PUT /api/config -> must rotate token_v2
+        // 2. Change password via PUT /api/config -> must rotate token_v2 and invalidate cookie_v1
         let mut pwd_payload = redact_config(db.load_config().unwrap());
         pwd_payload.auth.password = "UpdatedSecret2!".to_string();
         let put_pwd_resp = app
@@ -5513,6 +6711,19 @@ mod tests {
             .unwrap();
         assert_eq!(stale_v2_resp.status(), StatusCode::UNAUTHORIZED);
 
+        let stale_cookie_v1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::COOKIE, &cookie_v1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_cookie_v1.status(), StatusCode::UNAUTHORIZED);
+
         let login2 = app
             .clone()
             .oneshot(
@@ -5528,13 +6739,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login2.status(), StatusCode::OK);
-        let token_v3 = read_json_body(login2).await["token"]
-            .as_str()
+        let cookie_v2 = login2
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
             .unwrap()
             .to_string();
+        let token_v3 = db.load_config().unwrap().auth.api_token;
         assert_ne!(token_v3, token_v2);
 
-        // 3. Change username via PUT /api/config -> must rotate token_v3
+        // 3. Change username via PUT /api/config -> must rotate token_v3 and invalidate cookie_v2
         let mut user_payload = redact_config(db.load_config().unwrap());
         user_payload.auth.username = "superadmin".to_string();
         let put_user_resp = app
@@ -5565,6 +6782,19 @@ mod tests {
             .unwrap();
         assert_eq!(stale_v3_resp.status(), StatusCode::UNAUTHORIZED);
 
+        let stale_cookie_v2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::COOKIE, &cookie_v2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_cookie_v2.status(), StatusCode::UNAUTHORIZED);
+
         let login3 = app
             .clone()
             .oneshot(
@@ -5580,13 +6810,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login3.status(), StatusCode::OK);
-        let token_v4 = read_json_body(login3).await["token"]
-            .as_str()
+        let cookie_v3 = login3
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
             .unwrap()
             .to_string();
+        let token_v4 = db.load_config().unwrap().auth.api_token;
         assert_ne!(token_v4, token_v3);
 
-        // 4. Unrelated config update preserves token_v4
+        // 4. Unrelated config update preserves token_v4 and cookie_v3
         let mut unrelated_payload = redact_config(db.load_config().unwrap());
         unrelated_payload.google.qps_limit = 6.0;
         let put_unrelated_resp = app
@@ -5607,6 +6843,7 @@ mod tests {
         assert_eq!(put_unrelated_resp.status(), StatusCode::OK);
 
         let still_valid_resp = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/config")
@@ -5617,6 +6854,540 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(still_valid_resp.status(), StatusCode::OK);
+
+        let still_valid_cookie = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::COOKIE, &cookie_v3)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(still_valid_cookie.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_session_cookie_login_logout_bearer_compat_and_query_token_rejection() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("TestPass-001!");
+        cfg.auth.api_token = "inert-verify-token-001".to_string();
+        db.save_config(&cfg).unwrap();
+
+        // 1. Unauthenticated /api/overview -> 401
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Query-string ?token= must be rejected with 401 on protected routes
+        for uri in [
+            "/api/overview?token=inert-verify-token-001",
+            "/api/config?token=inert-verify-token-001",
+            "/api/events?token=inert-verify-token-001",
+            "/api/fm/raw?medium=local&item_id=test&token=inert-verify-token-001",
+            "/api/emby/poster/srv1/item1?token=inert-verify-token-001",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "query token should be rejected on {}",
+                uri
+            );
+        }
+
+        // 3. Authorization: Bearer <api_token> continues to succeed
+        let bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::AUTHORIZATION, "Bearer inert-verify-token-001")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_resp.status(), StatusCode::OK);
+
+        // 4. POST /api/auth/login sets HttpOnly, SameSite=Lax cookie and omits api_token
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let set_cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header expected")
+            .to_string();
+        assert!(set_cookie.contains("strmflow_session="));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("Path=/"));
+        assert!(!set_cookie.contains("Secure"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+        let login_body = read_json_body(login_resp).await;
+        assert_eq!(login_body["ok"], true);
+        assert_eq!(login_body["username"], "admin");
+        assert!(login_body.get("token").is_none());
+
+        // 5. HTTPS / X-Forwarded-Proto / outermost Forwarded hop sets Secure attribute on Set-Cookie
+        let https_login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header("x-forwarded-proto", "https, http")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(https_login_resp.status(), StatusCode::OK);
+        let https_cookie = https_login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(https_cookie.contains("Secure"));
+
+        // Outermost Forwarded hop controls Secure (inner hop proto=https must NOT set Secure)
+        let forwarded_outer_https = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(
+                        header::FORWARDED,
+                        "for=192.0.2.1;proto=https, for=10.0.0.1;proto=http",
+                    )
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded_outer_https.status(), StatusCode::OK);
+        assert!(forwarded_outer_https
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .contains("Secure"));
+
+        let forwarded_outer_http = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(
+                        header::FORWARDED,
+                        "for=192.0.2.1;proto=http, for=10.0.0.1;proto=https",
+                    )
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded_outer_http.status(), StatusCode::OK);
+        assert!(!forwarded_outer_http
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .contains("Secure"));
+
+        // Toggling unimplemented cfg.server.ssl_enabled must NOT set Secure on plain HTTP
+        let mut ssl_cfg = db.load_config().unwrap();
+        ssl_cfg.server.ssl_enabled = true;
+        db.save_config(&ssl_cfg).unwrap();
+        let plain_http_with_ssl_flag = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(plain_http_with_ssl_flag.status(), StatusCode::OK);
+        assert!(!plain_http_with_ssl_flag
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .contains("Secure"));
+        ssl_cfg.server.ssl_enabled = false;
+        db.save_config(&ssl_cfg).unwrap();
+
+        // 6. Session cookie authenticates /api/overview, /api/events, /api/fm/raw, /api/emby/poster/*
+        let overview_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(overview_cookie.status(), StatusCode::OK);
+
+        let events_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events_cookie.status(), StatusCode::OK);
+
+        // /api/fm/raw and /api/emby/poster/* pass auth middleware (not 401)
+        let fm_raw_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/fm/raw?medium=local&item_id=nonexistent")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(fm_raw_cookie.status(), StatusCode::UNAUTHORIZED);
+
+        let poster_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/emby/poster/srv1/item1")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(poster_cookie.status(), StatusCode::UNAUTHORIZED);
+
+        // 7. POST /api/auth/logout clears cookie (Max-Age=0) and invalidates session
+        let logout_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "http://127.0.0.1:8686")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(logout_resp.status(), StatusCode::OK);
+        let clear_cookie = logout_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("clearing Set-Cookie header expected");
+        assert!(clear_cookie.contains("strmflow_session="));
+        assert!(clear_cookie.contains("Max-Age=0"));
+        assert!(clear_cookie.contains("HttpOnly"));
+        assert!(clear_cookie.contains("SameSite=Lax"));
+
+        // Subsequent request with logged-out cookie must be rejected with 401
+        let after_logout = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_csrf_protection_for_cookie_authenticated_mutations() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.password = hash_password("CsrfTestPass-001!");
+        cfg.auth.api_token = "csrf-bearer-token-001".to_string();
+        db.save_config(&cfg).unwrap();
+
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"CsrfTestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let cookie_pair = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Cross-origin POST with cookie -> 403 Forbidden
+        let cross_origin_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_origin_post.status(), StatusCode::FORBIDDEN);
+
+        // Sec-Fetch-Site: cross-site POST with cookie -> 403 Forbidden
+        let cross_site_fetch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header("sec-fetch-site", "cross-site")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site_fetch.status(), StatusCode::FORBIDDEN);
+
+        // Cross-origin POST /api/auth/logout with cookie -> 403 Forbidden (session stays intact)
+        let cross_origin_logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_origin_logout.status(), StatusCode::FORBIDDEN);
+
+        // Missing Sec-Fetch-Site, Origin, and Referer on cookie POST -> 403 Forbidden (fail-closed)
+        let missing_origin_headers_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_origin_headers_post.status(), StatusCode::FORBIDDEN);
+
+        // Missing origin headers on cookie POST /api/auth/logout -> 403 Forbidden
+        let missing_origin_logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_origin_logout.status(), StatusCode::FORBIDDEN);
+
+        // Scheme mismatch on Origin when Sec-Fetch-Site is absent -> 403 Forbidden
+        let origin_scheme_mismatch_http_to_https = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "app.example")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::ORIGIN, "http://app.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            origin_scheme_mismatch_http_to_https.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let origin_scheme_mismatch_https_to_http = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://127.0.0.1:8686")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            origin_scheme_mismatch_https_to_http.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Scheme mismatch on Referer when Sec-Fetch-Site and Origin are absent -> 403 Forbidden
+        let referer_scheme_mismatch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "app.example")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::REFERER, "http://app.example/settings")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(referer_scheme_mismatch.status(), StatusCode::FORBIDDEN);
+
+        // Matching HTTPS scheme on Referer (without Sec-Fetch-Site/Origin) -> 200 OK
+        let referer_scheme_match = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "app.example")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::REFERER, "https://app.example/settings")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(referer_scheme_match.status(), StatusCode::OK);
+
+        // Same-origin POST with cookie -> 200 OK
+        let same_origin_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "http://127.0.0.1:8686")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(same_origin_post.status(), StatusCode::OK);
+
+        // Bearer-authenticated POST is not blocked by cookie CSRF checks (even with no origin headers)
+        let bearer_post = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::AUTHORIZATION, "Bearer csrf-bearer-token-001")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_post.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -5659,6 +7430,8 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -7409,7 +9182,9 @@ mod tests {
             coord: coord.clone(),
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
+            allowed_local_roots: Vec::new(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),

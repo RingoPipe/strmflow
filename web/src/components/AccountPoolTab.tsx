@@ -13,10 +13,14 @@ import type {
 } from '../types';
 import { InvalidAccountAuditModal } from './AccountMaintenanceModals';
 import { Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
-import { PoolAuthModal } from './account-pool/PoolAuthModal';
-import { PoolEditModals } from './account-pool/PoolEditModal';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
+import { PoolAuthAndCleanupModal } from './accounts/modals/PoolAuthAndCleanupModal';
+import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
+import {
+  PoolCopySaEmailsModal,
+  PoolEditorModal,
+} from './accounts/modals/PoolEditorModal';
 
 export {
   DriveRoleBadge,
@@ -28,7 +32,7 @@ export {
   strategyLabel,
 } from './account-pool/poolScalePresets';
 export type { PoolScalePreset } from './account-pool/poolScalePresets';
-export { ServiceAccountImportTab } from './account-pool/ServiceAccountImportTab';
+export { ServiceAccountImportTab } from './accounts/modals/ServiceAccountImportTab';
 
 export function AccountPoolTab({
   accounts,
@@ -101,8 +105,52 @@ export function AccountPoolTab({
       />
 
       <PoolListSection ctrl={ctrl} />
-      <PoolEditModals ctrl={ctrl} />
-      <PoolAuthModal ctrl={ctrl} />
+
+      {ctrl.editingPool && (
+        <PoolEditorModal
+          editingPool={ctrl.editingPool}
+          accounts={accounts}
+          saving={ctrl.saving}
+          onChange={ctrl.setEditingPool}
+          onToggleMember={ctrl.toggleMember}
+          onSave={ctrl.handleSavePool}
+          onClose={() => ctrl.setEditingPool(null)}
+        />
+      )}
+
+      {ctrl.copyEmailsModal && (
+        <PoolCopySaEmailsModal
+          poolName={ctrl.copyEmailsModal.poolName}
+          emails={ctrl.copyEmailsModal.emails}
+          onClose={() => ctrl.setCopyEmailsModal(null)}
+          notify={notify}
+        />
+      )}
+
+      {ctrl.deletingPool && (
+        <PoolDeleteModal
+          pool={ctrl.deletingPool}
+          includeLocalSas={ctrl.deletePoolIncludeLocalSas}
+          busy={ctrl.deletingPoolBusy}
+          onIncludeLocalSasChange={ctrl.setDeletePoolIncludeLocalSas}
+          onConfirm={ctrl.handleConfirmDeletePool}
+          onOpenFullCleanup={(pool) => ctrl.handleOpenAuthModal(pool, 'cleanup')}
+          onClose={() => ctrl.setDeletingPool(null)}
+        />
+      )}
+
+      {ctrl.authModalState && (
+        <PoolAuthAndCleanupModal
+          key={`${ctrl.authModalState.pool.id}-${ctrl.authModalState.initialTab}`}
+          pool={ctrl.authModalState.pool}
+          initialTab={ctrl.authModalState.initialTab}
+          accounts={accounts}
+          drives={drives}
+          onClose={() => ctrl.setAuthModalState(null)}
+          onRefreshAll={onRefreshAll}
+          notify={notify}
+        />
+      )}
 
       {/* 号池无效账号巡检与清理弹窗 */}
       {ctrl.auditingPool && (

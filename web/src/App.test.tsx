@@ -2,7 +2,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
-import { getStoredToken, setStoredToken } from './api';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,
@@ -37,10 +36,11 @@ function buildBootstrapRoutes(overrides: Record<string, any> = {}) {
   };
 }
 
-describe('App auth gate, SSE token attachment, logout, and circuit-breaker approvals', () => {
-  it('shows login gate on HTTP 401, surfaces login errors, stores token on login, attaches SSE token, and clears token on logout', async () => {
+describe('App auth gate, SSE connection, logout, and circuit-breaker approvals', () => {
+  it('shows login gate on HTTP 401, surfaces login errors, connects SSE on login, and logs out via API', async () => {
     const user = userEvent.setup();
     let authed = false;
+    localStorage.setItem('strmflow_token', 'stale-legacy-token');
 
     const calls = installFetchRouter(
       buildBootstrapRoutes({
@@ -51,7 +51,11 @@ describe('App auth gate, SSE token attachment, logout, and circuit-breaker appro
             return jsonResponse({ error: '用户名或密码错误' }, 400);
           }
           authed = true;
-          return { token: 'tok+abc/123', username: req.body.username };
+          return { ok: true, username: req.body.username };
+        },
+        'POST /api/auth/logout': () => {
+          authed = false;
+          return { ok: true };
         },
       })
     );
@@ -61,14 +65,14 @@ describe('App auth gate, SSE token attachment, logout, and circuit-breaker appro
     // 401 during bootstrap triggers the login screen
     expect(await screen.findByText('StrmFlow 登录')).toBeInTheDocument();
 
-    // Failed login shows error message
+    // Failed login shows error message and purges any legacy token
     const passInput = screen.getByPlaceholderText('密码');
     await user.type(passInput, 'wrong-pass');
     await user.click(screen.getByRole('button', { name: '登录' }));
     expect(await screen.findByText('用户名或密码错误')).toBeInTheDocument();
-    expect(getStoredToken()).toBe('');
+    expect(localStorage.getItem('strmflow_token')).toBeNull();
 
-    // Successful login stores token, leaves auth gate, and opens SSE with encoded token
+    // Successful login leaves auth gate and opens cookie-authenticated SSE to /api/events
     await user.clear(passInput);
     await user.type(passInput, 'correct-pass');
     await user.click(screen.getByRole('button', { name: '登录' }));
@@ -76,32 +80,28 @@ describe('App auth gate, SSE token attachment, logout, and circuit-breaker appro
     await waitFor(() => {
       expect(screen.queryByText('StrmFlow 登录')).not.toBeInTheDocument();
     });
-    expect(getStoredToken()).toBe('tok+abc/123');
 
     const loginCalls = calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/login');
     expect(loginCalls[1].body).toEqual({ username: 'admin', password: 'correct-pass' });
 
     await waitFor(() => {
-      const authedEs = MockEventSource.instances.find((es) =>
-        es.url.includes(`token=${encodeURIComponent('tok+abc/123')}`)
-      );
-      expect(authedEs).toBeDefined();
-      expect(authedEs?.url).toBe(`/api/events?token=${encodeURIComponent('tok+abc/123')}`);
+      const activeEs = MockEventSource.instances.find((es) => !es.closed);
+      expect(activeEs).toBeDefined();
+      expect(activeEs?.url).toBe('/api/events');
     });
 
-    // Logout clears token, closes SSE, and returns to login screen
+    // Logout calls /api/auth/logout, closes SSE, and returns to login screen
     const logoutBtn = await screen.findByRole('button', { name: /退出/ });
     await user.click(logoutBtn);
 
     expect(await screen.findByText('StrmFlow 登录')).toBeInTheDocument();
-    expect(getStoredToken()).toBe('');
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toBe(true);
     const lastEs = MockEventSource.instances[MockEventSource.instances.length - 1];
     expect(lastEs.closed).toBe(true);
   });
 
   it('opens circuit-breaker modal and supports approving and rejecting pending deletion batches', async () => {
     const user = userEvent.setup();
-    setStoredToken('valid-token');
 
     let batches = [
       makeApproval({ id: 'batch-1', task_name: 'Movies Sync', reason: '净删除超限 A' }),
