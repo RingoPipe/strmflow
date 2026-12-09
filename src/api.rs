@@ -1135,8 +1135,85 @@ fn merge_preserved_proxy_url(incoming: &str, existing: &str) -> String {
     incoming.to_string()
 }
 
+fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
+    for node in &mut wf.nodes {
+        if let Some(headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut()) {
+            for (k, v) in headers.iter_mut() {
+                if is_sensitive_header_name(k) {
+                    *v = serde_json::Value::String(String::new());
+                }
+            }
+        }
+    }
+}
+
+fn normalized_url_origin(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+fn workflow_node_same_origin(
+    incoming_cfg: &serde_json::Value,
+    existing_cfg: &serde_json::Value,
+) -> bool {
+    let Some(inc_url) = incoming_cfg.get("url").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(prev_url) = existing_cfg.get("url").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    match (normalized_url_origin(inc_url), normalized_url_origin(prev_url)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn merge_preserved_workflow_node_headers(
+    incoming: &mut WorkflowDefinition,
+    existing: &WorkflowDefinition,
+) {
+    for node in &mut incoming.nodes {
+        let Some(prev) = existing.nodes.iter().find(|n| n.id == node.id) else {
+            continue;
+        };
+        if !workflow_node_same_origin(&node.config, &prev.config) {
+            continue;
+        }
+        let Some(prev_headers) = prev.config.get("headers").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(inc_headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut())
+        else {
+            continue;
+        };
+        for (k, v) in inc_headers.iter_mut() {
+            if is_sensitive_header_name(k) && v.as_str().is_some_and(|s| s.trim().is_empty()) {
+                if let Some(prev_val) = prev_headers
+                    .get(k)
+                    .and_then(|ev| ev.as_str())
+                    .or_else(|| {
+                        prev_headers
+                            .iter()
+                            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                            .and_then(|(_, ev)| ev.as_str())
+                    })
+                {
+                    *v = serde_json::Value::String(prev_val.to_string());
+                }
+            }
+        }
+    }
+}
+
 fn redact_workflow(mut wf: WorkflowDefinition) -> WorkflowDefinition {
     wf.webhook_token.clear();
+    redact_workflow_node_headers(&mut wf);
     wf
 }
 
@@ -5413,6 +5490,7 @@ async fn create_workflow(
     wf.updated_at = now;
     st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
     st.coord.emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
+    redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
 
@@ -5422,15 +5500,16 @@ async fn update_workflow(
     Json(mut wf): Json<WorkflowDefinition>,
 ) -> ApiResult<WorkflowDefinition> {
     wf.id = id.clone();
+    let existing = st.coord.db.get_workflow(&id).map_err(internal_err)?;
     if wf.webhook_token.trim().is_empty() {
-        wf.webhook_token = st
-            .coord
-            .db
-            .get_workflow(&id)
-            .map_err(internal_err)?
-            .map(|e| e.webhook_token)
+        wf.webhook_token = existing
+            .as_ref()
+            .map(|e| e.webhook_token.clone())
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    }
+    if let Some(prev_wf) = existing.as_ref() {
+        merge_preserved_workflow_node_headers(&mut wf, prev_wf);
     }
     wf.name = wf.name.trim().to_string();
     if wf.name.is_empty() {
@@ -5460,6 +5539,7 @@ async fn rotate_workflow_token(
         "Workflow",
         format!("已重置工作流 '{}' 的 Webhook 密钥", wf.name),
     );
+    redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
 
@@ -9263,6 +9343,410 @@ mod tests {
                 .unwrap()
                 .webhook_token,
             rotated.webhook_token
+        );
+    }
+
+    #[test]
+    fn test_redact_workflow_node_headers_and_non_object_edge_cases() {
+        let now = Utc::now();
+        let wf = WorkflowDefinition {
+            id: "wf-unit-redact".into(),
+            name: "Unit Redact".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: "INERT_UNIT_WEBHOOK_TOKEN".into(),
+            nodes: vec![
+                WorkflowNode {
+                    id: "n-http".into(),
+                    kind: "http_request".into(),
+                    label: "HTTP".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    config: json!({
+                        "url": "https://api.example.com/hook",
+                        "method": "POST",
+                        "headers": {
+                            "Authorization": "Bearer inert-secret-marker",
+                            "X-Api-Key": "inert-apikey-marker",
+                            "Content-Type": "application/json",
+                            "X-Custom-Token": 12345
+                        }
+                    }),
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+                WorkflowNode {
+                    id: "n-non-obj-headers".into(),
+                    kind: "http_request".into(),
+                    label: "Malformed Headers".into(),
+                    x: 100.0,
+                    y: 0.0,
+                    config: json!({
+                        "url": "https://api.example.com/other",
+                        "headers": "not-an-object"
+                    }),
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+                WorkflowNode {
+                    id: "n-non-obj-config".into(),
+                    kind: "trigger_manual".into(),
+                    label: "Manual".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    config: serde_json::Value::Null,
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+            ],
+            edges: vec![],
+            created_at: now,
+            updated_at: now,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let redacted = redact_workflow(wf);
+        assert!(redacted.webhook_token.is_empty());
+        let hdrs = redacted.nodes[0].config["headers"].as_object().unwrap();
+        assert_eq!(hdrs.get("Authorization").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(hdrs.get("X-Api-Key").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(
+            hdrs.get("X-Custom-Token").and_then(|v| v.as_str()),
+            Some("")
+        );
+        assert_eq!(
+            hdrs.get("Content-Type").and_then(|v| v.as_str()),
+            Some("application/json")
+        );
+        assert_eq!(
+            redacted.nodes[1].config["headers"].as_str(),
+            Some("not-an-object")
+        );
+        assert!(redacted.nodes[2].config.is_null());
+    }
+
+    #[test]
+    fn test_merge_preserved_workflow_node_headers_origin_boundaries() {
+        let now = Utc::now();
+        let make_wf = |url: &str, headers: serde_json::Value| WorkflowDefinition {
+            id: "wf-origin-test".into(),
+            name: "Origin Test".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![WorkflowNode {
+                id: "n-http".into(),
+                kind: "http_request".into(),
+                label: "HTTP".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({ "url": url, "headers": headers }),
+                on_error: WorkflowErrorPolicy::Stop,
+            }],
+            edges: vec![],
+            created_at: now,
+            updated_at: now,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let existing = make_wf(
+            "https://api.example.com/v1/hook",
+            json!({
+                "Authorization": "Bearer inert-secret",
+                "X-Api-Key": "inert-key",
+                "Content-Type": "application/json"
+            }),
+        );
+
+        // Scheme change (https -> http) must NOT preserve
+        let mut scheme_changed = make_wf(
+            "http://api.example.com/v1/hook",
+            json!({ "Authorization": "", "X-Api-Key": "" }),
+        );
+        merge_preserved_workflow_node_headers(&mut scheme_changed, &existing);
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["Authorization"], "");
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+        // Port change (:443 -> :8443) must NOT preserve
+        let mut port_changed = make_wf(
+            "https://api.example.com:8443/v1/hook",
+            json!({ "Authorization": "", "X-Api-Key": "" }),
+        );
+        merge_preserved_workflow_node_headers(&mut port_changed, &existing);
+        assert_eq!(port_changed.nodes[0].config["headers"]["Authorization"], "");
+        assert_eq!(port_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+        // Same origin with explicit overwrite keeps the new value and ignores non-string values
+        let mut overwritten = make_wf(
+            "https://api.example.com:443/v2/hook",
+            json!({
+                "Authorization": "Bearer new-secret",
+                "x-api-key": "",
+                "X-Secret-Num": 42
+            }),
+        );
+        merge_preserved_workflow_node_headers(&mut overwritten, &existing);
+        assert_eq!(
+            overwritten.nodes[0].config["headers"]["Authorization"],
+            "Bearer new-secret"
+        );
+        assert_eq!(
+            overwritten.nodes[0].config["headers"]["x-api-key"],
+            "inert-key"
+        );
+        assert_eq!(overwritten.nodes[0].config["headers"]["X-Secret-Num"], 42);
+    }
+
+    #[tokio::test]
+    async fn test_workflow_http_headers_redaction_and_same_origin_preservation() {
+        use axum::body::to_bytes;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut init_cfg = AppConfig::default();
+        init_cfg.auth.enabled = true;
+        init_cfg.auth.api_token = "test-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &init_cfg);
+        let app = build_router(state.clone());
+
+        let auth_marker = "Bearer inert-secret-marker";
+        let apikey_marker = "inert-apikey-marker";
+        let webhook_token_marker = "INERT_WF_HTTP_TOKEN_MARKER";
+
+        let wf_payload = json!({
+            "id": "wf-hdr-sec",
+            "name": "HTTP Header Redaction Workflow",
+            "description": "",
+            "enabled": true,
+            "webhook_token": webhook_token_marker,
+            "nodes": [
+                {
+                    "id": "n-trigger",
+                    "kind": "trigger_webhook",
+                    "label": "Webhook",
+                    "x": 0.0,
+                    "y": 0.0,
+                    "config": {},
+                    "on_error": "stop"
+                },
+                {
+                    "id": "n-http",
+                    "kind": "http_request",
+                    "label": "Call API",
+                    "x": 200.0,
+                    "y": 0.0,
+                    "config": {
+                        "url": "https://api.example.com/v1/notify",
+                        "method": "POST",
+                        "headers": {
+                            "Authorization": auth_marker,
+                            "X-Api-Key": apikey_marker,
+                            "Content-Type": "application/json"
+                        }
+                    },
+                    "on_error": "stop"
+                }
+            ],
+            "edges": [{
+                "id": "e1",
+                "source": "n-trigger",
+                "source_port": "out",
+                "target": "n-http"
+            }]
+        });
+
+        // 1. POST /api/workflows returns one-time webhook_token but redacts sensitive HTTP headers
+        let create_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&wf_payload).unwrap()))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_body = String::from_utf8(
+            to_bytes(create_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!create_body.contains(auth_marker));
+        assert!(!create_body.contains(apikey_marker));
+        let created: WorkflowDefinition = serde_json::from_str(&create_body).unwrap();
+        assert_eq!(created.webhook_token, webhook_token_marker);
+        assert_eq!(created.nodes[1].config["headers"]["Authorization"], "");
+        assert_eq!(created.nodes[1].config["headers"]["X-Api-Key"], "");
+        assert_eq!(
+            created.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // Verify persisted workflow in DB still stores full secrets
+        let stored_after_create = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_after_create.nodes[1].config["headers"]["Authorization"],
+            auth_marker
+        );
+        assert_eq!(
+            stored_after_create.nodes[1].config["headers"]["X-Api-Key"],
+            apikey_marker
+        );
+
+        // 2. GET /api/workflows redacts webhook_token and sensitive HTTP headers while keeping Content-Type
+        let list_req = Request::builder()
+            .method("GET")
+            .uri("/api/workflows")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let list_resp = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_body = String::from_utf8(
+            to_bytes(list_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!list_body.contains(auth_marker));
+        assert!(!list_body.contains(apikey_marker));
+        assert!(!list_body.contains(webhook_token_marker));
+        let listed: Vec<WorkflowDefinition> = serde_json::from_str(&list_body).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].nodes[1].config["headers"]["Authorization"], "");
+        assert_eq!(listed[0].nodes[1].config["headers"]["X-Api-Key"], "");
+        assert_eq!(
+            listed[0].nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // 3. PUT /api/workflows/:id on the SAME normalized origin (explicit :443, different path,
+        //    mixed-case header keys) preserves blank sensitive headers in DB and redacts response
+        let mut same_origin_edit = listed[0].clone();
+        same_origin_edit.nodes[1].config = json!({
+            "url": "HTTPS://API.EXAMPLE.COM:443/v2/notify?ok=1",
+            "method": "POST",
+            "headers": {
+                "authorization": "",
+                "x-api-key": "   ",
+                "Content-Type": "application/json"
+            }
+        });
+        let same_upd_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-hdr-sec")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&same_origin_edit).unwrap()))
+            .unwrap();
+        let same_upd_resp = app.clone().oneshot(same_upd_req).await.unwrap();
+        assert_eq!(same_upd_resp.status(), StatusCode::OK);
+        let same_upd_body = String::from_utf8(
+            to_bytes(same_upd_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!same_upd_body.contains(auth_marker));
+        assert!(!same_upd_body.contains(apikey_marker));
+        let same_upd_wf: WorkflowDefinition = serde_json::from_str(&same_upd_body).unwrap();
+        assert!(same_upd_wf.webhook_token.is_empty());
+        assert_eq!(same_upd_wf.nodes[1].config["headers"]["authorization"], "");
+        assert_eq!(same_upd_wf.nodes[1].config["headers"]["x-api-key"], "");
+        assert_eq!(
+            same_upd_wf.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        let stored_same_origin = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_same_origin.nodes[1].config["headers"]["authorization"],
+            auth_marker
+        );
+        assert_eq!(
+            stored_same_origin.nodes[1].config["headers"]["x-api-key"],
+            apikey_marker
+        );
+
+        // 4. POST /api/workflows/:id/rotate-token returns new webhook_token while redacting sensitive headers
+        let rot_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-hdr-sec/rotate-token")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let rot_resp = app.clone().oneshot(rot_req).await.unwrap();
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rot_body = String::from_utf8(
+            to_bytes(rot_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!rot_body.contains(auth_marker));
+        assert!(!rot_body.contains(apikey_marker));
+        let rotated: WorkflowDefinition = serde_json::from_str(&rot_body).unwrap();
+        assert!(!rotated.webhook_token.is_empty());
+        assert_ne!(rotated.webhook_token, webhook_token_marker);
+        assert_eq!(rotated.nodes[1].config["headers"]["authorization"], "");
+        assert_eq!(rotated.nodes[1].config["headers"]["x-api-key"], "");
+        assert_eq!(
+            rotated.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // 5. PUT /api/workflows/:id with a CHANGED origin (different host) must NOT preserve stored secrets
+        let mut cross_origin_edit = rotated.clone();
+        cross_origin_edit.webhook_token.clear();
+        cross_origin_edit.nodes[1].config = json!({
+            "url": "https://attacker.example.net/v2/notify",
+            "method": "POST",
+            "headers": {
+                "Authorization": "",
+                "X-Api-Key": "",
+                "Content-Type": "application/json"
+            }
+        });
+        let cross_upd_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-hdr-sec")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&cross_origin_edit).unwrap()))
+            .unwrap();
+        let cross_upd_resp = app.clone().oneshot(cross_upd_req).await.unwrap();
+        assert_eq!(cross_upd_resp.status(), StatusCode::OK);
+
+        let stored_cross_origin = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["Authorization"],
+            ""
+        );
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["X-Api-Key"],
+            ""
+        );
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
         );
     }
 
