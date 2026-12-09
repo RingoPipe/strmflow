@@ -15,7 +15,7 @@ import {
 import { formatBytes } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
-export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
+export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
   const {
     drives,
     accounts,

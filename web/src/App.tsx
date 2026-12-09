@@ -20,6 +20,7 @@ import {
   Moon,
   Pause,
   Play,
+  RefreshCw,
   Server,
   Settings,
   ShieldAlert,
@@ -31,8 +32,9 @@ import {
   X,
 } from 'lucide-react';
 import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
-import { api } from './api';
+import { api, isAbortError } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
+import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
 import {
   type AppDomainKey,
@@ -146,13 +148,27 @@ export function App() {
     return saved ? saved === 'dark' : false;
   });
 
-  const [activeTab, setActiveTab] = useState<ModuleTabKey>('dashboard');
+  const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
+  const [isVisible, setIsVisible] = useState<boolean>(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  );
   const [authRequired, setAuthRequired] = useState(false);
   const [loginUser, setLoginUser] = useState('admin');
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
   const loginUserId = useId();
   const loginPassId = useId();
+
+  const navigateTab = useCallback((nextTab: ModuleTabKey) => {
+    setActiveTab(nextTab);
+    navigateToTab(nextTab);
+  }, []);
+
+  useEffect(() => {
+    return subscribeToNavigation((nextTab) => {
+      setActiveTab(nextTab);
+    });
+  }, []);
 
   const handleUnauthorized = useCallback(() => {
     setAuthRequired(true);
@@ -169,6 +185,8 @@ export function App() {
     drives,
     tasks,
     approvals,
+    bootstrapError,
+    bootstrapping,
     refreshOverview,
     refreshDomains,
     bootstrapAll,
@@ -177,6 +195,9 @@ export function App() {
   const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
   const [jobsFetchedAt, setJobsFetchedAt] = useState<number>(() => Date.now());
   const jobReqSeqRef = useRef(0);
+  const jobPollAbortRef = useRef<AbortController | null>(null);
+  const overviewPollAbortRef = useRef<AbortController | null>(null);
+  const prevVisibleRef = useRef<boolean>(isVisible);
   const prevActiveJobsRef = useRef<Map<string, string>>(new Map());
   const prevJobsSigRef = useRef<string>('');
 
@@ -260,10 +281,22 @@ export function App() {
     [refreshDomains]
   );
 
+  const triggerOverviewPoll = useCallback(() => {
+    overviewPollAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    overviewPollAbortRef.current = ctrl;
+    void refreshOverview(ctrl.signal);
+  }, [refreshOverview]);
+
   const triggerJobPoll = useCallback(() => {
+    if (authRequired) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    jobPollAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    jobPollAbortRef.current = ctrl;
     const seq = ++jobReqSeqRef.current;
     api
-      .listActiveJobs()
+      .listActiveJobs({ signal: ctrl.signal })
       .then((jobs) => {
         if (seq < jobReqSeqRef.current) return;
         const nextJobsMap = new Map(jobs.map((j) => [j.id, j.kind]));
@@ -286,50 +319,70 @@ export function App() {
           void refreshDomains(domainsForCompletedJobs(completedKinds));
         }
       })
-      .catch(() => {});
-  }, [refreshDomains]);
+      .catch((err: unknown) => {
+        if (isAbortError(err)) return;
+        if ((err as { message?: string })?.message === 'UNAUTHORIZED') {
+          handleUnauthorized();
+        }
+      });
+  }, [authRequired, handleUnauthorized, refreshDomains]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      setIsVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     void loadBootstrap();
-    triggerJobPoll();
-    const timer = setInterval(() => {
-      void refreshOverview();
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [loadBootstrap, refreshOverview, triggerJobPoll]);
+    return () => {
+      jobPollAbortRef.current?.abort();
+      overviewPollAbortRef.current?.abort();
+    };
+  }, [loadBootstrap]);
 
+  const hasConfig = Boolean(config);
   const hasActiveJobs = activeJobs.length > 0;
 
   useEffect(() => {
-    const pollMs = hasActiveJobs ? 2000 : 4000;
-    const pollTimer = setInterval(triggerJobPoll, pollMs);
-    return () => {
-      clearInterval(pollTimer);
-    };
-  }, [hasActiveJobs, triggerJobPoll]);
-
-  useEffect(() => {
-    if (!authRequired) {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+    if (!wasVisible && isVisible && !authRequired && hasConfig) {
+      triggerOverviewPoll();
       triggerJobPoll();
     }
-  }, [activeTab, authRequired, triggerJobPoll]);
+  }, [isVisible, authRequired, hasConfig, triggerOverviewPoll, triggerJobPoll]);
 
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        triggerJobPoll();
-      }
-    };
-    const onFocus = () => {
+    if (authRequired || !isVisible || !hasConfig) {
+      jobPollAbortRef.current?.abort();
+      overviewPollAbortRef.current?.abort();
+      return;
+    }
+
+    const overviewTimer = window.setInterval(() => {
+      triggerOverviewPoll();
+    }, 8000);
+    const pollMs = hasActiveJobs ? 2000 : 4000;
+    const jobTimer = window.setInterval(() => {
       triggerJobPoll();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', onFocus);
+    }, pollMs);
+
     return () => {
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', onFocus);
+      window.clearInterval(overviewTimer);
+      window.clearInterval(jobTimer);
     };
-  }, [triggerJobPoll]);
+  }, [authRequired, isVisible, hasConfig, hasActiveJobs, triggerOverviewPoll, triggerJobPoll]);
+
+  useEffect(() => {
+    if (!authRequired && isVisible && hasConfig) {
+      triggerJobPoll();
+    }
+  }, [activeTab, authRequired, isVisible, hasConfig, triggerJobPoll]);
 
   useEffect(() => {
     syncSseConnection(!authRequired);
@@ -566,7 +619,7 @@ export function App() {
                     type="button"
                     aria-current={active ? 'page' : undefined}
                     onClick={() => {
-                      setActiveTab(item.key);
+                      navigateTab(item.key);
                       onSelectTab?.();
                     }}
                     className={`group relative w-full flex items-center justify-between rounded-lg px-3 py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
@@ -830,7 +883,39 @@ export function App() {
         <main className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full">
           <div className="w-full">
           {!config ? (
-            <ViewSkeleton />
+            bootstrapError ? (
+              <div className="mx-auto my-12 max-w-md rounded-xl border border-red-200/90 dark:border-red-900/60 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400">
+                    <AlertCircle className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                      初始化加载失败
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                      未能从后端获取应用配置，可能是服务正在重启、反向代理异常或网络连接中断。
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-lg border border-red-200/70 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/35 px-3 py-2 text-xs font-mono text-red-700 dark:text-red-300 break-words">
+                  {bootstrapError}
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={bootstrapping}
+                    onClick={() => void loadBootstrap()}
+                    className={btnPrimaryCls}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${bootstrapping ? 'animate-spin' : ''}`} />
+                    {bootstrapping ? '重试中...' : '重试'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <ViewSkeleton />
+            )
           ) : (
             <Suspense fallback={<ViewSkeleton />}>
               <div key={activeTab} className="animate-view-enter">
@@ -841,7 +926,7 @@ export function App() {
                   drives={drives}
                   tasks={tasks}
                   approvals={approvals}
-                  onNavigate={setActiveTab}
+                  onNavigate={navigateTab}
                   onRefreshAll={refreshDashboard}
                   notify={notify}
                 />
@@ -854,6 +939,8 @@ export function App() {
                   accountHealth={accountHealth}
                   accountDriveRoles={accountDriveRoles}
                   drives={drives}
+                  activeJobs={activeJobs}
+                  onTriggerJobPoll={triggerJobPoll}
                   onSaveConfig={handleSaveConfig}
                   onRefreshAll={refreshAccountsDomain}
                   notify={notify}
@@ -873,7 +960,7 @@ export function App() {
                   onTriggerJobPoll={triggerJobPoll}
                   onCreateTaskFromFolders={(driveId, selectedFolders) => {
                     setPresetTaskDraft(createEmptyTask(config, driveId, selectedFolders));
-                    setActiveTab('tasks');
+                    navigateTab('tasks');
                   }}
                   notify={notify}
                 />
@@ -898,7 +985,7 @@ export function App() {
                   onClearPresetDraft={() => setPresetTaskDraft(null)}
                   onOpenDriveDuplicates={(driveId) => {
                     setPresetDupDriveId(driveId);
-                    setActiveTab('drives');
+                    navigateTab('drives');
                   }}
                   onRefreshAll={refreshTasksDomain}
                   onTriggerJobPoll={triggerJobPoll}

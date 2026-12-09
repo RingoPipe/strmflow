@@ -1,0 +1,307 @@
+mod alist;
+mod emby;
+mod emby_dashboard;
+mod events;
+mod http;
+mod mapping;
+mod notifications;
+mod rclone;
+mod webhooks;
+mod wechat;
+
+#[cfg(test)]
+mod tests;
+
+pub use emby::{EmbyLibraryBrief, EmbyTestResult};
+#[allow(unused_imports)]
+pub use events::{
+    is_strict_descendant_path, norm_slash_path, optimize_deep_refresh_paths,
+    optimize_downstream_events, parent_slash_path,
+};
+pub use rclone::RcloneRefreshHint;
+
+use crate::models::*;
+use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
+use anyhow::Result;
+use mapping::InFlightLocalProbes;
+use parking_lot::{Mutex, RwLock};
+use reqwest::Client;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use wechat::{CachedWeChatToken, WeChatTokenKey};
+
+#[derive(Clone)]
+pub struct IntegrationDispatcher {
+    pub lan_client: Client,
+    in_flight_local_probes: InFlightLocalProbes,
+    outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    wechat_token_cache: Arc<RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
+    wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
+    #[cfg(test)]
+    telegram_api_base: Option<String>,
+}
+
+impl IntegrationDispatcher {
+    #[allow(dead_code)]
+    pub const MAX_RCLONE_REFRESH_DIRS: usize = rclone::MAX_RCLONE_REFRESH_DIRS;
+    #[allow(dead_code)]
+    pub const MAX_ALIST_REFRESH_DIRS: usize = alist::MAX_ALIST_REFRESH_DIRS;
+    #[allow(dead_code)]
+    pub const CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE: usize = webhooks::CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE;
+    #[allow(dead_code)]
+    pub const MAX_EMBY_POSTER_BYTES: usize = emby_dashboard::MAX_EMBY_POSTER_BYTES;
+
+    #[allow(dead_code)]
+    pub fn new() -> Result<Self> {
+        Self::new_with_policy(false, &[])
+    }
+
+    pub fn new_with_policy(block_private_outbound: bool, allowlist: &[String]) -> Result<Self> {
+        let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(
+            block_private_outbound,
+            allowlist,
+        )));
+        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
+        let lan_client = Client::builder()
+            .no_proxy()
+            .redirect(build_redirect_policy(outbound_policy.clone()))
+            .dns_resolver(resolver)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .user_agent("StrmFlow-Dispatcher/0.2.0")
+            .build()?;
+        Ok(Self {
+            lan_client,
+            in_flight_local_probes: Arc::new(Mutex::new(HashMap::new())),
+            outbound_policy,
+            wechat_token_cache: Arc::new(RwLock::new(HashMap::new())),
+            wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            telegram_api_base: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_telegram_api_base(mut self, base: impl Into<String>) -> Self {
+        self.telegram_api_base = Some(base.into());
+        self
+    }
+
+    pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
+        *self.outbound_policy.write() =
+            OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
+    }
+
+    pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
+        self.outbound_policy.read().validate_url(raw_url)
+    }
+
+    #[allow(dead_code)]
+    pub fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
+        mapping::apply_prefix_rules(input, rules)
+    }
+
+    #[allow(dead_code)]
+    pub fn apply_regex_rules(input: &str, rules: &[RegexMappingRule]) -> (String, bool) {
+        mapping::apply_regex_rules(input, rules)
+    }
+
+    pub fn apply_combined_mappings(
+        input: &str,
+        shared_regex: &[RegexMappingRule],
+        own_regex: &[RegexMappingRule],
+        prefix_rules: &[PathRule],
+    ) -> (String, bool) {
+        mapping::apply_combined_mappings(input, shared_regex, own_regex, prefix_rules)
+    }
+
+    pub async fn check_mount_rule(&self, rule: &CloudStatusRule) -> Result<String> {
+        self.check_mount_rule_with_timeout(rule, Duration::from_secs(12))
+            .await
+    }
+
+    pub(crate) async fn check_mount_rule_with_timeout(
+        &self,
+        rule: &CloudStatusRule,
+        local_timeout: Duration,
+    ) -> Result<String> {
+        mapping::check_mount_rule_with_timeout(self, rule, local_timeout).await
+    }
+
+    #[allow(dead_code)]
+    pub fn plan_rclone_refreshes(
+        shared_regex: &[RegexMappingRule],
+        target: &RcloneTarget,
+        hints: &[RcloneRefreshHint],
+    ) -> Vec<(String, bool)> {
+        rclone::plan_rclone_refreshes(shared_regex, target, hints)
+    }
+
+    pub async fn notify_rclone(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+    ) -> Vec<String> {
+        rclone::notify_rclone(self, shared_regex, targets, hints, force_sync_wait).await
+    }
+
+    pub async fn test_or_full_refresh_rclone(
+        &self,
+        target: &RcloneTarget,
+        full_refresh: bool,
+    ) -> Result<String> {
+        rclone::test_or_full_refresh_rclone(self, target, full_refresh).await
+    }
+
+    #[allow(dead_code)]
+    pub fn plan_alist_refreshes(
+        target: &AlistTarget,
+        cloud_full_paths: &[(String, bool)],
+    ) -> Vec<String> {
+        alist::plan_alist_refreshes(target, cloud_full_paths)
+    }
+
+    pub async fn notify_alist(
+        &self,
+        targets: &[AlistTarget],
+        cloud_full_paths: &[(String, bool)],
+    ) -> Vec<String> {
+        alist::notify_alist(self, targets, cloud_full_paths).await
+    }
+
+    pub async fn test_alist(&self, target: &AlistTarget) -> Result<String> {
+        alist::test_alist(self, target).await
+    }
+
+    pub async fn test_emby_server(&self, srv: &EmbyServerConfig) -> Result<EmbyTestResult> {
+        emby::test_emby_server(self, srv).await
+    }
+
+    pub async fn notify_emby_changes(
+        &self,
+        servers: &[EmbyServerConfig],
+        events: &[DownstreamChangeEvent],
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        emby::notify_emby_changes(self, servers, events, protected_roots).await
+    }
+
+    pub async fn manual_force_refresh_emby(
+        &self,
+        servers: &[EmbyServerConfig],
+        server_id: Option<&str>,
+        target_path: &str,
+        replace_all_metadata: bool,
+        replace_all_images: bool,
+    ) -> Result<Vec<String>> {
+        emby::manual_force_refresh_emby(
+            self,
+            servers,
+            server_id,
+            target_path,
+            replace_all_metadata,
+            replace_all_images,
+        )
+        .await
+    }
+
+    pub async fn fetch_emby_dashboard_snapshot(
+        &self,
+        servers: &[EmbyServerConfig],
+        limit_per_server: usize,
+    ) -> (
+        Vec<EmbyLibrarySummary>,
+        Vec<EmbyPosterItem>,
+        HashMap<String, (String, Option<String>)>,
+    ) {
+        emby_dashboard::fetch_emby_dashboard_snapshot(self, servers, limit_per_server).await
+    }
+
+    #[allow(dead_code)]
+    pub fn validate_poster_content_type(raw: Option<&str>) -> Result<&'static str> {
+        emby_dashboard::validate_poster_content_type(raw)
+    }
+
+    pub async fn proxy_emby_poster(
+        &self,
+        srv: &EmbyServerConfig,
+        item_id: &str,
+    ) -> Result<(Vec<u8>, &'static str)> {
+        emby_dashboard::proxy_emby_poster(self, srv, item_id).await
+    }
+
+    pub fn normalize_media_title_key(raw: &str) -> String {
+        emby_dashboard::normalize_media_title_key(raw)
+    }
+
+    #[allow(dead_code)]
+    pub fn build_clouddrive2_compat_payload(
+        events: &[DownstreamChangeEvent],
+    ) -> Option<serde_json::Value> {
+        webhooks::build_clouddrive2_compat_payload(events)
+    }
+
+    pub async fn notify_outbound_webhooks(
+        &self,
+        hooks: &[OutboundWebhookConfig],
+        task_name: &str,
+        drive_id: &str,
+        events: &[DownstreamChangeEvent],
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        webhooks::notify_outbound_webhooks(
+            self,
+            hooks,
+            task_name,
+            drive_id,
+            events,
+            protected_roots,
+        )
+        .await
+    }
+
+    pub fn format_tree_summary(
+        title: &str,
+        stats: &SyncExecutionStats,
+        events: &[DownstreamChangeEvent],
+    ) -> String {
+        notifications::format_tree_summary(title, stats, events)
+    }
+
+    pub async fn broadcast_notification(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str,
+        title: &str,
+        content: &str,
+    ) -> Vec<String> {
+        notifications::broadcast_notification(self, cfg, proxy_client, category, title, content)
+            .await
+    }
+
+    pub async fn send_telegram(
+        &self,
+        client: &Client,
+        tg: &TelegramChannelConfig,
+        text: &str,
+    ) -> Result<String> {
+        notifications::send_telegram(self, client, tg, text).await
+    }
+
+    pub async fn send_wechat(&self, wc: &WeChatChannelConfig, text: &str) -> Result<String> {
+        wechat::send_wechat(self, wc, text).await
+    }
+
+    pub async fn send_custom_notify(
+        &self,
+        cm: &CustomMessageNotifyConfig,
+        title: &str,
+        content: &str,
+    ) -> Result<String> {
+        notifications::send_custom_notify(self, cm, title, content).await
+    }
+}

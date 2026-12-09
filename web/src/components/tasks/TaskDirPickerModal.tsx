@@ -1,0 +1,95 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { CloudNode, TaskFolderMapping } from '../../types';
+import { Modal, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { CloudDirTree } from '../shared/CloudDirTree';
+import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
+
+export function TaskDirPickerModal({
+  driveId,
+  driveName,
+  onConfirm,
+  onClose,
+  notify,
+}: {
+  driveId: string;
+  driveName: string;
+  onConfirm: (picked: TaskFolderMapping[]) => void;
+  onClose: () => void;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  const [checkedDirs, setCheckedDirs] = useState<Record<string, TaskFolderMapping>>({});
+
+  const { currentPath, breadcrumbs, items, loading, browse } =
+    useCloudTreeBrowser<CloudNode>({
+      initialRootId: driveId,
+      onError: (err) => notify('error', err.message),
+    });
+
+  useEffect(() => {
+    setCheckedDirs({});
+    void browse(driveId, driveName || driveId);
+  }, [driveId, driveName, browse]);
+
+  const pickerDirs = useMemo(() => items.filter((i) => i.is_dir), [items]);
+
+  const toggleDir = (dir: CloudNode) => {
+    const full = currentPath === '/' ? `/${dir.name}` : `${currentPath}/${dir.name}`;
+    setCheckedDirs((prev) => {
+      const next = { ...prev };
+      if (next[dir.id]) delete next[dir.id];
+      else {
+        next[dir.id] = {
+          cloud_path: full,
+          cloud_folder_id: dir.id,
+          strm_sub_dir: dir.name,
+          local_mount_path: '',
+        };
+      }
+      return next;
+    });
+  };
+
+  return (
+    <Modal
+      title="选择网盘监控文件夹 (支持多选)"
+      widthCls="max-w-xl"
+      onClose={onClose}
+      footer={
+        <>
+          <span className="text-xs text-slate-500 mr-auto">
+            已勾选 {Object.keys(checkedDirs).length} 个文件夹
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={Object.keys(checkedDirs).length === 0}
+            onClick={() => {
+              onConfirm(Object.values(checkedDirs));
+              onClose();
+            }}
+            className={btnPrimaryCls}
+          >
+            添加所选目录
+          </button>
+        </>
+      }
+    >
+      <CloudDirTree
+        breadcrumbs={breadcrumbs}
+        onNavigateBreadcrumb={(b) => void browse(driveId, driveName || driveId, b.id, b.name)}
+        items={pickerDirs}
+        loading={loading}
+        emptyText="当前目录无子文件夹"
+        isItemSelected={(dir) => Boolean(checkedDirs[dir.id])}
+        onToggleSelect={toggleDir}
+        onEnterDir={(dir) => void browse(driveId, driveName || driveId, dir.id, dir.name)}
+      />
+    </Modal>
+  );
+}
