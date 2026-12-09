@@ -3,19 +3,21 @@ use crate::gdrive::{DriveChangeEntry, GoogleDriveHub, PoolErrorKind};
 use crate::integrations::{
     is_strict_descendant_path, norm_slash_path, IntegrationDispatcher, RcloneRefreshHint,
 };
+use crate::logging::{
+    AsyncLogWriter, LogFilterReloader, LogWriteEntry, LOG_WRITER_CHANNEL_CAPACITY,
+};
 use crate::metadata::*;
 use crate::models::*;
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, oneshot, Semaphore};
+use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -217,102 +219,6 @@ impl AdaptiveSlotLimiter {
     }
 }
 
-#[derive(Debug, Clone)]
-struct LogWriteEntry {
-    log_dir: PathBuf,
-    date: String,
-    line: String,
-}
-
-enum LogWriterCommand {
-    Write(LogWriteEntry),
-    FlushAndClose(oneshot::Sender<()>),
-    Shutdown(oneshot::Sender<()>),
-}
-
-fn flush_and_drop_log_writer(
-    state: &mut Option<(PathBuf, String, BufWriter<std::fs::File>)>,
-) {
-    if let Some((_, _, mut writer)) = state.take() {
-        let _ = writer.flush();
-    }
-}
-
-fn write_log_entry_buffered(
-    state: &mut Option<(PathBuf, String, BufWriter<std::fs::File>)>,
-    entry: &LogWriteEntry,
-) {
-    let needs_open = match state {
-        Some((cur_dir, cur_date, _)) => cur_dir != &entry.log_dir || cur_date != &entry.date,
-        None => true,
-    };
-    if needs_open {
-        flush_and_drop_log_writer(state);
-        if std::fs::create_dir_all(&entry.log_dir).is_ok() {
-            let fname = format!("strmflow-{}.log", entry.date);
-            if let Ok(file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(entry.log_dir.join(fname))
-            {
-                *state = Some((entry.log_dir.clone(), entry.date.clone(), BufWriter::new(file)));
-            }
-        }
-    }
-    if let Some((_, _, writer)) = state.as_mut() {
-        let _ = writeln!(writer, "{}", entry.line);
-    }
-}
-
-fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
-    let mut state: Option<(PathBuf, String, BufWriter<std::fs::File>)> = None;
-    while let Some(first) = rx.blocking_recv() {
-        match first {
-            LogWriterCommand::Write(entry) => {
-                write_log_entry_buffered(&mut state, &entry);
-                let mut drained = 0usize;
-                let mut should_shutdown = false;
-                while drained < 256 {
-                    match rx.try_recv() {
-                        Ok(LogWriterCommand::Write(next)) => {
-                            write_log_entry_buffered(&mut state, &next);
-                            drained += 1;
-                        }
-                        Ok(LogWriterCommand::FlushAndClose(ack)) => {
-                            flush_and_drop_log_writer(&mut state);
-                            let _ = ack.send(());
-                            break;
-                        }
-                        Ok(LogWriterCommand::Shutdown(ack)) => {
-                            flush_and_drop_log_writer(&mut state);
-                            let _ = ack.send(());
-                            should_shutdown = true;
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                if should_shutdown {
-                    return;
-                }
-                if let Some((_, _, writer)) = state.as_mut() {
-                    let _ = writer.flush();
-                }
-            }
-            LogWriterCommand::FlushAndClose(ack) => {
-                flush_and_drop_log_writer(&mut state);
-                let _ = ack.send(());
-            }
-            LogWriterCommand::Shutdown(ack) => {
-                flush_and_drop_log_writer(&mut state);
-                let _ = ack.send(());
-                return;
-            }
-        }
-    }
-    flush_and_drop_log_writer(&mut state);
-}
-
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -321,8 +227,9 @@ pub struct SyncCoordinator {
     pub log_tx: broadcast::Sender<RealtimeLogEvent>,
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
-    log_writer_tx: mpsc::Sender<LogWriterCommand>,
-    log_writer_handle: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    log_writer: AsyncLogWriter,
+    logging_config: Arc<RwLock<LoggingConfig>>,
+    log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -637,11 +544,11 @@ pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
-        let (log_writer_tx, log_writer_rx) = mpsc::channel(2048);
-        let log_writer_handle = std::thread::Builder::new()
-            .name("strmflow-log-writer".into())
-            .spawn(move || run_log_writer_loop(log_writer_rx))
-            .ok();
+        let initial_logging = db
+            .load_config()
+            .map(|c| c.logging)
+            .unwrap_or_default();
+        let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
         Self {
             db,
             gdrive,
@@ -649,8 +556,9 @@ impl SyncCoordinator {
             log_tx,
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
-            log_writer_tx,
-            log_writer_handle: Arc::new(Mutex::new(log_writer_handle)),
+            log_writer,
+            logging_config: Arc::new(RwLock::new(initial_logging)),
+            log_filter_reloader: Arc::new(Mutex::new(None)),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -664,6 +572,39 @@ impl SyncCoordinator {
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_local_roots = roots;
         self
+    }
+
+    pub fn with_log_filter_reloader(self, reloader: LogFilterReloader) -> Self {
+        *self.log_filter_reloader.lock() = Some(reloader);
+        self
+    }
+
+    pub fn logging_config(&self) -> LoggingConfig {
+        self.logging_config.read().clone()
+    }
+
+    pub fn update_logging_config(&self, logging: LoggingConfig) {
+        let new_level = logging.log_level.clone();
+        *self.logging_config.write() = logging;
+        self.reload_log_level(&new_level);
+    }
+
+    pub fn reload_log_level(&self, level: &str) {
+        if let Some(reloader) = self.log_filter_reloader.lock().as_ref().cloned() {
+            let filter = crate::logging::env_filter_from_log_level(level);
+            if let Err(err) = reloader(filter) {
+                tracing::warn!(
+                    log_level = %level,
+                    error = %err,
+                    "Failed to reload tracing EnvFilter"
+                );
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn dropped_log_events(&self) -> u64 {
+        self.log_writer.dropped_count()
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
@@ -855,12 +796,29 @@ impl SyncCoordinator {
 
     pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
         let msg = message.into();
-        let cfg = self.db.load_config().unwrap_or_default();
-        if cfg.logging.log_level == "quiet" && level != "ERROR" && level != "WARN" {
+        let logging_cfg = self.logging_config.read().clone();
+        let level_upper = level.to_ascii_uppercase();
+        if logging_cfg.log_level.eq_ignore_ascii_case("quiet")
+            && level_upper != "ERROR"
+            && level_upper != "WARN"
+        {
             return;
         }
-        tracing::info!("[{}][{}] {}", level, scope, msg);
         let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
+        match level_upper.as_str() {
+            "ERROR" => {
+                tracing::error!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+            "WARN" | "WARNING" => {
+                tracing::warn!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+            "DEBUG" => {
+                tracing::debug!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+            _ => {
+                tracing::info!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+        }
         let ev = RealtimeLogEvent {
             id,
             timestamp: Utc::now(),
@@ -877,9 +835,9 @@ impl SyncCoordinator {
         }
         let _ = self.log_tx.send(ev.clone());
 
-        if cfg.logging.log_save_enabled {
+        if logging_cfg.log_save_enabled {
             let entry = LogWriteEntry {
-                log_dir: PathBuf::from(&cfg.logging.log_dir),
+                log_dir: PathBuf::from(&logging_cfg.log_dir),
                 date: ev.timestamp.format("%Y-%m-%d").to_string(),
                 line: format!(
                     "{} [{}][{}] {}",
@@ -888,41 +846,29 @@ impl SyncCoordinator {
                     scope,
                     msg
                 ),
+                max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
             };
-            let _ = self.log_writer_tx.try_send(LogWriterCommand::Write(entry));
+            self.log_writer.try_write(entry);
         }
     }
 
+    #[allow(dead_code)]
     pub async fn flush_and_close_log_writer(&self) {
-        let (tx, rx) = oneshot::channel();
-        if tokio::time::timeout(
-            Duration::from_secs(5),
-            self.log_writer_tx.send(LogWriterCommand::FlushAndClose(tx)),
-        )
-        .await
-        .is_ok_and(|res| res.is_ok())
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
-        }
+        self.log_writer.flush_and_close().await;
+    }
+
+    pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
+        self.log_writer.clear_files(log_dir).await
+    }
+
+    pub async fn cleanup_expired_logs(&self, log_dir: PathBuf, retention_days: u64) -> usize {
+        self.log_writer
+            .cleanup_expired(log_dir, retention_days)
+            .await
     }
 
     pub async fn shutdown_log_writer(&self) {
-        let (tx, rx) = oneshot::channel();
-        if tokio::time::timeout(
-            Duration::from_secs(5),
-            self.log_writer_tx.send(LogWriterCommand::Shutdown(tx)),
-        )
-        .await
-        .is_ok_and(|res| res.is_ok())
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
-        }
-        if let Some(handle) = self.log_writer_handle.lock().take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
-        }
+        self.log_writer.shutdown().await;
     }
 
     pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {
@@ -11942,23 +11888,25 @@ mod tests {
         // Verify date rotation in write_log_entry_buffered
         let rot_dir = tmp_dir.join("rot_logs");
         let mut state = None;
-        write_log_entry_buffered(
+        crate::logging::write_log_entry_buffered(
             &mut state,
             &LogWriteEntry {
                 log_dir: rot_dir.clone(),
                 date: "2026-01-01".into(),
                 line: "day1-msg".into(),
+                max_size_bytes: 0,
             },
         );
-        write_log_entry_buffered(
+        crate::logging::write_log_entry_buffered(
             &mut state,
             &LogWriteEntry {
                 log_dir: rot_dir.clone(),
                 date: "2026-01-02".into(),
                 line: "day2-msg".into(),
+                max_size_bytes: 0,
             },
         );
-        if let Some((_, _, mut w)) = state.take() {
+        if let Some(mut w) = state.take() {
             w.flush().unwrap();
         }
         assert!(std::fs::read_to_string(rot_dir.join("strmflow-2026-01-01.log"))
@@ -12001,9 +11949,85 @@ mod tests {
             "expected shutdown flush to persist before-shutdown-line, got: {}",
             final_content
         );
-        assert!(coord.log_writer_handle.lock().is_none());
+        assert!(coord.log_writer.is_stopped());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_emit_log_dispatches_matching_tracing_levels_and_structured_fields() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("emit_levels.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = false;
+        cfg.logging.log_level = "debug".to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("debug"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(buf.clone()),
+            );
+
+        tracing::subscriber::with_default(subscriber, || {
+            coord.emit_log("ERROR", "SyncErr", "err-msg");
+            coord.emit_log("WARN", "SyncWarn", "warn-msg");
+            coord.emit_log("INFO", "SyncInfo", "info-msg");
+            coord.emit_log("SUCCESS", "SyncOk", "success-msg");
+            coord.emit_log("DEBUG", "SyncDbg", "debug-msg");
+        });
+
+        let output = String::from_utf8(buf.0.lock().clone()).unwrap();
+        let records: Vec<serde_json::Value> = output
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).expect("each log line must be valid JSON"))
+            .collect();
+        assert_eq!(records.len(), 5, "expected 5 tracing records, got: {}", output);
+
+        let expected = [
+            ("ERROR", "ERROR", "SyncErr", "err-msg"),
+            ("WARN", "WARN", "SyncWarn", "warn-msg"),
+            ("INFO", "INFO", "SyncInfo", "info-msg"),
+            ("INFO", "SUCCESS", "SyncOk", "success-msg"),
+            ("DEBUG", "DEBUG", "SyncDbg", "debug-msg"),
+        ];
+        for (rec, (tr_lvl, ev_lvl, scope, msg)) in records.iter().zip(expected.iter()) {
+            assert_eq!(rec["level"].as_str(), Some(*tr_lvl));
+            assert_eq!(rec["fields"]["event_level"].as_str(), Some(*ev_lvl));
+            assert_eq!(rec["fields"]["scope"].as_str(), Some(*scope));
+            assert!(rec["fields"]["event_id"].as_u64().is_some());
+            assert_eq!(rec["fields"]["message"].as_str(), Some(*msg));
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
