@@ -10492,6 +10492,7 @@ mod tests {
 
         // 5b. Default `./logs` remains permitted even when --allowed-local-roots is configured
         let mut default_with_allowlist_cfg = db.load_config().unwrap();
+        default_with_allowlist_cfg.logging.log_save_enabled = false;
         default_with_allowlist_cfg.logging.log_dir = "./logs".to_string();
         let resp = client
             .put(format!("{}/api/config", base))
