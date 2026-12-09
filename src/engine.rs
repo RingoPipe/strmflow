@@ -637,6 +637,31 @@ pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig
     has_downstream_consumer
 }
 
+struct PendingMetaDl {
+    node: CloudNode,
+    full_cp: String,
+    rel_path: String,
+    dst: PathBuf,
+    local_mount_root: String,
+    use_local_mount: bool,
+    is_overwrite: bool,
+}
+
+#[derive(Clone)]
+struct ResolvedReadPool {
+    accounts: Arc<Vec<GoogleAccount>>,
+    pool_key: String,
+    strategy: PoolScheduleStrategy,
+    cooldown_base_secs: u64,
+}
+
+struct MetaDownloadBatchOutcome {
+    was_cancelled: bool,
+    downloaded: usize,
+    events: Vec<Option<DownstreamChangeEvent>>,
+    errors: Vec<String>,
+}
+
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
@@ -1620,11 +1645,15 @@ impl SyncCoordinator {
     ) -> (Vec<GoogleAccount>, String, PoolScheduleStrategy, usize, u64) {
         if !drive.pool_id.trim().is_empty() {
             if let Ok(Some(pool)) = self.db.get_pool(drive.pool_id.trim()) {
-                let mut accts = Vec::new();
-                let mut seen = HashSet::new();
+                let mut accts_map = self
+                    .db
+                    .get_accounts_by_ids(&pool.account_ids)
+                    .unwrap_or_default();
+                let mut accts = Vec::with_capacity(accts_map.len());
+                let mut seen = HashSet::with_capacity(pool.account_ids.len());
                 for aid in &pool.account_ids {
-                    if seen.insert(aid.clone()) {
-                        if let Ok(Some(a)) = self.db.get_account(aid) {
+                    if seen.insert(aid.as_str()) {
+                        if let Some(a) = accts_map.remove(aid) {
                             if a.enabled {
                                 accts.push(a);
                             }
@@ -1649,6 +1678,21 @@ impl SyncCoordinator {
             1,
             15,
         )
+    }
+
+    fn resolve_drive_read_pool_cached(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+    ) -> ResolvedReadPool {
+        let (accts, pool_key, strategy, _max_concurrency, cooldown_base_secs) =
+            self.resolve_drive_read_pool(drive, primary_acc);
+        ResolvedReadPool {
+            accounts: Arc::new(accts),
+            pool_key,
+            strategy,
+            cooldown_base_secs,
+        }
     }
 
     /// Checks whether `acc` is eligible for write operations on `drive_id`,
@@ -1691,11 +1735,15 @@ impl SyncCoordinator {
 
         let collect_pool = |pid: &str| -> Option<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
             let pool = self.db.get_pool(pid).ok()??;
-            let mut accts = Vec::new();
-            let mut seen = HashSet::new();
+            let mut accts_map = self
+                .db
+                .get_accounts_by_ids(&pool.account_ids)
+                .unwrap_or_default();
+            let mut accts = Vec::with_capacity(accts_map.len());
+            let mut seen = HashSet::with_capacity(pool.account_ids.len());
             for aid in &pool.account_ids {
-                if seen.insert(aid.clone()) {
-                    if let Ok(Some(a)) = self.db.get_account(aid) {
+                if seen.insert(aid.as_str()) {
+                    if let Some(a) = accts_map.remove(aid) {
                         if Self::is_account_writable_for_drive(
                             &a,
                             role_map.get(&a.id),
@@ -2856,9 +2904,10 @@ impl SyncCoordinator {
 
             let mut all_reports = Vec::new();
             let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
+            let mut cached_read_pool: Option<ResolvedReadPool> = None;
             for mut task in tasks.clone() {
                 let (rep, pd) = self
-                    .apply_changes_to_task(
+                    .apply_changes_to_task_with_pool(
                         &task,
                         &acc,
                         &drive,
@@ -2867,6 +2916,7 @@ impl SyncCoordinator {
                         &cfg,
                         trigger_source,
                         dry_run,
+                        &mut cached_read_pool,
                     )
                     .await?;
                 if let Some(pd) = pd {
@@ -3007,6 +3057,7 @@ impl SyncCoordinator {
         Ok(Vec::new())
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn apply_changes_to_task(
         &self,
@@ -3018,6 +3069,34 @@ impl SyncCoordinator {
         cfg: &AppConfig,
         mode_label: &str,
         dry_run: bool,
+    ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
+        let mut cached_read_pool: Option<ResolvedReadPool> = None;
+        self.apply_changes_to_task_with_pool(
+            task,
+            acc,
+            drive,
+            changes,
+            overlay,
+            cfg,
+            mode_label,
+            dry_run,
+            &mut cached_read_pool,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_changes_to_task_with_pool(
+        &self,
+        task: &SyncTask,
+        acc: &GoogleAccount,
+        drive: &DriveRecord,
+        changes: &[ResolvedCloudChange],
+        overlay: &StagedTreeOverlay,
+        cfg: &AppConfig,
+        mode_label: &str,
+        dry_run: bool,
+        cached_read_pool: &mut Option<ResolvedReadPool>,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let t0 = Instant::now();
         let mut extra_broadcasts: Vec<PendingBroadcast> = Vec::new();
@@ -3648,6 +3727,14 @@ impl SyncCoordinator {
             }
         }
 
+        enum CandidateEventSlot {
+            Ready(DownstreamChangeEvent),
+            PendingMeta(usize),
+        }
+        let mut candidate_events: Vec<CandidateEventSlot> = Vec::new();
+        let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
+        let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
+
         for (node, full_cp, rel_path, m_strm_root, scoped_task) in create_candidates {
             if is_excluded_by_keywords(&rel_path, &exclude_kws) {
                 continue;
@@ -3684,42 +3771,81 @@ impl SyncCoordinator {
                         if stats.sample_actions.len() < 40 {
                             stats.sample_actions.push(format!("[+STRM] {}", rel_path));
                         }
-                        downstream_events.push(DownstreamChangeEvent {
+                        candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
                             action: "create".into(),
                             media_kind: "strm".into(),
                             is_dir: false,
                             cloud_rel_path: full_cp,
                             local_path: strm_path.to_string_lossy().to_string(),
                             file_size: node.size,
-                        });
+                        }));
                     }
                     StrmWriteOutcome::Updated => {
                         stats.strm_updated += 1;
-                        downstream_events.push(DownstreamChangeEvent {
+                        candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
                             action: "create".into(),
                             media_kind: "strm".into(),
                             is_dir: false,
                             cloud_rel_path: full_cp,
                             local_path: strm_path.to_string_lossy().to_string(),
                             file_size: node.size,
-                        });
+                        }));
                     }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if meta_exts.contains(&ext) {
-                self.sync_single_cloud_meta_item(
-                    &scoped_task,
-                    acc,
-                    &node,
-                    &full_cp,
-                    &rel_path,
-                    &m_strm_root,
-                    &upload_exts,
-                    dry_run,
-                    &mut stats,
-                    &mut downstream_events,
+                if let Some(dl_idx) = self
+                    .stage_or_upload_cloud_meta_item(
+                        &scoped_task,
+                        acc,
+                        &node,
+                        &full_cp,
+                        &rel_path,
+                        &m_strm_root,
+                        &upload_exts,
+                        dry_run,
+                        &mut stats,
+                        &mut pending_meta_dls,
+                        &mut staged_meta_dsts,
+                    )
+                    .await
+                {
+                    candidate_events.push(CandidateEventSlot::PendingMeta(dl_idx));
+                }
+            }
+        }
+
+        if !pending_meta_dls.is_empty() {
+            let read_pool = cached_read_pool
+                .get_or_insert_with(|| self.resolve_drive_read_pool_cached(drive, acc));
+            let mut dl_outcome = self
+                .run_concurrent_meta_downloads(
+                    pending_meta_dls,
+                    &drive.drive_id,
+                    read_pool,
+                    task.num_threads,
+                    task.meta_download_cap,
+                    None,
+                    None,
                 )
                 .await;
+            stats.meta_downloaded += dl_outcome.downloaded;
+            stats.errors.extend(dl_outcome.errors);
+            for slot in candidate_events {
+                match slot {
+                    CandidateEventSlot::Ready(ev) => downstream_events.push(ev),
+                    CandidateEventSlot::PendingMeta(idx) => {
+                        if let Some(ev) = dl_outcome.events.get_mut(idx).and_then(|o| o.take()) {
+                            downstream_events.push(ev);
+                        }
+                    }
+                }
+            }
+        } else {
+            for slot in candidate_events {
+                if let CandidateEventSlot::Ready(ev) = slot {
+                    downstream_events.push(ev);
+                }
             }
         }
 
@@ -4235,6 +4361,7 @@ impl SyncCoordinator {
             .as_ref()
             .map(|d| d.drive_name.as_str())
             .unwrap_or("");
+        let mut cached_read_pool: Option<ResolvedReadPool> = None;
 
         for m in &mappings {
             if task_ctrl.is_cancelled() {
@@ -4579,15 +4706,6 @@ impl SyncCoordinator {
                     }
                 }
 
-                struct PendingMetaDl {
-                    node: CloudNode,
-                    full_cp: String,
-                    rel_path: String,
-                    dst: PathBuf,
-                    local_mount_root: String,
-                    use_local_mount: bool,
-                    is_overwrite: bool,
-                }
                 struct PendingMetaUp {
                     drive_id: String,
                     parent_id: String,
@@ -4776,7 +4894,10 @@ impl SyncCoordinator {
                                     continue;
                                 }
                             };
-                            exp_metas_bg.insert(dst_meta.clone());
+                            let is_first_for_meta = exp_metas_bg.insert(dst_meta.clone());
+                            if !is_first_for_meta {
+                                continue;
+                            }
 
                             let local_exists = dst_meta.exists();
                             let same_content = if local_exists {
@@ -4892,162 +5013,23 @@ impl SyncCoordinator {
 
                 // Concurrent SA-pooled metadata downloads for this mapping (auto-adaptive + 429 dynamic backoff)
                 if !was_cancelled && !pending_meta_dls.is_empty() {
-                    let dl_total = pending_meta_dls.len();
-                    let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
-                    let (read_accts, read_pkey, read_strat, _pc, read_cd) =
-                        self.resolve_drive_read_pool(drive, acc);
-                    let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
-                    let is_auto_conc = scoped_task.num_threads == 0;
-                    let dl_conc = Self::resolve_meta_download_streams(
-                        scoped_task.num_threads,
-                        read_accts.len(),
-                        read_projects,
-                        scoped_task.meta_download_cap,
-                        all_local_mount,
-                        dl_total,
-                    );
-                    let mode_tag = if is_auto_conc { "自动" } else { "手动" };
-                    self.update_job_progress(
-                        &task_job_id,
-                        format!(
-                            "正在拉取元数据 0/{}（{} {} 流 · 载体 {} 号）",
-                            dl_total,
-                            mode_tag,
-                            dl_conc,
-                            read_accts.len()
-                        ),
-                        0,
-                        Some(dl_total),
-                    );
-                    let limiter = AdaptiveSlotLimiter::new(dl_conc);
-                    let done_cnt = Arc::new(AtomicUsize::new(0));
-                    let read_accts = Arc::new(read_accts);
-                    let mut handles = Vec::with_capacity(dl_total);
-
-                    for item in pending_meta_dls {
-                        // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
-                        let Some(slot_guard) = limiter.acquire(&task_ctrl).await else {
-                            was_cancelled = true;
-                            break;
-                        };
-                        let hub = self.gdrive.clone();
-                        let accts = read_accts.clone();
-                        let pkey = read_pkey.clone();
-                        let did = drive.drive_id.clone();
-                        let coord = self.clone();
-                        let jid = task_job_id.clone();
-                        let dc = done_cnt.clone();
-                        let ctrl = task_ctrl.clone();
-                        let acct_n = accts.len();
-                        let lim = limiter.clone();
-
-                        handles.push(tokio::spawn(async move {
-                            let _slot_guard = slot_guard;
-                            if ctrl.is_cancelled() {
-                                return None;
-                            }
-                            let res: Result<()> = async {
-                                if item.use_local_mount {
-                                    let src = Self::join_rel(
-                                        Path::new(&item.local_mount_root),
-                                        &item.rel_path,
-                                    )?;
-                                    let dst = item.dst.clone();
-                                    tokio::task::spawn_blocking(move || -> Result<()> {
-                                        if let Some(p) = dst.parent() {
-                                            std::fs::create_dir_all(p)?;
-                                        }
-                                        std::fs::copy(src, &dst)?;
-                                        Ok(())
-                                    })
-                                    .await
-                                    .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
-                                } else {
-                                    let bytes = hub
-                                        .download_file_bytes_pooled(
-                                            &accts,
-                                            &pkey,
-                                            read_strat,
-                                            read_cd,
-                                            &did,
-                                            &item.node.id,
-                                        )
-                                        .await?;
-                                    let dst = item.dst.clone();
-                                    tokio::task::spawn_blocking(move || -> Result<()> {
-                                        if let Some(p) = dst.parent() {
-                                            std::fs::create_dir_all(p)?;
-                                        }
-                                        std::fs::write(&dst, &bytes)?;
-                                        Ok(())
-                                    })
-                                    .await
-                                    .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
-                                }
-                                Ok(())
-                            }
-                            .await;
-                            match &res {
-                                Ok(()) => {
-                                    lim.record_success();
-                                }
-                                Err(e) => {
-                                    if !item.use_local_mount
-                                        && GoogleDriveHub::classify_error(&e.to_string())
-                                            == PoolErrorKind::RateLimited
-                                    {
-                                        if let Some((prev, next)) = lim.record_rate_limit() {
-                                            coord.emit_log(
-                                                "WARN",
-                                                "SyncMeta",
-                                                format!(
-                                                    "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
-                                                    prev, next
-                                                ),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                            let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
-                            if done % 10 == 0 || done == dl_total {
-                                let cur_c = lim.current_cap();
-                                coord.update_job_progress(
-                                    &jid,
-                                    format!(
-                                        "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
-                                        done, dl_total, mode_tag, cur_c, acct_n
-                                    ),
-                                    done,
-                                    Some(dl_total),
-                                );
-                            }
-                            Some((item, res))
-                        }));
-                    }
-
-                    for h in handles {
-                        if let Ok(Some((item, res))) = h.await {
-                            match res {
-                                Ok(()) => {
-                                    stats.meta_downloaded += 1;
-                                    downstream_events.push(DownstreamChangeEvent {
-                                        action: if item.is_overwrite {
-                                            "update_meta".into()
-                                        } else {
-                                            "create".into()
-                                        },
-                                        media_kind: "metadata".into(),
-                                        is_dir: false,
-                                        cloud_rel_path: item.full_cp,
-                                        local_path: item.dst.to_string_lossy().to_string(),
-                                        file_size: item.node.size,
-                                    });
-                                }
-                                Err(e) => stats.errors.push(format!("{}: {}", item.rel_path, e)),
-                            }
-                        }
-                    }
+                    let read_pool = cached_read_pool
+                        .get_or_insert_with(|| self.resolve_drive_read_pool_cached(drive, acc));
+                    let dl_outcome = self
+                        .run_concurrent_meta_downloads(
+                            pending_meta_dls,
+                            &drive.drive_id,
+                            read_pool,
+                            scoped_task.num_threads,
+                            scoped_task.meta_download_cap,
+                            Some(&task_job_id),
+                            Some(&task_ctrl),
+                        )
+                        .await;
+                    was_cancelled = dl_outcome.was_cancelled;
+                    stats.meta_downloaded += dl_outcome.downloaded;
+                    stats.errors.extend(dl_outcome.errors);
+                    downstream_events.extend(dl_outcome.events.into_iter().flatten());
                 }
 
                 // Gentle concurrent metadata overwrite uploads using writable accounts
@@ -5574,8 +5556,264 @@ impl SyncCoordinator {
         Ok((stats, None))
     }
 
+    fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
+        let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+        parent.join(format!(".strmflow_meta_{}.tmp", Uuid::new_v4().simple()))
+    }
+
+    fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
+        match std::fs::rename(tmp_path, dst) {
+            Ok(()) => Ok(()),
+            Err(first_err) => {
+                #[cfg(windows)]
+                {
+                    if dst.exists() {
+                        let _ = std::fs::remove_file(dst);
+                        if std::fs::rename(tmp_path, dst).is_ok() {
+                            return Ok(());
+                        }
+                    }
+                }
+                Err(first_err)
+            }
+        }
+    }
+
+    fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let tmp_path = Self::unique_sibling_tmp_path(dst);
+        let res = (|| -> std::io::Result<()> {
+            std::fs::write(&tmp_path, bytes)?;
+            Self::replace_file_atomically(&tmp_path, dst)
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res?;
+        Ok(())
+    }
+
+    fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let tmp_path = Self::unique_sibling_tmp_path(dst);
+        let res = (|| -> std::io::Result<()> {
+            std::fs::copy(src, &tmp_path)?;
+            Self::replace_file_atomically(&tmp_path, dst)
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res?;
+        Ok(())
+    }
+
+    /// Shared bounded concurrent SA-pooled metadata download runner used by both
+    /// full sync and incremental sync (auto-adaptive streams, LocalMount limits,
+    /// dynamic 429 concurrency backoff, optional job progress and cancellation).
     #[allow(clippy::too_many_arguments)]
-    async fn sync_single_cloud_meta_item(
+    async fn run_concurrent_meta_downloads(
+        &self,
+        pending_meta_dls: Vec<PendingMetaDl>,
+        drive_id: &str,
+        read_pool: &ResolvedReadPool,
+        num_threads: usize,
+        meta_download_cap: usize,
+        job_id: Option<&str>,
+        task_ctrl: Option<&Arc<JobControl>>,
+    ) -> MetaDownloadBatchOutcome {
+        let orig_len = pending_meta_dls.len();
+        let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
+        let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
+        let unique_dls: Vec<(usize, PendingMetaDl)> = pending_meta_dls
+            .into_iter()
+            .enumerate()
+            .filter(|(_, item)| seen_dsts.insert(item.dst.clone()))
+            .collect();
+        let dl_total = unique_dls.len();
+        let mut errors: Vec<String> = Vec::new();
+        let mut downloaded = 0usize;
+        let mut was_cancelled = false;
+
+        if dl_total == 0 {
+            return MetaDownloadBatchOutcome {
+                was_cancelled,
+                downloaded,
+                events,
+                errors,
+            };
+        }
+
+        let all_local_mount = unique_dls.iter().all(|(_, i)| i.use_local_mount);
+        let read_projects = crate::gdrive::count_distinct_projects(&read_pool.accounts);
+        let is_auto_conc = num_threads == 0;
+        let dl_conc = Self::resolve_meta_download_streams(
+            num_threads,
+            read_pool.accounts.len(),
+            read_projects,
+            meta_download_cap,
+            all_local_mount,
+            dl_total,
+        );
+        let mode_tag = if is_auto_conc { "自动" } else { "手动" };
+        if let Some(jid) = job_id {
+            self.update_job_progress(
+                jid,
+                format!(
+                    "正在拉取元数据 0/{}（{} {} 流 · 载体 {} 号）",
+                    dl_total,
+                    mode_tag,
+                    dl_conc,
+                    read_pool.accounts.len()
+                ),
+                0,
+                Some(dl_total),
+            );
+        }
+
+        let limiter = AdaptiveSlotLimiter::new(dl_conc);
+        let default_ctrl = task_ctrl.is_none().then(JobControl::new);
+        let effective_ctrl: &JobControl = task_ctrl
+            .map(|c| c.as_ref())
+            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
+        let done_cnt = Arc::new(AtomicUsize::new(0));
+        let read_accts = read_pool.accounts.clone();
+        let read_strat = read_pool.strategy;
+        let read_cd = read_pool.cooldown_base_secs;
+        let mut handles = Vec::with_capacity(dl_total);
+
+        for (idx, item) in unique_dls {
+            // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
+            let Some(slot_guard) = limiter.acquire(effective_ctrl).await else {
+                was_cancelled = true;
+                break;
+            };
+            let hub = self.gdrive.clone();
+            let accts = read_accts.clone();
+            let pkey = read_pool.pool_key.clone();
+            let did = drive_id.to_string();
+            let coord = self.clone();
+            let jid_opt = job_id.map(|s| s.to_string());
+            let dc = done_cnt.clone();
+            let ctrl_opt = task_ctrl.cloned();
+            let acct_n = accts.len();
+            let lim = limiter.clone();
+
+            handles.push(tokio::spawn(async move {
+                let _slot_guard = slot_guard;
+                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    return None;
+                }
+                let res: Result<()> = async {
+                    if item.use_local_mount {
+                        let src = Self::join_rel(
+                            Path::new(&item.local_mount_root),
+                            &item.rel_path,
+                        )?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            Self::atomic_copy_file(&src, &dst)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
+                    } else {
+                        let bytes = hub
+                            .download_file_bytes_pooled(
+                                &accts,
+                                &pkey,
+                                read_strat,
+                                read_cd,
+                                &did,
+                                &item.node.id,
+                            )
+                            .await?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            Self::atomic_write_file(&dst, &bytes)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
+                    }
+                    Ok(())
+                }
+                .await;
+                match &res {
+                    Ok(()) => {
+                        lim.record_success();
+                    }
+                    Err(e) => {
+                        if !item.use_local_mount
+                            && GoogleDriveHub::classify_error(&e.to_string())
+                                == PoolErrorKind::RateLimited
+                        {
+                            if let Some((prev, next)) = lim.record_rate_limit() {
+                                coord.emit_log(
+                                    "WARN",
+                                    "SyncMeta",
+                                    format!(
+                                        "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                        prev, next
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(ref jid) = jid_opt {
+                    if done % 10 == 0 || done == dl_total {
+                        let cur_c = lim.current_cap();
+                        coord.update_job_progress(
+                            jid,
+                            format!(
+                                "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
+                                done, dl_total, mode_tag, cur_c, acct_n
+                            ),
+                            done,
+                            Some(dl_total),
+                        );
+                    }
+                }
+                Some((idx, item, res))
+            }));
+        }
+
+        for h in handles {
+            if let Ok(Some((idx, item, res))) = h.await {
+                match res {
+                    Ok(()) => {
+                        downloaded += 1;
+                        events[idx] = Some(DownstreamChangeEvent {
+                            action: if item.is_overwrite {
+                                "update_meta".into()
+                            } else {
+                                "create".into()
+                            },
+                            media_kind: "metadata".into(),
+                            is_dir: false,
+                            cloud_rel_path: item.full_cp,
+                            local_path: item.dst.to_string_lossy().to_string(),
+                            file_size: item.node.size,
+                        });
+                    }
+                    Err(e) => errors.push(format!("{}: {}", item.rel_path, e)),
+                }
+            }
+        }
+
+        MetaDownloadBatchOutcome {
+            was_cancelled,
+            downloaded,
+            events,
+            errors,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_or_upload_cloud_meta_item(
         &self,
         task: &SyncTask,
         acc: &GoogleAccount,
@@ -5586,18 +5824,19 @@ impl SyncCoordinator {
         upload_exts: &HashSet<String>,
         dry_run: bool,
         stats: &mut SyncExecutionStats,
-        downstream_events: &mut Vec<DownstreamChangeEvent>,
-    ) {
+        pending_meta_dls: &mut Vec<PendingMetaDl>,
+        staged_meta_dsts: &mut HashSet<PathBuf>,
+    ) -> Option<usize> {
         let dst = match Self::join_rel(strm_root, rel_path) {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(
                     rel = %rel_path,
                     error = %e,
-                    "Skipping unsafe metadata path in sync_single_metadata"
+                    "Skipping unsafe metadata path in incremental sync"
                 );
                 stats.errors.push(format!("{}: {}", rel_path, e));
-                return;
+                return None;
             }
         };
         let local_exists = dst.exists();
@@ -5636,58 +5875,34 @@ impl SyncCoordinator {
 
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
-                let is_overwrite = dec == AliveMetaDecision::OverwriteLocalFromCloud;
+                if !staged_meta_dsts.insert(dst.clone()) {
+                    return None;
+                }
                 if dry_run {
                     stats.meta_downloaded += 1;
                     if stats.sample_actions.len() < 40 {
                         stats.sample_actions.push(format!("[+元数据] {}", rel_path));
                     }
-                    return;
+                    return None;
                 }
-                let write_res: Result<()> = async {
-                    if let Some(p) = dst.parent() {
-                        std::fs::create_dir_all(p)?;
-                    }
-                    if task.meta_download_source == MetaDownloadSource::LocalMount
-                        && !task.local_mount_root.trim().is_empty()
-                    {
-                        let src = Self::join_rel(Path::new(&task.local_mount_root), rel_path)?;
-                        std::fs::copy(src, &dst)?;
-                    } else {
-                        let bytes = if let Ok(Some(drv)) = self.db.get_drive(&node.drive_id) {
-                            self.download_cloud_file_bytes(&drv, acc, &node.id).await?
-                        } else {
-                            self.gdrive.download_file_bytes(acc, &node.id).await?
-                        };
-                        std::fs::write(&dst, &bytes)?;
-                    }
-                    Ok(())
-                }
-                .await;
-
-                match write_res {
-                    Ok(()) => {
-                        stats.meta_downloaded += 1;
-                        downstream_events.push(DownstreamChangeEvent {
-                            action: if is_overwrite {
-                                "update_meta".into()
-                            } else {
-                                "create".into()
-                            },
-                            media_kind: "metadata".into(),
-                            is_dir: false,
-                            cloud_rel_path: full_cp.to_string(),
-                            local_path: dst.to_string_lossy().to_string(),
-                            file_size: node.size,
-                        });
-                    }
-                    Err(e) => stats.errors.push(e.to_string()),
-                }
+                let use_local_mount = task.meta_download_source == MetaDownloadSource::LocalMount
+                    && !task.local_mount_root.trim().is_empty();
+                let idx = pending_meta_dls.len();
+                pending_meta_dls.push(PendingMetaDl {
+                    node: node.clone(),
+                    full_cp: full_cp.to_string(),
+                    rel_path: rel_path.to_string(),
+                    dst,
+                    local_mount_root: task.local_mount_root.clone(),
+                    use_local_mount,
+                    is_overwrite: dec == AliveMetaDecision::OverwriteLocalFromCloud,
+                });
+                Some(idx)
             }
             AliveMetaDecision::UploadOverwriteToCloud => {
                 if dry_run {
                     stats.meta_uploaded += 1;
-                    return;
+                    return None;
                 }
                 if let Ok(bytes) = std::fs::read(&dst) {
                     match self
@@ -5712,8 +5927,9 @@ impl SyncCoordinator {
                         Err(e) => stats.errors.push(e.to_string()),
                     }
                 }
+                None
             }
-            _ => {}
+            _ => None,
         }
     }
 
@@ -10287,6 +10503,926 @@ mod tests {
             "start_page_token must advance to pending_window_token once all healthy tasks succeed"
         );
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn make_test_sa_account(id: &str, project_id: &str, enabled: bool) -> GoogleAccount {
+        GoogleAccount {
+            id: id.to_string(),
+            name: format!("SA {}", id),
+            email: format!("{}@example.iam.gserviceaccount.com", id),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: project_id.to_string(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(1000.0),
+            enabled,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn make_test_meta_task(drive_id: &str, strm_dir: &Path, mount_dir: &Path) -> SyncTask {
+        SyncTask {
+            id: format!("task_{}", Uuid::new_v4().simple()),
+            name: "MetaIncTask".into(),
+            enabled: true,
+            drive_id: drive_id.to_string(),
+            cloud_monitor_path: "/MediaDrive".into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Alist,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo,.jpg,.srt".into(),
+            conflict_policy: MetaConflictPolicy::CloudOverwrite,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: true,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: false,
+            max_delete_count: 50,
+            max_delete_ratio: 0.3,
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_resolve_drive_read_pool_uses_o1_sqlite_queries_and_preserves_order() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_o1_pool_{}", Uuid::new_v4()));
+        let db = Database::open(&tmp_dir.join("pool.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 100.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let mut pool_ids = Vec::new();
+        for i in 0..20 {
+            let acc = make_test_sa_account(
+                &format!("sa_{:02}", i),
+                &format!("proj_{}", i % 4),
+                i != 3 && i != 11,
+            );
+            db.upsert_account(&acc).unwrap();
+            pool_ids.push(acc.id);
+        }
+        // Include a duplicate entry to verify deduplication preserves first-seen order.
+        pool_ids.push("sa_00".to_string());
+
+        let pool = AccountPool {
+            id: "pool_20".into(),
+            name: "Pool 20".into(),
+            description: String::new(),
+            account_ids: pool_ids,
+            strategy: PoolScheduleStrategy::RoundRobin,
+            max_concurrency: 12,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        };
+        db.upsert_pool(&pool).unwrap();
+
+        let primary = make_test_sa_account("sa_primary", "proj_0", true);
+        let drive = DriveRecord {
+            drive_id: "drv_pool_20".into(),
+            account_id: primary.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: pool.id.clone(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MediaDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+
+        db.reset_query_stats();
+        let (resolved, pkey, strat, conc, cd) = coord.resolve_drive_read_pool(&drive, &primary);
+        assert_eq!(pkey, "pool_20");
+        assert_eq!(strat, PoolScheduleStrategy::RoundRobin);
+        assert_eq!(conc, 12);
+        assert_eq!(cd, 15);
+        assert_eq!(resolved.len(), 18, "2 disabled accounts must be excluded");
+        let resolved_ids: Vec<&str> = resolved.iter().map(|a| a.id.as_str()).collect();
+        let expected_ids: Vec<String> = (0..20)
+            .filter(|&i| i != 3 && i != 11)
+            .map(|i| format!("sa_{:02}", i))
+            .collect();
+        let expected_refs: Vec<&str> = expected_ids.iter().map(|s| s.as_str()).collect();
+        assert_eq!(resolved_ids, expected_refs);
+
+        let qstats = db.query_stats();
+        assert_eq!(qstats.get_pool_calls, 1);
+        assert_eq!(
+            qstats.get_accounts_by_ids_calls, 1,
+            "resolve_drive_read_pool must load all pool accounts in O(1) SQLite queries"
+        );
+        assert_eq!(
+            qstats.get_account_calls, 0,
+            "resolve_drive_read_pool must not loop per-account db.get_account()"
+        );
+        assert_eq!(qstats.get_drive_calls, 0);
+        assert_eq!(qstats.list_drives_calls, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_ordering() {
+        use axum::{
+            extract::{Path as AxumPath, State as AxumState},
+            http::{HeaderMap, StatusCode},
+            routing::get,
+            Router,
+        };
+
+        #[derive(Clone)]
+        struct MockDriveState {
+            in_flight: Arc<AtomicUsize>,
+            max_in_flight: Arc<AtomicUsize>,
+            tokens_seen: Arc<Mutex<HashSet<String>>>,
+            delay_ms: u64,
+        }
+
+        async fn handle_download(
+            AxumState(st): AxumState<MockDriveState>,
+            AxumPath(file_id): AxumPath<String>,
+            headers: HeaderMap,
+        ) -> (StatusCode, String) {
+            let cur = st.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+            st.max_in_flight.fetch_max(cur, Ordering::AcqRel);
+            if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                st.tokens_seen.lock().insert(auth.to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(st.delay_ms)).await;
+            st.in_flight.fetch_sub(1, Ordering::AcqRel);
+            (StatusCode::OK, format!("<nfo>{}</nfo>", file_id))
+        }
+
+        let mock_state = MockDriveState {
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_in_flight: Arc::new(AtomicUsize::new(0)),
+            tokens_seen: Arc::new(Mutex::new(HashSet::new())),
+            delay_ms: 60,
+        };
+        let app = Router::new()
+            .route("/files/:file_id", get(handle_download))
+            .with_state(mock_state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_inc_meta_conc_{}", Uuid::new_v4()));
+        let strm_dir = tmp_dir.join("strm");
+        let strm_dir_2 = tmp_dir.join("strm2");
+        let mount_dir = tmp_dir.join("mnt");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        std::fs::create_dir_all(&strm_dir_2).unwrap();
+
+        let db = Database::open(&tmp_dir.join("inc_meta.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+        hub.set_test_drive_api_base(format!("http://{}", addr));
+
+        let mut pool_account_ids = Vec::new();
+        for i in 0..4 {
+            let acc = make_test_sa_account(
+                &format!("sa_dl_{}", i),
+                &format!("proj_{}", i),
+                true,
+            );
+            hub.seed_test_access_token(&acc.id, &format!("tok_{}", acc.id));
+            db.upsert_account(&acc).unwrap();
+            pool_account_ids.push(acc.id);
+        }
+        let primary_acc = db.get_account("sa_dl_0").unwrap().unwrap();
+        let pool = AccountPool {
+            id: "pool_dl_4".into(),
+            name: "Download Pool 4".into(),
+            description: String::new(),
+            account_ids: pool_account_ids,
+            strategy: PoolScheduleStrategy::RoundRobin,
+            max_concurrency: 8,
+            cooldown_base_secs: 15,
+            created_at: Utc::now(),
+        };
+        db.upsert_pool(&pool).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv_inc_meta".into(),
+            account_id: primary_acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: pool.id.clone(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MediaDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "10".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 20,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            hub,
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+        let cfg = AppConfig::default();
+        let overlay = StagedTreeOverlay::default();
+
+        // Build M = 12 metadata files interleaved with 2 STRM videos + 1 new folder.
+        let mut changes: Vec<ResolvedCloudChange> = Vec::new();
+        changes.push(ResolvedCloudChange {
+            file_id: "dir_show".into(),
+            is_dir: true,
+            old_path: None,
+            new_path: Some("/MediaDrive/ShowA".into()),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 0,
+        });
+        let mut expected_event_order: Vec<(&str, String)> = Vec::new();
+        for i in 0..12 {
+            if i == 0 || i == 6 {
+                let ep_name = format!("Ep{:02}.mkv", i);
+                let cp = format!("/MediaDrive/ShowA/{}", ep_name);
+                expected_event_order.push(("strm", cp.clone()));
+                changes.push(ResolvedCloudChange {
+                    file_id: format!("vid_{:02}", i),
+                    is_dir: false,
+                    old_path: None,
+                    new_path: Some(cp),
+                    old_name: String::new(),
+                    old_parent_id: String::new(),
+                    old_md5: String::new(),
+                    old_size: 0,
+                    new_node: Some(CloudNode {
+                        id: format!("vid_{:02}", i),
+                        drive_id: drive.drive_id.clone(),
+                        parent_id: "dir_show".into(),
+                        name: ep_name,
+                        mime_type: "video/x-matroska".into(),
+                        is_dir: false,
+                        size: 1024 * 1024 * 50,
+                        md5_checksum: format!("md5_v_{}", i),
+                        modified_time: 100,
+                        trashed: false,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                    }),
+                    deleted_subtree_files: 0,
+                });
+            }
+            let nfo_name = format!("Ep{:02}.nfo", i);
+            let cp = format!("/MediaDrive/ShowA/{}", nfo_name);
+            let fid = format!("meta_{:02}", i);
+            expected_event_order.push(("metadata", cp.clone()));
+            changes.push(ResolvedCloudChange {
+                file_id: fid.clone(),
+                is_dir: false,
+                old_path: None,
+                new_path: Some(cp),
+                old_name: String::new(),
+                old_parent_id: String::new(),
+                old_md5: String::new(),
+                old_size: 0,
+                new_node: Some(CloudNode {
+                    id: fid,
+                    drive_id: drive.drive_id.clone(),
+                    parent_id: "dir_show".into(),
+                    name: nfo_name,
+                    mime_type: "application/xml".into(),
+                    is_dir: false,
+                    size: 64,
+                    md5_checksum: format!("md5_m_{}", i),
+                    modified_time: 100,
+                    trashed: false,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                }),
+                deleted_subtree_files: 0,
+            });
+        }
+        expected_event_order.push(("folder", "/MediaDrive/ShowA".to_string()));
+
+        db.reset_query_stats();
+        let t0 = Instant::now();
+        let (stats, pd) = coord
+            .apply_changes_to_task(&task, &primary_acc, &drive, &changes, &overlay, &cfg, "inc", false)
+            .await
+            .unwrap();
+        let elapsed_ms = t0.elapsed().as_millis();
+
+        assert_eq!(stats.strm_created, 2);
+        assert_eq!(stats.meta_downloaded, 12);
+        assert!(stats.errors.is_empty(), "Unexpected errors: {:?}", stats.errors);
+
+        for i in 0..12 {
+            let p = strm_dir.join(format!("ShowA/Ep{:02}.nfo", i));
+            assert_eq!(
+                std::fs::read_to_string(&p).unwrap(),
+                format!("<nfo>meta_{:02}</nfo>", i)
+            );
+        }
+
+        // Verify O(1) SQLite queries (zero per-file get_drive or get_account loops).
+        let qstats = db.query_stats();
+        assert_eq!(
+            qstats.get_drive_calls, 0,
+            "Incremental metadata downloads must reuse already-loaded DriveRecord"
+        );
+        assert_eq!(qstats.list_drives_calls, 0);
+        assert_eq!(
+            qstats.get_pool_calls, 1,
+            "Read pool must be resolved at most once per sync batch"
+        );
+        assert_eq!(qstats.get_accounts_by_ids_calls, 1);
+        assert_eq!(qstats.get_account_calls, 0);
+
+        // Regression guard: must execute concurrently across multiple pool accounts and beat serial baseline.
+        let peak = mock_state.max_in_flight.load(Ordering::Acquire);
+        assert!(
+            peak >= 4,
+            "Expected concurrent metadata downloads (peak >= 4), observed peak_in_flight = {}",
+            peak
+        );
+        let distinct_tokens = mock_state.tokens_seen.lock().len();
+        assert!(
+            distinct_tokens >= 2,
+            "Expected downloads distributed across multiple pool accounts, saw {}",
+            distinct_tokens
+        );
+        let serial_baseline_ms = 12 * mock_state.delay_ms as u128;
+        assert!(
+            elapsed_ms < serial_baseline_ms,
+            "Concurrent download ({} ms) must be faster than serial baseline ({} ms)",
+            elapsed_ms,
+            serial_baseline_ms
+        );
+
+        // Verify exact DownstreamChangeEvent ordering (interleaved STRM + metadata, then folder).
+        let pd = pd.expect("pending downstream must be present");
+        let actual_order: Vec<(&str, String)> = pd
+            .downstream_events
+            .iter()
+            .map(|e| (e.media_kind.as_str(), e.cloud_rel_path.clone()))
+            .collect();
+        assert_eq!(actual_order, expected_event_order);
+
+        // Verify a shared cached_read_pool across multiple tasks resolves SQLite pool ONLY ONCE.
+        let task2 = make_test_meta_task(&drive.drive_id, &strm_dir_2, &mount_dir);
+        let mut shared_pool: Option<ResolvedReadPool> = None;
+        db.reset_query_stats();
+        let (s1, _) = coord
+            .apply_changes_to_task_with_pool(
+                &task,
+                &primary_acc,
+                &drive,
+                &changes,
+                &overlay,
+                &cfg,
+                "inc",
+                false,
+                &mut shared_pool,
+            )
+            .await
+            .unwrap();
+        let (s2, _) = coord
+            .apply_changes_to_task_with_pool(
+                &task2,
+                &primary_acc,
+                &drive,
+                &changes,
+                &overlay,
+                &cfg,
+                "inc",
+                false,
+                &mut shared_pool,
+            )
+            .await
+            .unwrap();
+        assert_eq!(s1.meta_downloaded, 12);
+        assert_eq!(s2.meta_downloaded, 12);
+        let batch_qstats = db.query_stats();
+        assert_eq!(batch_qstats.get_pool_calls, 1);
+        assert_eq!(batch_qstats.get_accounts_by_ids_calls, 1);
+        assert_eq!(batch_qstats.get_drive_calls, 0);
+        assert_eq!(batch_qstats.get_account_calls, 0);
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_inc_meta_modes_{}", Uuid::new_v4()));
+        let strm_dir = tmp_dir.join("strm");
+        let mount_dir = tmp_dir.join("mnt");
+        std::fs::create_dir_all(mount_dir.join("ShowB")).unwrap();
+        std::fs::write(mount_dir.join("ShowB/poster.jpg"), b"JPEGDATA").unwrap();
+        std::fs::write(mount_dir.join("ShowB/movie.nfo"), b"<movie/>").unwrap();
+
+        let db = Database::open(&tmp_dir.join("modes.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 100.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let acc = make_test_sa_account("sa_mode", "proj_m", true);
+        let drive = DriveRecord {
+            drive_id: "drv_mode".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: "missing_pool".into(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MediaDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 2,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+        let cfg = AppConfig::default();
+        let overlay = StagedTreeOverlay::default();
+
+        let changes = vec![
+            ResolvedCloudChange {
+                file_id: "m1".into(),
+                is_dir: false,
+                old_path: None,
+                new_path: Some("/MediaDrive/ShowB/poster.jpg".into()),
+                old_name: String::new(),
+                old_parent_id: String::new(),
+                old_md5: String::new(),
+                old_size: 0,
+                new_node: Some(CloudNode {
+                    id: "m1".into(),
+                    drive_id: drive.drive_id.clone(),
+                    parent_id: "p_b".into(),
+                    name: "poster.jpg".into(),
+                    mime_type: "image/jpeg".into(),
+                    is_dir: false,
+                    size: 8,
+                    md5_checksum: String::new(),
+                    modified_time: 100,
+                    trashed: false,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                }),
+                deleted_subtree_files: 0,
+            },
+            ResolvedCloudChange {
+                file_id: "m2".into(),
+                is_dir: false,
+                old_path: None,
+                new_path: Some("/MediaDrive/ShowB/movie.nfo".into()),
+                old_name: String::new(),
+                old_parent_id: String::new(),
+                old_md5: String::new(),
+                old_size: 0,
+                new_node: Some(CloudNode {
+                    id: "m2".into(),
+                    drive_id: drive.drive_id.clone(),
+                    parent_id: "p_b".into(),
+                    name: "movie.nfo".into(),
+                    mime_type: "application/xml".into(),
+                    is_dir: false,
+                    size: 8,
+                    md5_checksum: String::new(),
+                    modified_time: 100,
+                    trashed: false,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                }),
+                deleted_subtree_files: 0,
+            },
+        ];
+
+        // 1. Dry-run mode increments meta_downloaded without writing to disk or querying pool.
+        db.reset_query_stats();
+        let (dry_stats, dry_pd) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+            .await
+            .unwrap();
+        assert_eq!(dry_stats.meta_downloaded, 2);
+        assert!(dry_pd.is_none());
+        assert!(!strm_dir.join("ShowB/poster.jpg").exists());
+        assert_eq!(db.query_stats().get_pool_calls, 0);
+
+        // 2. LocalMount mode copies metadata locally through the shared concurrent runner.
+        task.meta_download_source = MetaDownloadSource::LocalMount;
+        let (lm_stats, _) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+            .await
+            .unwrap();
+        assert_eq!(lm_stats.meta_downloaded, 2);
+        assert!(lm_stats.errors.is_empty(), "{:?}", lm_stats.errors);
+        assert_eq!(std::fs::read(strm_dir.join("ShowB/poster.jpg")).unwrap(), b"JPEGDATA");
+        assert_eq!(std::fs::read(strm_dir.join("ShowB/movie.nfo")).unwrap(), b"<movie/>");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
+        use axum::{
+            extract::{Path as AxumPath, State as AxumState},
+            http::{HeaderMap, StatusCode},
+            routing::get,
+            Router,
+        };
+
+        #[derive(Clone)]
+        struct RateLimitState {
+            fail_all_429: Arc<AtomicBool>,
+        }
+
+        async fn handle_rl(
+            AxumState(st): AxumState<RateLimitState>,
+            AxumPath(file_id): AxumPath<String>,
+            headers: HeaderMap,
+        ) -> (StatusCode, String) {
+            if st.fail_all_429.load(Ordering::Acquire) {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "429 rateLimitExceeded".to_string(),
+                );
+            }
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth.contains("tok_rl_0") {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "429 userRateLimitExceeded".to_string(),
+                );
+            }
+            (StatusCode::OK, format!("ok:{}", file_id))
+        }
+
+        let rl_state = RateLimitState {
+            fail_all_429: Arc::new(AtomicBool::new(false)),
+        };
+        let app = Router::new()
+            .route("/files/:file_id", get(handle_rl))
+            .with_state(rl_state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_rl_backoff_{}", Uuid::new_v4()));
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("rl.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+        hub.set_test_drive_api_base(format!("http://{}", addr));
+
+        let mut accts = Vec::new();
+        for i in 0..3 {
+            let acc = make_test_sa_account(&format!("rl_{}", i), &format!("p_{}", i), true);
+            hub.seed_test_access_token(&acc.id, &format!("tok_{}", acc.id));
+            accts.push(acc);
+        }
+        let coord = SyncCoordinator::new(db, hub, IntegrationDispatcher::new().unwrap());
+        let read_pool = ResolvedReadPool {
+            accounts: Arc::new(accts),
+            pool_key: "pool_rl".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 5,
+        };
+
+        let make_items = |prefix: &str, count: usize| -> Vec<PendingMetaDl> {
+            (0..count)
+                .map(|i| {
+                    let fid = format!("{}_{}", prefix, i);
+                    PendingMetaDl {
+                        node: CloudNode {
+                            id: fid.clone(),
+                            drive_id: "drv_rl".into(),
+                            parent_id: "p".into(),
+                            name: format!("{}.nfo", fid),
+                            mime_type: "application/xml".into(),
+                            is_dir: false,
+                            size: 16,
+                            md5_checksum: String::new(),
+                            modified_time: 100,
+                            trashed: false,
+                            shortcut_target_id: String::new(),
+                            shortcut_target_mime: String::new(),
+                        },
+                        full_cp: format!("/MediaDrive/{}.nfo", fid),
+                        rel_path: format!("{}.nfo", fid),
+                        dst: strm_dir.join(format!("{}.nfo", fid)),
+                        local_mount_root: String::new(),
+                        use_local_mount: false,
+                        is_overwrite: false,
+                    }
+                })
+                .collect()
+        };
+
+        // 1. Account 0 returns 429; pool rotates to healthy accounts 1 & 2 and finishes all 6 files.
+        let outcome = coord
+            .run_concurrent_meta_downloads(
+                make_items("rot", 6),
+                "drv_rl",
+                &read_pool,
+                6,
+                0,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(outcome.downloaded, 6);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+
+        // 2. All accounts return 429; consecutive 429 errors trigger dynamic concurrency halving log.
+        rl_state.fail_all_429.store(true, Ordering::Release);
+        let outcome_rl = coord
+            .run_concurrent_meta_downloads(
+                make_items("all429", 6),
+                "drv_rl",
+                &read_pool,
+                6,
+                0,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(outcome_rl.downloaded, 0);
+        assert_eq!(outcome_rl.errors.len(), 6);
+        let logs = coord.get_buffered_logs();
+        assert!(
+            logs.iter()
+                .any(|l| l.scope == "SyncMeta" && l.message.contains("429")),
+            "Expected dynamic 429 concurrency backoff warning log, got: {:?}",
+            logs.iter().map(|l| &l.message).collect::<Vec<_>>()
+        );
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() {
+        use axum::{
+            extract::{Path as AxumPath, State as AxumState},
+            http::StatusCode,
+            routing::get,
+            Router,
+        };
+
+        #[derive(Clone)]
+        struct DupMockState {
+            download_calls: Arc<AtomicUsize>,
+        }
+
+        async fn handle_dup_dl(
+            AxumState(st): AxumState<DupMockState>,
+            AxumPath(file_id): AxumPath<String>,
+        ) -> (StatusCode, String) {
+            st.download_calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            (StatusCode::OK, format!("<movie id=\"{}\">intact</movie>", file_id))
+        }
+
+        let mock_state = DupMockState {
+            download_calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let app = Router::new()
+            .route("/files/:file_id", get(handle_dup_dl))
+            .with_state(mock_state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_dup_meta_dst_{}", Uuid::new_v4()));
+        let strm_dir = tmp_dir.join("strm");
+        let mount_dir = tmp_dir.join("mnt");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        std::fs::create_dir_all(&mount_dir).unwrap();
+
+        let db = Database::open(&tmp_dir.join("dup.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+        hub.set_test_drive_api_base(format!("http://{}", addr));
+
+        let acc = make_test_sa_account("sa_dup", "proj_dup", true);
+        db.upsert_account(&acc).unwrap();
+        hub.seed_test_access_token(&acc.id, "tok_dup");
+
+        let drive = DriveRecord {
+            drive_id: "drv_dup".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MediaDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 2,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+
+        let coord = SyncCoordinator::new(db, hub, IntegrationDispatcher::new().unwrap());
+        let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+        task.num_threads = 4;
+        let cfg = AppConfig::default();
+        let overlay = StagedTreeOverlay::default();
+
+        // Two distinct cloud metadata entries resolving to the exact same local dst path.
+        let mk_dup_change = |fid: &str| ResolvedCloudChange {
+            file_id: fid.into(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some("/MediaDrive/ShowDup/movie.nfo".into()),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: fid.into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_dup".into(),
+                name: "movie.nfo".into(),
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 32,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        };
+        let changes = vec![mk_dup_change("meta_dup_1"), mk_dup_change("meta_dup_2")];
+
+        // 1. Dry-run deduplicates duplicate dst candidates too.
+        let (dry_stats, _) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+            .await
+            .unwrap();
+        assert_eq!(dry_stats.meta_downloaded, 1);
+        assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Real incremental sync downloads only once, writes atomically, and emits 1 event.
+        let (stats, pd) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+            .await
+            .unwrap();
+        assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stats.meta_downloaded, 1);
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+
+        let dst_file = strm_dir.join("ShowDup/movie.nfo");
+        assert_eq!(
+            std::fs::read_to_string(&dst_file).unwrap(),
+            "<movie id=\"meta_dup_1\">intact</movie>"
+        );
+        // No leftover temp files in dst.parent()
+        let siblings: Vec<String> = std::fs::read_dir(dst_file.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(siblings, vec!["movie.nfo".to_string()]);
+
+        let pd = pd.expect("pending downstream must be present");
+        assert_eq!(pd.downstream_events.len(), 1);
+        assert_eq!(pd.downstream_events[0].media_kind, "metadata");
+        assert_eq!(
+            pd.downstream_events[0].local_path,
+            dst_file.to_string_lossy()
+        );
+
+        // 3. Direct call to run_concurrent_meta_downloads also defensively deduplicates duplicate dsts.
+        mock_state.download_calls.store(0, Ordering::SeqCst);
+        let direct_dst = strm_dir.join("ShowDirect/poster.nfo");
+        let read_pool = ResolvedReadPool {
+            accounts: Arc::new(vec![acc.clone()]),
+            pool_key: "pool_dup".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 5,
+        };
+        let mk_pending = |fid: &str| PendingMetaDl {
+            node: CloudNode {
+                id: fid.into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_dup".into(),
+                name: "poster.nfo".into(),
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 32,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            },
+            full_cp: "/MediaDrive/ShowDirect/poster.nfo".into(),
+            rel_path: "ShowDirect/poster.nfo".into(),
+            dst: direct_dst.clone(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            is_overwrite: false,
+        };
+        let direct_outcome = coord
+            .run_concurrent_meta_downloads(
+                vec![mk_pending("direct_1"), mk_pending("direct_2")],
+                &drive.drive_id,
+                &read_pool,
+                4,
+                0,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(direct_outcome.downloaded, 1);
+        assert!(direct_outcome.errors.is_empty(), "{:?}", direct_outcome.errors);
+        assert_eq!(direct_outcome.events.len(), 2);
+        assert!(direct_outcome.events[0].is_some());
+        assert!(direct_outcome.events[1].is_none());
+        assert_eq!(
+            std::fs::read_to_string(&direct_dst).unwrap(),
+            "<movie id=\"direct_1\">intact</movie>"
+        );
+
+        server_handle.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 

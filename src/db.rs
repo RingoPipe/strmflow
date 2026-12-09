@@ -6,10 +6,38 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 const READER_POOL_SIZE: usize = 6;
+
+const DRIVE_SELECT_COLS: &str = "drive_id, account_id, drive_name, is_team_drive, start_page_token,
+                    watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
+                    last_full_sync_at, last_inc_sync_at, remark, pool_id,
+                    pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
+                    pull_stream_cap";
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DatabaseQueryStats {
+    pub get_drive_calls: usize,
+    pub list_drives_calls: usize,
+    pub get_pool_calls: usize,
+    pub get_account_calls: usize,
+    pub get_accounts_by_ids_calls: usize,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct QueryStatsInner {
+    get_drive_calls: AtomicUsize,
+    list_drives_calls: AtomicUsize,
+    get_pool_calls: AtomicUsize,
+    get_account_calls: AtomicUsize,
+    get_accounts_by_ids_calls: AtomicUsize,
+}
 
 struct ReaderPool {
     conns: Mutex<Vec<Connection>>,
@@ -73,6 +101,8 @@ pub struct Database {
     db_path: Arc<PathBuf>,
     data_dir: Option<PathBuf>,
     fts5_trigram_enabled: bool,
+    #[cfg(test)]
+    query_stats: Arc<QueryStatsInner>,
 }
 
 impl Database {
@@ -133,7 +163,38 @@ impl Database {
             db_path: Arc::new(path.to_path_buf()),
             data_dir,
             fts5_trigram_enabled,
+            #[cfg(test)]
+            query_stats: Arc::new(QueryStatsInner::default()),
         })
+    }
+
+    #[cfg(test)]
+    pub fn reset_query_stats(&self) {
+        self.query_stats.get_drive_calls.store(0, Ordering::Relaxed);
+        self.query_stats
+            .list_drives_calls
+            .store(0, Ordering::Relaxed);
+        self.query_stats.get_pool_calls.store(0, Ordering::Relaxed);
+        self.query_stats
+            .get_account_calls
+            .store(0, Ordering::Relaxed);
+        self.query_stats
+            .get_accounts_by_ids_calls
+            .store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn query_stats(&self) -> DatabaseQueryStats {
+        DatabaseQueryStats {
+            get_drive_calls: self.query_stats.get_drive_calls.load(Ordering::Relaxed),
+            list_drives_calls: self.query_stats.list_drives_calls.load(Ordering::Relaxed),
+            get_pool_calls: self.query_stats.get_pool_calls.load(Ordering::Relaxed),
+            get_account_calls: self.query_stats.get_account_calls.load(Ordering::Relaxed),
+            get_accounts_by_ids_calls: self
+                .query_stats
+                .get_accounts_by_ids_calls
+                .load(Ordering::Relaxed),
+        }
     }
 
     fn lock_writer(&self) -> parking_lot::MutexGuard<'_, Connection> {
@@ -620,6 +681,10 @@ impl Database {
     }
 
     pub fn get_account(&self, id: &str) -> Result<Option<GoogleAccount>> {
+        #[cfg(test)]
+        self.query_stats
+            .get_account_calls
+            .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
         let raw: Option<String> = conn
             .query_row("SELECT json FROM gd_accounts WHERE id = ?1", params![id], |r| {
@@ -627,6 +692,45 @@ impl Database {
             })
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    /// Batch-loads accounts matching `ids` in O(1) SQLite queries (chunked only above 500 IDs
+    /// to respect SQLite's bind-parameter limit).
+    pub fn get_accounts_by_ids(&self, ids: &[String]) -> Result<HashMap<String, GoogleAccount>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut unique_ids: Vec<&str> = Vec::with_capacity(ids.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
+        for id in ids {
+            if seen.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
+        let conn = self.read_conn();
+        let mut out = HashMap::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(500) {
+            #[cfg(test)]
+            self.query_stats
+                .get_accounts_by_ids_calls
+                .fetch_add(1, Ordering::Relaxed);
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("SELECT id, json FROM gd_accounts WHERE id IN ({})", placeholders);
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, raw) = row?;
+                if let Ok(acc) = serde_json::from_str::<GoogleAccount>(&raw) {
+                    out.insert(id, acc);
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn upsert_account(&self, acc: &GoogleAccount) -> Result<()> {
@@ -688,6 +792,10 @@ impl Database {
     }
 
     pub fn get_pool(&self, id: &str) -> Result<Option<AccountPool>> {
+        #[cfg(test)]
+        self.query_stats
+            .get_pool_calls
+            .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
         let raw: Option<String> = conn
             .query_row(
@@ -801,56 +909,56 @@ impl Database {
         Ok(out)
     }
 
+    fn drive_record_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DriveRecord> {
+        let full_s: Option<String> = r.get(9)?;
+        let inc_s: Option<String> = r.get(10)?;
+        let mode_s: String = r
+            .get::<_, Option<String>>(13)?
+            .unwrap_or_else(|| "auto".to_string());
+        let conc_i: i64 = r.get::<_, Option<i64>>(14)?.unwrap_or(0);
+        let cal_s: Option<String> = r.get(15)?;
+        let cap_i: i64 = r.get::<_, Option<i64>>(17)?.unwrap_or(0);
+        Ok(DriveRecord {
+            drive_id: r.get(0)?,
+            account_id: r.get(1)?,
+            watch_account_id: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
+            pool_id: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+            pull_concurrency_mode: if mode_s == "manual" {
+                "manual".to_string()
+            } else {
+                "auto".to_string()
+            },
+            pull_concurrency: conc_i.max(0) as usize,
+            pull_stream_cap: cap_i.max(0) as usize,
+            pull_calibrated_at: cal_s
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|d| d.with_timezone(&Utc)),
+            drive_name: r.get(2)?,
+            remark: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+            is_team_drive: r.get::<_, i64>(3)? != 0,
+            start_page_token: r.get(4)?,
+            watch_channel_id: r.get(5)?,
+            watch_resource_id: r.get(6)?,
+            watch_expiration: r.get(7)?,
+            total_nodes: r.get(8)?,
+            last_full_sync_at: full_s
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|d| d.with_timezone(&Utc)),
+            last_inc_sync_at: inc_s
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|d| d.with_timezone(&Utc)),
+        })
+    }
+
     pub fn list_drives(&self) -> Result<Vec<DriveRecord>> {
+        #[cfg(test)]
+        self.query_stats
+            .list_drives_calls
+            .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
-            "SELECT drive_id, account_id, drive_name, is_team_drive, start_page_token,
-                    watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
-                    last_full_sync_at, last_inc_sync_at, remark, pool_id,
-                    pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
-                    pull_stream_cap
-             FROM gd_drives ORDER BY drive_name ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let full_s: Option<String> = r.get(9)?;
-            let inc_s: Option<String> = r.get(10)?;
-            let mode_s: String = r
-                .get::<_, Option<String>>(13)?
-                .unwrap_or_else(|| "auto".to_string());
-            let conc_i: i64 = r.get::<_, Option<i64>>(14)?.unwrap_or(0);
-            let cal_s: Option<String> = r.get(15)?;
-            let cap_i: i64 = r.get::<_, Option<i64>>(17)?.unwrap_or(0);
-            Ok(DriveRecord {
-                drive_id: r.get(0)?,
-                account_id: r.get(1)?,
-                watch_account_id: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
-                pool_id: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
-                pull_concurrency_mode: if mode_s == "manual" {
-                    "manual".to_string()
-                } else {
-                    "auto".to_string()
-                },
-                pull_concurrency: conc_i.max(0) as usize,
-                pull_stream_cap: cap_i.max(0) as usize,
-                pull_calibrated_at: cal_s
-                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                    .map(|d| d.with_timezone(&Utc)),
-                drive_name: r.get(2)?,
-                remark: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
-                is_team_drive: r.get::<_, i64>(3)? != 0,
-                start_page_token: r.get(4)?,
-                watch_channel_id: r.get(5)?,
-                watch_resource_id: r.get(6)?,
-                watch_expiration: r.get(7)?,
-                total_nodes: r.get(8)?,
-                last_full_sync_at: full_s
-                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                    .map(|d| d.with_timezone(&Utc)),
-                last_inc_sync_at: inc_s
-                    .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-                    .map(|d| d.with_timezone(&Utc)),
-            })
-        })?;
+        let sql = format!("SELECT {} FROM gd_drives ORDER BY drive_name ASC", DRIVE_SELECT_COLS);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], Self::drive_record_from_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -859,10 +967,16 @@ impl Database {
     }
 
     pub fn get_drive(&self, drive_id: &str) -> Result<Option<DriveRecord>> {
-        Ok(self
-            .list_drives()?
-            .into_iter()
-            .find(|d| d.drive_id == drive_id))
+        #[cfg(test)]
+        self.query_stats
+            .get_drive_calls
+            .fetch_add(1, Ordering::Relaxed);
+        let conn = self.read_conn();
+        let sql = format!("SELECT {} FROM gd_drives WHERE drive_id = ?1", DRIVE_SELECT_COLS);
+        let row = conn
+            .query_row(&sql, params![drive_id], Self::drive_record_from_row)
+            .optional()?;
+        Ok(row)
     }
 
     pub fn find_drive_by_channel(&self, channel_id: &str) -> Result<Option<DriveRecord>> {
@@ -3601,6 +3715,96 @@ mod tests {
         assert_eq!(after_stop.total_nodes, 42_500);
         assert_eq!(after_stop.last_full_sync_at, Some(full_ts));
         assert_eq!(after_stop.last_inc_sync_at, Some(inc_ts));
+    }
+
+    #[test]
+    fn test_get_drive_uses_primary_key_index_and_skips_list_drives() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("pk_drive.db")).unwrap();
+
+        for i in 0..5 {
+            db.upsert_drive(&sample_drive(&format!("drv_{}", i), &format!("Drive {}", i)))
+                .unwrap();
+        }
+
+        db.reset_query_stats();
+        let found = db.get_drive("drv_3").unwrap().expect("drv_3 must exist");
+        assert_eq!(found.drive_id, "drv_3");
+        assert_eq!(found.drive_name, "Drive 3");
+        assert!(db.get_drive("drv_missing").unwrap().is_none());
+
+        let qstats = db.query_stats();
+        assert_eq!(qstats.get_drive_calls, 2);
+        assert_eq!(
+            qstats.list_drives_calls, 0,
+            "get_drive must not fall back to full-table list_drives()"
+        );
+
+        // Verify SQLite query planner uses primary-key SEARCH instead of full-table SCAN.
+        let conn = db.read_conn();
+        let plan: String = conn
+            .query_row(
+                &format!(
+                    "EXPLAIN QUERY PLAN SELECT {} FROM gd_drives WHERE drive_id = ?1",
+                    DRIVE_SELECT_COLS
+                ),
+                params!["drv_3"],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.to_uppercase().contains("SEARCH"),
+            "Expected indexed SEARCH plan for get_drive, got: {}",
+            plan
+        );
+    }
+
+    #[test]
+    fn test_get_accounts_by_ids_batches_in_single_query() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("batch_accts.db")).unwrap();
+
+        for i in 0..25 {
+            let acc = GoogleAccount {
+                id: format!("acc_{:02}", i),
+                name: format!("Acc {}", i),
+                email: format!("acc{}@example.com", i),
+                auth_type: GoogleAuthType::ServiceAccount,
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: String::new(),
+                sa_project_id: format!("proj_{}", i % 3),
+                sa_token_uri: String::new(),
+                oauth_scopes: String::new(),
+                qps_limit: None,
+                enabled: i % 5 != 0,
+                read_only_lock: true,
+                created_at: Utc::now(),
+            };
+            db.upsert_account(&acc).unwrap();
+        }
+
+        db.reset_query_stats();
+        assert!(db.get_accounts_by_ids(&[]).unwrap().is_empty());
+        assert_eq!(db.query_stats().get_accounts_by_ids_calls, 0);
+
+        let mut req_ids: Vec<String> = (0..20).map(|i| format!("acc_{:02}", i)).collect();
+        req_ids.push("acc_03".to_string()); // duplicate
+        req_ids.push("acc_missing".to_string()); // non-existent
+
+        let loaded = db.get_accounts_by_ids(&req_ids).unwrap();
+        assert_eq!(loaded.len(), 20);
+        assert!(loaded.contains_key("acc_00"));
+        assert!(loaded.contains_key("acc_19"));
+        assert!(!loaded.contains_key("acc_missing"));
+
+        let qstats = db.query_stats();
+        assert_eq!(
+            qstats.get_accounts_by_ids_calls, 1,
+            "Batch account lookup must execute in a single SQLite query"
+        );
+        assert_eq!(qstats.get_account_calls, 0);
     }
 
     #[test]
