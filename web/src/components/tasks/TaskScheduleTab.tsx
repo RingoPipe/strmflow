@@ -1,9 +1,4 @@
-import type {
-  AccountPool,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-} from '../../types';
+import type { AccountPool, DriveRecord, GoogleAccount, SyncTask } from '../../types';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../StreamPolicyField';
 import { FieldInput, FormRow, Switch, inputCls } from '../UiPrimitives';
@@ -23,23 +18,12 @@ export function TaskScheduleTab({
   onChange: (next: SyncTask) => void;
 }) {
   const drv = drives.find((d) => d.drive_id === editing.drive_id);
-  const carrier = resolveCarrierSummary(
-    drv?.pool_id,
-    drv?.account_id,
-    pools,
-    accounts
-  );
-  const writableN = Math.max(
-    1,
-    countWritableAccountsForDrive(drv, pools, accounts)
-  );
+  const carrier = resolveCarrierSummary(drv?.pool_id, drv?.account_id, pools, accounts);
+  const writableN = Math.max(1, countWritableAccountsForDrive(drv, pools, accounts));
 
   return (
     <div className="space-y-1">
-      <FormRow
-        label="实时 Webhook 触发"
-        tip="收到网盘 Push 变更时自动增量同步"
-      >
+      <FormRow label="实时 Webhook 触发" tip="收到网盘 Push 变更时自动增量同步">
         <div className="pt-1">
           <Switch
             checked={editing.realtime_webhook_enabled}
@@ -84,12 +68,8 @@ export function TaskScheduleTab({
         isLocalMount={editing.meta_download_source === 'local_mount'}
         streams={editing.num_threads || 0}
         streamCap={editing.meta_download_cap || 0}
-        onStreamsChange={(next) =>
-          onChange({ ...editing, num_threads: next })
-        }
-        onStreamCapChange={(next) =>
-          onChange({ ...editing, meta_download_cap: next })
-        }
+        onStreamsChange={(next) => onChange({ ...editing, num_threads: next })}
+        onStreamCapChange={(next) => onChange({ ...editing, meta_download_cap: next })}
       />
       <StreamPolicyField
         mode="meta_stream"
@@ -99,12 +79,8 @@ export function TaskScheduleTab({
         writableCount={writableN}
         streams={editing.meta_upload_streams || 0}
         streamCap={editing.meta_upload_cap || 0}
-        onStreamsChange={(next) =>
-          onChange({ ...editing, meta_upload_streams: next })
-        }
-        onStreamCapChange={(next) =>
-          onChange({ ...editing, meta_upload_cap: next })
-        }
+        onStreamsChange={(next) => onChange({ ...editing, meta_upload_streams: next })}
+        onStreamCapChange={(next) => onChange({ ...editing, meta_upload_cap: next })}
       />
     </div>
   );

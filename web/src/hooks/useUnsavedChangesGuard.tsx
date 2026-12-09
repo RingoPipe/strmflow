@@ -100,8 +100,7 @@ export function UnsavedChangesProvider({ children }: { children: React.ReactNode
     return confirmDialog({
       title: opts.title ?? '离开当前页面？',
       message:
-        opts.message ??
-        `${panelLabel}中有未保存的修改。如果现在切换页面，这些修改将会丢失。`,
+        opts.message ?? `${panelLabel}中有未保存的修改。如果现在切换页面，这些修改将会丢失。`,
       confirmLabel: opts.confirmLabel ?? '放弃修改并离开',
       cancelLabel: opts.cancelLabel ?? '留在当前页',
       danger: opts.danger ?? true,
@@ -118,11 +117,7 @@ export function UnsavedChangesProvider({ children }: { children: React.ReactNode
     [hasUnsavedChanges, setGuard, removeGuard, confirmLeave]
   );
 
-  return (
-    <UnsavedChangesContext.Provider value={value}>
-      {children}
-    </UnsavedChangesContext.Provider>
-  );
+  return <UnsavedChangesContext.Provider value={value}>{children}</UnsavedChangesContext.Provider>;
 }
 
 export function useUnsavedChanges(): {
@@ -144,10 +139,7 @@ export function useUnsavedChanges(): {
  * When rendered standalone outside UnsavedChangesProvider (e.g. in isolated unit tests),
  * falls back to registering a local beforeunload listener while dirty.
  */
-export function useUnsavedChangesGuard(
-  isDirty: boolean,
-  options: UnsavedGuardOptions = {}
-): void {
+export function useUnsavedChangesGuard(isDirty: boolean, options: UnsavedGuardOptions = {}): void {
   const ctx = useContext(UnsavedChangesContext);
   const guardId = useId();
   const { label, title, message, confirmLabel, cancelLabel, danger } = options;

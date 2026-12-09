@@ -382,10 +382,7 @@ export function Tooltip({ text, label }: { text: string; label?: string }) {
       onMouseLeave={scheduleClose}
       onBlur={(e) => {
         const nextFocused = e.relatedTarget as Node | null;
-        if (
-          !e.currentTarget.contains(nextFocused) &&
-          !tooltipRef.current?.contains(nextFocused)
-        ) {
+        if (!e.currentTarget.contains(nextFocused) && !tooltipRef.current?.contains(nextFocused)) {
           wasOpenAtPointerDownRef.current = null;
           clearCloseTimer();
           setOpen(false);
@@ -597,31 +594,36 @@ export function useFormField(): FormFieldContextValue | null {
   return useContext(FormFieldContext);
 }
 
-export const FieldInput = forwardRef<
-  HTMLInputElement,
-  React.InputHTMLAttributes<HTMLInputElement>
->(function FieldInput({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
-  const field = useFormField();
-  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
-  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
-  const resolvedRequired =
-    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
-  return (
-    <input
-      ref={ref}
-      id={resolvedId}
-      aria-describedby={resolvedDescribedBy}
-      aria-required={resolvedRequired}
-      className={className ?? inputCls}
-      {...rest}
-    />
-  );
-});
+export const FieldInput = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
+  function FieldInput(
+    { id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest },
+    ref
+  ) {
+    const field = useFormField();
+    const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+    const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+    const resolvedRequired =
+      ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+    return (
+      <input
+        ref={ref}
+        id={resolvedId}
+        aria-describedby={resolvedDescribedBy}
+        aria-required={resolvedRequired}
+        className={className ?? inputCls}
+        {...rest}
+      />
+    );
+  }
+);
 
 export const FieldSelect = forwardRef<
   HTMLSelectElement,
   React.SelectHTMLAttributes<HTMLSelectElement>
->(function FieldSelect({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+>(function FieldSelect(
+  { id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest },
+  ref
+) {
   const field = useFormField();
   const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
   const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
@@ -642,7 +644,10 @@ export const FieldSelect = forwardRef<
 export const FieldTextarea = forwardRef<
   HTMLTextAreaElement,
   React.TextareaHTMLAttributes<HTMLTextAreaElement>
->(function FieldTextarea({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+>(function FieldTextarea(
+  { id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest },
+  ref
+) {
   const field = useFormField();
   const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
   const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
@@ -660,8 +665,10 @@ export const FieldTextarea = forwardRef<
   );
 });
 
-export interface FilterSelectProps
-  extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'aria-label'> {
+export interface FilterSelectProps extends Omit<
+  React.SelectHTMLAttributes<HTMLSelectElement>,
+  'aria-label'
+> {
   label: string;
 }
 
@@ -765,10 +772,7 @@ export function FormRow({
   if (group) {
     return (
       <FormFieldContext.Provider value={ctxValue}>
-        <fieldset
-          aria-describedby={hintId}
-          className="min-w-0 border-0 p-0 m-0"
-        >
+        <fieldset aria-describedby={hintId} className="min-w-0 border-0 p-0 m-0">
           <legend id={labelId} className="sr-only">
             {label}
           </legend>
@@ -800,11 +804,7 @@ export function FormRow({
     <FormFieldContext.Provider value={ctxValue}>
       <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
         <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
-          <label
-            id={labelId}
-            htmlFor={controlId}
-            className="inline-flex items-center"
-          >
+          <label id={labelId} htmlFor={controlId} className="inline-flex items-center">
             <span>{label}</span>
             {required && (
               <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
@@ -851,22 +851,13 @@ export function StatusDot({
           }`}
         />
       </span>
-      {label && (
-        <span className={on ? 'text-ink-secondary' : 'text-ink-muted'}>
-          {label}
-        </span>
-      )}
+      {label && <span className={on ? 'text-ink-secondary' : 'text-ink-muted'}>{label}</span>}
     </span>
   );
 }
 
 export function Skeleton({ className = '' }: { className?: string }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={`skeleton-shimmer rounded-md ${className}`}
-    />
-  );
+  return <div aria-hidden="true" className={`skeleton-shimmer rounded-md ${className}`} />;
 }
 
 export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
@@ -881,7 +872,11 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
       }}
       className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 px-2.5 text-xs text-slate-600 dark:text-zinc-300 shrink-0"
     >
-      {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? (
+        <Check className="h-3.5 w-3.5 text-emerald-500" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" />
+      )}
       <span>{copied ? '已复制' : label}</span>
     </button>
   );
@@ -980,12 +975,12 @@ export function Switch({
   const labelledBy = ariaLabel
     ? undefined
     : bindRowControl && label
-    ? `${field!.labelId} ${localLabelId}`
-    : label
-    ? localLabelId
-    : bindRowControl
-    ? field!.labelId
-    : undefined;
+      ? `${field!.labelId} ${localLabelId}`
+      : label
+        ? localLabelId
+        : bindRowControl
+          ? field!.labelId
+          : undefined;
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button
@@ -1240,8 +1235,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     }
     triggerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const normalized: ConfirmOptions =
-      typeof options === 'string' ? { message: options } : options;
+    const normalized: ConfirmOptions = typeof options === 'string' ? { message: options } : options;
     setState({ ...normalized, open: true });
     return new Promise<boolean>((resolve) => {
       resolverRef.current = resolve;
@@ -1303,7 +1297,9 @@ export function PathRulesEditor({
             aria-label={`${fromPlaceholder} ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">→</span>
+          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">
+            →
+          </span>
           <input
             value={r.to_prefix}
             onChange={(e) => {
@@ -1383,7 +1379,9 @@ export function RegexRulesEditor({
             aria-label={`正则表达式 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">⇒</span>
+          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">
+            ⇒
+          </span>
           <input
             value={r.replacement}
             onChange={(e) => {
@@ -1434,7 +1432,9 @@ export function RegexRulesEditor({
             <div className="text-xs font-mono flex items-center gap-2">
               <span
                 className={
-                  previewOut.matched ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
+                  previewOut.matched
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
                 }
               >
                 [{previewOut.matched ? '命中' : '未命中'}]

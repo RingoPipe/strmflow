@@ -1,11 +1,6 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 
 export interface SingleRenameModalProps {
   originalName: string;
@@ -47,7 +42,9 @@ export function SingleRenameModal({
       }
     >
       <form onSubmit={(e) => void onSubmit(e)} className="space-y-2">
-        <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400">新名称</label>
+        <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400">
+          新名称
+        </label>
         <input
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}

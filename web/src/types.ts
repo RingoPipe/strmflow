@@ -16,12 +16,7 @@ export interface OAuthAppDraft {
   client_secret: string;
   redirect_uri: string;
   scope_mode:
-    | 'readonly'
-    | 'readwrite'
-    | 'gcp_sa_builder'
-    | 'org_group_admin'
-    | 'full_admin_all'
-    | string;
+    'readonly' | 'readwrite' | 'gcp_sa_builder' | 'org_group_admin' | 'full_admin_all' | string;
   custom_scopes?: string[];
   login_hint?: string;
 }
@@ -153,10 +148,7 @@ export type CloudLinkType = 'cd2' | 'alist' | 'fastemby_redia' | 'custom';
 export type MetaDownloadSource = 'drive_api' | 'local_mount';
 export type MetaConflictPolicy = 'cloud_overwrite' | 'keep_local' | 'local_upload' | 'newer_wins';
 export type MetaLocalOnlyPolicy =
-  | 'delete_local'
-  | 'keep_local'
-  | 'keep_unless_cloud_deleted'
-  | 'upload_to_cloud';
+  'delete_local' | 'keep_local' | 'keep_unless_cloud_deleted' | 'upload_to_cloud';
 export type SyncTriggerMode = 'full_tree' | 'full_local' | 'incremental_api' | 'realtime_webhook';
 
 export interface StrmDefaultsConfig {
@@ -327,7 +319,6 @@ export interface SaProvisionRunReport {
   errors: string[];
 }
 
-
 interface SaRevokeItem {
   drive_id: string;
   drive_name: string;
@@ -338,7 +329,6 @@ interface SaRevokeItem {
   revoked: boolean;
   error: string;
 }
-
 
 export interface OrgGroupBrief {
   email: string;
@@ -617,11 +607,7 @@ export interface DuplicateSiblingGroup {
   count: number;
   node_ids: string[];
   conflict_kind:
-    | 'dir_duplicate'
-    | 'file_identical'
-    | 'file_size_mismatch'
-    | 'file_has_zero_byte'
-    | string;
+    'dir_duplicate' | 'file_identical' | 'file_size_mismatch' | 'file_has_zero_byte' | string;
   nodes: DuplicateNodeBrief[];
 }
 
@@ -638,11 +624,7 @@ export interface DriveDuplicatesSummary {
 }
 
 export type SizeMismatchPolicy =
-  | 'keep_largest'
-  | 'keep_newest_valid'
-  | 'smart_by_type'
-  | 'rename_keep_all'
-  | 'skip';
+  'keep_largest' | 'keep_newest_valid' | 'smart_by_type' | 'rename_keep_all' | 'skip';
 
 export interface DriveDedupeOptions {
   dry_run: boolean;

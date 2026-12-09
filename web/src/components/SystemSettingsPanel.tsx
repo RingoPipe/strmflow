@@ -135,9 +135,10 @@ export function SystemSettingsPanel({
     }
   };
 
-  const gdCallback = `${
-    (draft.server.public_url || 'https://example.com').replace(/\/+$/, '')
-  }/${(draft.server.gd_webhook_path || '/gd-webhook').replace(/^\/+/, '')}`;
+  const gdCallback = `${(draft.server.public_url || 'https://example.com').replace(
+    /\/+$/,
+    ''
+  )}/${(draft.server.gd_webhook_path || '/gd-webhook').replace(/^\/+/, '')}`;
 
   const sections: { key: SettingsSection; label: string }[] = [
     { key: 'auth', label: '常规与访问鉴权' },
@@ -198,9 +199,7 @@ export function SystemSettingsPanel({
                 <div className="pt-1">
                   <Switch
                     checked={draft.auth.enabled}
-                    onChange={(v) =>
-                      setDraft({ ...draft, auth: { ...draft.auth, enabled: v } })
-                    }
+                    onChange={(v) => setDraft({ ...draft, auth: { ...draft.auth, enabled: v } })}
                   />
                 </div>
               </FormRow>
@@ -216,9 +215,7 @@ export function SystemSettingsPanel({
               <FormRow label="管理员密码">
                 <SecretInput
                   value={draft.auth.password}
-                  onChange={(v) =>
-                    setDraft({ ...draft, auth: { ...draft.auth, password: v } })
-                  }
+                  onChange={(v) => setDraft({ ...draft, auth: { ...draft.auth, password: v } })}
                   placeholder="留空保持不变"
                 />
               </FormRow>
@@ -717,7 +714,8 @@ export function SystemSettingsPanel({
                   <div className="font-medium mb-0.5">安全提示：导出配置不包含敏感密钥</div>
                   <div>
                     出于安全考虑，导出的 JSON 配置文件会自动移除所有密码、API Key、Bot
-                    Token、Webhook 密钥及敏感请求头。在当前实例导入恢复时，留空的密钥字段会自动保留现有配置；若恢复到全新实例，请在导入后手动重新填写相关凭证。
+                    Token、Webhook
+                    密钥及敏感请求头。在当前实例导入恢复时，留空的密钥字段会自动保留现有配置；若恢复到全新实例，请在导入后手动重新填写相关凭证。
                   </div>
                 </div>
               </div>

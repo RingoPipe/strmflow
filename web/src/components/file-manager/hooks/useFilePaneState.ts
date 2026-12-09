@@ -3,11 +3,7 @@ import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { api, isAbortError } from '../../../api';
 import { useDragDropController } from './useDragDropController';
 import { useFilePaneActions } from './useFilePaneActions';
-import type {
-  ContextMenuState,
-  FilePaneProps,
-  SortKey,
-} from '../fileManagerTypes';
+import type { ContextMenuState, FilePaneProps, SortKey } from '../fileManagerTypes';
 import { getErrorMessage } from '../../../utils/error';
 
 export const FILE_NAME_COLLATOR = new Intl.Collator('zh-Hans-CN', {
@@ -63,7 +59,11 @@ export function useFilePaneState(props: FilePaneProps) {
   useEffect(() => {
     if (!selectedMediumId && media.length > 0) {
       setSelectedMediumId(initialMediumId || media[0].id);
-    } else if (selectedMediumId && media.length > 0 && !media.some((m) => m.id === selectedMediumId)) {
+    } else if (
+      selectedMediumId &&
+      media.length > 0 &&
+      !media.some((m) => m.id === selectedMediumId)
+    ) {
       setSelectedMediumId(media[0].id);
     }
   }, [media, selectedMediumId, initialMediumId]);
@@ -132,17 +132,16 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const anyModalOpen = Boolean(
     showMkdir ||
-      renameTarget ||
-      previewTarget ||
-      showBatchRename ||
-      transferAction ||
-      showSyncModal ||
-      showCompareStrm ||
-      showLocalOrganize
+    renameTarget ||
+    previewTarget ||
+    showBatchRename ||
+    transferAction ||
+    showSyncModal ||
+    showCompareStrm ||
+    showLocalOrganize
   );
 
   // Clear drop highlight whenever drag finishes globally
-
 
   const closeContextMenu = useCallback((restoreFocus = false) => {
     setCtxMenu(null);
@@ -193,10 +192,7 @@ export function useFilePaneState(props: FilePaneProps) {
   }, [ctxMenu, closeContextMenu]);
 
   const loadDirectory = useCallback(
-    async (
-      m: FmStorageMedium,
-      opts?: { path?: string; folderId?: string; live?: boolean }
-    ) => {
+    async (m: FmStorageMedium, opts?: { path?: string; folderId?: string; live?: boolean }) => {
       loadDirAbortRef.current?.abort();
       setGlobalResults(null);
       setSelectedIds(new Set());
@@ -222,8 +218,8 @@ export function useFilePaneState(props: FilePaneProps) {
           {
             medium: m.medium,
             drive_id: m.drive_id,
-            path: m.medium === 'local' ? opts?.path ?? m.root_path : '',
-            folder_id: m.medium === 'gdrive' ? opts?.folderId ?? '' : '',
+            path: m.medium === 'local' ? (opts?.path ?? m.root_path) : '',
+            folder_id: m.medium === 'gdrive' ? (opts?.folderId ?? '') : '',
             live: useLive,
           },
           { signal: ctrl.signal }
@@ -357,7 +353,8 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const displayedEntries = useMemo(() => {
     const raw = globalResults ? globalResults.entries : listing?.entries || [];
-    const q = !globalResults && searchMode === 'local' ? deferredSearchInput.trim().toLowerCase() : '';
+    const q =
+      !globalResults && searchMode === 'local' ? deferredSearchInput.trim().toLowerCase() : '';
     const filtered = raw.filter((it) => {
       if (kindFilter !== 'all' && it.media_kind !== kindFilter) return false;
       if (q && !it.name.toLowerCase().includes(q) && !it.path.toLowerCase().includes(q)) {
@@ -652,13 +649,13 @@ export function useFilePaneState(props: FilePaneProps) {
 
   const canTransferToPeer = Boolean(
     peerLocation &&
-      !peerLocation.readOnly &&
-      selectedItems.length > 0 &&
-      !(
-        peerLocation.medium === activeMedium?.medium &&
-        peerLocation.driveId === activeMedium?.drive_id &&
-        peerLocation.path === listing?.current_path
-      )
+    !peerLocation.readOnly &&
+    selectedItems.length > 0 &&
+    !(
+      peerLocation.medium === activeMedium?.medium &&
+      peerLocation.driveId === activeMedium?.drive_id &&
+      peerLocation.path === listing?.current_path
+    )
   );
 
   // Determine default output dir for SyncCloudModal if peer pane is local

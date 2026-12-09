@@ -188,9 +188,7 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
 
-    const { rerender } = render(
-      <SecretInput value="" onChange={onChange} ariaLabel="API 密钥" />
-    );
+    const { rerender } = render(<SecretInput value="" onChange={onChange} ariaLabel="API 密钥" />);
 
     const emptyInput = screen.getByLabelText('API 密钥');
     expect(emptyInput).toHaveClass('lg:pr-10');

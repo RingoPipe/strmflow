@@ -143,10 +143,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                   className={`${inputCls} lg:h-8 text-xs font-mono`}
                 />
                 {freeGroupsError && (
-                  <div
-                    role="alert"
-                    className="text-[11px] text-amber-700 dark:text-amber-300"
-                  >
+                  <div role="alert" className="text-[11px] text-amber-700 dark:text-amber-300">
                     免费群组列表加载失败：{freeGroupsError}（仍可手动填写群组邮箱）
                   </div>
                 )}
@@ -266,7 +263,9 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               ) : (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               )}
-              {report.dry_run ? '演练预览 (Dry-Run) 结果（尚未改动任何云端或本地数据）' : '联动清理已执行完成'}
+              {report.dry_run
+                ? '演练预览 (Dry-Run) 结果（尚未改动任何云端或本地数据）'
+                : '联动清理已执行完成'}
             </span>
             <span className="font-mono text-[11px] text-ink-muted">
               耗时 {report.duration_ms} ms
@@ -311,7 +310,8 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {report.is_free_google_group && report.free_group_manage_url && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-2 text-[11px] text-slate-700 dark:text-zinc-300">
               <span>
-                免费群组 <b>{report.org_group_email}</b> 需在 Google Groups 网页手动移出所选 SA（已自动保留群组本身不动）：
+                免费群组 <b>{report.org_group_email}</b> 需在 Google Groups 网页手动移出所选
+                SA（已自动保留群组本身不动）：
               </span>
               <a
                 href={report.free_group_manage_url}

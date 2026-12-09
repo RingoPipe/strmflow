@@ -113,7 +113,10 @@ export function useFilePaneActions({
           item_ids: itemsToDelete.map((i) => i.id),
         });
         if (res.failed > 0) {
-          notify('error', `删除完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`);
+          notify(
+            'error',
+            `删除完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`
+          );
         } else {
           notify('success', `已${gd ? '移入回收站' : '删除'} ${res.succeeded} 个项目`);
         }
@@ -237,7 +240,6 @@ export function useFilePaneActions({
       notify('info', text);
     }
   };
-
 
   return {
     handleMkdir,

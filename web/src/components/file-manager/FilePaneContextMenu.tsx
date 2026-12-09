@@ -98,12 +98,7 @@ export function FilePaneContextMenu({
       return;
     }
 
-    if (
-      e.key !== 'ArrowDown' &&
-      e.key !== 'ArrowUp' &&
-      e.key !== 'Home' &&
-      e.key !== 'End'
-    ) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
       return;
     }
 
@@ -226,7 +221,8 @@ export function FilePaneContextMenu({
                 }}
                 className={defaultItemCls}
               >
-                <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 复制到对侧栏
+                <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />{' '}
+                复制到对侧栏
               </button>
               {!readOnly && (
                 <button
@@ -239,7 +235,8 @@ export function FilePaneContextMenu({
                   }}
                   className={defaultItemCls}
                 >
-                  <MoveRight className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" /> 移动到对侧栏
+                  <MoveRight className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />{' '}
+                  移动到对侧栏
                 </button>
               )}
             </>
@@ -247,7 +244,10 @@ export function FilePaneContextMenu({
 
           {!readOnly && (
             <>
-              <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+              <div
+                role="separator"
+                className="my-1 border-t border-slate-100 dark:border-zinc-800"
+              />
               {selectedItems.length <= 1 && (
                 <button
                   type="button"
@@ -276,7 +276,11 @@ export function FilePaneContextMenu({
                 }}
                 className={defaultItemCls}
               >
-                <Wand2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" /> 智能批量重命名...
+                <Wand2
+                  className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400"
+                  aria-hidden="true"
+                />{' '}
+                智能批量重命名...
               </button>
             </>
           )}
@@ -329,7 +333,10 @@ export function FilePaneContextMenu({
 
           {!readOnly && (
             <>
-              <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+              <div
+                role="separator"
+                className="my-1 border-t border-slate-100 dark:border-zinc-800"
+              />
               <button
                 type="button"
                 role="menuitem"
@@ -342,7 +349,8 @@ export function FilePaneContextMenu({
                 className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-red-50 dark:hover:bg-red-950/50 focus:bg-red-50 dark:focus:bg-red-950/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-500 text-red-600 dark:text-red-400 text-left"
               >
                 <span className="flex items-center gap-2">
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> {isGdrive ? '移入回收站' : '删除'}
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+                  {isGdrive ? '移入回收站' : '删除'}
                 </span>
                 <span className="text-[10px] opacity-70">Del</span>
               </button>
@@ -405,9 +413,7 @@ export function FilePaneContextMenu({
           >
             <span className="flex items-center gap-2">
               <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              {selectedCount === displayedCount && displayedCount > 0
-                ? '取消全选'
-                : '全选当前列表'}
+              {selectedCount === displayedCount && displayedCount > 0 ? '取消全选' : '全选当前列表'}
             </span>
             <span className="text-[10px] text-ink-muted">Ctrl+A</span>
           </button>
@@ -423,7 +429,8 @@ export function FilePaneContextMenu({
               }}
               className={defaultItemCls}
             >
-              <GitCompare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 对照本地 STRM
+              <GitCompare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 对照本地
+              STRM
             </button>
           ) : (
             <button

@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  countWritableAccountsForDrive,
-  createEmptyTask,
-  previewStrmLine,
-} from './taskHelpers';
+import { countWritableAccountsForDrive, createEmptyTask, previewStrmLine } from './taskHelpers';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../test/fixtures';
 
 describe('createEmptyTask', () => {

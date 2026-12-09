@@ -13,7 +13,15 @@ function makeNode(
   kind = 'task_sync',
   config: Record<string, unknown> = {}
 ): WorkflowNode {
-  return { id, kind: kind as WorkflowNode['kind'], label: id, x: 0, y: 0, config, on_error: 'stop' };
+  return {
+    id,
+    kind: kind as WorkflowNode['kind'],
+    label: id,
+    x: 0,
+    y: 0,
+    config,
+    on_error: 'stop',
+  };
 }
 
 describe('autoLayoutGraph', () => {

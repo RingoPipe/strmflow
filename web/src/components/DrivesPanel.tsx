@@ -7,11 +7,7 @@ import type {
   GoogleAccount,
   TaskFolderMapping,
 } from '../types';
-import {
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from './UiPrimitives';
+import { UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
 import type { AppDomainKey } from '../hooks/useAppDomains';
 import { useActiveJobsState } from '../stores/activeJobsStore';
 import { AddDriveModal } from './drives/AddDriveModal';

@@ -17,13 +17,7 @@ import type {
   SyncTask,
 } from '../../../types';
 import { api } from '../../../api';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 type SyncPresetKey = 'task' | 'standard' | 'strm_only' | 'force_overwrite';
@@ -116,8 +110,7 @@ function createInitialSyncState({
     cloudBaseUrl: initialTask?.cloud_base_url || '',
     cloudUrlSuffix: initialTask?.cloud_url_suffix || '',
     strmStripPrefix: initialTask?.strm_strip_prefix || '',
-    strmExts:
-      initialTask?.strm_exts || '.mkv,.mp4,.avi,.ts,.m2ts,.iso,.mov,.wmv,.flv,.rmvb,.webm',
+    strmExts: initialTask?.strm_exts || '.mkv,.mp4,.avi,.ts,.m2ts,.iso,.mov,.wmv,.flv,.rmvb,.webm',
     minVideoSizeMb: initialTask?.min_video_size_mb ?? 5,
     excludeKeywords: initialTask?.exclude_keywords || '',
     skipBdmv: initialTask?.skip_bdmv_fragments ?? true,
@@ -127,8 +120,7 @@ function createInitialSyncState({
     metaExts:
       initialTask?.meta_exts || '.nfo,.jpg,.jpeg,.png,.webp,.tbn,.ass,.srt,.ssa,.sup,.sub,.vtt',
     conflictPolicy: initialTask?.conflict_policy || 'keep_local',
-    uploadWhitelist:
-      initialTask?.upload_meta_whitelist || '.nfo,.jpg,.jpeg,.png,.ass,.srt',
+    uploadWhitelist: initialTask?.upload_meta_whitelist || '.nfo,.jpg,.jpeg,.png,.ass,.srt',
     concurrency: initialTask?.num_threads ?? 0,
     notifyEmby: true,
     notifyRclone: false,
@@ -237,9 +229,7 @@ export function SyncCloudModal({
 
   const applyPreset = (key: SyncPresetKey) => {
     const task =
-      key === 'task'
-        ? driveTasks.find((x) => x.id === state.taskId) || driveTasks[0]
-        : undefined;
+      key === 'task' ? driveTasks.find((x) => x.id === state.taskId) || driveTasks[0] : undefined;
     dispatch({ type: 'APPLY_PRESET', preset: key, task });
   };
 
@@ -344,7 +334,11 @@ export function SyncCloudModal({
               onClick={() => void runSync(true)}
               className={btnSecondaryCls}
             >
-              {state.running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              {state.running ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
               先预演 (Dry-Run)
             </button>
             <button
@@ -387,14 +381,14 @@ export function SyncCloudModal({
                 >
                   <div
                     className={`text-xs font-semibold ${
-                      active ? 'text-blue-700 dark:text-blue-300' : 'text-slate-800 dark:text-zinc-200'
+                      active
+                        ? 'text-blue-700 dark:text-blue-300'
+                        : 'text-slate-800 dark:text-zinc-200'
                     }`}
                   >
                     {p.title}
                   </div>
-                  <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">
-                    {p.desc}
-                  </div>
+                  <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">{p.desc}</div>
                 </button>
               );
             })}
@@ -407,7 +401,11 @@ export function SyncCloudModal({
             <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
               关联同步任务
             </label>
-            <select value={state.taskId} onChange={(e) => handleTaskSelect(e.target.value)} className={selectCls}>
+            <select
+              value={state.taskId}
+              onChange={(e) => handleTaskSelect(e.target.value)}
+              className={selectCls}
+            >
               <option value="">-- 不关联任务，使用自定义参数 --</option>
               {driveTasks.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -423,7 +421,11 @@ export function SyncCloudModal({
             <input
               value={state.outputDir}
               onChange={(e) => setField('outputDir', e.target.value)}
-              placeholder={state.taskId ? '留空自动写入任务输出目录，填路径则改输出到该处' : '/Media/strm/自定义目录'}
+              placeholder={
+                state.taskId
+                  ? '留空自动写入任务输出目录，填路径则改输出到该处'
+                  : '/Media/strm/自定义目录'
+              }
               className={`${inputCls} font-mono`}
             />
           </div>
@@ -521,12 +523,12 @@ export function SyncCloudModal({
                       type="number"
                       min={1}
                       value={state.concurrency}
-                      onChange={(e) => setField('concurrency', Math.max(1, Number(e.target.value) || 1))}
+                      onChange={(e) =>
+                        setField('concurrency', Math.max(1, Number(e.target.value) || 1))
+                      }
                       className={`${inputCls} w-28 font-mono text-xs`}
                     />
-                    <span className="text-[11px] text-ink-muted">
-                      自动调度绑定 SA 号池并发拉取
-                    </span>
+                    <span className="text-[11px] text-ink-muted">自动调度绑定 SA 号池并发拉取</span>
                   </div>
                 </div>
               )}
@@ -546,7 +548,8 @@ export function SyncCloudModal({
                   className={`${inputCls} font-mono text-xs`}
                 />
               </div>
-              {(state.conflictPolicy === 'local_upload' || state.conflictPolicy === 'newer_wins') && (
+              {(state.conflictPolicy === 'local_upload' ||
+                state.conflictPolicy === 'newer_wins') && (
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     允许回传云端白名单
@@ -573,13 +576,19 @@ export function SyncCloudModal({
               <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />
               高级 STRM 与过滤参数（模式、链接格式、扩展名、最小体积、排除词）
             </span>
-            {state.showAdvanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+            {state.showAdvanced ? (
+              <ChevronDown className="h-4 w-4" />
+            ) : (
+              <ChevronRight className="h-4 w-4" />
+            )}
           </button>
 
           {state.showAdvanced && (
             <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">STRM 模式</label>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  STRM 模式
+                </label>
                 <select
                   value={state.strmMode}
                   onChange={(e) => setField('strmMode', e.target.value as StrmMode)}
@@ -708,10 +717,12 @@ export function SyncCloudModal({
               }`}
             >
               <span>
-                {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：{state.result.output_dir}
+                {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：
+                {state.result.output_dir}
               </span>
               <span className="font-mono">
-                STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据 ↓{state.result.meta_downloaded}/↑
+                STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据 ↓
+                {state.result.meta_downloaded}/↑
                 {state.result.meta_uploaded} · 跳过 {state.result.skipped}
                 {state.result.failed > 0 ? ` · 失败 ${state.result.failed}` : ''}
               </span>
@@ -719,7 +730,10 @@ export function SyncCloudModal({
             {(state.result.messages.length > 0 || state.result.errors.length > 0) && (
               <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/70 text-[11px] font-mono">
                 {state.result.errors.map((err, i) => (
-                  <div key={`e-${i}`} className="px-3.5 py-1.5 text-red-600 dark:text-red-400 bg-red-50/40 dark:bg-red-950/20">
+                  <div
+                    key={`e-${i}`}
+                    className="px-3.5 py-1.5 text-red-600 dark:text-red-400 bg-red-50/40 dark:bg-red-950/20"
+                  >
                     [失败] {err}
                   </div>
                 ))}

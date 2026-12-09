@@ -5,11 +5,7 @@ import { WORKFLOW_NODE_CATALOG } from './canvas/nodeCatalog';
 
 const CATEGORIES = ['trigger', 'control', 'core', 'ext'] as const;
 
-export function AddNodePopover({
-  onAddNode,
-}: {
-  onAddNode: (kind: string) => void;
-}) {
+export function AddNodePopover({ onAddNode }: { onAddNode: (kind: string) => void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [alignLeft, setAlignLeft] = useState(false);
@@ -93,9 +89,7 @@ export function AddNodePopover({
   }, [open, closeAndReturnFocus]);
 
   const getMenuItems = () =>
-    Array.from(
-      popoverRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') || []
-    );
+    Array.from(popoverRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') || []);
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const items = getMenuItems();
@@ -108,7 +102,12 @@ export function AddNodePopover({
       if (document.activeElement === searchRef.current) {
         items[0]?.focus();
       } else {
-        const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 2 < items.length ? currentIdx + 2 : (currentIdx + 1) % items.length);
+        const nextIdx =
+          currentIdx < 0
+            ? 0
+            : currentIdx + 2 < items.length
+              ? currentIdx + 2
+              : (currentIdx + 1) % items.length;
         items[nextIdx]?.focus();
       }
     } else if (e.key === 'ArrowUp') {

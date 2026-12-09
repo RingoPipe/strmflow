@@ -72,9 +72,7 @@ export function useConfigDraft<TSource, TDraft = TSource>(
   onSyncRef.current = options?.onSync;
 
   const selectSource = useCallback((src: TSource): TDraft => {
-    const selected = selectRef.current
-      ? selectRef.current(src)
-      : (src as unknown as TDraft);
+    const selected = selectRef.current ? selectRef.current(src) : (src as unknown as TDraft);
     return structuredClone(selected);
   }, []);
 
@@ -85,10 +83,7 @@ export function useConfigDraft<TSource, TDraft = TSource>(
 
   const normalizedSource = useMemo(() => selectSource(source), [source, selectSource]);
 
-  const sourceKey = useMemo(
-    () => toComparable(normalizedSource),
-    [normalizedSource, toComparable]
-  );
+  const sourceKey = useMemo(() => toComparable(normalizedSource), [normalizedSource, toComparable]);
 
   const [draft, setDraft] = useState<TDraft>(() => structuredClone(normalizedSource));
 
@@ -129,7 +124,7 @@ export function useConfigDraft<TSource, TDraft = TSource>(
     onSyncRef.current?.(fresh);
   }, []);
 
-  const runSave = useCallback(async <T,>(saveFn: () => Promise<T>): Promise<T> => {
+  const runSave = useCallback(async <T>(saveFn: () => Promise<T>): Promise<T> => {
     forceSyncOnSourceChangeRef.current = true;
     syncedDuringSaveRef.current = false;
     try {

@@ -62,7 +62,7 @@ function formatShortTime(ts: string): string {
     if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
     if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
     return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(
-      d.getHours(),
+      d.getHours()
     ).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   } catch {
     return ts;
@@ -95,8 +95,8 @@ function PosterThumb({
     tone === 'add'
       ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900'
       : tone === 'warn'
-      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-900'
-      : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-900';
+        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-900'
+        : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-900';
   return (
     <div
       className={`h-14 w-10 rounded-md border flex items-center justify-center shrink-0 ${palette}`}
@@ -112,18 +112,11 @@ function PosterThumb({
   );
 }
 
-function ActivityRow({
-  rec,
-  kind,
-}: {
-  rec: MediaActivityRecord;
-  kind: 'added' | 'deleted';
-}) {
+function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 'deleted' }) {
   const isFolderDel = rec.action === 'folder_deleted';
   const isSpared = rec.action === 'spared';
   const isWash = rec.action === 'updated';
-  const tone: 'add' | 'del' | 'warn' =
-    kind === 'added' ? 'add' : isSpared ? 'warn' : 'del';
+  const tone: 'add' | 'del' | 'warn' = kind === 'added' ? 'add' : isSpared ? 'warn' : 'del';
 
   return (
     <div className="group flex items-center gap-3.5 px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-zinc-800/45 transition-colors duration-150">
@@ -270,24 +263,21 @@ export function DashboardPanel({
     }
   };
 
-  const totalSeries =
-    mediaData?.emby_summaries.reduce((acc, s) => acc + s.series_count, 0) ?? 0;
-  const totalEpisodes =
-    mediaData?.emby_summaries.reduce((acc, s) => acc + s.episode_count, 0) ?? 0;
-  const totalMovies =
-    mediaData?.emby_summaries.reduce((acc, s) => acc + s.movie_count, 0) ?? 0;
+  const totalSeries = mediaData?.emby_summaries.reduce((acc, s) => acc + s.series_count, 0) ?? 0;
+  const totalEpisodes = mediaData?.emby_summaries.reduce((acc, s) => acc + s.episode_count, 0) ?? 0;
+  const totalMovies = mediaData?.emby_summaries.reduce((acc, s) => acc + s.movie_count, 0) ?? 0;
 
   const allLibraries = Array.from(
     new Map(
       (mediaData?.emby_summaries ?? [])
         .flatMap((s) => s.libraries)
         .filter((l) => l.name)
-        .map((l) => [l.name, l.name]),
-    ).values(),
+        .map((l) => [l.name, l.name])
+    ).values()
   );
 
   const visibleWall = (mediaData?.latest_items ?? []).filter(
-    (it) => selectedLib === 'ALL' || it.library_name === selectedLib,
+    (it) => selectedLib === 'ALL' || it.library_name === selectedLib
   );
 
   const activeIntegrations =
@@ -304,7 +294,9 @@ export function DashboardPanel({
           <div className="w-full sm:w-auto overflow-x-auto">
             <div className="inline-flex sm:flex sm:flex-wrap items-center gap-2 sm:gap-3 whitespace-nowrap sm:whitespace-normal text-xs text-ink-muted tabular-nums py-0.5">
               <StatusDot on={true} pulse label={`运行 ${overview?.uptime_display || '-'}`} />
-              <span aria-hidden="true" className="text-ink-subtle">|</span>
+              <span aria-hidden="true" className="text-ink-subtle">
+                |
+              </span>
               <span>
                 已索引{' '}
                 <b className="font-mono text-slate-800 dark:text-zinc-200">
@@ -312,7 +304,9 @@ export function DashboardPanel({
                 </b>{' '}
                 网盘节点
               </span>
-              <span aria-hidden="true" className="text-ink-subtle">|</span>
+              <span aria-hidden="true" className="text-ink-subtle">
+                |
+              </span>
               <span>
                 GD Push 通道{' '}
                 <b className="font-mono text-emerald-700 dark:text-emerald-400">
@@ -357,7 +351,8 @@ export function DashboardPanel({
                 }
                 className={`${btnSecondaryCls} px-2 sm:px-3.5 text-xs sm:text-[13px]`}
               >
-                <Server className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">刷新 Rclone</span>
+                <Server className="h-3.5 w-3.5 shrink-0" />{' '}
+                <span className="truncate">刷新 Rclone</span>
               </button>
               <button
                 type="button"
@@ -374,7 +369,9 @@ export function DashboardPanel({
                 }}
                 className={`${btnSecondaryCls} px-2 sm:px-3.5 text-xs sm:text-[13px]`}
               >
-                <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loadingMedia ? 'animate-spin' : ''}`} />{' '}
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${loadingMedia ? 'animate-spin' : ''}`}
+                />{' '}
                 <span className="truncate">刷新</span>
               </button>
             </div>
@@ -388,9 +385,7 @@ export function DashboardPanel({
             className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-blue-400/75 dark:hover:border-blue-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-ink-muted">
-                Emby 媒体库规模
-              </span>
+              <span className="text-[13px] font-medium text-ink-muted">Emby 媒体库规模</span>
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 ring-1 ring-inset ring-blue-500/15 transition-transform duration-200 group-hover:scale-105">
                 <Tv className="h-4 w-4" />
               </span>
@@ -414,9 +409,7 @@ export function DashboardPanel({
             className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-emerald-400/75 dark:hover:border-emerald-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-ink-muted">
-                今日媒体变更
-              </span>
+              <span className="text-[13px] font-medium text-ink-muted">今日媒体变更</span>
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 ring-1 ring-inset ring-emerald-500/15 transition-transform duration-200 group-hover:scale-105">
                 <Sparkles className="h-4 w-4" />
               </span>
@@ -425,7 +418,9 @@ export function DashboardPanel({
               <span className="text-emerald-700 dark:text-emerald-400">
                 +{mediaData?.today_added_count ?? 0}
               </span>
-              <span aria-hidden="true" className="text-ink-subtle text-lg">/</span>
+              <span aria-hidden="true" className="text-ink-subtle text-lg">
+                /
+              </span>
               <span className="text-rose-600 dark:text-rose-400">
                 -{mediaData?.today_deleted_count ?? 0}
               </span>
@@ -442,9 +437,7 @@ export function DashboardPanel({
             className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-amber-400/75 dark:hover:border-amber-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-ink-muted">
-                实时推送与网盘
-              </span>
+              <span className="text-[13px] font-medium text-ink-muted">实时推送与网盘</span>
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400 ring-1 ring-inset ring-amber-500/15 transition-transform duration-200 group-hover:scale-105">
                 <Radio className="h-4 w-4" />
               </span>
@@ -466,9 +459,7 @@ export function DashboardPanel({
             className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-violet-400/75 dark:hover:border-violet-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-ink-muted">
-                同步任务与联动
-              </span>
+              <span className="text-[13px] font-medium text-ink-muted">同步任务与联动</span>
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-600 dark:text-violet-400 ring-1 ring-inset ring-violet-500/15 transition-transform duration-200 group-hover:scale-105">
                 <FolderSync className="h-4 w-4" />
               </span>
@@ -566,17 +557,13 @@ export function DashboardPanel({
           </div>
         ) : !mediaData?.emby_connected ? (
           <div className="py-8 text-center space-y-2">
-            <div className="text-sm text-ink-muted">
-              暂未连接到 Emby 媒体服务器
-            </div>
+            <div className="text-sm text-ink-muted">暂未连接到 Emby 媒体服务器</div>
             <button type="button" onClick={() => onNavigate('emby')} className={btnSecondaryCls}>
               前往配置 Emby
             </button>
           </div>
         ) : visibleWall.length === 0 ? (
-          <div className="py-8 text-center text-sm text-ink-muted">
-            该媒体库暂无入库项目
-          </div>
+          <div className="py-8 text-center text-sm text-ink-muted">该媒体库暂无入库项目</div>
         ) : (
           <div
             className={
@@ -700,13 +687,11 @@ export function DashboardPanel({
                 ))}
               </div>
             ) : !mediaData?.recent_added?.length ? (
-              <div className="py-12 text-center text-sm text-ink-muted">
-                暂无新增入库动态
-              </div>
+              <div className="py-12 text-center text-sm text-ink-muted">暂无新增入库动态</div>
             ) : (
-              mediaData.recent_added.slice(0, 10).map((rec) => (
-                <ActivityRow key={rec.id} rec={rec} kind="added" />
-              ))
+              mediaData.recent_added
+                .slice(0, 10)
+                .map((rec) => <ActivityRow key={rec.id} rec={rec} kind="added" />)
             )}
           </div>
         </Panel>
@@ -747,13 +732,11 @@ export function DashboardPanel({
                 ))}
               </div>
             ) : !mediaData?.recent_deleted?.length ? (
-              <div className="py-12 text-center text-sm text-ink-muted">
-                暂无删除与回收记录
-              </div>
+              <div className="py-12 text-center text-sm text-ink-muted">暂无删除与回收记录</div>
             ) : (
-              mediaData.recent_deleted.slice(0, 10).map((rec) => (
-                <ActivityRow key={rec.id} rec={rec} kind="deleted" />
-              ))
+              mediaData.recent_deleted
+                .slice(0, 10)
+                .map((rec) => <ActivityRow key={rec.id} rec={rec} kind="deleted" />)
             )}
           </div>
         </Panel>
@@ -805,11 +788,7 @@ export function DashboardPanel({
                 label={`Emby ${config.emby_servers.filter((e) => e.enabled).length}`}
               />
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('logs')}
-              className={btnGhostCls}
-            >
+            <button type="button" onClick={() => onNavigate('logs')} className={btnGhostCls}>
               <HardDrive className="h-3.5 w-3.5" /> 运行日志
             </button>
           </div>
@@ -868,10 +847,16 @@ export function DashboardPanel({
                       <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                         {srcPath} → {dstPath}
                       </td>
-                      <td className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}>
-                        {drv ? `${drv.drive_name} · ${drv.total_nodes.toLocaleString()}` : t.drive_id}
+                      <td
+                        className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
+                      >
+                        {drv
+                          ? `${drv.drive_name} · ${drv.total_nodes.toLocaleString()}`
+                          : t.drive_id}
                       </td>
-                      <td className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}>
+                      <td
+                        className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
+                      >
                         {t.last_status || '就绪'}
                       </td>
                     </tr>

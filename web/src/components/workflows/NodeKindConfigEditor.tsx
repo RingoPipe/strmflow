@@ -421,7 +421,8 @@ export function NodeKindConfigEditor({
           </div>
           <div>
             <label className="block text-[11px] font-medium text-ink-muted mb-1">
-              通知正文（可用变量：{'{{workflow_name}} {{summary}} {{strm_created}} {{strm_deleted}}'}）
+              通知正文（可用变量：
+              {'{{workflow_name}} {{summary}} {{strm_created}} {{strm_deleted}}'}）
             </label>
             <textarea
               rows={4}

@@ -1,11 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { DuplicateSiblingGroup } from '../../types';
-import {
-  Panel,
-  tableTdCls,
-  tableThCls,
-} from '../UiPrimitives';
+import { Panel, tableTdCls, tableThCls } from '../UiPrimitives';
 import { formatBytes, formatEpoch } from './driveHelpers';
 
 export const DuplicatesTable = memo(function DuplicatesTable({
@@ -69,19 +65,19 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                         cls: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
                       }
                     : g.conflict_kind === 'file_size_mismatch'
-                    ? {
-                        label: '大小不同',
-                        cls: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300',
-                      }
-                    : g.conflict_kind === 'file_has_zero_byte'
-                    ? {
-                        label: '含0B空文件',
-                        cls: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
-                      }
-                    : {
-                        label: '内容一致',
-                        cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
-                      };
+                      ? {
+                          label: '大小不同',
+                          cls: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300',
+                        }
+                      : g.conflict_kind === 'file_has_zero_byte'
+                        ? {
+                            label: '含0B空文件',
+                            cls: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+                          }
+                        : {
+                            label: '内容一致',
+                            cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+                          };
                 const nodes =
                   g.nodes && g.nodes.length > 0
                     ? g.nodes
@@ -126,16 +122,12 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                               className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800/80 px-1.5 py-0.5 text-[11px] text-slate-700 dark:text-zinc-200 hover:border-blue-400 hover:text-blue-600"
                             >
                               <span className="font-semibold">
-                                {g.is_dir
-                                  ? `${nd.child_count} 子项`
-                                  : formatBytes(nd.size)}
+                                {g.is_dir ? `${nd.child_count} 子项` : formatBytes(nd.size)}
                               </span>
                               <span className="text-ink-muted">
                                 {formatEpoch(nd.modified_time)}
                               </span>
-                              <span className="font-mono text-ink-muted">
-                                {nd.id.slice(0, 8)}…
-                              </span>
+                              <span className="font-mono text-ink-muted">{nd.id.slice(0, 8)}…</span>
                               <ExternalLink className="h-2.5 w-2.5 text-ink-muted" />
                             </a>
                           );
@@ -153,8 +145,15 @@ export const DuplicatesTable = memo(function DuplicatesTable({
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-zinc-800 px-4 py-2 text-xs text-ink-muted">
           <div className="flex items-center gap-2">
             <span>
-              显示第 <strong className="font-mono text-slate-700 dark:text-zinc-200">{startIdx + 1}–{Math.min(startIdx + pageSize, groups.length)}</strong> 组，共{' '}
-              <strong className="font-mono text-slate-700 dark:text-zinc-200">{groups.length}</strong> 组
+              显示第{' '}
+              <strong className="font-mono text-slate-700 dark:text-zinc-200">
+                {startIdx + 1}–{Math.min(startIdx + pageSize, groups.length)}
+              </strong>{' '}
+              组，共{' '}
+              <strong className="font-mono text-slate-700 dark:text-zinc-200">
+                {groups.length}
+              </strong>{' '}
+              组
             </span>
             <select
               value={pageSize}

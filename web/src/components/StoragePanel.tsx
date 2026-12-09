@@ -506,14 +506,18 @@ export function StoragePanel({
           <FormRow label="实例名称" required>
             <FieldInput
               value={editRc.item.name}
-              onChange={(e) => setEditRc({ ...editRc, item: { ...editRc.item, name: e.target.value } })}
+              onChange={(e) =>
+                setEditRc({ ...editRc, item: { ...editRc.item, name: e.target.value } })
+              }
               className={inputCls}
             />
           </FormRow>
           <FormRow label="RC 地址" required>
             <FieldInput
               value={editRc.item.host}
-              onChange={(e) => setEditRc({ ...editRc, item: { ...editRc.item, host: e.target.value } })}
+              onChange={(e) =>
+                setEditRc({ ...editRc, item: { ...editRc.item, host: e.target.value } })
+              }
               placeholder="http://127.0.0.1:5572"
               className={`${inputCls} font-mono text-xs`}
             />
@@ -659,14 +663,18 @@ export function StoragePanel({
           <FormRow label="名称" required>
             <FieldInput
               value={editAl.item.name}
-              onChange={(e) => setEditAl({ ...editAl, item: { ...editAl.item, name: e.target.value } })}
+              onChange={(e) =>
+                setEditAl({ ...editAl, item: { ...editAl.item, name: e.target.value } })
+              }
               className={inputCls}
             />
           </FormRow>
           <FormRow label="Alist 地址" required>
             <FieldInput
               value={editAl.item.host}
-              onChange={(e) => setEditAl({ ...editAl, item: { ...editAl.item, host: e.target.value } })}
+              onChange={(e) =>
+                setEditAl({ ...editAl, item: { ...editAl.item, host: e.target.value } })
+              }
               placeholder="http://127.0.0.1:5244"
               className={`${inputCls} font-mono text-xs`}
             />

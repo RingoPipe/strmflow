@@ -138,10 +138,13 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     }
     if (!message) {
       const snippet = summarizeNonJsonBody(text);
-      const statusLabel = res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status}`;
-      message = snippet && !snippet.toLowerCase().includes(String(res.status))
-        ? `${statusLabel}: ${snippet}`
-        : snippet || statusLabel;
+      const statusLabel = res.statusText
+        ? `HTTP ${res.status} ${res.statusText}`
+        : `HTTP ${res.status}`;
+      message =
+        snippet && !snippet.toLowerCase().includes(String(res.status))
+          ? `${statusLabel}: ${snippet}`
+          : snippet || statusLabel;
     }
     throw new ApiError(message, res.status, parsedJson ? data : text);
   }
@@ -179,8 +182,7 @@ export const api = {
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
   resumeJob: (id: string) => req(`/api/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
-  getConfig: (opts?: ApiRequestOptions) =>
-    req<AppConfig>('/api/config', { signal: opts?.signal }),
+  getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
   saveConfig: (cfg: AppConfig) =>
     req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
 
@@ -195,11 +197,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ code_or_url, draft }),
     }),
-  importRcloneConf: (
-    rclone_conf: string,
-    read_only_lock = true,
-    auto_add_team_drives = true
-  ) =>
+  importRcloneConf: (rclone_conf: string, read_only_lock = true, auto_add_team_drives = true) =>
     req<{ accounts_added: number; drives_added: number }>('/api/accounts/import-rclone', {
       method: 'POST',
       body: JSON.stringify({ rclone_conf, read_only_lock, auto_add_team_drives }),
@@ -367,9 +365,10 @@ export const api = {
     const qs = new URLSearchParams();
     if (driveAdminAccountId) qs.set('drive_admin_account_id', driveAdminAccountId);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return req<
-      { email: string; drive_names: string[]; source: string; manage_url: string }[]
-    >(`/api/sa-provision/free-groups${suffix}`, { signal: opts?.signal });
+    return req<{ email: string; drive_names: string[]; source: string; manage_url: string }[]>(
+      `/api/sa-provision/free-groups${suffix}`,
+      { signal: opts?.signal }
+    );
   },
   cleanupSaProvision: (payload: SaCleanupReq) =>
     req<SaCleanupReport>('/api/sa-provision/cleanup', {
@@ -428,10 +427,8 @@ export const api = {
     req<SyncExecutionStats[]>(`/api/drives/${id}/incremental?dry_run=${dryRun}`, {
       method: 'POST',
     }),
-  registerWatch: (id: string) =>
-    req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'POST' }),
-  stopWatch: (id: string) =>
-    req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'DELETE' }),
+  registerWatch: (id: string) => req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'POST' }),
+  stopWatch: (id: string) => req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'DELETE' }),
   browseTree: (driveId: string, parentId = '', opts?: ApiRequestOptions) =>
     req<{ parent_id: string; current_path: string; items: CloudNode[] }>(
       `/api/drives/${driveId}/browse?parent_id=${encodeURIComponent(parentId)}`,
@@ -455,8 +452,7 @@ export const api = {
       body: JSON.stringify({ sqlite_path, account_id }),
     }),
 
-  listTasks: (opts?: ApiRequestOptions) =>
-    req<SyncTask[]>('/api/tasks', { signal: opts?.signal }),
+  listTasks: (opts?: ApiRequestOptions) => req<SyncTask[]>('/api/tasks', { signal: opts?.signal }),
   createTask: (t: SyncTask) =>
     req<SyncTask>('/api/tasks', { method: 'POST', body: JSON.stringify(t) }),
   updateTask: (id: string, t: SyncTask) =>
@@ -490,11 +486,7 @@ export const api = {
   rotateWorkflowToken: (id: string) =>
     req<WorkflowDefinition>(`/api/workflows/${id}/rotate-token`, { method: 'POST' }),
   deleteWorkflow: (id: string) => req(`/api/workflows/${id}`, { method: 'DELETE' }),
-  runWorkflow: (
-    id: string,
-    entry_node_ids: string[] = [],
-    payload: Record<string, unknown> = {}
-  ) =>
+  runWorkflow: (id: string, entry_node_ids: string[] = [], payload: Record<string, unknown> = {}) =>
     req<WorkflowRunRecord>(`/api/workflows/${id}/run`, {
       method: 'POST',
       body: JSON.stringify({ entry_node_ids, payload }),
@@ -570,8 +562,7 @@ export const api = {
   getLogs: (opts?: ApiRequestOptions) =>
     req<RealtimeLogEvent[]>('/api/logs', { signal: opts?.signal }),
   clearMemLogs: () => req<{ ok: boolean }>('/api/logs/clear-mem', { method: 'POST' }),
-  clearFileLogs: () =>
-    req<{ removed_files: number }>('/api/logs/clear-files', { method: 'POST' }),
+  clearFileLogs: () => req<{ removed_files: number }>('/api/logs/clear-files', { method: 'POST' }),
   listHistory: (opts?: ApiRequestOptions) =>
     req<[string, SyncExecutionStats][]>('/api/history', { signal: opts?.signal }),
 
@@ -636,12 +627,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  fmRename: (payload: {
-    medium: string;
-    drive_id?: string;
-    item_id: string;
-    new_name: string;
-  }) =>
+  fmRename: (payload: { medium: string; drive_id?: string; item_id: string; new_name: string }) =>
     req<{ ok: boolean }>('/api/fm/rename', {
       method: 'POST',
       body: JSON.stringify(payload),

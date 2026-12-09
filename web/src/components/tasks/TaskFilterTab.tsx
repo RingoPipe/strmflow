@@ -34,9 +34,7 @@ export function TaskFilterTab({
       <FormRow label="排除关键词" fullWidth tip="路径包含任一关键词则跳过生成，分号分隔">
         <FieldInput
           value={editing.exclude_keywords}
-          onChange={(e) =>
-            onChange({ ...editing, exclude_keywords: e.target.value })
-          }
+          onChange={(e) => onChange({ ...editing, exclude_keywords: e.target.value })}
           placeholder="sample;预告;@eaDir"
           className={inputCls}
         />

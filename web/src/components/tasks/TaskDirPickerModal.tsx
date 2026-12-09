@@ -19,11 +19,10 @@ export function TaskDirPickerModal({
 }) {
   const [checkedDirs, setCheckedDirs] = useState<Record<string, TaskFolderMapping>>({});
 
-  const { currentPath, breadcrumbs, items, loading, browse } =
-    useCloudTreeBrowser<CloudNode>({
-      initialRootId: driveId,
-      onError: (err) => notify('error', err.message),
-    });
+  const { currentPath, breadcrumbs, items, loading, browse } = useCloudTreeBrowser<CloudNode>({
+    initialRootId: driveId,
+    onError: (err) => notify('error', err.message),
+  });
 
   useEffect(() => {
     setCheckedDirs({});
@@ -59,11 +58,7 @@ export function TaskDirPickerModal({
           <span className="text-xs text-ink-muted mr-auto">
             已勾选 {Object.keys(checkedDirs).length} 个文件夹
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className={btnSecondaryCls}
-          >
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             取消
           </button>
           <button

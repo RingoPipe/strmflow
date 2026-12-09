@@ -32,14 +32,8 @@ import {
   selectCls,
 } from './UiPrimitives';
 import { CopySaEmailsBox } from './accounts/CopySaEmailsBox';
-import {
-  GcpApiEnableCard,
-  isGcpApiDisabledError,
-} from './accounts/GcpApiEnableCard';
-import {
-  SaAuthModeConfigurator,
-  type SaDriveRoleOption,
-} from './accounts/SaAuthModeConfigurator';
+import { GcpApiEnableCard, isGcpApiDisabledError } from './accounts/GcpApiEnableCard';
+import { SaAuthModeConfigurator, type SaDriveRoleOption } from './accounts/SaAuthModeConfigurator';
 import { SaProvisionReceipt } from './accounts/SaProvisionReceipt';
 import {
   filterGcpCapableAccounts,
@@ -81,9 +75,7 @@ export function SaAutoProvisionTab({
   // Step 1: SA Source
   const [sourceMode, setSourceMode] = useState<'generate' | 'existing_pool'>('generate');
   const gcpCapableAccounts = useMemo(() => filterGcpCapableAccounts(accounts), [accounts]);
-  const [gcpAccountId, setGcpAccountId] = useState<string>(
-    () => gcpCapableAccounts[0]?.id || ''
-  );
+  const [gcpAccountId, setGcpAccountId] = useState<string>(() => gcpCapableAccounts[0]?.id || '');
   const selectedGcpAccount = useMemo(
     () => oauthAccounts.find((a) => a.id === gcpAccountId),
     [oauthAccounts, gcpAccountId]
@@ -275,9 +267,7 @@ export function SaAutoProvisionTab({
     <div className="space-y-4">
       <Toolbar
         left={
-          <span className="text-xs text-ink-muted">
-            通过官方 REST API 自动签发 SA 并归入号池
-          </span>
+          <span className="text-xs text-ink-muted">通过官方 REST API 自动签发 SA 并归入号池</span>
         }
         right={
           <>
@@ -481,9 +471,7 @@ export function SaAutoProvisionTab({
                         {projects.map((p) => (
                           <option key={p.project_id} value={p.project_id}>
                             {p.project_id} · {p.name}
-                            {p.existing_sa_count != null
-                              ? ` (已有 ${p.existing_sa_count} SA)`
-                              : ''}
+                            {p.existing_sa_count != null ? ` (已有 ${p.existing_sa_count} SA)` : ''}
                           </option>
                         ))}
                       </select>
@@ -537,7 +525,9 @@ export function SaAutoProvisionTab({
                     min={1}
                     max={100}
                     value={saCount}
-                    onChange={(e) => setSaCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                    onChange={(e) =>
+                      setSaCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))
+                    }
                     className={`${inputCls} w-24 font-mono text-xs`}
                   />
                   <span className="text-xs text-ink-muted">
@@ -549,8 +539,9 @@ export function SaAutoProvisionTab({
                   <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                     <div>
-                      高风控预警：该项目签发后 SA 总数将达到{' '}
-                      <b>{projectedProjectSas} 个</b>（超过 50 个安全建议线），容易触发 GCP 滥用审查或项目冻结！强烈建议勾选上方「新建 GCP 项目」分摊。
+                      高风控预警：该项目签发后 SA 总数将达到 <b>{projectedProjectSas} 个</b>（超过
+                      50 个安全建议线），容易触发 GCP 滥用审查或项目冻结！强烈建议勾选上方「新建 GCP
+                      项目」分摊。
                     </div>
                   </div>
                 ) : projectedProjectSas > 30 ? (
@@ -564,7 +555,10 @@ export function SaAutoProvisionTab({
                 ) : (
                   <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
                     <Check className="h-3.5 w-3.5 shrink-0" />
-                    <span>安全水位：该项目签发后预计 {projectedProjectSas} 个 SA（位于 20～30 推荐甜蜜点内）。</span>
+                    <span>
+                      安全水位：该项目签发后预计 {projectedProjectSas} 个 SA（位于 20～30
+                      推荐甜蜜点内）。
+                    </span>
                   </div>
                 )}
               </div>
@@ -685,7 +679,9 @@ export function SaAutoProvisionTab({
             selectedDriveIds={selectedDriveIds}
             onSelectedDriveIdsChange={setSelectedDriveIds}
             fallbackFreeGroupScanAccountId={gcpAccountId}
-            checkPoolId={sourceMode === 'existing_pool' ? existingPoolId : targetPoolId || undefined}
+            checkPoolId={
+              sourceMode === 'existing_pool' ? existingPoolId : targetPoolId || undefined
+            }
             notify={notify}
           />
 

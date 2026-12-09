@@ -10,10 +10,7 @@ export const DEFAULT_VIRTUAL_INITIAL_RECT: Rect = { width: 800, height: 480 };
 export function observeVirtualElementRect<
   TScrollElement extends Element,
   TItemElement extends Element,
->(
-  instance: Virtualizer<TScrollElement, TItemElement>,
-  cb: (rect: Rect) => void
-) {
+>(instance: Virtualizer<TScrollElement, TItemElement>, cb: (rect: Rect) => void) {
   const element = instance.scrollElement;
   if (!element) return;
 
@@ -44,10 +41,7 @@ export function observeVirtualElementRect<
  * layout measurement returns 0 (e.g. headless jsdom or hidden containers),
  * preventing row collapse and infinite resize loops.
  */
-export function measureVirtualElement<
-  TScrollElement extends Element,
-  TItemElement extends Element,
->(
+export function measureVirtualElement<TScrollElement extends Element, TItemElement extends Element>(
   element: TItemElement,
   entry: ResizeObserverEntry | undefined,
   instance: Virtualizer<TScrollElement, TItemElement>

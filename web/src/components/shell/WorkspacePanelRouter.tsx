@@ -21,15 +21,11 @@ const DashboardPanel = lazy(() =>
 const OAuthStudioPanel = lazy(() =>
   import('../OAuthStudioPanel').then((m) => ({ default: m.OAuthStudioPanel }))
 );
-const DrivesPanel = lazy(() =>
-  import('../DrivesPanel').then((m) => ({ default: m.DrivesPanel }))
-);
+const DrivesPanel = lazy(() => import('../DrivesPanel').then((m) => ({ default: m.DrivesPanel })));
 const FileManagerPanel = lazy(() =>
   import('../FileManagerPanel').then((m) => ({ default: m.FileManagerPanel }))
 );
-const TasksPanel = lazy(() =>
-  import('../TasksPanel').then((m) => ({ default: m.TasksPanel }))
-);
+const TasksPanel = lazy(() => import('../TasksPanel').then((m) => ({ default: m.TasksPanel })));
 const WorkflowsPanel = lazy(() =>
   import('../WorkflowsPanel').then((m) => ({ default: m.WorkflowsPanel }))
 );

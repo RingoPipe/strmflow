@@ -20,8 +20,7 @@ export function hasOrgGroupScope(acc: GoogleAccount): boolean {
 export function hasDriveWriteScope(acc: GoogleAccount): boolean {
   const sc = (acc.oauth_scopes || '').toLowerCase();
   return (
-    (sc.includes('/auth/drive') && !sc.includes('drive.readonly')) ||
-    (!sc && !acc.read_only_lock)
+    (sc.includes('/auth/drive') && !sc.includes('drive.readonly')) || (!sc && !acc.read_only_lock)
   );
 }
 
@@ -45,17 +44,12 @@ export function filterRwAdminAccounts(accounts: GoogleAccount[]): GoogleAccount[
   return accounts.filter((a) => isOAuthAccount(a) && a.enabled !== false && !a.read_only_lock);
 }
 
-export function findDefaultDriveAdminAccount(
-  accounts: GoogleAccount[]
-): GoogleAccount | undefined {
+export function findDefaultDriveAdminAccount(accounts: GoogleAccount[]): GoogleAccount | undefined {
   const oauth = filterOAuthAccounts(accounts);
   return oauth.find(hasDriveWriteScope) || oauth.find((a) => !a.read_only_lock);
 }
 
-export function filterSharedDrives(
-  drives: DriveRecord[],
-  excludeRoot = false
-): DriveRecord[] {
+export function filterSharedDrives(drives: DriveRecord[], excludeRoot = false): DriveRecord[] {
   return drives.filter((d) => d.is_team_drive && (!excludeRoot || d.drive_id !== 'root'));
 }
 

@@ -50,7 +50,9 @@ export function useDriveTree({
 }: UseDriveTreeParams) {
   const confirmDialog = useConfirm();
   const [subTab, setSubTab] = useState<'list' | 'tree' | 'duplicates'>('list');
-  const [pendingJobs, setPendingJobs] = useState<Record<string, { label: string; startedAt: number }>>({});
+  const [pendingJobs, setPendingJobs] = useState<
+    Record<string, { label: string; startedAt: number }>
+  >({});
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -306,9 +308,7 @@ export function useDriveTree({
   const duplicates = dupSummary?.groups ?? [];
   const filteredDuplicates = useMemo(
     () =>
-      dupFilter === 'all'
-        ? duplicates
-        : duplicates.filter((g) => g.conflict_kind === dupFilter),
+      dupFilter === 'all' ? duplicates : duplicates.filter((g) => g.conflict_kind === dupFilter),
     [duplicates, dupFilter]
   );
 

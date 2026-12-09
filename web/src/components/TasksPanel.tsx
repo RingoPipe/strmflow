@@ -101,10 +101,10 @@ export function TasksPanel({
       mode === 'full_local'
         ? '本地挂载扫描'
         : mode === 'incremental_api'
-        ? '增量同步'
-        : duplicatePolicy === 'force_generate'
-        ? '树同步（强制生成重名项）'
-        : '按目录树同步';
+          ? '增量同步'
+          : duplicatePolicy === 'force_generate'
+            ? '树同步（强制生成重名项）'
+            : '按目录树同步';
     const label = dryRun ? `演练 · ${modeName}` : modeName;
     setDryRunMenu(null);
     setRunningTaskId(task.id);
@@ -167,9 +167,7 @@ export function TasksPanel({
   const taskForReport = report
     ? reportCtx?.task || tasks.find((x) => x.id === report.task_id) || null
     : null;
-  const pickerDrive = pickerDriveId
-    ? drives.find((d) => d.drive_id === pickerDriveId)
-    : undefined;
+  const pickerDrive = pickerDriveId ? drives.find((d) => d.drive_id === pickerDriveId) : undefined;
 
   return (
     <div className="space-y-4">
@@ -250,10 +248,7 @@ export function TasksPanel({
               (m) => m.cloud_path && m.cloud_path !== '/'
             );
             const existingPaths = new Set(current.map((m) => m.cloud_path));
-            const merged = [
-              ...current,
-              ...picked.filter((p) => !existingPaths.has(p.cloud_path)),
-            ];
+            const merged = [...current, ...picked.filter((p) => !existingPaths.has(p.cloud_path))];
             setMappingsOnEditing(merged);
           }}
           onClose={() => setPickerDriveId(null)}

@@ -118,10 +118,7 @@ export function WorkflowsPanel({
     () => Object.fromEntries(drives.map((d) => [d.drive_id, d.drive_name])),
     [drives]
   );
-  const taskNameById = useMemo(
-    () => Object.fromEntries(tasks.map((t) => [t.id, t.name])),
-    [tasks]
-  );
+  const taskNameById = useMemo(() => Object.fromEntries(tasks.map((t) => [t.id, t.name])), [tasks]);
 
   const loadRuns = useCallback(async (wfId: string) => {
     runsAbortRef.current?.abort();
@@ -478,9 +475,7 @@ export function WorkflowsPanel({
 
   const selectedNode = draft?.nodes.find((n) => n.id === selectedNodeId) || null;
   const publicBase = (config.server.public_url || window.location.origin).replace(/\/+$/, '');
-  const visibleWebhookToken = draft
-    ? revealedTokens[draft.id] || draft.webhook_token || ''
-    : '';
+  const visibleWebhookToken = draft ? revealedTokens[draft.id] || draft.webhook_token || '' : '';
   const webhookUrl = draft
     ? visibleWebhookToken
       ? `${publicBase}/api/workflows/${draft.id}/trigger?token=${encodeURIComponent(visibleWebhookToken)}`
@@ -506,7 +501,8 @@ export function WorkflowsPanel({
             可视化 DAG 工作流编排
           </div>
           <p className="max-w-md text-xs text-ink-muted">
-            通过拖拽节点与连线，将定时任务、Webhook 回调、内部事件与全量拉树、树同步、重名整合、条件分支、并行刷缓存和通知自由串联。
+            通过拖拽节点与连线，将定时任务、Webhook
+            回调、内部事件与全量拉树、树同步、重名整合、条件分支、并行刷缓存和通知自由串联。
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button
