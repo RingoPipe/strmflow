@@ -19,14 +19,10 @@ pub(crate) async fn exec_rclone_refresh(
         .to_string();
 
     let logs = if path.is_empty() {
-        let mut results = Vec::new();
-        for rc in cfg_app.rclone_targets.iter().filter(|r| r.enabled) {
-            match coord.dispatcher.test_or_full_refresh_rclone(rc, true).await {
-                Ok(m) => results.push(m),
-                Err(e) => results.push(format!("Rclone [{}] 失败: {}", rc.name, e)),
-            }
-        }
-        results
+        coord
+            .dispatcher
+            .full_refresh_rclone_targets(&cfg_app.rclone_targets)
+            .await
     } else {
         let hints = vec![RcloneRefreshHint {
             path,

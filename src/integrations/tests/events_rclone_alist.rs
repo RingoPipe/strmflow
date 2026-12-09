@@ -291,3 +291,304 @@ fn test_rclone_and_alist_mapping_match_shallow_root_guard_and_cap() {
         vec!["/gd/Anime".to_string(), "/gd/Anime/Show (2026)".to_string()]
     );
 }
+
+#[tokio::test]
+async fn test_notify_rclone_concurrent_bounded_and_deterministic_order() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let target_count = IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS + 2;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let mut targets = Vec::with_capacity(target_count);
+    let mut handles = Vec::with_capacity(target_count);
+
+    for i in 0..target_count {
+        let hits_c = hits.clone();
+        let cur_c = in_flight.clone();
+        let max_c = max_in_flight.clone();
+        // Make target 0 slower than all later targets to verify deterministic log ordering.
+        let delay_ms = if i == 0 { 160 } else { 70 };
+        let app = Router::new().route(
+            "/vfs/refresh",
+            post(move || {
+                let h = hits_c.clone();
+                let cur = cur_c.clone();
+                let mx = max_c.clone();
+                async move {
+                    let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        targets.push(RcloneTarget {
+            id: format!("rc-{}", i),
+            name: format!("RC-{}", i),
+            enabled: true,
+            host: format!("http://{}", addr),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 15,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+    }
+
+    let hints = vec![RcloneRefreshHint {
+        path: "/Movies/Demo (2026)/Demo.mkv".into(),
+        is_dir: false,
+        is_deleted: false,
+    }];
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let t0 = Instant::now();
+    let logs = dispatcher.notify_rclone(&[], &targets, &hints, true).await;
+    let elapsed = t0.elapsed();
+
+    for h in handles {
+        h.abort();
+    }
+
+    assert_eq!(hits.load(Ordering::SeqCst), target_count);
+    assert_eq!(logs.len(), target_count);
+    let peak = max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        peak > 1,
+        "expected concurrent target dispatch, peak={}",
+        peak
+    );
+    assert!(
+        peak <= IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS,
+        "peak concurrency {} exceeded cap {}",
+        peak,
+        IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS
+    );
+    assert!(
+        elapsed < Duration::from_millis(550),
+        "expected parallel notify_rclone (<550ms vs serial >790ms), took {:?}",
+        elapsed
+    );
+    for (i, line) in logs.iter().enumerate() {
+        assert!(
+            line.contains(&format!("Rclone [RC-{}]", i)),
+            "expected deterministic target order at idx {}, got: {}",
+            i,
+            line
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_notify_alist_concurrent_bounded_and_deterministic_order() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let target_count = IntegrationDispatcher::MAX_CONCURRENT_ALIST_TARGETS + 2;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let mut targets = Vec::with_capacity(target_count);
+    let mut handles = Vec::with_capacity(target_count);
+
+    for i in 0..target_count {
+        let hits_c = hits.clone();
+        let cur_c = in_flight.clone();
+        let max_c = max_in_flight.clone();
+        let delay_ms = if i == 0 { 160 } else { 70 };
+        let app = Router::new().route(
+            "/api/fs/list",
+            post(move || {
+                let h = hits_c.clone();
+                let cur = cur_c.clone();
+                let mx = max_c.clone();
+                async move {
+                    let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        targets.push(AlistTarget {
+            id: format!("al-{}", i),
+            name: format!("AL-{}", i),
+            enabled: true,
+            host: format!("http://{}", addr),
+            token: "secret".into(),
+            timeout_seconds: 15,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+    }
+
+    let paths = vec![("/Movies/Demo (2026)/Demo.mkv".to_string(), false)];
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let t0 = Instant::now();
+    let logs = dispatcher.notify_alist(&targets, &paths).await;
+    let elapsed = t0.elapsed();
+
+    for h in handles {
+        h.abort();
+    }
+
+    assert_eq!(hits.load(Ordering::SeqCst), target_count);
+    assert_eq!(logs.len(), target_count);
+    let peak = max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        peak > 1,
+        "expected concurrent alist dispatch, peak={}",
+        peak
+    );
+    assert!(
+        peak <= IntegrationDispatcher::MAX_CONCURRENT_ALIST_TARGETS,
+        "peak concurrency {} exceeded cap {}",
+        peak,
+        IntegrationDispatcher::MAX_CONCURRENT_ALIST_TARGETS
+    );
+    assert!(
+        elapsed < Duration::from_millis(550),
+        "expected parallel notify_alist (<550ms vs serial >790ms), took {:?}",
+        elapsed
+    );
+    for (i, line) in logs.iter().enumerate() {
+        assert!(
+            line.contains(&format!("Alist [AL-{}]", i)),
+            "expected deterministic target order at idx {}, got: {}",
+            i,
+            line
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let target_count = IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS + 2;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let mut targets = Vec::with_capacity(target_count);
+    let mut handles = Vec::with_capacity(target_count);
+
+    for i in 0..target_count {
+        let hits_c = hits.clone();
+        let cur_c = in_flight.clone();
+        let max_c = max_in_flight.clone();
+        let delay_ms = if i == 0 { 160 } else { 70 };
+        let status = if i == 1 {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::OK
+        };
+        let app = Router::new().route(
+            "/vfs/refresh",
+            post(move || {
+                let h = hits_c.clone();
+                let cur = cur_c.clone();
+                let mx = max_c.clone();
+                async move {
+                    let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                    h.fetch_add(1, Ordering::SeqCst);
+                    status
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        targets.push(RcloneTarget {
+            id: format!("rc-full-{}", i),
+            name: format!("RC-Full-{}", i),
+            enabled: true,
+            host: format!("http://{}", addr),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 15,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+    }
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let t0 = Instant::now();
+    let logs = dispatcher.full_refresh_rclone_targets(&targets).await;
+    let elapsed = t0.elapsed();
+
+    for h in handles {
+        h.abort();
+    }
+
+    assert_eq!(hits.load(Ordering::SeqCst), target_count);
+    assert_eq!(logs.len(), target_count);
+    let peak = max_in_flight.load(Ordering::SeqCst);
+    assert!(peak > 1, "expected concurrent full refresh, peak={}", peak);
+    assert!(
+        peak <= IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS,
+        "peak concurrency {} exceeded cap {}",
+        peak,
+        IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS
+    );
+    assert!(
+        elapsed < Duration::from_millis(550),
+        "expected parallel full refresh (<550ms vs serial >790ms), took {:?}",
+        elapsed
+    );
+    for (i, line) in logs.iter().enumerate() {
+        assert!(
+            line.contains(&format!("Rclone [RC-Full-{}]", i)),
+            "expected ordered result at idx {}, got: {}",
+            i,
+            line
+        );
+        if i == 1 {
+            assert!(
+                line.contains("失败"),
+                "expected failure log for target 1: {}",
+                line
+            );
+        } else {
+            assert!(
+                line.contains("已触发全盘强制刷新"),
+                "expected success log: {}",
+                line
+            );
+        }
+    }
+}

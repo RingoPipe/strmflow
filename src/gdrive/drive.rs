@@ -633,9 +633,8 @@ impl GoogleDriveHub {
             "mimeType": "application/vnd.google-apps.folder",
             "parents": [pid],
         });
-        let val = self
-            .post_json_with_retry(acc, "https://www.googleapis.com/drive/v3/files", &q, &body)
-            .await?;
+        let url = self.drive_v3_url("/files");
+        let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
         let mut node = Self::parse_file_json(&val, drive_id)
             .ok_or_else(|| anyhow!("Failed to parse created folder node"))?;
         if node.parent_id.is_empty() {
@@ -669,7 +668,7 @@ impl GoogleDriveHub {
         if let Some(n) = new_name.filter(|s| !s.trim().is_empty()) {
             body["name"] = json!(n.trim());
         }
-        let url = format!("https://www.googleapis.com/drive/v3/files/{}/copy", file_id);
+        let url = self.drive_v3_url(&format!("/files/{}/copy", file_id));
         let val = self.post_json_with_retry(acc, &url, &q, &body).await?;
         let mut node = Self::parse_file_json(&val, drive_id)
             .ok_or_else(|| anyhow!("Failed to parse copied file node"))?;
