@@ -867,7 +867,7 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         drive_id: &str,
     ) -> Result<(bool, bool)> {
-        let url = format!("https://www.googleapis.com/drive/v3/drives/{}", drive_id);
+        let url = self.api_url(&format!("/drive/v3/drives/{}", drive_id));
         let val = self
             .get_json_with_retry(
                 acc,
@@ -891,10 +891,7 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         drive_id: &str,
     ) -> Result<Vec<DrivePermissionBrief>> {
-        let url = format!(
-            "https://www.googleapis.com/drive/v3/files/{}/permissions",
-            drive_id
-        );
+        let url = self.api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
         let mut out = Vec::new();
         let mut pt = String::new();
         for _ in 0..20 {
@@ -965,10 +962,7 @@ impl GoogleDriveHub {
         email: &str,
         role: &str,
     ) -> Result<()> {
-        let url = format!(
-            "https://www.googleapis.com/drive/v3/files/{}/permissions",
-            drive_id
-        );
+        let url = self.api_url(&format!("/drive/v3/files/{}/permissions", drive_id));
         let q = vec![
             ("supportsAllDrives", "true".to_string()),
             ("sendNotificationEmail", "false".to_string()),
@@ -989,10 +983,10 @@ impl GoogleDriveHub {
         perm_id: &str,
         role: &str,
     ) -> Result<()> {
-        let url = format!(
-            "https://www.googleapis.com/drive/v3/files/{}/permissions/{}",
+        let url = self.api_url(&format!(
+            "/drive/v3/files/{}/permissions/{}",
             drive_id, perm_id
-        );
+        ));
         let q = vec![("supportsAllDrives", "true".to_string())];
         let body = json!({ "role": role });
         let _ = self
@@ -1007,10 +1001,10 @@ impl GoogleDriveHub {
         drive_id: &str,
         perm_id: &str,
     ) -> Result<()> {
-        let url = format!(
-            "https://www.googleapis.com/drive/v3/files/{}/permissions/{}",
+        let url = self.api_url(&format!(
+            "/drive/v3/files/{}/permissions/{}",
             drive_id, perm_id
-        );
+        ));
         let q = vec![("supportsAllDrives", "true".to_string())];
         self.delete_generic_with_retry(acc, &url, &q).await
     }

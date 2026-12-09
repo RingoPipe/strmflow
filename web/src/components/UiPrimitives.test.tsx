@@ -2,8 +2,16 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
-import { Panel, TabPanel, Toolbar, UnderlineTabs } from './UiPrimitives';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  Panel,
+  SearchField,
+  SecretInput,
+  Switch,
+  TabPanel,
+  Toolbar,
+  UnderlineTabs,
+} from './UiPrimitives';
 
 function ControlledTabsHarness() {
   const [active, setActive] = useState<'one' | 'two' | 'three'>('one');
@@ -172,5 +180,100 @@ describe('UiPrimitives ARIA semantics', () => {
     expect(screen.queryByRole('heading', { level: 2 })).not.toBeInTheDocument();
     expect(screen.queryByText(/条$/)).not.toBeInTheDocument();
     expect(screen.getByText('仅左侧内容')).toBeInTheDocument();
+  });
+});
+
+describe('UiPrimitives desktop target-size and focus-visible classes', () => {
+  it('enforces 24px desktop minimums, 44px mobile minimums, focus-visible rings, and lg:pr-24 on SecretInput', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+
+    const { rerender } = render(
+      <SecretInput value="" onChange={onChange} ariaLabel="API 密钥" />
+    );
+
+    const emptyInput = screen.getByLabelText('API 密钥');
+    expect(emptyInput).toHaveClass('lg:pr-10');
+    expect(emptyInput).not.toHaveClass('lg:pr-24');
+
+    rerender(<SecretInput value="secret-token-123" onChange={onChange} ariaLabel="API 密钥" />);
+
+    const filledInput = screen.getByLabelText('API 密钥');
+    expect(filledInput).toHaveClass('pr-36', 'lg:pr-24');
+    expect(filledInput).not.toHaveClass('lg:pr-20');
+
+    const toggleBtn = screen.getByRole('button', { name: '显示' });
+    const copyBtn = screen.getByRole('button', { name: '复制' });
+    const clearBtn = screen.getByRole('button', { name: '清空' });
+
+    for (const btn of [toggleBtn, copyBtn, clearBtn]) {
+      expect(btn).toHaveClass(
+        'min-h-[44px]',
+        'min-w-[44px]',
+        'lg:min-h-6',
+        'lg:min-w-6',
+        'focus-visible:outline-none',
+        'focus-visible:ring-2',
+        'focus-visible:ring-blue-500/50'
+      );
+      expect(btn).not.toHaveClass('lg:min-h-0');
+      expect(btn).not.toHaveClass('lg:min-w-0');
+    }
+
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(toggleBtn);
+    expect(screen.getByRole('button', { name: '隐藏' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('enforces 36x24px desktop hit box and 44px mobile target on Switch while preserving compact visual track', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Switch checked={false} onChange={onChange} label="启用通知" />);
+
+    const switchBtn = screen.getByRole('switch', { name: '启用通知' });
+    expect(switchBtn).toHaveAttribute('aria-checked', 'false');
+    expect(switchBtn).toHaveClass(
+      'min-h-[44px]',
+      'min-w-[44px]',
+      'lg:min-h-6',
+      'lg:min-w-9',
+      'focus-visible:outline-none',
+      'focus-visible:ring-2',
+      'focus-visible:ring-blue-500/50'
+    );
+    expect(switchBtn).not.toHaveClass('lg:min-h-0');
+    expect(switchBtn).not.toHaveClass('lg:min-w-0');
+
+    const track = switchBtn.querySelector('span');
+    expect(track).toHaveClass('h-5', 'w-9');
+
+    await user.click(switchBtn);
+    expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it('enforces 24px desktop minimums, 44px mobile minimums, focus-visible ring, and lg:pr-8 on SearchField', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<SearchField value="Inception" onChange={onChange} label="搜索文件" />);
+
+    const input = screen.getByRole('textbox', { name: '搜索文件' });
+    expect(input).toHaveClass('pr-11', 'lg:pr-8');
+    expect(input).not.toHaveClass('lg:pr-7');
+
+    const clearBtn = screen.getByRole('button', { name: '清空搜索' });
+    expect(clearBtn).toHaveClass(
+      'min-h-[44px]',
+      'min-w-[44px]',
+      'lg:min-h-6',
+      'lg:min-w-6',
+      'focus-visible:outline-none',
+      'focus-visible:ring-2',
+      'focus-visible:ring-blue-500/50'
+    );
+    expect(clearBtn).not.toHaveClass('lg:min-h-0');
+    expect(clearBtn).not.toHaveClass('lg:min-w-0');
+
+    await user.click(clearBtn);
+    expect(onChange).toHaveBeenCalledWith('');
   });
 });

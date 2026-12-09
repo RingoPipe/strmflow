@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   FolderPlus,
@@ -11,11 +11,16 @@ import type {
   SyncTask,
 } from '../types';
 import { api, isAbortError } from '../api';
-import { AddCustomRootModal } from './FileManagerModals';
 import { Skeleton, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
 import { getErrorMessage } from '../utils/error';
+
+const AddCustomRootModal = lazy(() =>
+  import('./file-manager/modals/AddCustomRootModal').then((m) => ({
+    default: m.AddCustomRootModal,
+  }))
+);
 
 export function FileManagerPanel({
   tasks,
@@ -205,11 +210,13 @@ export function FileManagerPanel({
       )}
 
       {showAddRoot && (
-        <AddCustomRootModal
-          onClose={() => setShowAddRoot(false)}
-          onAdded={() => void loadMedia()}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <AddCustomRootModal
+            onClose={() => setShowAddRoot(false)}
+            onAdded={() => void loadMedia()}
+            notify={notify}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -488,6 +488,41 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     await user.keyboard('{Tab}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
+
+  it('renders inline directory path input with accessible focus-visible ring and border styles', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '跳转路径' }));
+    const pathInput = screen.getByRole('textbox', { name: '输入目录路径' });
+    expect(pathInput).toHaveClass(
+      'focus-visible:outline-none',
+      'focus-visible:border-blue-600',
+      'dark:focus-visible:border-blue-500',
+      'focus-visible:ring-2',
+      'focus-visible:ring-blue-500/40'
+    );
+    expect(pathInput).not.toHaveClass('focus:outline-none');
+  });
+
+  it('lazy-loads AddCustomRootModal and BatchRenameModal on demand', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    // Open lazy AddCustomRootModal from FileManagerPanel toolbar
+    await user.click(screen.getByRole('button', { name: /添加本地目录/ }));
+    expect(await screen.findByText(/添加本地常用目录/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+
+    // Select a file and open lazy BatchRenameModal from FilePaneModals
+    await user.click(screen.getByRole('checkbox', { name: '选择 Inception.mkv' }));
+    await user.click(screen.getByRole('button', { name: /智能重命名/ }));
+    expect(await screen.findByText(/智能批量重命名/)).toBeInTheDocument();
+  });
 });
 
 describe('FilePaneTable virtualization and memoized counts', () => {
