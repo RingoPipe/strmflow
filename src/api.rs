@@ -23,9 +23,9 @@ use parking_lot::Mutex;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +56,280 @@ pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_ACTIVE_SESSIONS: usize = 128;
+pub const LOGIN_VERIFY_CONCURRENCY: usize = 4;
+const LOGIN_PER_IP_WINDOW: Duration = Duration::from_secs(300);
+const LOGIN_PER_IP_MAX_FAILURES: usize = 5;
+const LOGIN_BASE_LOCKOUT_SECS: u64 = 15;
+const LOGIN_MAX_LOCKOUT_SECS: u64 = 900;
+const LOGIN_GLOBAL_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_GLOBAL_MAX_FAILURES: usize = 30;
+const LOGIN_GLOBAL_LOCKOUT_SECS: u64 = 30;
+const LOGIN_MAX_TRACKED_IPS: usize = 4096;
+const LOGIN_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+struct LoginAttemptState {
+    failures: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+    last_seen: Instant,
+}
+
+impl LoginAttemptState {
+    fn prune_failures(&mut self, now: Instant, window: Duration) {
+        while let Some(&oldest) = self.failures.front() {
+            if now.saturating_duration_since(oldest) >= window {
+                self.failures.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.locked_until.is_some_and(|until| until <= now) {
+            self.locked_until = None;
+        }
+    }
+
+    fn is_expired(&self, now: Instant, window: Duration) -> bool {
+        let locked = self.locked_until.is_some_and(|until| until > now);
+        if locked {
+            return false;
+        }
+        self.failures
+            .back()
+            .is_none_or(|&latest| now.saturating_duration_since(latest) >= window)
+    }
+}
+
+#[derive(Debug)]
+pub struct LoginRateLimiter {
+    per_ip: HashMap<IpAddr, LoginAttemptState>,
+    global_failures: VecDeque<Instant>,
+    global_locked_until: Option<Instant>,
+    last_pruned: Instant,
+    per_ip_window: Duration,
+    per_ip_max_failures: usize,
+    base_lockout_secs: u64,
+    max_lockout_secs: u64,
+    global_window: Duration,
+    global_max_failures: usize,
+    global_lockout_secs: u64,
+    max_entries: usize,
+    prune_interval: Duration,
+}
+
+impl LoginRateLimiter {
+    pub fn new() -> Self {
+        Self::with_limits(
+            LOGIN_PER_IP_WINDOW,
+            LOGIN_PER_IP_MAX_FAILURES,
+            LOGIN_BASE_LOCKOUT_SECS,
+            LOGIN_MAX_LOCKOUT_SECS,
+            LOGIN_GLOBAL_WINDOW,
+            LOGIN_GLOBAL_MAX_FAILURES,
+            LOGIN_GLOBAL_LOCKOUT_SECS,
+            LOGIN_MAX_TRACKED_IPS,
+            LOGIN_PRUNE_INTERVAL,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_limits(
+        per_ip_window: Duration,
+        per_ip_max_failures: usize,
+        base_lockout_secs: u64,
+        max_lockout_secs: u64,
+        global_window: Duration,
+        global_max_failures: usize,
+        global_lockout_secs: u64,
+        max_entries: usize,
+        prune_interval: Duration,
+    ) -> Self {
+        Self {
+            per_ip: HashMap::new(),
+            global_failures: VecDeque::new(),
+            global_locked_until: None,
+            last_pruned: Instant::now(),
+            per_ip_window,
+            per_ip_max_failures,
+            base_lockout_secs,
+            max_lockout_secs,
+            global_window,
+            global_max_failures,
+            global_lockout_secs,
+            max_entries: max_entries.max(1),
+            prune_interval,
+        }
+    }
+
+    fn remaining_retry_after_secs(until: Instant, now: Instant) -> Option<u64> {
+        if until <= now {
+            return None;
+        }
+        let rem = until.saturating_duration_since(now);
+        let secs = rem.as_secs() + u64::from(rem.subsec_nanos() > 0);
+        Some(secs.max(1))
+    }
+
+    fn prune_global(&mut self, now: Instant) {
+        while let Some(&oldest) = self.global_failures.front() {
+            if now.saturating_duration_since(oldest) >= self.global_window {
+                self.global_failures.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.global_locked_until.is_some_and(|until| until <= now) {
+            self.global_locked_until = None;
+        }
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        let window = self.per_ip_window;
+        self.per_ip.retain(|_, state| {
+            state.prune_failures(now, window);
+            !state.is_expired(now, window)
+        });
+        self.prune_global(now);
+        self.last_pruned = now;
+    }
+
+    fn maybe_prune(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_pruned) >= self.prune_interval {
+            self.prune_expired(now);
+        }
+    }
+
+    fn evict_to_capacity(&mut self, now: Instant, target_cap: usize) {
+        if self.per_ip.len() <= target_cap {
+            return;
+        }
+        self.prune_expired(now);
+        while self.per_ip.len() > target_cap {
+            // Prefer evicting the oldest unlocked entry so distributed noise cannot flush locked IPs.
+            let victim = self
+                .per_ip
+                .iter()
+                .min_by(|(ip_a, state_a), (ip_b, state_b)| {
+                    let locked_a = state_a.locked_until.is_some_and(|u| u > now);
+                    let locked_b = state_b.locked_until.is_some_and(|u| u > now);
+                    locked_a
+                        .cmp(&locked_b)
+                        .then_with(|| state_a.last_seen.cmp(&state_b.last_seen))
+                        .then_with(|| ip_a.cmp(ip_b))
+                })
+                .map(|(ip, _)| *ip);
+            let Some(ip) = victim else {
+                break;
+            };
+            self.per_ip.remove(&ip);
+        }
+    }
+
+    pub fn check_throttled(&mut self, ip: IpAddr, now: Instant) -> Option<u64> {
+        self.maybe_prune(now);
+        self.prune_global(now);
+
+        let global_wait = self
+            .global_locked_until
+            .and_then(|until| Self::remaining_retry_after_secs(until, now));
+
+        let ip_wait = self.per_ip.get_mut(&ip).and_then(|state| {
+            state.prune_failures(now, self.per_ip_window);
+            state
+                .locked_until
+                .and_then(|until| Self::remaining_retry_after_secs(until, now))
+        });
+
+        match (global_wait, ip_wait) {
+            (Some(g), Some(i)) => Some(g.max(i)),
+            (Some(g), None) => Some(g),
+            (None, Some(i)) => Some(i),
+            (None, None) => None,
+        }
+    }
+
+    pub fn record_failure(&mut self, ip: IpAddr, now: Instant) {
+        self.maybe_prune(now);
+        if !self.per_ip.contains_key(&ip) && self.per_ip.len() >= self.max_entries {
+            self.evict_to_capacity(now, self.max_entries.saturating_sub(1));
+        }
+
+        let per_ip_window = self.per_ip_window;
+        let per_ip_max_failures = self.per_ip_max_failures;
+        let base_lockout_secs = self.base_lockout_secs;
+        let max_lockout_secs = self.max_lockout_secs;
+
+        let entry = self.per_ip.entry(ip).or_insert_with(|| LoginAttemptState {
+            failures: VecDeque::new(),
+            locked_until: None,
+            last_seen: now,
+        });
+        entry.prune_failures(now, per_ip_window);
+        entry.failures.push_back(now);
+        entry.last_seen = now;
+
+        if entry.failures.len() >= per_ip_max_failures {
+            let excess = (entry.failures.len() - per_ip_max_failures).min(10) as u32;
+            let lockout_secs = base_lockout_secs
+                .saturating_mul(1u64 << excess)
+                .min(max_lockout_secs);
+            let new_until = now + Duration::from_secs(lockout_secs);
+            entry.locked_until = Some(
+                entry
+                    .locked_until
+                    .map_or(new_until, |existing| existing.max(new_until)),
+            );
+        }
+
+        self.prune_global(now);
+        self.global_failures.push_back(now);
+        if self.global_failures.len() >= self.global_max_failures {
+            let new_global_until = now + Duration::from_secs(self.global_lockout_secs);
+            self.global_locked_until = Some(
+                self.global_locked_until
+                    .map_or(new_global_until, |existing| existing.max(new_global_until)),
+            );
+        }
+    }
+
+    pub fn record_success(&mut self, ip: IpAddr) {
+        self.per_ip.remove(&ip);
+    }
+}
+
+impl Default for LoginRateLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn normalize_peer_ip(connect_info: Option<ConnectInfo<SocketAddr>>) -> IpAddr {
+    match connect_info {
+        Some(ConnectInfo(addr)) => match addr.ip() {
+            IpAddr::V4(v4) => IpAddr::V4(v4),
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(IpAddr::V4)
+                .unwrap_or(IpAddr::V6(v6)),
+        },
+        None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    }
+}
+
+fn login_rate_limited_response(retry_after_secs: u64) -> Response {
+    let retry_after = retry_after_secs.max(1);
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": "Too many login attempts; please try again later",
+            "retry_after_seconds": retry_after
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
 
 #[derive(Debug, Clone)]
 pub struct AuthSession {
@@ -161,6 +435,8 @@ pub struct ApiState {
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
+    pub login_rate_limiter: Arc<Mutex<LoginRateLimiter>>,
+    pub login_verify_semaphore: Arc<tokio::sync::Semaphore>,
     pub metrics_handle: PrometheusHandle,
     pub metrics_overrides: MetricsRuntimeOverrides,
     pub import_root: PathBuf,
@@ -770,22 +1046,63 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
 
 async fn auth_login(
     State(st): State<ApiState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     uri: Uri,
     Json(req): Json<LoginReq>,
-) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    let cfg = st.coord.db.load_config().map_err(|err| {
-        tracing::error!("Failed to load configuration in auth_login: {}", err);
-        err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Authentication configuration unavailable",
-        )
-    })?;
+) -> Response {
+    let peer_ip = normalize_peer_ip(connect_info);
+    if let Some(retry_after) = st
+        .login_rate_limiter
+        .lock()
+        .check_throttled(peer_ip, Instant::now())
+    {
+        return login_rate_limited_response(retry_after);
+    }
+
+    let permit = match Arc::clone(&st.login_verify_semaphore).try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return login_rate_limited_response(1);
+        }
+    };
+
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!("Failed to load configuration in auth_login: {}", err);
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Authentication configuration unavailable",
+            )
+            .into_response();
+        }
+    };
+
     let username_ok = !req.username.is_empty()
         && !cfg.auth.username.is_empty()
         && constant_time_eq(req.username.as_bytes(), cfg.auth.username.as_bytes());
-    let password_ok = verify_password(&req.password, &cfg.auth.password);
+    let candidate_password = req.password;
+    let stored_password = cfg.auth.password.clone();
+    let password_ok = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify_password(&candidate_password, &stored_password)
+    })
+    .await
+    {
+        Ok(ok) => ok,
+        Err(err) => {
+            tracing::error!("Password verification task failed in auth_login: {}", err);
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Authentication verification failed",
+            )
+            .into_response();
+        }
+    };
+
     if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
+        st.login_rate_limiter.lock().record_success(peer_ip);
         let session_token = generate_session_token();
         let now = Utc::now();
         let session = AuthSession {
@@ -817,9 +1134,12 @@ async fn auth_login(
             header::SET_COOKIE,
             build_session_cookie(&session_token, SESSION_TTL_SECS, secure),
         );
-        Ok(resp)
+        resp
     } else {
-        Err(err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误"))
+        st.login_rate_limiter
+            .lock()
+            .record_failure(peer_ip, Instant::now());
+        err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误").into_response()
     }
 }
 
@@ -6390,6 +6710,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -6898,6 +7222,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7100,6 +7428,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: import_root2,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7175,6 +7507,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
             metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
@@ -8194,6 +8530,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -10562,6 +10902,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: tmp.path().to_path_buf(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -10655,6 +10999,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: data_dir.clone(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -10828,6 +11176,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: rel_data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -10907,6 +11259,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -12103,6 +12459,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12240,6 +12600,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12341,6 +12705,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -14033,5 +14401,295 @@ mod tests {
         assert_eq!(png_preview_json["preview_kind"], "image");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_login_rate_limiter_per_ip_backoff_and_reset() {
+        let mut limiter = LoginRateLimiter::with_limits(
+            Duration::from_secs(300),
+            3,
+            15,
+            120,
+            Duration::from_secs(60),
+            50,
+            30,
+            16,
+            Duration::from_secs(60),
+        );
+        let base = Instant::now();
+        let ip_a = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 11));
+
+        // First two failures do not trigger lockout.
+        assert_eq!(limiter.check_throttled(ip_a, base), None);
+        limiter.record_failure(ip_a, base);
+        assert_eq!(limiter.check_throttled(ip_a, base), None);
+        limiter.record_failure(ip_a, base + Duration::from_secs(1));
+        assert_eq!(
+            limiter.check_throttled(ip_a, base + Duration::from_secs(1)),
+            None
+        );
+
+        // 3rd failure triggers 15s lockout.
+        let t_lock = base + Duration::from_secs(2);
+        limiter.record_failure(ip_a, t_lock);
+        assert_eq!(limiter.check_throttled(ip_a, t_lock), Some(15));
+        assert_eq!(
+            limiter.check_throttled(ip_a, t_lock + Duration::from_millis(9_500)),
+            Some(6)
+        );
+        // Other IP is unaffected.
+        assert_eq!(limiter.check_throttled(ip_b, t_lock), None);
+
+        // After 15s lockout expires, a 4th failure within the sliding window doubles lockout to 30s.
+        let t_after_first = t_lock + Duration::from_secs(15);
+        assert_eq!(limiter.check_throttled(ip_a, t_after_first), None);
+        limiter.record_failure(ip_a, t_after_first);
+        assert_eq!(limiter.check_throttled(ip_a, t_after_first), Some(30));
+
+        // Recording a failure for ip_b, then success for ip_a only clears ip_a.
+        limiter.record_failure(ip_b, t_after_first);
+        limiter.record_success(ip_a);
+        assert_eq!(limiter.check_throttled(ip_a, t_after_first), None);
+        assert!(limiter.per_ip.contains_key(&ip_b));
+    }
+
+    #[test]
+    fn test_login_rate_limiter_global_limit_and_memory_bounds() {
+        let mut limiter = LoginRateLimiter::with_limits(
+            Duration::from_secs(30),
+            5,
+            15,
+            120,
+            Duration::from_secs(60),
+            4,
+            25,
+            3,
+            Duration::from_secs(10),
+        );
+        let base = Instant::now();
+
+        // Distributed failures across 6 distinct IPs must respect max_entries = 3 and trigger global lockout at 4.
+        for idx in 1..=6u8 {
+            let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, idx));
+            limiter.record_failure(ip, base + Duration::from_millis(u64::from(idx) * 10));
+            assert!(
+                limiter.per_ip.len() <= 3,
+                "per_ip map exceeded max_entries cap: {}",
+                limiter.per_ip.len()
+            );
+        }
+
+        let unseen_ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 99));
+        let wait = limiter.check_throttled(unseen_ip, base + Duration::from_secs(1));
+        assert!(
+            wait.is_some_and(|secs| secs >= 24 && secs <= 25),
+            "expected global lockout Retry-After near 25s, got {:?}",
+            wait
+        );
+
+        // Advancing past both per-IP window, global window, and prune interval clears all expired entries.
+        let t_expired = base + Duration::from_secs(65);
+        assert_eq!(limiter.check_throttled(unseen_ip, t_expired), None);
+        assert!(limiter.per_ip.is_empty());
+        assert!(limiter.global_failures.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_rate_limit_429_retry_after_and_ignores_xff() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("RateLimitSecret-001!");
+        cfg.auth.api_token = "rate-limit-token-001".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let peer_a = SocketAddr::from(([203, 0, 113, 10], 40000));
+        for attempt in 0..LOGIN_PER_IP_MAX_FAILURES {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                // Spoof a different X-Forwarded-For on every attempt; must be ignored.
+                .header("x-forwarded-for", format!("10.0.0.{}", attempt + 1))
+                .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer_a));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "attempt {} should return 401 before lockout",
+                attempt + 1
+            );
+        }
+
+        // Next attempt from the same peer IP (even with a new X-Forwarded-For) must be rejected with 429 + Retry-After.
+        let mut throttled_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "10.0.0.250")
+            .body(Body::from(
+                r#"{"username":"admin","password":"RateLimitSecret-001!"}"#,
+            ))
+            .unwrap();
+        throttled_req.extensions_mut().insert(ConnectInfo(peer_a));
+        let throttled_resp = app.clone().oneshot(throttled_req).await.unwrap();
+        assert_eq!(throttled_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_after: u64 = throttled_resp
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse().ok())
+            .expect("429 response must include numeric Retry-After header");
+        assert!(retry_after >= 1);
+
+        // A different peer IP is not blocked by peer_a's per-IP lockout.
+        let peer_b = SocketAddr::from(([198, 51, 100, 20], 40001));
+        let mut other_ip_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"RateLimitSecret-001!"}"#,
+            ))
+            .unwrap();
+        other_ip_req.extensions_mut().insert(ConnectInfo(peer_b));
+        let other_resp = app.clone().oneshot(other_ip_req).await.unwrap();
+        assert_eq!(other_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_valid_login_resets_failure_counter() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("ResetCounterSecret-002!");
+        cfg.auth.api_token = "reset-counter-token-002".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let peer = SocketAddr::from(([203, 0, 113, 11], 41000));
+        // Fail (max - 1) times -> still allowed to authenticate.
+        for _ in 0..(LOGIN_PER_IP_MAX_FAILURES - 1) {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Valid login succeeds and resets the peer's failure counter.
+        let mut ok_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"ResetCounterSecret-002!"}"#,
+            ))
+            .unwrap();
+        ok_req.extensions_mut().insert(ConnectInfo(peer));
+        let ok_resp = app.clone().oneshot(ok_req).await.unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert!(ok_resp.headers().contains_key(header::SET_COOKIE));
+
+        // Peer gets a fresh window of failures before hitting 429.
+        for attempt in 0..LOGIN_PER_IP_MAX_FAILURES {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "post-reset failure {} should return 401",
+                attempt + 1
+            );
+        }
+
+        let mut locked_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+            .unwrap();
+        locked_req.extensions_mut().insert(ConnectInfo(peer));
+        let locked_resp = app.clone().oneshot(locked_req).await.unwrap();
+        assert_eq!(locked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(locked_resp.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_saturated_concurrency_returns_429_without_blocking() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("SemaphoreSecret-003!");
+        cfg.auth.api_token = "semaphore-token-003".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let sem = Arc::clone(&state.login_verify_semaphore);
+        let app = build_router(state);
+
+        // Saturate all login verification permits.
+        let held_permits = sem
+            .acquire_many_owned(LOGIN_VERIFY_CONCURRENCY as u32)
+            .await
+            .expect("acquire all login_verify_semaphore permits");
+
+        let peer = SocketAddr::from(([203, 0, 113, 12], 42000));
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"SemaphoreSecret-003!"}"#,
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+
+        let resp = tokio::time::timeout(Duration::from_secs(2), app.clone().oneshot(req))
+            .await
+            .expect("saturated login must return 429 immediately without blocking")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+
+        // Releasing permits allows login to proceed normally.
+        drop(held_permits);
+        let mut retry_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"SemaphoreSecret-003!"}"#,
+            ))
+            .unwrap();
+        retry_req.extensions_mut().insert(ConnectInfo(peer));
+        let retry_resp = app.oneshot(retry_req).await.unwrap();
+        assert_eq!(retry_resp.status(), StatusCode::OK);
     }
 }
