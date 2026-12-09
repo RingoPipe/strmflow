@@ -329,10 +329,12 @@ pub struct SyncCoordinator {
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
 }
 
 pub struct ActiveJobGuard {
     id: String,
+    kind: String,
     state: Arc<Mutex<ActiveJobsState>>,
     control: Arc<JobControl>,
 }
@@ -349,9 +351,12 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
-        let mut state = self.state.lock();
-        state.jobs.retain(|j| j.id != self.id);
-        state.controls.remove(&self.id);
+        {
+            let mut state = self.state.lock();
+            state.jobs.retain(|j| j.id != self.id);
+            state.controls.remove(&self.id);
+        }
+        crate::metrics::dec_active_job(&self.kind);
     }
 }
 
@@ -652,7 +657,13 @@ impl SyncCoordinator {
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            allowed_local_roots: Vec::new(),
         }
+    }
+
+    pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.allowed_local_roots = roots;
+        self
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
@@ -695,8 +706,10 @@ impl SyncCoordinator {
             state.jobs.push(job);
             state.controls.insert(id.clone(), control.clone());
         }
+        crate::metrics::inc_active_job(kind);
         ActiveJobGuard {
             id,
+            kind: kind.to_string(),
             state: self.active_jobs.clone(),
             control,
         }
@@ -968,45 +981,39 @@ impl SyncCoordinator {
                     .await;
             }
             if !item.downstream_events.is_empty() {
-                for m in self
-                    .dispatcher
-                    .notify_emby_changes(
-                        &item.cfg.emby_servers,
-                        &item.downstream_events,
-                        &item.protected_roots,
-                    )
-                    .await
-                {
-                    self.emit_log("INFO", "Emby", m);
-                }
-                for m in self
-                    .dispatcher
-                    .notify_outbound_webhooks(
-                        &item.cfg.outbound_webhooks,
-                        &item.task_name,
-                        &item.drive_id,
-                        &item.downstream_events,
-                        &item.protected_roots,
-                    )
-                    .await
-                {
-                    self.emit_log("INFO", "Webhook", m);
-                }
                 let summary = IntegrationDispatcher::format_tree_summary(
                     &item.summary_title,
                     &item.stats,
                     &item.downstream_events,
                 );
-                let _ = self
-                    .dispatcher
-                    .broadcast_notification(
+                let proxy_client = self.gdrive.get_client();
+                let (emby_logs, webhook_logs, _notify_logs) = tokio::join!(
+                    self.dispatcher.notify_emby_changes(
+                        &item.cfg.emby_servers,
+                        &item.downstream_events,
+                        &item.protected_roots,
+                    ),
+                    self.dispatcher.notify_outbound_webhooks(
+                        &item.cfg.outbound_webhooks,
+                        &item.task_name,
+                        &item.drive_id,
+                        &item.downstream_events,
+                        &item.protected_roots,
+                    ),
+                    self.dispatcher.broadcast_notification(
                         &item.cfg,
-                        &self.gdrive.get_client(),
+                        &proxy_client,
                         &item.broadcast_event,
                         &item.broadcast_title,
                         &summary,
-                    )
-                    .await;
+                    ),
+                );
+                for m in emby_logs {
+                    self.emit_log("INFO", "Emby", m);
+                }
+                for m in webhook_logs {
+                    self.emit_log("INFO", "Webhook", m);
+                }
             }
         }
     }
@@ -2393,6 +2400,7 @@ impl SyncCoordinator {
             let (new_token, raw_changes) = match fetch_res {
                 Ok(pair) => pair,
                 Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
+                    crate::metrics::record_sync_incremental_overflow();
                     if trigger_source == "PreTreeSyncCatchup" {
                         return Err(e);
                     }
@@ -2827,6 +2835,16 @@ impl SyncCoordinator {
                     );
                     let _ = self.db.upsert_task(&task);
                     let _ = self.db.append_history(&rep);
+                    let outcome = if !rep.errors.is_empty() {
+                        "error"
+                    } else {
+                        "success"
+                    };
+                    crate::metrics::record_sync_run(
+                        "incremental",
+                        outcome,
+                        rep.duration_ms as f64 / 1000.0,
+                    );
                 }
                 all_reports.push(rep);
             }
@@ -5396,6 +5414,22 @@ impl SyncCoordinator {
                 };
                 let _ = self.db.upsert_task(&task);
                 let _ = self.db.append_history(&stats);
+                let sync_mode = match mode {
+                    SyncTriggerMode::FullTree => "full_tree",
+                    SyncTriggerMode::FullLocal => "full_local",
+                    SyncTriggerMode::IncrementalApi => "incremental",
+                    SyncTriggerMode::RealtimeWebhook => "realtime_webhook",
+                };
+                let outcome = if !stats.errors.is_empty() {
+                    "error"
+                } else {
+                    "success"
+                };
+                crate::metrics::record_sync_run(
+                    sync_mode,
+                    outcome,
+                    stats.duration_ms as f64 / 1000.0,
+                );
                 self.emit_log(
                     "SUCCESS",
                     "TaskSync",
@@ -5628,6 +5662,7 @@ impl SyncCoordinator {
     }
 
     pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
+        let t0 = Instant::now();
         let batch = self
             .db
             .take_pending_approval(batch_id)?
@@ -5697,7 +5732,18 @@ impl SyncCoordinator {
             }
         }
         drop(drive_guard);
+        stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats)?;
+        let outcome = if !stats.errors.is_empty() {
+            "error"
+        } else {
+            "success"
+        };
+        crate::metrics::record_sync_run(
+            "approval_execute",
+            outcome,
+            stats.duration_ms as f64 / 1000.0,
+        );
         self.emit_log(
             "SUCCESS",
             "DeleteGuard",
@@ -12889,6 +12935,156 @@ mod tests {
                 .start_page_token,
             "tok_150",
             "start_page_token must advance to pending_window_token once all healthy tasks succeed"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
+        use axum::{http::StatusCode, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let emby_hits = Arc::new(AtomicUsize::new(0));
+        let webhook_hits = Arc::new(AtomicUsize::new(0));
+        let notify_hits = Arc::new(AtomicUsize::new(0));
+
+        let app = Router::new()
+            .route(
+                "/emby/Library/Media/Updated",
+                post({
+                    let h = emby_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/webhook",
+                post({
+                    let h = webhook_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/notify",
+                post({
+                    let h = notify_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{}", addr);
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_dispatch_concurrent_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "e1".into(),
+            name: "EmbyMain".into(),
+            enabled: true,
+            host: base_url.clone(),
+            public_host: String::new(),
+            api_key: "key".into(),
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            time_delay: 0,
+            path_mappings: vec![],
+        });
+        cfg.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "w1".into(),
+            name: "HookMain".into(),
+            enabled: true,
+            url: format!("{}/webhook", base_url),
+            format: WebhookFormat::NativeJson,
+            custom_body_template: String::new(),
+            secret: String::new(),
+            clear_secret: false,
+            headers: HashMap::new(),
+            timeout_seconds: 10,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            regex_mappings: vec![],
+            path_mappings: vec![],
+        });
+        cfg.custom_notify.enabled = true;
+        cfg.custom_notify.name = "NotifyMain".into();
+        cfg.custom_notify.url = format!("{}/notify", base_url);
+
+        let item = PendingTaskDownstream {
+            cfg,
+            task_name: "TaskConcurrent".into(),
+            drive_id: "drv-1".into(),
+            protected_roots: vec!["/strm/Movies".into()],
+            downstream_events: vec![DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Drive/Movies/Demo (2026)/Demo.mkv".into(),
+                local_path: "/strm/Movies/Demo (2026)/Demo.strm".into(),
+                file_size: 1024,
+            }],
+            summary_title: "同步完成".into(),
+            broadcast_event: "sync_task".into(),
+            broadcast_title: "StrmFlow 同步报告".into(),
+            stats: SyncExecutionStats {
+                task_id: "t1".into(),
+                task_name: "TaskConcurrent".into(),
+                mode: "incremental".into(),
+                duration_ms: 42,
+                strm_created: 1,
+                ..Default::default()
+            },
+            extra_broadcasts: Vec::new(),
+        };
+
+        let t0 = Instant::now();
+        coord.dispatch_pending_downstream(vec![item]).await;
+        let elapsed = t0.elapsed();
+
+        server_handle.abort();
+
+        assert!(
+            elapsed < Duration::from_millis(380),
+            "post-sync Emby, webhook, and notification stages (180ms each) must run concurrently (<380ms), took {:?}",
+            elapsed
+        );
+        assert_eq!(emby_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(webhook_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 1);
+
+        let logs: Vec<_> = coord.log_ring.lock().iter().cloned().collect();
+        let emby_pos = logs.iter().position(|l| l.scope == "Emby").expect("Emby log emitted");
+        let webhook_pos = logs.iter().position(|l| l.scope == "Webhook").expect("Webhook log emitted");
+        assert!(
+            emby_pos < webhook_pos,
+            "Emby logs must be emitted before Webhook logs"
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

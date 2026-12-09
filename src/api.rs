@@ -3,10 +3,11 @@ use crate::filemanager;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::{EmbyTestResult, IntegrationDispatcher};
 use crate::metadata::gc_after_strm_deleted;
+use crate::metrics::MetricsRuntimeOverrides;
 use crate::models::*;
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, Query, State},
+    extract::{ConnectInfo, MatchedPath, Path as AxumPath, Query, State},
     http::{header, HeaderMap, Request, StatusCode, Uri},
     middleware::{self, Next},
     response::{
@@ -17,12 +18,14 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
+use metrics_exporter_prometheus::PrometheusHandle;
 use parking_lot::Mutex;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -156,7 +159,10 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
+    pub metrics_handle: PrometheusHandle,
+    pub metrics_overrides: MetricsRuntimeOverrides,
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
@@ -172,7 +178,19 @@ fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Valu
     err_resp(StatusCode::BAD_REQUEST, e.to_string())
 }
 
-pub fn build_router(state: ApiState) -> Router {
+fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    if filemanager::is_access_denied_error(&msg) {
+        err_resp(StatusCode::FORBIDDEN, msg)
+    } else {
+        err_resp(StatusCode::BAD_REQUEST, msg)
+    }
+}
+
+pub fn build_router(mut state: ApiState) -> Router {
+    if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
+        state.coord.allowed_local_roots = state.allowed_local_roots.clone();
+    }
     let protected_api = Router::new()
         .route("/overview", get(get_overview))
         .route("/jobs/active", get(list_active_jobs))
@@ -295,6 +313,7 @@ pub fn build_router(state: ApiState) -> Router {
         ));
 
     Router::new()
+        .route("/metrics", get(get_metrics))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/status", get(auth_status))
@@ -303,8 +322,120 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/workflows/:id/trigger", post(trigger_workflow_webhook))
         .nest("/api", protected_api)
         .route("/gd-webhook", post(handle_gd_webhook))
+        .route_layer(middleware::from_fn(http_metrics_middleware))
         .fallback(fallback_router)
         .with_state(state)
+}
+
+async fn http_metrics_middleware(req: Request<Body>, next: Next) -> Response {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+
+    // Exclude Prometheus self-scrapes from HTTP request metrics to avoid feedback loops.
+    if route == "/metrics" {
+        return next.run(req).await;
+    }
+
+    let method = crate::metrics::normalize_http_method(req.method().as_str());
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status_class = crate::metrics::http_status_class(resp.status().as_u16());
+    crate::metrics::record_http_request(method, route, status_class, started.elapsed());
+    resp
+}
+
+async fn get_metrics(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
+    // Non-blocking read from in-memory RwLock config cache (never touches SQLite writer Mutex).
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Metrics endpoint failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+
+    let enabled = st
+        .metrics_overrides
+        .enabled
+        .unwrap_or(cfg.server.metrics_enabled);
+    if !enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let is_loopback = connect_info
+        .map(|ConnectInfo(addr)| match addr.ip() {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        })
+        .unwrap_or(false);
+
+    let loopback_only = st
+        .metrics_overrides
+        .loopback_only
+        .unwrap_or(cfg.server.metrics_loopback_only);
+    if loopback_only && !is_loopback {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let configured_metrics_token = st
+        .metrics_overrides
+        .token
+        .as_deref()
+        .unwrap_or(cfg.server.metrics_token.as_str())
+        .trim();
+    let required_token: Option<&str> = if !configured_metrics_token.is_empty() {
+        Some(configured_metrics_token)
+    } else if cfg.auth.enabled {
+        // When no dedicated metrics_token is configured and auth is enabled,
+        // require auth.api_token on all interfaces including loopback so local
+        // reverse proxies (127.0.0.1/::1) cannot expose /metrics unauthenticated
+        // (fails closed if auth.api_token is empty).
+        Some(cfg.auth.api_token.as_str())
+    } else {
+        None
+    };
+
+    if let Some(expected_token) = required_token {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if expected_token.is_empty()
+            || !constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+        {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Unauthorized",
+            )
+                .into_response();
+        }
+    }
+
+    crate::metrics::refresh_scrape_gauges(st.coord.started_at, st.coord.db.wal_size_bytes());
+    let body = st.metrics_handle.render();
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 fn generate_session_token() -> String {
@@ -959,6 +1090,7 @@ fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.auth.api_token.clear();
     cfg.oauth_draft.client_id.clear();
     cfg.oauth_draft.client_secret.clear();
+    cfg.server.metrics_token.clear();
     cfg.server.gd_webhook_secret.clear();
     cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
     cfg.emby_webhook.callback_secret.clear();
@@ -1068,6 +1200,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
     }
+    if incoming.server.metrics_token.trim().is_empty() {
+        incoming.server.metrics_token = existing.server.metrics_token.clone();
+    }
     if incoming.telegram.bot_token.trim().is_empty() {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
@@ -1129,6 +1264,37 @@ async fn put_config(
 ) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
     let cfg = merge_preserved_config_secrets(incoming, &existing);
+
+    for root in &cfg.file_manager_roots {
+        if !root.path.trim().is_empty() {
+            filemanager::validate_configured_local_root(&st.coord, &root.path, false)
+                .map_err(fm_err)?;
+        }
+    }
+    let new_default_strm = cfg.strm_defaults.default_strm_output_root.trim();
+    if !new_default_strm.is_empty() {
+        let unchanged_default =
+            new_default_strm == existing.strm_defaults.default_strm_output_root.trim();
+        if !unchanged_default {
+            filemanager::validate_configured_local_root(&st.coord, new_default_strm, false)
+                .map_err(fm_err)?;
+        } else {
+            let p = std::path::Path::new(new_default_strm);
+            if filemanager::is_protected_system_path(p)
+                || filemanager::is_in_data_dir(&st.coord, p)
+            {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{}禁止将受保护的系统目录或数据目录 '{}' 设为默认 STRM 输出目录",
+                        filemanager::ACCESS_DENIED_PREFIX,
+                        new_default_strm
+                    ),
+                ));
+            }
+        }
+    }
+
     st.coord
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
@@ -4006,10 +4172,26 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().map_err(internal_err)?))
 }
 
+fn validate_task_local_roots(
+    coord: &SyncCoordinator,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if !task.strm_output_dir.trim().is_empty() {
+        filemanager::validate_configured_local_root(coord, &task.strm_output_dir, false)
+            .map_err(fm_err)?;
+    }
+    if !task.local_mount_root.trim().is_empty() {
+        filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
+            .map_err(fm_err)?;
+    }
+    Ok(())
+}
+
 async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_task_local_roots(&st.coord, &task)?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
@@ -4024,6 +4206,7 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_task_local_roots(&st.coord, &task)?;
     task.id = id;
     st.coord.db.upsert_task(&task).map_err(internal_err)?;
     st.coord
@@ -5109,16 +5292,13 @@ async fn fm_add_root(
     if raw_path.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    let p = PathBuf::from(raw_path);
-    if !p.exists() || !p.is_dir() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            format!("目录 '{}' 不存在或不是文件夹", raw_path),
-        ));
-    }
-    let norm_path = raw_path.replace('\\', "/");
+    let canon = filemanager::validate_configured_local_root(&st.coord, raw_path, true)
+        .map_err(fm_err)?;
+
+    let norm_path = filemanager::path_to_display_slash(&canon);
     let label = if req.name.trim().is_empty() {
-        p.file_name()
+        canon
+            .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| norm_path.clone())
@@ -5130,7 +5310,7 @@ async fn fm_add_root(
     if cfg
         .file_manager_roots
         .iter()
-        .any(|r| r.path.replace('\\', "/") == norm_path)
+        .any(|r| filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path)
     {
         return Err(err_resp(StatusCode::BAD_REQUEST, "该目录已存在于收藏根目录中"));
     }
@@ -5163,7 +5343,7 @@ async fn fm_list_dir(
 ) -> ApiResult<filemanager::FmListResp> {
     let resp = filemanager::list_directory(&st.coord, &q)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5175,7 +5355,7 @@ async fn fm_search(
     let resp = tokio::task::spawn_blocking(move || filemanager::search_files(&coord, &q))
         .await
         .map_err(|e| internal_err(anyhow::anyhow!("文件搜索任务异常: {}", e)))?
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5185,7 +5365,7 @@ async fn fm_mkdir(
 ) -> ApiResult<filemanager::FmEntry> {
     let entry = filemanager::mkdir(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(entry))
 }
 
@@ -5195,7 +5375,7 @@ async fn fm_rename(
 ) -> ApiResult<serde_json::Value> {
     filemanager::rename_item(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5203,7 +5383,7 @@ async fn fm_batch_rename_preview(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmBatchRenamePreviewReq>,
 ) -> ApiResult<Vec<filemanager::FmBatchRenamePreviewRow>> {
-    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(internal_err)?;
+    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(fm_err)?;
     Ok(Json(rows))
 }
 
@@ -5213,7 +5393,7 @@ async fn fm_batch_rename_execute(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::execute_batch_rename(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -5223,7 +5403,7 @@ async fn fm_delete(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::delete_items(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -5233,7 +5413,7 @@ async fn fm_copy(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::transfer_items(&st.coord, &req, false)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -5243,7 +5423,7 @@ async fn fm_move(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::transfer_items(&st.coord, &req, true)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -5253,7 +5433,7 @@ async fn fm_preview(
 ) -> ApiResult<filemanager::FmPreviewResp> {
     let resp = filemanager::preview_file(&st.coord, &q)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5263,7 +5443,7 @@ async fn fm_save_content(
 ) -> ApiResult<serde_json::Value> {
     filemanager::save_file_content(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5280,7 +5460,7 @@ async fn fm_raw_file(
             bytes,
         )
             .into_response(),
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => fm_err(e).into_response(),
     }
 }
 
@@ -5290,7 +5470,7 @@ async fn fm_sync_selected(
 ) -> ApiResult<filemanager::FmSyncSelectedResp> {
     let res = filemanager::sync_selected_from_cloud(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
@@ -5304,7 +5484,7 @@ async fn fm_compare_strm(
     })
     .await
     .map_err(|e| internal_err(anyhow::anyhow!("STRM 对账任务异常: {}", e)))?
-    .map_err(internal_err)?;
+    .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5314,17 +5494,20 @@ async fn fm_notify_refresh(
 ) -> ApiResult<filemanager::FmOpResult> {
     let res = filemanager::notify_refresh_paths(&st.coord, &req)
         .await
-        .map_err(internal_err)?;
+        .map_err(fm_err)?;
     Ok(Json(res))
 }
 
 async fn fm_local_organize(
+    State(st): State<ApiState>,
     Json(req): Json<filemanager::FmLocalOrganizeReq>,
 ) -> ApiResult<filemanager::FmLocalOrganizeResp> {
-    let resp = tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&req))
-        .await
-        .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
-        .map_err(internal_err)?;
+    let coord = st.coord.clone();
+    let resp =
+        tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&coord, &req))
+            .await
+            .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
+            .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5531,6 +5714,835 @@ mod tests {
         assert_eq!(st4, "transient_error");
     }
 
+    #[tokio::test]
+    async fn test_api_fm_root_confinement_and_add_root_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("media_base");
+        let allowed_root = allow_base.join("library");
+        let addable_sub = allow_base.join("extra_root");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(allowed_root.join("nested")).unwrap();
+        std::fs::create_dir_all(&addable_sub).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let allowed_file = allowed_root.join("hello.txt");
+        std::fs::write(&allowed_file, "hello-world").unwrap();
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, "host-secret").unwrap();
+
+        #[cfg(unix)]
+        let symlink_escape = {
+            let p = allowed_root.join("escape_link.txt");
+            std::os::unix::fs::symlink(&outside_file, &p).unwrap();
+            p
+        };
+        #[cfg(unix)]
+        let symlink_dir_escape = {
+            let p = allowed_root.join("escape_dir");
+            std::os::unix::fs::symlink(&outside_dir, &p).unwrap();
+            p
+        };
+
+        let db_path = data_dir.join("strmflow.db");
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "root-lib".into(),
+            name: "Library".into(),
+            path: allowed_root.to_string_lossy().to_string(),
+        });
+        db.save_config(&cfg).unwrap();
+
+        // Seed a minimal DriveRecord for /fm/sync and /fm/compare-strm
+        db.upsert_account(&GoogleAccount {
+            id: "acc-fm".into(),
+            name: "Test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-fm".into(),
+            account_id: "acc-fm".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        })
+        .unwrap();
+
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: vec![allow_base.clone()],
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        };
+        let app = build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        let assert_rejected = |status: reqwest::StatusCode, label: &str| {
+            assert!(
+                status == reqwest::StatusCode::BAD_REQUEST
+                    || status == reqwest::StatusCode::FORBIDDEN,
+                "expected 400 or 403 for {}, got {}",
+                label,
+                status
+            );
+        };
+
+        // 1. POST /api/fm/roots policy tests
+        let r_data = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Data", "path": data_dir.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_data.status(), reqwest::StatusCode::FORBIDDEN);
+
+        #[cfg(unix)]
+        {
+            let r_sys = client
+                .post(format!("{}/api/fm/roots", base))
+                .json(&json!({ "name": "Etc", "path": "/etc" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        #[cfg(windows)]
+        {
+            let r_sys = client
+                .post(format!("{}/api/fm/roots", base))
+                .json(&json!({ "name": "CDrive", "path": "C:\\" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        let r_out = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Outside", "path": outside_dir.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_ok = client
+            .post(format!("{}/api/fm/roots", base))
+            .json(&json!({ "name": "Extra", "path": addable_sub.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_ok.status(), reqwest::StatusCode::OK);
+
+        // Build disallowed path variants: outside, `..` traversal, data_dir, and symlink escape
+        let traversal_file = format!("{}/../../outside/secret.txt", allowed_root.display());
+        let traversal_dir = format!("{}/../../outside", allowed_root.display());
+        let mut bad_files = vec![
+            outside_file.to_string_lossy().to_string(),
+            traversal_file.clone(),
+            db_path.to_string_lossy().to_string(),
+        ];
+        let mut bad_dirs = vec![
+            outside_dir.to_string_lossy().to_string(),
+            traversal_dir.clone(),
+            data_dir.to_string_lossy().to_string(),
+        ];
+        #[cfg(unix)]
+        {
+            bad_files.push(symlink_escape.to_string_lossy().to_string());
+            bad_dirs.push(symlink_dir_escape.to_string_lossy().to_string());
+        }
+
+        // 2. GET /api/fm/raw
+        for p in &bad_files {
+            let resp = client
+                .get(format!("{}/api/fm/raw", base))
+                .query(&[("medium", "local"), ("item_id", p.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/raw {}", p));
+        }
+        let ok_raw = client
+            .get(format!("{}/api/fm/raw", base))
+            .query(&[
+                ("medium", "local"),
+                ("item_id", allowed_file.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_raw.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_raw.text().await.unwrap(), "hello-world");
+
+        // 3. GET /api/fm/preview
+        for p in &bad_files {
+            let resp = client
+                .get(format!("{}/api/fm/preview", base))
+                .query(&[("medium", "local"), ("item_id", p.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/preview {}", p));
+        }
+        let ok_prev = client
+            .get(format!("{}/api/fm/preview", base))
+            .query(&[
+                ("medium", "local"),
+                ("item_id", allowed_file.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_prev.status(), reqwest::StatusCode::OK);
+
+        // 4. GET /api/fm/list
+        for d in &bad_dirs {
+            let resp = client
+                .get(format!("{}/api/fm/list", base))
+                .query(&[("medium", "local"), ("path", d.as_str())])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/list {}", d));
+        }
+        let ok_list = client
+            .get(format!("{}/api/fm/list", base))
+            .query(&[
+                ("medium", "local"),
+                ("path", allowed_root.to_string_lossy().as_ref()),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_list.status(), reqwest::StatusCode::OK);
+
+        // 5. GET /api/fm/search
+        for d in &bad_dirs {
+            let resp = client
+                .get(format!("{}/api/fm/search", base))
+                .query(&[("medium", "local"), ("root_path", d.as_str()), ("q", "secret")])
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("GET /api/fm/search {}", d));
+        }
+        let ok_search = client
+            .get(format!("{}/api/fm/search", base))
+            .query(&[
+                ("medium", "local"),
+                ("root_path", allowed_root.to_string_lossy().as_ref()),
+                ("q", "hello"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_search.status(), reqwest::StatusCode::OK);
+
+        // 6. PUT /api/fm/file-content (save_file_content)
+        for p in &bad_files {
+            let resp = client
+                .put(format!("{}/api/fm/file-content", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_id": p,
+                    "content": "pwned"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("PUT /api/fm/file-content {}", p));
+        }
+        let new_allowed_file = allowed_root.join("created.txt");
+        let ok_save = client
+            .put(format!("{}/api/fm/file-content", base))
+            .json(&json!({
+                "medium": "local",
+                "item_id": new_allowed_file.to_string_lossy(),
+                "content": "saved-ok"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_save.status(), reqwest::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&new_allowed_file).unwrap(), "saved-ok");
+
+        // 7. POST /api/fm/mkdir
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/mkdir", base))
+                .json(&json!({
+                    "medium": "local",
+                    "parent_path": d,
+                    "name": "evil_sub"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/mkdir {}", d));
+        }
+        let ok_mkdir = client
+            .post(format!("{}/api/fm/mkdir", base))
+            .json(&json!({
+                "medium": "local",
+                "parent_path": allowed_root.to_string_lossy(),
+                "name": "good_sub"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_mkdir.status(), reqwest::StatusCode::OK);
+
+        // 8. POST /api/fm/rename
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/rename", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_id": p,
+                    "new_name": "renamed.txt"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/rename {}", p));
+        }
+        let ok_rename = client
+            .post(format!("{}/api/fm/rename", base))
+            .json(&json!({
+                "medium": "local",
+                "item_id": new_allowed_file.to_string_lossy(),
+                "new_name": "created_renamed.txt"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_rename.status(), reqwest::StatusCode::OK);
+
+        // 9. POST /api/fm/batch-rename/execute
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/batch-rename/execute", base))
+                .json(&json!({
+                    "medium": "local",
+                    "items": [{
+                        "id": p,
+                        "old_name": "secret.txt",
+                        "new_name": "hacked.txt",
+                        "changed": true,
+                        "conflict": null
+                    }]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/batch-rename/execute {}", p));
+        }
+
+        // 10. POST /api/fm/delete
+        for p in &bad_files {
+            let resp = client
+                .post(format!("{}/api/fm/delete", base))
+                .json(&json!({
+                    "medium": "local",
+                    "item_ids": [p]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/delete {}", p));
+        }
+        assert!(outside_file.exists());
+
+        // 11. POST /api/fm/copy & POST /api/fm/move
+        for p in &bad_files {
+            let resp_cp = client
+                .post(format!("{}/api/fm/copy", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [p],
+                    "dst_path": allowed_root.join("nested").to_string_lossy()
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_cp.status(), &format!("POST /api/fm/copy src {}", p));
+
+            let resp_mv = client
+                .post(format!("{}/api/fm/move", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [p],
+                    "dst_path": allowed_root.join("nested").to_string_lossy()
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_mv.status(), &format!("POST /api/fm/move src {}", p));
+        }
+        for d in &bad_dirs {
+            let resp_cp = client
+                .post(format!("{}/api/fm/copy", base))
+                .json(&json!({
+                    "src_medium": "local",
+                    "dst_medium": "local",
+                    "item_ids": [allowed_file.to_string_lossy()],
+                    "dst_path": d
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp_cp.status(), &format!("POST /api/fm/copy dst {}", d));
+        }
+
+        // 12. POST /api/fm/sync (sync_selected_from_cloud)
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/sync", base))
+                .json(&json!({
+                    "drive_id": "drv-fm",
+                    "item_ids": [],
+                    "output_dir": d,
+                    "dry_run": true
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/sync {}", d));
+        }
+        let ok_sync = client
+            .post(format!("{}/api/fm/sync", base))
+            .json(&json!({
+                "drive_id": "drv-fm",
+                "item_ids": [],
+                "output_dir": allowed_root.join("sync_out").to_string_lossy(),
+                "dry_run": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_sync.status(), reqwest::StatusCode::OK);
+
+        // 13. POST /api/fm/compare-strm
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/compare-strm", base))
+                .json(&json!({
+                    "drive_id": "drv-fm",
+                    "local_strm_dir": d
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/compare-strm {}", d));
+        }
+        let ok_cmp = client
+            .post(format!("{}/api/fm/compare-strm", base))
+            .json(&json!({
+                "drive_id": "drv-fm",
+                "local_strm_dir": allowed_root.to_string_lossy()
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_cmp.status(), reqwest::StatusCode::OK);
+
+        // 14. POST /api/fm/local-organize
+        for d in &bad_dirs {
+            let resp = client
+                .post(format!("{}/api/fm/local-organize", base))
+                .json(&json!({
+                    "root_path": d,
+                    "dry_run": true
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_rejected(resp.status(), &format!("POST /api/fm/local-organize {}", d));
+        }
+        let ok_org = client
+            .post(format!("{}/api/fm/local-organize", base))
+            .json(&json!({
+                "root_path": allowed_root.to_string_lossy(),
+                "dry_run": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_org.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
+        // Part A: Explicit STRMFLOW_ALLOWED_LOCAL_ROOTS enforces confinement on PUT /api/config & POST/PUT /api/tasks
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("media_base");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allow_base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        db.save_config(&cfg).unwrap();
+
+        db.upsert_account(&GoogleAccount {
+            id: "acc-pol".into(),
+            name: "Test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-pol".into(),
+            account_id: "acc-pol".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        })
+        .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allow_base.clone()]);
+        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: vec![allow_base.clone()],
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        };
+        let app = build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        // 1. PUT /api/config rejects file_manager_roots outside allowlist
+        let mut bad_cfg = db.load_config().unwrap();
+        bad_cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-out".into(),
+            name: "Out".into(),
+            path: outside_dir.to_string_lossy().to_string(),
+        });
+        let r_cfg_out = client
+            .put(format!("{}/api/config", base))
+            .json(&bad_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cfg_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2. PUT /api/config rejects modified default_strm_output_root outside allowlist
+        let mut bad_default_cfg = db.load_config().unwrap();
+        bad_default_cfg.strm_defaults.default_strm_output_root =
+            outside_dir.to_string_lossy().to_string();
+        let r_def_out = client
+            .put(format!("{}/api/config", base))
+            .json(&bad_default_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_def_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. PUT /api/config accepts valid non-existent subdir under allow_base
+        let mut ok_cfg = db.load_config().unwrap();
+        ok_cfg.strm_defaults.default_strm_output_root =
+            allow_base.join("default_strm").to_string_lossy().to_string();
+        let r_cfg_ok = client
+            .put(format!("{}/api/config", base))
+            .json(&ok_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cfg_ok.status(), reqwest::StatusCode::OK);
+
+        // 4. POST /api/tasks rejects strm_output_dir and local_mount_root outside allowlist
+        let make_task = |strm_dir: String, mount_dir: String| SyncTask {
+            id: "t-policy".into(),
+            name: "PolicyTask".into(),
+            enabled: true,
+            drive_id: "drv-pol".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv-pol".into(),
+            local_mount_root: mount_dir,
+            strm_output_dir: strm_dir,
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let r_task_bad_strm = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_bad_strm.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_task_bad_mnt = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(
+                allow_base.join("strm_ok").to_string_lossy().to_string(),
+                outside_dir.to_string_lossy().to_string(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_bad_mnt.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 5. POST /api/tasks accepts non-existent strm_output_dir under allow_base, and initial /fm/compare-strm succeeds
+        let initial_strm_dir = allow_base.join("new_task_strm");
+        let r_task_ok = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(
+                initial_strm_dir.to_string_lossy().to_string(),
+                String::new(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_ok.status(), reqwest::StatusCode::OK);
+
+        // PUT /api/tasks/:id rejects updating to outside_dir
+        let r_task_put_bad = client
+            .put(format!("{}/api/tasks/t-policy", base))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_put_bad.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Initial compare-strm against non-existent configured task strm_output_dir succeeds (not 403)
+        let r_cmp = client
+            .post(format!("{}/api/fm/compare-strm", base))
+            .json(&json!({
+                "drive_id": "drv-pol",
+                "cloud_folder_id": "drv-pol",
+                "local_strm_dir": initial_strm_dir.to_string_lossy(),
+                "task_id": "t-policy"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cmp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+
+        // Part B: Unset STRMFLOW_ALLOWED_LOCAL_ROOTS allows non-system, non-data_dir roots via POST /api/fm/roots
+        let tmp2 = tempfile::tempdir().unwrap();
+        let data_dir2 = tmp2.path().join("data");
+        let custom_mount = tmp2.path().join("custom_rclone_mount");
+        std::fs::create_dir_all(&data_dir2).unwrap();
+        std::fs::create_dir_all(&custom_mount).unwrap();
+
+        let db2 = crate::db::Database::open(&data_dir2.join("strmflow.db")).unwrap();
+        let mut cfg2 = db2.load_config().unwrap();
+        cfg2.auth.enabled = false;
+        db2.save_config(&cfg2).unwrap();
+
+        let coord2 = SyncCoordinator::new(
+            db2,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let import_root2 = coord2.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
+        let app2 = build_router(ApiState {
+            coord: coord2,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root: import_root2,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+        });
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, app2).await;
+        });
+        let base2 = format!("http://{}", addr2);
+
+        // Legitimate custom mount succeeds when STRMFLOW_ALLOWED_LOCAL_ROOTS is unset
+        let r_custom = client
+            .post(format!("{}/api/fm/roots", base2))
+            .json(&json!({ "name": "Rclone", "path": custom_mount.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_custom.status(), reqwest::StatusCode::OK);
+
+        // Data dir and protected system roots are STILL rejected with 403
+        let r_data2 = client
+            .post(format!("{}/api/fm/roots", base2))
+            .json(&json!({ "name": "Data", "path": data_dir2.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_data2.status(), reqwest::StatusCode::FORBIDDEN);
+
+        #[cfg(unix)]
+        {
+            let r_sys2 = client
+                .post(format!("{}/api/fm/roots", base2))
+                .json(&json!({ "name": "Etc", "path": "/etc" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys2.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+        #[cfg(windows)]
+        {
+            let r_sys2 = client
+                .post(format!("{}/api/fm/roots", base2))
+                .json(&json!({ "name": "CDrive", "path": "C:\\" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys2.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        server2.abort();
+    }
+
     fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
@@ -5541,7 +6553,10 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
                 .unwrap_or_else(|_| tmp.path().to_path_buf()),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -6548,7 +7563,11 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
             import_root,
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -6909,6 +7928,472 @@ mod tests {
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
         );
+    }
+
+    async fn call_router(
+        state: ApiState,
+        req: Request<Body>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut app = build_router(state);
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("router call");
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("read response body");
+        (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn parse_prom_metric_value(body: &str, line_prefix: &str) -> Option<f64> {
+        body.lines()
+            .find(|l| !l.starts_with('#') && l.starts_with(line_prefix))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok())
+    }
+
+    #[tokio::test]
+    async fn test_metrics_endpoint_auth_loopback_and_overrides() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        // Enable UI auth with a DIFFERENT token to verify /metrics is decoupled from auth_guard_middleware.
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "ui-only-token".to_string();
+        cfg.server.metrics_enabled = true;
+        cfg.server.metrics_token = "prom-scrape-secret".to_string();
+        cfg.server.metrics_loopback_only = false;
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Missing bearer token -> 401
+        let req_no_auth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, hdrs, _) = call_router(state.clone(), req_no_auth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        // 2. UI token (wrong for /metrics) -> 401
+        let req_ui_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer ui-only-token")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_ui_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Matching metrics bearer token -> 200 with Prometheus content-type
+        let req_ok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (st, hdrs, body) = call_router(state.clone(), req_ok).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/plain; version=0.0.4; charset=utf-8")
+        );
+        assert!(body.contains("strmflow_process_uptime_seconds"));
+
+        // 4. Loopback-only restriction: non-loopback rejected with 401, loopback accepted with 200
+        let mut loopback_state = state.clone();
+        loopback_state.metrics_overrides.loopback_only = Some(true);
+
+        let mut req_remote = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        req_remote
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 45678))));
+        let (st, _, _) = call_router(loopback_state.clone(), req_remote).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let mut req_local = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        req_local
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45678))));
+        let (st, _, _) = call_router(loopback_state, req_local).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 5. Disabled via CLI override -> 404
+        let mut disabled_state = state.clone();
+        disabled_state.metrics_overrides.enabled = Some(false);
+        let req_disabled = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(disabled_state, req_disabled).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 6. Secret redaction & preservation on blank update
+        let redacted = redact_config(cfg.clone());
+        assert!(redacted.server.metrics_token.is_empty());
+        let preserved = merge_preserved_config_secrets(redacted, &cfg);
+        assert_eq!(preserved.server.metrics_token, "prom-scrape-secret");
+    }
+
+    #[tokio::test]
+    async fn test_metrics_endpoint_fail_closed_defaults() {
+        // Legacy serialized ServerConfig without metrics_* fields must deserialize fail-closed.
+        let legacy_server: ServerConfig = serde_json::from_value(json!({
+            "public_url": "",
+            "gd_webhook_path": "/gd-webhook",
+            "gd_webhook_secret": "sec"
+        }))
+        .unwrap();
+        assert!(legacy_server.metrics_enabled);
+        assert!(legacy_server.metrics_loopback_only);
+        assert!(legacy_server.metrics_token.is_empty());
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        assert!(cfg.auth.enabled);
+        assert!(cfg.server.metrics_loopback_only);
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Unauthenticated scrape with no ConnectInfo -> 401
+        let req_no_ci = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_no_ci).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 2. Unauthenticated scrape from remote IP -> 401
+        let mut req_remote_unauth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_remote_unauth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55555))));
+        let (st, _, _) = call_router(state.clone(), req_remote_unauth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Default config (metrics_loopback_only = true, metrics_token = "", auth.enabled = true):
+        //    unauthenticated loopback clients (IPv4, IPv6, and IPv4-mapped IPv6) are rejected with
+        //    401 + WWW-Authenticate (preventing local reverse proxy bypass), while loopback clients
+        //    with Bearer auth.api_token succeed with 200.
+        let v4_mapped_loopback = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        for peer in [
+            SocketAddr::from(([127, 0, 0, 1], 55556)),
+            SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 55559)),
+            SocketAddr::new(std::net::IpAddr::V6(v4_mapped_loopback), 55560),
+        ] {
+            let mut req_unauth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_unauth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(state.clone(), req_unauth).await;
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "expected 401 for unauthenticated loopback peer {}",
+                peer
+            );
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+
+            let mut req_auth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", cfg.auth.api_token),
+                )
+                .body(Body::empty())
+                .unwrap();
+            req_auth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, _, body) = call_router(state.clone(), req_auth).await;
+            assert_eq!(
+                st,
+                StatusCode::OK,
+                "expected 200 for authenticated loopback peer {}",
+                peer
+            );
+            assert!(body.contains("strmflow_process_uptime_seconds"));
+        }
+
+        // 4. Authenticated with auth.api_token from remote IP -> still 401 due to default loopback_only
+        let mut req_remote_auth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_remote_auth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55557))));
+        let (st, _, _) = call_router(state.clone(), req_remote_auth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 5. Explicit metrics_loopback_only = false + empty metrics_token + auth.enabled = true:
+        //    unauthenticated requests (remote, missing ConnectInfo, and loopback) are rejected with
+        //    401 + WWW-Authenticate, while valid auth.api_token succeeds.
+        let mut non_loopback_state = state.clone();
+        non_loopback_state.metrics_overrides.loopback_only = Some(false);
+        let mut req_remote_no_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_remote_no_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55562))));
+        let (st, hdrs, _) = call_router(non_loopback_state.clone(), req_remote_no_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        let req_no_ci_unauth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(non_loopback_state.clone(), req_no_ci_unauth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let mut req_remote_api_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_remote_api_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55563))));
+        let (st, _, _) = call_router(non_loopback_state.clone(), req_remote_api_tok).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let mut req_loopback_no_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_loopback_no_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 55564))));
+        let (st, hdrs, _) = call_router(non_loopback_state, req_loopback_no_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        // 6. Auth enabled with empty api_token and empty metrics_token ->
+        //    fail closed (401) for both remote and loopback clients.
+        let tmp_empty = tempfile::TempDir::new().unwrap();
+        let mut empty_tok_cfg = AppConfig::default();
+        empty_tok_cfg.auth.enabled = true;
+        empty_tok_cfg.auth.api_token.clear();
+        empty_tok_cfg.server.metrics_loopback_only = false;
+        let empty_tok_state = build_test_api_state(tmp_empty.path(), &empty_tok_cfg);
+        for peer in [
+            SocketAddr::from(([203, 0, 113, 10], 55561)),
+            SocketAddr::from(([127, 0, 0, 1], 55565)),
+        ] {
+            let mut req_empty = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_empty.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(empty_tok_state.clone(), req_empty).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+        }
+
+        // 7. Explicit opt-out: auth disabled + loopback_only disabled + no metrics_token -> 200
+        let tmp_open = tempfile::TempDir::new().unwrap();
+        let mut open_cfg = AppConfig::default();
+        open_cfg.auth.enabled = false;
+        open_cfg.server.metrics_loopback_only = false;
+        let open_state = build_test_api_state(tmp_open.path(), &open_cfg);
+        let req_open = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(open_state, req_open).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Trigger HTTP middleware on both outer and nested routes
+        let req_auth_status = Request::builder()
+            .method("GET")
+            .uri("/api/auth/status")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_auth_status).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let req_sys_status = Request::builder()
+            .method("GET")
+            .uri("/api/system/status")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_sys_status).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 2. Trigger Google Drive metrics (AccountCallGuard, rate slot wait, retries, pool error)
+        let call_ok = state.coord.gdrive.begin_account_call("acc_metrics_1");
+        call_ok.mark_success();
+        let call_err = state.coord.gdrive.begin_account_call("acc_metrics_1");
+        call_err.mark_error();
+        state.coord.gdrive.record_pool_error(
+            "acc_metrics_1",
+            "drv_metrics_1",
+            crate::gdrive::PoolErrorKind::RateLimited,
+            10,
+            "429 rateLimitExceeded",
+        );
+        crate::metrics::record_gdrive_rate_slot_wait(Duration::from_millis(25));
+        crate::metrics::record_gdrive_retry("GET", "429");
+        crate::metrics::record_gdrive_retry("POST", "403_rate_limit");
+        crate::metrics::record_gdrive_retry("PATCH", "5xx");
+
+        // 3. Trigger Sync & Workflow metrics
+        crate::metrics::record_sync_run("full_tree", "success", 1.25);
+        crate::metrics::record_workflow_run("success", 0.42);
+
+        // 4. Trigger SQLite reader, writer, and pending approval batch gauge
+        let _ = state.coord.db.list_drives().unwrap();
+        let batch = PendingApprovalBatch {
+            id: "batch-metrics-test".into(),
+            task_id: "task-1".into(),
+            task_name: "Task 1".into(),
+            created_at: Utc::now(),
+            reason: "test".into(),
+            delete_strm_paths: vec!["/tmp/a.strm".into()],
+            delete_folder_paths: vec![],
+        };
+        state.coord.db.save_pending_approval(&batch).unwrap();
+
+        // Scrape /metrics (default config requires loopback peer + auth.api_token when metrics_token is unset)
+        let mut req_metrics = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_metrics
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45679))));
+        let (st, _, body) = call_router(state.clone(), req_metrics).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Clean up pending approval batch
+        let _ = state.coord.db.take_pending_approval("batch-metrics-test");
+
+        // Verify all expected metric families appear in Prometheus output
+        for expected in [
+            "strmflow_http_requests_total",
+            "strmflow_http_request_duration_seconds_bucket",
+            "strmflow_gdrive_api_calls_total",
+            "strmflow_gdrive_api_call_duration_seconds_bucket",
+            "strmflow_gdrive_rate_slot_wait_seconds_bucket",
+            "strmflow_gdrive_retries_total",
+            "strmflow_gdrive_pool_errors_total",
+            "strmflow_sync_runs_total",
+            "strmflow_sync_duration_seconds_bucket",
+            "strmflow_workflow_runs_total",
+            "strmflow_workflow_duration_seconds_bucket",
+            "strmflow_pending_approval_batches",
+            "strmflow_sqlite_reader_wait_seconds_bucket",
+            "strmflow_sqlite_active_readers",
+            "strmflow_sqlite_writer_wait_seconds_bucket",
+            "strmflow_sqlite_wal_size_bytes",
+            "strmflow_process_uptime_seconds",
+        ] {
+            assert!(
+                body.contains(expected),
+                "expected metric `{}` in /metrics output:\n{}",
+                expected,
+                body
+            );
+        }
+
+        // Verify matched route patterns are recorded and /metrics self-scrapes are excluded
+        assert!(body.contains("route=\"/api/auth/status\""));
+        assert!(body.contains("route=\"/api/system/status\""));
+        assert!(!body.contains("route=\"/metrics\""));
+
+        // Verify every exported sample line uses `strmflow_` prefix and snake_case naming
+        for line in body.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let metric_name = line
+                .split(|c| c == '{' || c == ' ')
+                .next()
+                .unwrap_or("");
+            assert!(
+                metric_name.starts_with("strmflow_"),
+                "metric `{}` must start with strmflow_",
+                metric_name
+            );
+            assert!(
+                metric_name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "metric `{}` must be snake_case",
+                metric_name
+            );
+        }
     }
 
     #[test]
@@ -8091,6 +9576,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_active_job_guard_gauge_tracks_lifecycle_to_zero() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let kind = "metrics_test_job";
+        let prefix = format!("strmflow_active_jobs{{kind=\"{}\"}}", kind);
+
+        let guard = state
+            .coord
+            .begin_job(kind, "t1", "Target 1", "Testing", "running");
+        let body_active = state.metrics_handle.render();
+        assert_eq!(
+            parse_prom_metric_value(&body_active, &prefix),
+            Some(1.0),
+            "active job gauge should be 1 while ActiveJobGuard is alive"
+        );
+
+        drop(guard);
+        let body_after = state.metrics_handle.render();
+        assert_eq!(
+            parse_prom_metric_value(&body_after, &prefix),
+            Some(0.0),
+            "active job gauge should return to 0 when ActiveJobGuard is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_incremental_overflow_counter_monotonic_beyond_500_history_cap() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Fill sync_history beyond the 500-row cap
+        for i in 0..505usize {
+            let stats = SyncExecutionStats {
+                task_id: format!("task-{}", i),
+                task_name: "CapTest".into(),
+                mode: "incremental".into(),
+                ..Default::default()
+            };
+            state.coord.db.append_history(&stats).unwrap();
+        }
+        let (_, hist_total) = state.coord.db.count_completed_runs().unwrap();
+        assert_eq!(hist_total, 500, "sync_history should remain capped at 500");
+
+        let before = parse_prom_metric_value(
+            &state.metrics_handle.render(),
+            "strmflow_sync_incremental_overflow_total",
+        )
+        .unwrap_or(0.0);
+
+        // Simulate INCREMENTAL_BACKLOG_OVERFLOW fallback after history cap is reached
+        crate::metrics::record_sync_incremental_overflow();
+
+        let after = parse_prom_metric_value(
+            &state.metrics_handle.render(),
+            "strmflow_sync_incremental_overflow_total",
+        )
+        .unwrap_or(0.0);
+        assert_eq!(
+            after,
+            before + 1.0,
+            "strmflow_sync_incremental_overflow_total must increment monotonically beyond 500-row history cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Hold an active SQLite write transaction on Database.writer
+        let writer_guard = state.coord.db.lock_writer_raw();
+        writer_guard.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let mut req = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45680))));
+        let scrape_fut = call_router(state.clone(), req);
+        let (st, _, body) = tokio::time::timeout(Duration::from_millis(500), scrape_fut)
+            .await
+            .expect("GET /metrics must not block on held SQLite writer Mutex");
+
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("strmflow_sqlite_wal_size_bytes"));
+        assert!(body.contains("strmflow_process_uptime_seconds"));
+
+        writer_guard.execute_batch("ROLLBACK").unwrap();
+        drop(writer_guard);
+    }
+
+    #[tokio::test]
     async fn test_import_bench_db_confinement_readonly_and_name_validation() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let data_dir = tmp.path().join("data");
@@ -8301,6 +9887,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            allowed_local_roots: Vec::new(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),

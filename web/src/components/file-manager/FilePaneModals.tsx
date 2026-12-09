@@ -1,4 +1,3 @@
-import { Loader2 } from 'lucide-react';
 import {
   BatchRenameModal,
   CompareStrmModal,
@@ -7,13 +6,9 @@ import {
   SyncCloudModal,
   TargetDirPickerModal,
 } from '../FileManagerModals';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
-import type { FilePaneController } from './useFilePane';
+import { MkdirModal } from './modals/MkdirModal';
+import { SingleRenameModal } from './modals/SingleRenameModal';
+import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
   const {
@@ -58,75 +53,25 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
 
   return (
     <>
-      {/* Inline Mkdir Modal */}
       {showMkdir && (
-        <Modal
-          title="新建文件夹"
-          widthCls="max-w-sm"
-          onClose={() => !mkdirBusy && setShowMkdir(false)}
-          footer={
-            <>
-              <button type="button" onClick={() => setShowMkdir(false)} disabled={mkdirBusy} className={btnSecondaryCls}>
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={mkdirBusy || !mkdirName.trim()}
-                onClick={(e) => void handleMkdir(e)}
-                className={btnPrimaryCls}
-              >
-                {mkdirBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                创建
-              </button>
-            </>
-          }
-        >
-          <form onSubmit={(e) => void handleMkdir(e)}>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">文件夹名称</label>
-            <input
-              value={mkdirName}
-              onChange={(e) => setMkdirName(e.target.value)}
-              autoFocus
-              placeholder="输入名称"
-              className={inputCls}
-            />
-          </form>
-        </Modal>
+        <MkdirModal
+          name={mkdirName}
+          busy={mkdirBusy}
+          onNameChange={setMkdirName}
+          onSubmit={handleMkdir}
+          onClose={() => setShowMkdir(false)}
+        />
       )}
 
-      {/* Inline Single Rename Modal */}
       {renameTarget && (
-        <Modal
-          title="重命名"
-          widthCls="max-w-md"
-          onClose={() => !renameBusy && setRenameTarget(null)}
-          footer={
-            <>
-              <button type="button" onClick={() => setRenameTarget(null)} disabled={renameBusy} className={btnSecondaryCls}>
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={renameBusy || !renameDraft.trim() || renameDraft.trim() === renameTarget.name}
-                onClick={(e) => void handleSingleRename(e)}
-                className={btnPrimaryCls}
-              >
-                {renameBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                确定
-              </button>
-            </>
-          }
-        >
-          <form onSubmit={(e) => void handleSingleRename(e)} className="space-y-2">
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400">新名称</label>
-            <input
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              autoFocus
-              className={`${inputCls} font-mono`}
-            />
-          </form>
-        </Modal>
+        <SingleRenameModal
+          originalName={renameTarget.name}
+          draft={renameDraft}
+          busy={renameBusy}
+          onDraftChange={setRenameDraft}
+          onSubmit={handleSingleRename}
+          onClose={() => setRenameTarget(null)}
+        />
       )}
 
       {/* Feature Modals */}

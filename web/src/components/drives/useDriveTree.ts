@@ -13,6 +13,9 @@ import type {
 } from '../../types';
 import { api } from '../../api';
 import type { AppDomainKey } from '../../hooks/useAppDomains';
+import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
+import { confirmAction } from '../../utils/confirmAction';
+import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
 
 export interface UseDriveTreeParams {
@@ -75,11 +78,21 @@ export function useDriveTree({
     account_id: accounts[0]?.id || '',
   });
 
-  const [browserDriveId, setBrowserDriveId] = useState<string>(drives[0]?.drive_id || '');
-  const [currentPath, setCurrentPath] = useState('/');
-  const [breadcrumbs, setBreadcrumbs] = useState<{ id: string; name: string }[]>([]);
-  const [treeItems, setTreeItems] = useState<CloudNode[]>([]);
-  const [loadingTree, setLoadingTree] = useState(false);
+  const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } =
+    useJobPollTrigger(onTriggerJobPoll);
+
+  const {
+    rootId: browserDriveId,
+    setRootId: setBrowserDriveId,
+    currentPath,
+    breadcrumbs,
+    items: treeItems,
+    loading: loadingTree,
+    browse: browseCloudTree,
+  } = useCloudTreeBrowser<CloudNode>({
+    initialRootId: drives[0]?.drive_id || '',
+    onError: (err) => notify('error', err.message),
+  });
   const [selectedMap, setSelectedMap] = useState<Record<string, TaskFolderMapping>>({});
 
   const [dupDriveId, setDupDriveId] = useState<string>(drives[0]?.drive_id || '');
@@ -109,29 +122,8 @@ export function useDriveTree({
   };
 
   const browseDrive = async (drive: DriveRecord, folderId = '', folderLabel = '') => {
-    setLoadingTree(true);
-    setBrowserDriveId(drive.drive_id);
     setSubTab('tree');
-    try {
-      const targetPid = folderId || drive.drive_id;
-      const res = await api.browseTree(drive.drive_id, targetPid);
-      setCurrentPath(res.current_path);
-      setTreeItems(res.items);
-
-      if (!folderId || folderId === drive.drive_id) {
-        setBreadcrumbs([{ id: drive.drive_id, name: drive.drive_name }]);
-      } else if (folderLabel) {
-        setBreadcrumbs((prev) => {
-          const idx = prev.findIndex((b) => b.id === folderId);
-          if (idx >= 0) return prev.slice(0, idx + 1);
-          return [...prev, { id: folderId, name: folderLabel }];
-        });
-      }
-    } catch (e: any) {
-      notify('error', e.message);
-    } finally {
-      setLoadingTree(false);
-    }
+    await browseCloudTree(drive.drive_id, drive.drive_name, folderId, folderLabel);
   };
 
   const toggleSelectFolder = (item: CloudNode) => {
@@ -170,7 +162,7 @@ export function useDriveTree({
   const controlDriveJob = async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
     if (action === 'cancel') {
       if (
-        !confirm(
+        !confirmAction(
           `确认停止「${job.target_name}」的${job.action_label}吗？\n\n停止后原有目录树与游标保持不变。`
         )
       ) {
@@ -188,7 +180,7 @@ export function useDriveTree({
         await api.cancelJob(job.id);
         notify('info', `正在安全停止「${job.target_name}」...`);
       }
-      onTriggerJobPoll();
+      triggerJobPoll();
     } catch (e: any) {
       notify('error', e.message);
     }
@@ -258,7 +250,7 @@ export function useDriveTree({
         ? `目录「${dedupeOpts.path_prefix.trim()}」`
         : '整个网盘';
       if (
-        !confirm(
+        !confirmAction(
           `确认对${scopeDesc}执行真实云端整合吗？\n\n• 同名目录将合并子节点后把空壳移入回收站\n• 被去重/清理的文件均进入 Google Drive 回收站（30 天内可恢复，不会物理删除）\n• 清理空目录前会实时校验云端无残留文件\n• 任务将在后台异步运行，可随时关闭弹窗并在顶部进度条查看或停止`
         )
       ) {
@@ -280,7 +272,7 @@ export function useDriveTree({
           dry_run: false,
         });
         notify(res.started ? 'success' : 'info', res.message);
-        onTriggerJobPoll();
+        triggerJobPoll();
         setShowDedupeModal(false);
       }
     } catch (e: any) {
@@ -308,7 +300,8 @@ export function useDriveTree({
     activeJobs,
     jobsFetchedAt,
     onRefreshAll,
-    onTriggerJobPoll,
+    triggerJobPoll,
+    scheduleJobPoll,
     onCreateTaskFromFolders,
     notify,
     subTab,

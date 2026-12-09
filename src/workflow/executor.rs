@@ -175,6 +175,7 @@ fn finalize_run_record(
         "failed"
     }
     .to_string();
+    crate::metrics::record_workflow_run(&status, duration_ms as f64 / 1000.0);
     let summary = format!(
         "成功 {} / 失败 {} / 跳过 {}（{}ms）",
         success_cnt, failed_cnt, skipped_cnt, duration_ms

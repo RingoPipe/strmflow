@@ -1,0 +1,124 @@
+import { useMemo } from 'react';
+import type { DriveRecord } from '../../../types';
+import { api } from '../../../api';
+import {
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  tableTdCls,
+  tableThCls,
+} from '../../UiPrimitives';
+
+export interface DiscoveredDrivesData {
+  accountId: string;
+  email: string;
+  shared_drives: { id: string; name: string }[];
+}
+
+export function DiscoveredDrivesModal({
+  discovered,
+  drives,
+  onClose,
+  onRefreshAll,
+  notify,
+}: {
+  discovered: DiscoveredDrivesData;
+  drives: DriveRecord[];
+  onClose: () => void;
+  onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  const existingDriveIds = useMemo(() => new Set(drives.map((d) => d.drive_id)), [drives]);
+
+  return (
+    <Modal
+      title={`可访问共享盘 - ${discovered.email} (${discovered.shared_drives.length})`}
+      widthCls="max-w-2xl"
+      onClose={onClose}
+      footer={
+        <button
+          type="button"
+          onClick={async () => {
+            let added = 0;
+            for (const sd of discovered.shared_drives) {
+              if (!existingDriveIds.has(sd.id)) {
+                await api.saveDrive({
+                  drive_id: sd.id,
+                  account_id: discovered.accountId,
+                  drive_name: sd.name,
+                  is_team_drive: true,
+                });
+                added++;
+              }
+            }
+            notify('success', `已批量添加 ${added} 个共享盘`);
+            await onRefreshAll();
+          }}
+          className={btnPrimaryCls}
+        >
+          一键添加全部
+        </button>
+      }
+    >
+      <table className="w-full border-collapse">
+        <thead>
+          <tr>
+            <th className={tableThCls}>共享盘名称</th>
+            <th className={tableThCls}>Drive ID</th>
+            <th className={`${tableThCls} text-right`}>状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          {discovered.shared_drives.map((sd) => {
+            const exists = existingDriveIds.has(sd.id);
+            return (
+              <tr key={sd.id}>
+                <td className={tableTdCls}>{sd.name}</td>
+                <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>{sd.id}</td>
+                <td className={`${tableTdCls} text-right`}>
+                  {exists ? (
+                    <div className="inline-flex items-center gap-2">
+                      <span className="text-xs text-emerald-600">已添加</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm(`确认移除共享盘「${sd.name}」？`)) return;
+                          try {
+                            await api.deleteDrive(sd.id);
+                            notify('info', `已移除共享盘「${sd.name}」`);
+                            await onRefreshAll();
+                          } catch (e: any) {
+                            notify('error', e.message);
+                          }
+                        }}
+                        className="text-xs text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.saveDrive({
+                          drive_id: sd.id,
+                          account_id: discovered.accountId,
+                          drive_name: sd.name,
+                          is_team_drive: true,
+                        });
+                        await onRefreshAll();
+                      }}
+                      className={btnSecondaryCls}
+                    >
+                      添加
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </Modal>
+  );
+}
