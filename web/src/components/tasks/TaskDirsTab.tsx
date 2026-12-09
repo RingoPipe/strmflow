@@ -1,0 +1,210 @@
+import { FolderPlus, Plus, Trash2 } from 'lucide-react';
+import type {
+  AppConfig,
+  DriveRecord,
+  SyncTask,
+  TaskFolderMapping,
+} from '../../types';
+import {
+  FieldInput,
+  FieldSelect,
+  FormRow,
+  btnDangerCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+  selectCls,
+  tableThCls,
+} from '../UiPrimitives';
+import { getEffectiveMappings } from './taskFormHelpers';
+
+export function TaskDirsTab({
+  editing,
+  drives,
+  config,
+  onChange,
+  onSetMappings,
+  onOpenDirPicker,
+}: {
+  editing: SyncTask;
+  drives: DriveRecord[];
+  config: AppConfig;
+  onChange: (next: SyncTask) => void;
+  onSetMappings: (next: TaskFolderMapping[]) => void;
+  onOpenDirPicker: (driveId: string) => void;
+}) {
+  const mappings = getEffectiveMappings(editing);
+
+  return (
+    <div className="space-y-1">
+      <FormRow label="任务名称" required>
+        <FieldInput
+          value={editing.name}
+          onChange={(e) => onChange({ ...editing, name: e.target.value })}
+          className={inputCls}
+        />
+      </FormRow>
+      <FormRow label="目标网盘" tip="留空则作为纯本地挂载盘目录扫描任务">
+        <FieldSelect
+          value={editing.drive_id}
+          onChange={(e) =>
+            onChange({
+              ...editing,
+              drive_id: e.target.value,
+              folder_mappings: [],
+              cloud_monitor_path: '/',
+              cloud_monitor_folder_id: '',
+            })
+          }
+          className={selectCls}
+        >
+          <option value="">纯本地目录扫描 (不绑定网盘)</option>
+          {drives.map((d) => (
+            <option key={d.drive_id} value={d.drive_id}>
+              {d.drive_name} ({d.total_nodes.toLocaleString()} 节点)
+            </option>
+          ))}
+        </FieldSelect>
+      </FormRow>
+      <FormRow
+        label="STRM 输出根目录"
+        required
+        tip="本地存放生成的 .strm 与元数据的主目录"
+      >
+        <FieldInput
+          value={editing.strm_output_dir}
+          onChange={(e) => onChange({ ...editing, strm_output_dir: e.target.value })}
+          placeholder="/Media/strm/Anime"
+          className={`${inputCls} font-mono text-xs`}
+        />
+      </FormRow>
+      <FormRow
+        label="本地挂载根目录"
+        tip="本地路径模式或本地扫描时填写挂载根路径"
+      >
+        <FieldInput
+          value={editing.local_mount_root}
+          onChange={(e) => onChange({ ...editing, local_mount_root: e.target.value })}
+          placeholder="可选，如 /mnt/rclone/gd"
+          className={`${inputCls} font-mono text-xs`}
+        />
+      </FormRow>
+      <FormRow label="掉盘检测组">
+        <FieldSelect
+          value={editing.mount_check_group_id || ''}
+          onChange={(e) =>
+            onChange({ ...editing, mount_check_group_id: e.target.value })
+          }
+          className={selectCls}
+        >
+          <option value="">不启用</option>
+          {config.mount_checks.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
+        </FieldSelect>
+      </FormRow>
+
+      <FormRow
+        label="监控目录列表"
+        required
+        fullWidth
+        tip="勾选需同步的云端目录，子目录留空输出至根目录"
+        group
+      >
+        <div className="space-y-2.5">
+          <div className="rounded-md border border-slate-200 dark:border-zinc-800 overflow-hidden">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr>
+                  <th className={tableThCls}>网盘源目录路径</th>
+                  <th className={tableThCls}>输出子目录 (相对或绝对路径)</th>
+                  <th className={`${tableThCls} w-14 text-right`}>删除</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mappings.map((m, idx) => (
+                  <tr key={idx}>
+                    <td className="p-2 border-b border-slate-100 dark:border-zinc-800">
+                      <input
+                        value={m.cloud_path}
+                        onChange={(e) => {
+                          const list = [...mappings];
+                          list[idx] = {
+                            ...list[idx],
+                            cloud_path: e.target.value,
+                            cloud_folder_id: '',
+                          };
+                          onSetMappings(list);
+                        }}
+                        placeholder="/动漫/2026新番 (填 / 代表整盘)"
+                        className={`${inputCls} font-mono text-xs`}
+                      />
+                    </td>
+                    <td className="p-2 border-b border-slate-100 dark:border-zinc-800">
+                      <input
+                        value={m.strm_sub_dir}
+                        onChange={(e) => {
+                          const list = [...mappings];
+                          list[idx] = { ...list[idx], strm_sub_dir: e.target.value };
+                          onSetMappings(list);
+                        }}
+                        placeholder="留空直出根目录，或填子目录名如 2026新番"
+                        className={`${inputCls} font-mono text-xs`}
+                      />
+                    </td>
+                    <td className="p-2 border-b border-slate-100 dark:border-zinc-800 text-right">
+                      <button
+                        type="button"
+                        disabled={mappings.length <= 1}
+                        onClick={() => {
+                          const list = mappings.filter((_, i) => i !== idx);
+                          onSetMappings(list);
+                        }}
+                        aria-label={`删除第 ${idx + 1} 条目录映射`}
+                        title="删除目录映射"
+                        className={btnDangerCls}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {editing.drive_id && (
+              <button
+                type="button"
+                onClick={() => onOpenDirPicker(editing.drive_id)}
+                className={btnPrimaryCls}
+              >
+                <FolderPlus className="h-3.5 w-3.5" /> 从网盘目录树勾选文件夹
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                onSetMappings([
+                  ...mappings,
+                  {
+                    cloud_path: '',
+                    cloud_folder_id: '',
+                    strm_sub_dir: '',
+                    local_mount_path: '',
+                  },
+                ])
+              }
+              className={btnSecondaryCls}
+            >
+              <Plus className="h-3.5 w-3.5" /> 手动添加行
+            </button>
+          </div>
+        </div>
+      </FormRow>
+    </div>
+  );
+}
