@@ -4451,10 +4451,9 @@ async fn import_existing_sqlite_tree(
     let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
 
-    let (drives_imported, total_imported) = st
-        .coord
-        .db
-        .run_blocking_write(move |db| {
+    let account_id = req.account_id.clone();
+    let (prepared, total_imported) = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<(Vec<(DriveRecord, Vec<CloudNode>)>, usize)> {
             // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
             // Imported snapshots should be closed or in rollback journal mode so SQLite
             // does not need to create WAL/SHM sidecar files.
@@ -4510,7 +4509,7 @@ async fn import_existing_sqlite_tree(
 
                 let rec = DriveRecord {
                     drive_id: did.clone(),
-                    account_id: req.account_id.clone(),
+                    account_id: account_id.clone(),
                     watch_account_id: String::new(),
                     pool_id: String::new(),
                     pull_concurrency_mode: "auto".into(),
@@ -4532,14 +4531,27 @@ async fn import_existing_sqlite_tree(
                 prepared.push((rec, nodes));
             }
 
-            for (rec, nodes) in &prepared {
-                db.upsert_drive(rec)?;
-                db.replace_drive_tree(rec, nodes)?;
-            }
-            Ok((prepared.len(), total_imported))
-        })
-        .await
-        .map_err(internal_err)?;
+            Ok((prepared, total_imported))
+        },
+    )
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("导入外部快照任务异常: {}", e)))?
+    .map_err(internal_err)?;
+
+    let drives_imported = prepared.len();
+    if !prepared.is_empty() {
+        st.coord
+            .db
+            .run_blocking_write(move |db| {
+                for (rec, nodes) in &prepared {
+                    db.upsert_drive(rec)?;
+                    db.replace_drive_tree(rec, nodes)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(internal_err)?;
+    }
     st.coord.emit_log(
         "SUCCESS",
         "Import",

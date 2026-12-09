@@ -475,18 +475,6 @@ impl StagedTreeOverlay {
         Ok((None, hops))
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn resolve_node_path_async(
-        &self,
-        db: &Database,
-        id: &str,
-    ) -> Result<Option<String>> {
-        let ov = self.clone();
-        let id = id.to_string();
-        db.run_blocking(move |bdb| ov.resolve_node_path(&bdb, &id))
-            .await
-    }
-
     pub(crate) fn find_surviving_sibling(
         &self,
         db: &BlockingReadDb,
@@ -529,39 +517,6 @@ impl StagedTreeOverlay {
             }
         }
         Ok(false)
-    }
-
-    pub(crate) async fn find_surviving_sibling_async(
-        &self,
-        db: &Database,
-        drive_id: &str,
-        parent_id: &str,
-        name: &str,
-        excluded_id: &str,
-    ) -> Result<bool> {
-        if parent_id.is_empty() || name.is_empty() {
-            return Ok(false);
-        }
-        for n in self.upserted.values() {
-            if n.drive_id == drive_id
-                && n.parent_id == parent_id
-                && n.name == name
-                && n.id != excluded_id
-                && !n.trashed
-                && !self.deleted_id_set.contains(&n.id)
-            {
-                return Ok(true);
-            }
-        }
-        let ov = self.clone();
-        let drive_id = drive_id.to_string();
-        let parent_id = parent_id.to_string();
-        let name = name.to_string();
-        let excluded_id = excluded_id.to_string();
-        db.run_blocking(move |bdb| {
-            ov.find_surviving_sibling(&bdb, &drive_id, &parent_id, &name, &excluded_id)
-        })
-        .await
     }
 
     pub(crate) fn list_subtree_files_with_rel_path(
@@ -623,21 +578,6 @@ impl StagedTreeOverlay {
             }
         }
         Ok(out)
-    }
-
-    pub(crate) async fn list_subtree_files_with_rel_path_async(
-        &self,
-        db: &Database,
-        drive_id: &str,
-        root_folder_id: &str,
-    ) -> Result<Vec<(CloudNode, String)>> {
-        let ov = self.clone();
-        let drive_id = drive_id.to_string();
-        let root_folder_id = root_folder_id.to_string();
-        db.run_blocking(move |bdb| {
-            ov.list_subtree_files_with_rel_path(&bdb, &drive_id, &root_folder_id)
-        })
-        .await
     }
 
     pub(crate) fn ordered_upserts(&self) -> Vec<CloudNode> {
@@ -3093,6 +3033,8 @@ impl SyncCoordinator {
                 la.cmp(&lb)
             });
             let mut deleted_dir_ancestors: Vec<String> = Vec::new();
+            let mut kept_deleted = Vec::with_capacity(staged_deleted.len());
+            let mut deleted_dir_ids_to_count: Vec<String> = Vec::new();
             for sc in staged_deleted {
                 let Some(ref op) = sc.old_path else {
                     // Created & trashed within one debounce window (never existed in tree) -> clean no-op
@@ -3104,18 +3046,39 @@ impl SyncCoordinator {
                 {
                     continue;
                 }
-                let mut deleted_subtree_files = 0usize;
                 if sc.is_dir {
-                    deleted_subtree_files = self
-                        .db
-                        .count_subtree_files(&sc.entry.file_id)
-                        .await
-                        .unwrap_or(0);
+                    deleted_dir_ids_to_count.push(sc.entry.file_id.clone());
                     overlay.mark_deleted_dir(sc.entry.file_id.clone());
                     deleted_dir_ancestors.push(op.clone());
                 } else {
                     overlay.mark_deleted_file(sc.entry.file_id.clone());
                 }
+                kept_deleted.push(sc);
+            }
+            let deleted_subtree_counts: HashMap<String, usize> =
+                if !deleted_dir_ids_to_count.is_empty() {
+                    self.db
+                        .run_blocking(move |bdb| {
+                            let mut counts = HashMap::with_capacity(deleted_dir_ids_to_count.len());
+                            for fid in deleted_dir_ids_to_count {
+                                let c = bdb.count_subtree_files(&fid).unwrap_or(0);
+                                counts.insert(fid, c);
+                            }
+                            Ok(counts)
+                        })
+                        .await?
+                } else {
+                    HashMap::new()
+                };
+            for sc in kept_deleted {
+                let deleted_subtree_files = if sc.is_dir {
+                    deleted_subtree_counts
+                        .get(&sc.entry.file_id)
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 resolved_changes.push(ResolvedCloudChange {
                     file_id: sc.entry.file_id,
                     is_dir: sc.is_dir,
@@ -3129,6 +3092,7 @@ impl SyncCoordinator {
                     deleted_subtree_files,
                 });
             }
+            let overlay = Arc::new(overlay);
 
             let mut rclone_hints: Vec<RcloneRefreshHint> = Vec::new();
             let mut alist_refresh_paths: Vec<(String, bool)> = Vec::new();
@@ -3259,6 +3223,7 @@ impl SyncCoordinator {
             // `start_page_token` together ONLY AFTER every task succeeded (if any task failed or
             // the process was killed mid-sync, SQLite remains on the pre-batch snapshot for lossless replay).
             if !dry_run {
+                let overlay = Arc::try_unwrap(overlay).unwrap_or_else(|arc| (*arc).clone());
                 let ordered_upserts = overlay.ordered_upserts();
                 let deleted_dir_ids = overlay.deleted_dir_ids;
                 let deleted_file_ids = overlay.deleted_file_ids;
@@ -3399,12 +3364,13 @@ impl SyncCoordinator {
         dry_run: bool,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let mut cached_read_pool: Option<ResolvedReadPool> = None;
+        let overlay = Arc::new(overlay.clone());
         self.apply_changes_to_task_with_pool(
             task,
             acc,
             drive,
             changes,
-            overlay,
+            &overlay,
             cfg,
             mode_label,
             dry_run,
@@ -3420,7 +3386,7 @@ impl SyncCoordinator {
         acc: &GoogleAccount,
         drive: &DriveRecord,
         changes: &[ResolvedCloudChange],
-        overlay: &StagedTreeOverlay,
+        overlay: &Arc<StagedTreeOverlay>,
         cfg: &AppConfig,
         mode_label: &str,
         dry_run: bool,
@@ -3455,6 +3421,98 @@ impl SyncCoordinator {
         let mut protected_roots: Vec<String> = Vec::new();
         let mut downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
         let mut strm_roots: Vec<PathBuf> = Vec::new();
+
+        // Pre-collect all required StagedTreeOverlay DB queries across mappings x changes and
+        // execute them in a single run_blocking call using Arc::clone(overlay) (O(1), no deep clone).
+        let mut subtree_dir_set: HashSet<String> = HashSet::new();
+        let mut subtree_dir_ids: Vec<String> = Vec::new();
+        let mut sibling_query_set: HashSet<(String, String, String)> = HashSet::new();
+        let mut sibling_queries: Vec<(String, String, String)> = Vec::new();
+        for m in &mappings {
+            let monitor_prefix =
+                Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+            for ch in changes {
+                let old_rel = ch
+                    .old_path
+                    .as_deref()
+                    .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+                let new_rel = ch
+                    .new_path
+                    .as_deref()
+                    .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+                match (old_rel, new_rel) {
+                    (None, Some(_)) if ch.is_dir => {
+                        if subtree_dir_set.insert(ch.file_id.clone()) {
+                            subtree_dir_ids.push(ch.file_id.clone());
+                        }
+                    }
+                    (Some(_), None)
+                        if !ch.old_parent_id.is_empty() && !ch.old_name.is_empty() =>
+                    {
+                        let key = (
+                            ch.old_parent_id.clone(),
+                            ch.old_name.clone(),
+                            ch.file_id.clone(),
+                        );
+                        if sibling_query_set.insert(key.clone()) {
+                            sibling_queries.push(key);
+                        }
+                    }
+                    (Some(o_rel), Some(n_rel)) if o_rel != n_rel => {
+                        if ch.is_dir {
+                            if subtree_dir_set.insert(ch.file_id.clone()) {
+                                subtree_dir_ids.push(ch.file_id.clone());
+                            }
+                        } else if !ch.old_parent_id.is_empty() && !ch.old_name.is_empty() {
+                            let key = (
+                                ch.old_parent_id.clone(),
+                                ch.old_name.clone(),
+                                ch.file_id.clone(),
+                            );
+                            if sibling_query_set.insert(key.clone()) {
+                                sibling_queries.push(key);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (subtree_cache, sibling_cache) =
+            if !subtree_dir_ids.is_empty() || !sibling_queries.is_empty() {
+                let ov = Arc::clone(overlay);
+                let drive_id_owned = drive.drive_id.clone();
+                self.db
+                    .run_blocking(move |bdb| {
+                        let mut subtrees: HashMap<String, Vec<(CloudNode, String)>> =
+                            HashMap::with_capacity(subtree_dir_ids.len());
+                        for dir_id in subtree_dir_ids {
+                            if let Ok(descendants) =
+                                ov.list_subtree_files_with_rel_path(&bdb, &drive_id_owned, &dir_id)
+                            {
+                                subtrees.insert(dir_id, descendants);
+                            }
+                        }
+                        let mut siblings: HashMap<(String, String, String), bool> =
+                            HashMap::with_capacity(sibling_queries.len());
+                        for (parent_id, name, file_id) in sibling_queries {
+                            let survived = ov
+                                .find_surviving_sibling(
+                                    &bdb,
+                                    &drive_id_owned,
+                                    &parent_id,
+                                    &name,
+                                    &file_id,
+                                )
+                                .unwrap_or(false);
+                            siblings.insert((parent_id, name, file_id), survived);
+                        }
+                        Ok((subtrees, siblings))
+                    })
+                    .await?
+            } else {
+                (HashMap::new(), HashMap::new())
+            };
 
         for m in &mappings {
             let monitor_prefix =
@@ -3503,18 +3561,11 @@ impl SyncCoordinator {
                                     }
                                 }
                             }
-                            if let Ok(descendants) = overlay
-                                .list_subtree_files_with_rel_path_async(
-                                    &self.db,
-                                    &drive.drive_id,
-                                    &ch.file_id,
-                                )
-                                .await
-                            {
+                            if let Some(descendants) = subtree_cache.get(&ch.file_id) {
                                 for (d_node, sub_rel) in descendants {
                                     if !d_node.is_dir {
                                         let combined_rel = if n_rel.is_empty() {
-                                            sub_rel
+                                            sub_rel.clone()
                                         } else {
                                             format!("{}/{}", n_rel.trim_end_matches('/'), sub_rel)
                                         };
@@ -3524,7 +3575,7 @@ impl SyncCoordinator {
                                             combined_rel
                                         );
                                         create_candidates.push((
-                                            d_node,
+                                            d_node.clone(),
                                             full_cp,
                                             combined_rel,
                                             m_strm_root.clone(),
@@ -3547,15 +3598,13 @@ impl SyncCoordinator {
 
                     (Some(o_rel), None) => {
                         if !ch.old_parent_id.is_empty() && !ch.old_name.is_empty() {
-                            if overlay
-                                .find_surviving_sibling_async(
-                                    &self.db,
-                                    &drive.drive_id,
-                                    &ch.old_parent_id,
-                                    &ch.old_name,
-                                    &ch.file_id,
-                                )
-                                .await
+                            if sibling_cache
+                                .get(&(
+                                    ch.old_parent_id.clone(),
+                                    ch.old_name.clone(),
+                                    ch.file_id.clone(),
+                                ))
+                                .copied()
                                 .unwrap_or(false)
                             {
                                 stats.duplicate_siblings_spared += 1;
@@ -3731,18 +3780,11 @@ impl SyncCoordinator {
                                         }
                                     }
                                 }
-                                if let Ok(descendants) = overlay
-                                    .list_subtree_files_with_rel_path_async(
-                                        &self.db,
-                                        &drive.drive_id,
-                                        &ch.file_id,
-                                    )
-                                    .await
-                                {
+                                if let Some(descendants) = subtree_cache.get(&ch.file_id) {
                                     for (d_node, sub_rel) in descendants {
                                         if !d_node.is_dir {
                                             let combined_rel = if n_rel.is_empty() {
-                                                sub_rel
+                                                sub_rel.clone()
                                             } else {
                                                 format!(
                                                     "{}/{}",
@@ -3756,7 +3798,7 @@ impl SyncCoordinator {
                                                 combined_rel
                                             );
                                             create_candidates.push((
-                                                d_node,
+                                                d_node.clone(),
                                                 full_cp,
                                                 combined_rel,
                                                 m_strm_root.clone(),
@@ -3770,15 +3812,13 @@ impl SyncCoordinator {
                                 // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
                                 let has_old_sibling = !ch.old_parent_id.is_empty()
                                     && !ch.old_name.is_empty()
-                                    && overlay
-                                        .find_surviving_sibling_async(
-                                            &self.db,
-                                            &drive.drive_id,
-                                            &ch.old_parent_id,
-                                            &ch.old_name,
-                                            &ch.file_id,
-                                        )
-                                        .await
+                                    && sibling_cache
+                                        .get(&(
+                                            ch.old_parent_id.clone(),
+                                            ch.old_name.clone(),
+                                            ch.file_id.clone(),
+                                        ))
+                                        .copied()
                                         .unwrap_or(false);
                                 if has_old_sibling {
                                     stats.duplicate_siblings_spared += 1;
@@ -12315,6 +12355,7 @@ mod tests {
         // Verify a shared cached_read_pool across multiple tasks resolves SQLite pool ONLY ONCE.
         let task2 = make_test_meta_task(&drive.drive_id, &strm_dir_2, &mount_dir);
         let mut shared_pool: Option<ResolvedReadPool> = None;
+        let overlay_arc = Arc::new(overlay.clone());
         db.reset_query_stats();
         let (s1, _) = coord
             .apply_changes_to_task_with_pool(
@@ -12322,7 +12363,7 @@ mod tests {
                 &primary_acc,
                 &drive,
                 &changes,
-                &overlay,
+                &overlay_arc,
                 &cfg,
                 "inc",
                 false,
@@ -12336,7 +12377,7 @@ mod tests {
                 &primary_acc,
                 &drive,
                 &changes,
-                &overlay,
+                &overlay_arc,
                 &cfg,
                 "inc",
                 false,
