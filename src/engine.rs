@@ -10,12 +10,12 @@ use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, mpsc, oneshot, Semaphore};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -112,6 +112,207 @@ impl JobControl {
     }
 }
 
+#[derive(Default)]
+struct ActiveJobsState {
+    jobs: Vec<ActiveJob>,
+    controls: HashMap<String, Arc<JobControl>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct AdaptiveSlotLimiter {
+    active_conc: Arc<AtomicUsize>,
+    inflight: Arc<AtomicUsize>,
+    rl_streak: Arc<AtomicUsize>,
+    slot_notify: Arc<tokio::sync::Notify>,
+}
+
+pub(crate) struct SlotGuard {
+    inflight: Arc<AtomicUsize>,
+    slot_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.inflight.fetch_sub(1, Ordering::Release);
+        self.slot_notify.notify_one();
+    }
+}
+
+impl AdaptiveSlotLimiter {
+    pub(crate) fn new(initial_concurrency: usize) -> Self {
+        Self {
+            active_conc: Arc::new(AtomicUsize::new(initial_concurrency.max(1))),
+            inflight: Arc::new(AtomicUsize::new(0)),
+            rl_streak: Arc::new(AtomicUsize::new(0)),
+            slot_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub(crate) fn current_cap(&self) -> usize {
+        self.active_conc.load(Ordering::Relaxed).max(1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inflight(&self) -> usize {
+        self.inflight.load(Ordering::Acquire)
+    }
+
+    /// Acquires a concurrency slot, parking while at capacity or paused.
+    /// Returns `None` if `ctrl` is cancelled before a slot is acquired.
+    pub(crate) async fn acquire(&self, ctrl: &JobControl) -> Option<SlotGuard> {
+        loop {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                return None;
+            }
+            let notified = self.slot_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let cur_cap = self.active_conc.load(Ordering::Relaxed).max(1);
+            let cur_in = self.inflight.load(Ordering::Acquire);
+            if cur_in < cur_cap {
+                if self
+                    .inflight
+                    .compare_exchange(cur_in, cur_in + 1, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some(SlotGuard {
+                        inflight: self.inflight.clone(),
+                        slot_notify: self.slot_notify.clone(),
+                    });
+                }
+                continue;
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = ctrl.cancelled() => return None,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+    }
+
+    pub(crate) fn record_success(&self) {
+        self.rl_streak.store(0, Ordering::Relaxed);
+    }
+
+    /// Records a 429 rate-limit error. After 2 consecutive 429s, halves concurrency down to a floor of 2.
+    /// Returns `Some((prev, next))` when concurrency was reduced.
+    pub(crate) fn record_rate_limit(&self) -> Option<(usize, usize)> {
+        let streak = self.rl_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        if streak >= 2 {
+            self.rl_streak.store(0, Ordering::Relaxed);
+            let prev = self.active_conc.load(Ordering::Relaxed);
+            if prev > 2 {
+                let next = (prev / 2).max(2);
+                if self
+                    .active_conc
+                    .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some((prev, next));
+                }
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LogWriteEntry {
+    log_dir: PathBuf,
+    date: String,
+    line: String,
+}
+
+enum LogWriterCommand {
+    Write(LogWriteEntry),
+    FlushAndClose(oneshot::Sender<()>),
+    Shutdown(oneshot::Sender<()>),
+}
+
+fn flush_and_drop_log_writer(
+    state: &mut Option<(PathBuf, String, BufWriter<std::fs::File>)>,
+) {
+    if let Some((_, _, mut writer)) = state.take() {
+        let _ = writer.flush();
+    }
+}
+
+fn write_log_entry_buffered(
+    state: &mut Option<(PathBuf, String, BufWriter<std::fs::File>)>,
+    entry: &LogWriteEntry,
+) {
+    let needs_open = match state {
+        Some((cur_dir, cur_date, _)) => cur_dir != &entry.log_dir || cur_date != &entry.date,
+        None => true,
+    };
+    if needs_open {
+        flush_and_drop_log_writer(state);
+        if std::fs::create_dir_all(&entry.log_dir).is_ok() {
+            let fname = format!("strmflow-{}.log", entry.date);
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(entry.log_dir.join(fname))
+            {
+                *state = Some((entry.log_dir.clone(), entry.date.clone(), BufWriter::new(file)));
+            }
+        }
+    }
+    if let Some((_, _, writer)) = state.as_mut() {
+        let _ = writeln!(writer, "{}", entry.line);
+    }
+}
+
+fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
+    let mut state: Option<(PathBuf, String, BufWriter<std::fs::File>)> = None;
+    while let Some(first) = rx.blocking_recv() {
+        match first {
+            LogWriterCommand::Write(entry) => {
+                write_log_entry_buffered(&mut state, &entry);
+                let mut drained = 0usize;
+                let mut should_shutdown = false;
+                while drained < 256 {
+                    match rx.try_recv() {
+                        Ok(LogWriterCommand::Write(next)) => {
+                            write_log_entry_buffered(&mut state, &next);
+                            drained += 1;
+                        }
+                        Ok(LogWriterCommand::FlushAndClose(ack)) => {
+                            flush_and_drop_log_writer(&mut state);
+                            let _ = ack.send(());
+                            break;
+                        }
+                        Ok(LogWriterCommand::Shutdown(ack)) => {
+                            flush_and_drop_log_writer(&mut state);
+                            let _ = ack.send(());
+                            should_shutdown = true;
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if should_shutdown {
+                    return;
+                }
+                if let Some((_, _, writer)) = state.as_mut() {
+                    let _ = writer.flush();
+                }
+            }
+            LogWriterCommand::FlushAndClose(ack) => {
+                flush_and_drop_log_writer(&mut state);
+                let _ = ack.send(());
+            }
+            LogWriterCommand::Shutdown(ack) => {
+                flush_and_drop_log_writer(&mut state);
+                let _ = ack.send(());
+                return;
+            }
+        }
+    }
+    flush_and_drop_log_writer(&mut state);
+}
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -120,20 +321,20 @@ pub struct SyncCoordinator {
     pub log_tx: broadcast::Sender<RealtimeLogEvent>,
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
+    log_writer_tx: mpsc::Sender<LogWriterCommand>,
+    log_writer_handle: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
-    job_controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
 
 pub struct ActiveJobGuard {
     id: String,
-    jobs: Arc<Mutex<Vec<ActiveJob>>>,
-    controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    state: Arc<Mutex<ActiveJobsState>>,
     control: Arc<JobControl>,
 }
 
@@ -149,8 +350,9 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
-        self.jobs.lock().retain(|j| j.id != self.id);
-        self.controls.lock().remove(&self.id);
+        let mut state = self.state.lock();
+        state.jobs.retain(|j| j.id != self.id);
+        state.controls.remove(&self.id);
     }
 }
 
@@ -431,6 +633,11 @@ pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
+        let (log_writer_tx, log_writer_rx) = mpsc::channel(2048);
+        let log_writer_handle = std::thread::Builder::new()
+            .name("strmflow-log-writer".into())
+            .spawn(move || run_log_writer_loop(log_writer_rx))
+            .ok();
         Self {
             db,
             gdrive,
@@ -438,12 +645,13 @@ impl SyncCoordinator {
             log_tx,
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
+            log_writer_tx,
+            log_writer_handle: Arc::new(Mutex::new(log_writer_handle)),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
-            active_jobs: Arc::new(Mutex::new(Vec::new())),
-            job_controls: Arc::new(Mutex::new(HashMap::new())),
+            active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             allowed_local_roots: Vec::new(),
         }
@@ -489,32 +697,32 @@ impl SyncCoordinator {
             can_cancel,
         };
         let control = Arc::new(JobControl::new());
-        self.active_jobs.lock().push(job);
-        self.job_controls
-            .lock()
-            .insert(id.clone(), control.clone());
+        {
+            let mut state = self.active_jobs.lock();
+            state.jobs.push(job);
+            state.controls.insert(id.clone(), control.clone());
+        }
         ActiveJobGuard {
             id,
-            jobs: self.active_jobs.clone(),
-            controls: self.job_controls.clone(),
+            state: self.active_jobs.clone(),
             control,
         }
     }
 
     pub fn get_job_control(&self, job_id: &str) -> Option<Arc<JobControl>> {
-        self.job_controls.lock().get(job_id).cloned()
+        self.active_jobs.lock().controls.get(job_id).cloned()
     }
 
     pub fn pause_job(&self, job_id: &str) -> Result<()> {
-        let ctrl = self
-            .job_controls
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
-        let target_name = {
-            let mut jobs = self.active_jobs.lock();
-            let job = jobs
+        let (ctrl, target_name) = {
+            let mut state = self.active_jobs.lock();
+            let ctrl = state
+                .controls
+                .get(job_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            let job = state
+                .jobs
                 .iter_mut()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
@@ -525,7 +733,7 @@ impl SyncCoordinator {
                 bail!("任务正在停止中");
             }
             job.state = "paused".to_string();
-            job.target_name.clone()
+            (ctrl, job.target_name.clone())
         };
         ctrl.pause();
         self.emit_log(
@@ -537,15 +745,15 @@ impl SyncCoordinator {
     }
 
     pub fn resume_job(&self, job_id: &str) -> Result<()> {
-        let ctrl = self
-            .job_controls
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
-        let target_name = {
-            let mut jobs = self.active_jobs.lock();
-            let job = jobs
+        let (ctrl, target_name) = {
+            let mut state = self.active_jobs.lock();
+            let ctrl = state
+                .controls
+                .get(job_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            let job = state
+                .jobs
                 .iter_mut()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
@@ -553,7 +761,7 @@ impl SyncCoordinator {
                 bail!("任务正在停止中");
             }
             job.state = "running".to_string();
-            job.target_name.clone()
+            (ctrl, job.target_name.clone())
         };
         ctrl.resume();
         self.emit_log(
@@ -565,15 +773,15 @@ impl SyncCoordinator {
     }
 
     pub fn cancel_job(&self, job_id: &str) -> Result<()> {
-        let ctrl = self
-            .job_controls
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
-        let target_name = {
-            let mut jobs = self.active_jobs.lock();
-            let job = jobs
+        let (ctrl, target_name) = {
+            let mut state = self.active_jobs.lock();
+            let ctrl = state
+                .controls
+                .get(job_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            let job = state
+                .jobs
                 .iter_mut()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
@@ -582,7 +790,7 @@ impl SyncCoordinator {
             }
             job.state = "cancelling".to_string();
             job.phase = "正在安全停止...".to_string();
-            job.target_name.clone()
+            (ctrl, job.target_name.clone())
         };
         ctrl.cancel();
         self.emit_log(
@@ -601,8 +809,8 @@ impl SyncCoordinator {
         total: Option<usize>,
     ) {
         let phase_s = phase.into();
-        let mut jobs = self.active_jobs.lock();
-        if let Some(j) = jobs.iter_mut().find(|x| x.id == job_id) {
+        let mut state = self.active_jobs.lock();
+        if let Some(j) = state.jobs.iter_mut().find(|x| x.id == job_id) {
             if j.state != "cancelling" {
                 j.phase = phase_s;
             }
@@ -616,19 +824,20 @@ impl SyncCoordinator {
     pub fn has_active_job(&self, kind: &str, target_id: &str) -> bool {
         self.active_jobs
             .lock()
+            .jobs
             .iter()
             .any(|j| j.kind == kind && j.target_id == target_id)
     }
 
     pub fn list_active_jobs(&self) -> Vec<ActiveJob> {
         let now = Utc::now();
-        let controls = self.job_controls.lock();
-        self.active_jobs
-            .lock()
+        let state = self.active_jobs.lock();
+        state
+            .jobs
             .iter()
             .cloned()
             .map(|mut j| {
-                if let Some(ctrl) = controls.get(&j.id) {
+                if let Some(ctrl) = state.controls.get(&j.id) {
                     j.elapsed_seconds = ctrl.elapsed_seconds();
                 } else {
                     j.elapsed_seconds = (now - j.started_at).num_seconds().max(0) as u64;
@@ -663,24 +872,50 @@ impl SyncCoordinator {
         let _ = self.log_tx.send(ev.clone());
 
         if cfg.logging.log_save_enabled {
-            let dir = PathBuf::from(&cfg.logging.log_dir);
-            if std::fs::create_dir_all(&dir).is_ok() {
-                let fname = format!("strmflow-{}.log", Utc::now().format("%Y-%m-%d"));
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(dir.join(fname))
-                {
-                    let _ = writeln!(
-                        f,
-                        "{} [{}][{}] {}",
-                        ev.timestamp.to_rfc3339(),
-                        level,
-                        scope,
-                        msg
-                    );
-                }
-            }
+            let entry = LogWriteEntry {
+                log_dir: PathBuf::from(&cfg.logging.log_dir),
+                date: ev.timestamp.format("%Y-%m-%d").to_string(),
+                line: format!(
+                    "{} [{}][{}] {}",
+                    ev.timestamp.to_rfc3339(),
+                    level,
+                    scope,
+                    msg
+                ),
+            };
+            let _ = self.log_writer_tx.try_send(LogWriterCommand::Write(entry));
+        }
+    }
+
+    pub async fn flush_and_close_log_writer(&self) {
+        let (tx, rx) = oneshot::channel();
+        if tokio::time::timeout(
+            Duration::from_secs(5),
+            self.log_writer_tx.send(LogWriterCommand::FlushAndClose(tx)),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok())
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+        }
+    }
+
+    pub async fn shutdown_log_writer(&self) {
+        let (tx, rx) = oneshot::channel();
+        if tokio::time::timeout(
+            Duration::from_secs(5),
+            self.log_writer_tx.send(LogWriterCommand::Shutdown(tx)),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok())
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+        }
+        if let Some(handle) = self.log_writer_handle.lock().take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
         }
     }
 
@@ -2745,7 +2980,7 @@ impl SyncCoordinator {
         let mut created_or_moved_dirs: Vec<(PathBuf, String)> = Vec::new();
         let mut protected_roots: Vec<String> = Vec::new();
         let mut downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
-        let mut total_existing_strms = 0usize;
+        let mut strm_roots: Vec<PathBuf> = Vec::new();
 
         for m in &mappings {
             let monitor_prefix =
@@ -2753,7 +2988,7 @@ impl SyncCoordinator {
             let m_strm_root = Self::resolve_mapping_strm_root(&base_strm_root, &m.strm_sub_dir);
             protected_roots.push(norm_slash_path(&m_strm_root.to_string_lossy()));
             protected_roots.push(norm_slash_path(&monitor_prefix));
-            total_existing_strms += count_surviving_main_strms(&m_strm_root);
+            strm_roots.push(m_strm_root.clone());
 
             let mut scoped_task = task.clone();
             scoped_task.local_mount_root =
@@ -2860,8 +3095,17 @@ impl SyncCoordinator {
                         if ch.is_dir {
                             match Self::join_rel(&m_strm_root, &o_rel) {
                                 Ok(local_folder) => {
-                                    if local_folder.exists() {
-                                        let est_strms = count_surviving_main_strms(&local_folder);
+                                    let folder_check = local_folder.clone();
+                                    let est_opt = tokio::task::spawn_blocking(move || {
+                                        if folder_check.exists() {
+                                            Some(count_surviving_main_strms(&folder_check))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .await
+                                    .map_err(|e| anyhow!("统计待删目录 STRM 数量任务异常: {}", e))?;
+                                    if let Some(est_strms) = est_opt {
                                         pending_folder_deletes.push((
                                             local_folder,
                                             o_rel,
@@ -2955,8 +3199,19 @@ impl SyncCoordinator {
                             if ch.is_dir {
                                 match Self::join_rel(&m_strm_root, &o_rel) {
                                     Ok(old_folder) => {
-                                        if old_folder.exists() {
-                                            let est = count_surviving_main_strms(&old_folder);
+                                        let folder_check = old_folder.clone();
+                                        let est_opt = tokio::task::spawn_blocking(move || {
+                                            if folder_check.exists() {
+                                                Some(count_surviving_main_strms(&folder_check))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .await
+                                        .map_err(|e| {
+                                            anyhow!("统计迁移旧目录 STRM 数量任务异常: {}", e)
+                                        })?;
+                                        if let Some(est) = est_opt {
                                             pending_folder_deletes.push((
                                                 old_folder,
                                                 o_rel,
@@ -3206,7 +3461,24 @@ impl SyncCoordinator {
                 })
                 .count();
 
-        if let Some(reason) = if dry_run {
+        let need_circuit_breaker_check = !dry_run
+            && task.circuit_breaker_enabled
+            && planned_strm_deletes > 0
+            && planned_strm_deletes > planned_strm_creates;
+        let total_existing_strms = if need_circuit_breaker_check {
+            tokio::task::spawn_blocking(move || {
+                strm_roots
+                    .iter()
+                    .map(|r| count_surviving_main_strms(r))
+                    .sum::<usize>()
+            })
+            .await
+            .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))?
+        } else {
+            0
+        };
+
+        if let Some(reason) = if !need_circuit_breaker_check {
             None
         } else {
             Self::should_trigger_circuit_breaker(
@@ -3904,7 +4176,10 @@ impl SyncCoordinator {
             }
             let m_strm_root = Self::resolve_mapping_strm_root(&base_strm_root, &m.strm_sub_dir);
             if !dry_run {
-                std::fs::create_dir_all(&m_strm_root)?;
+                let root_to_create = m_strm_root.clone();
+                tokio::task::spawn_blocking(move || std::fs::create_dir_all(&root_to_create))
+                    .await
+                    .map_err(|e| anyhow!("创建输出目录任务异常: {}", e))??;
             }
             if !scanned_roots.iter().any(|(r, _)| r == &m_strm_root) {
                 scanned_roots.push((m_strm_root.clone(), m.cloud_path.clone()));
@@ -3915,169 +4190,245 @@ impl SyncCoordinator {
                 Self::resolve_mapping_mount_root(&task, drive_name_str, m);
 
             if mode == SyncTriggerMode::FullLocal {
-                let mount_root = PathBuf::from(scoped_task.local_mount_root.trim());
-                if scoped_task.local_mount_root.trim().is_empty() || !mount_root.exists() {
+                let mount_root_str = scoped_task.local_mount_root.trim().to_string();
+                if mount_root_str.is_empty() {
                     bail!(
                         "本地扫描模式要求有效的挂载源目录，当前 '{}' 不存在",
                         scoped_task.local_mount_root
                     );
                 }
+                let mount_root = PathBuf::from(&mount_root_str);
                 self.update_job_progress(
                     &task_job_id,
                     format!("正在扫描本地目录 {}...", mount_root.display()),
                     scanned_entries_total,
                     None,
                 );
-                for entry in WalkDir::new(&mount_root).into_iter().flatten() {
-                    if task_ctrl.is_cancelled() {
-                        was_cancelled = true;
-                        break;
-                    }
-                    scanned_entries_total += 1;
-                    if scanned_entries_total % 64 == 0 {
-                        tokio::task::yield_now().await;
-                    }
-                    if scanned_entries_total % 250 == 0
-                        || last_progress_report.elapsed() >= Duration::from_secs(3)
-                    {
-                        last_progress_report = Instant::now();
-                        let phase_msg = format!(
-                            "已扫描 {} 项（新建 {} STRM）",
-                            scanned_entries_total, stats.strm_created
-                        );
-                        self.update_job_progress(
-                            &task_job_id,
-                            phase_msg.clone(),
-                            scanned_entries_total,
-                            None,
-                        );
-                        if !skip_empty_history {
-                            self.emit_log(
-                                "INFO",
-                                "TaskSync",
-                                format!("任务 '{}' 本地扫描进度：{}", task.name, phase_msg),
-                            );
-                        }
-                    }
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-                    let full_src = entry.path();
-                    let Ok(rel_os) = full_src.strip_prefix(&mount_root) else {
-                        continue;
-                    };
-                    let rel_path = rel_os.to_string_lossy().replace('\\', "/");
-                    if is_excluded_by_keywords(&rel_path, &exclude_kws)
-                        || (scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
-                    {
-                        continue;
-                    }
-                    let fname = entry.file_name().to_string_lossy();
-                    let ext = file_ext_lower(&fname);
-                    let fsize = entry.metadata().map(|md| md.len() as i64).unwrap_or(0);
 
-                    if strm_exts.contains(&ext) {
-                        if fsize > 0 && fsize < min_bytes {
+                struct FullLocalScanOutcome {
+                    was_cancelled: bool,
+                    scanned_entries_total: usize,
+                    last_progress_report: Instant,
+                    strm_created: usize,
+                    strm_updated: usize,
+                    meta_downloaded: usize,
+                    sample_actions: Vec<String>,
+                    errors: Vec<String>,
+                    downstream_events: Vec<DownstreamChangeEvent>,
+                    expected_strm_paths: HashSet<PathBuf>,
+                    expected_meta_paths: HashSet<PathBuf>,
+                }
+
+                let coord_bg = self.clone();
+                let ctrl_bg = task_ctrl.clone();
+                let job_id_bg = task_job_id.clone();
+                let task_name_bg = task.name.clone();
+                let scoped_task_bg = scoped_task.clone();
+                let m_strm_root_bg = m_strm_root.clone();
+                let strm_exts_bg = strm_exts.clone();
+                let meta_exts_bg = meta_exts.clone();
+                let exclude_kws_bg = exclude_kws.clone();
+                let mut cur_scanned = scanned_entries_total;
+                let mut cur_last_report = last_progress_report;
+                let base_strm_created = stats.strm_created;
+                let sample_room = 40usize.saturating_sub(stats.sample_actions.len());
+
+                let scan_res = tokio::task::spawn_blocking(move || -> Result<FullLocalScanOutcome> {
+                    if !mount_root.exists() {
+                        bail!(
+                            "本地扫描模式要求有效的挂载源目录，当前 '{}' 不存在",
+                            scoped_task_bg.local_mount_root
+                        );
+                    }
+                    let mut local_cancelled = false;
+                    let mut local_strm_created = 0usize;
+                    let mut local_strm_updated = 0usize;
+                    let mut local_meta_downloaded = 0usize;
+                    let mut local_sample_actions: Vec<String> = Vec::new();
+                    let mut local_errors: Vec<String> = Vec::new();
+                    let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
+                    let mut local_expected_strm_paths: HashSet<PathBuf> = HashSet::new();
+                    let mut local_expected_meta_paths: HashSet<PathBuf> = HashSet::new();
+
+                    for entry in WalkDir::new(&mount_root).into_iter().flatten() {
+                        if ctrl_bg.is_cancelled() {
+                            local_cancelled = true;
+                            break;
+                        }
+                        cur_scanned += 1;
+                        if cur_scanned % 250 == 0
+                            || cur_last_report.elapsed() >= Duration::from_secs(3)
+                        {
+                            cur_last_report = Instant::now();
+                            let phase_msg = format!(
+                                "已扫描 {} 项（新建 {} STRM）",
+                                cur_scanned,
+                                base_strm_created + local_strm_created
+                            );
+                            coord_bg.update_job_progress(
+                                &job_id_bg,
+                                phase_msg.clone(),
+                                cur_scanned,
+                                None,
+                            );
+                            if !skip_empty_history {
+                                coord_bg.emit_log(
+                                    "INFO",
+                                    "TaskSync",
+                                    format!("任务 '{}' 本地扫描进度：{}", task_name_bg, phase_msg),
+                                );
+                            }
+                        }
+                        if !entry.file_type().is_file() {
                             continue;
                         }
-                        let sp = match target_strm_file_path(&m_strm_root, &rel_path) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                tracing::warn!(
-                                    rel = %rel_path,
-                                    error = %e,
-                                    "Skipping unsafe STRM path in local full sync"
-                                );
-                                stats.errors.push(format!("{}: {}", rel_path, e));
-                                continue;
-                            }
+                        let full_src = entry.path();
+                        let Ok(rel_os) = full_src.strip_prefix(&mount_root) else {
+                            continue;
                         };
-                        expected_strm_paths.insert(sp.clone());
-                        let link = build_strm_content(
-                            &scoped_task,
-                            &full_src.to_string_lossy(),
-                            &rel_path,
-                        );
-                        match write_strm_if_changed(
-                            &sp,
-                            &link,
-                            scoped_task.force_overwrite_strm,
-                            dry_run,
-                        )? {
-                            StrmWriteOutcome::Created => {
-                                stats.strm_created += 1;
-                                if stats.sample_actions.len() < 40 {
-                                    stats.sample_actions.push(format!("[+STRM] {}", rel_path));
-                                }
-                                downstream_events.push(DownstreamChangeEvent {
-                                    action: "create".into(),
-                                    media_kind: "strm".into(),
-                                    is_dir: false,
-                                    cloud_rel_path: rel_path,
-                                    local_path: sp.to_string_lossy().to_string(),
-                                    file_size: fsize,
-                                });
-                            }
-                            StrmWriteOutcome::Updated => stats.strm_updated += 1,
-                            StrmWriteOutcome::Unchanged => {}
+                        let rel_path = rel_os.to_string_lossy().replace('\\', "/");
+                        if is_excluded_by_keywords(&rel_path, &exclude_kws_bg)
+                            || (scoped_task_bg.skip_bdmv_fragments
+                                && is_bdmv_or_dvd_fragment(&rel_path))
+                        {
+                            continue;
                         }
-                    } else if meta_exts.contains(&ext) {
-                        let dst_meta = match Self::join_rel(&m_strm_root, &rel_path) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                tracing::warn!(
-                                    rel = %rel_path,
-                                    error = %e,
-                                    "Skipping unsafe metadata path in local full sync"
-                                );
-                                stats.errors.push(format!("{}: {}", rel_path, e));
+                        let fname = entry.file_name().to_string_lossy();
+                        let ext = file_ext_lower(&fname);
+                        let fsize = entry.metadata().map(|md| md.len() as i64).unwrap_or(0);
+
+                        if strm_exts_bg.contains(&ext) {
+                            if fsize > 0 && fsize < min_bytes {
                                 continue;
                             }
-                        };
-                        expected_meta_paths.insert(dst_meta.clone());
-                        let dst_exists = dst_meta.exists();
-                        let same = dst_exists
-                            && dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1) == fsize;
-                        let src_mtime = entry
-                            .metadata()
-                            .ok()
-                            .and_then(|md| md.modified().ok())
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-                        let dst_mtime = dst_meta
-                            .metadata()
-                            .and_then(|md| md.modified())
-                            .ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-
-                        let dec = evaluate_alive_metadata(
-                            &scoped_task,
-                            true,
-                            dst_exists,
-                            same,
-                            src_mtime,
-                            dst_mtime,
-                            false,
-                            false,
-                        );
-                        if matches!(
-                            dec,
-                            AliveMetaDecision::DownloadFromCloud
-                                | AliveMetaDecision::OverwriteLocalFromCloud
-                        ) {
-                            if !dry_run {
-                                if let Some(p) = dst_meta.parent() {
-                                    std::fs::create_dir_all(p)?;
+                            let sp = match target_strm_file_path(&m_strm_root_bg, &rel_path) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        rel = %rel_path,
+                                        error = %e,
+                                        "Skipping unsafe STRM path in local full sync"
+                                    );
+                                    local_errors.push(format!("{}: {}", rel_path, e));
+                                    continue;
                                 }
-                                std::fs::copy(full_src, &dst_meta)?;
+                            };
+                            local_expected_strm_paths.insert(sp.clone());
+                            let link = build_strm_content(
+                                &scoped_task_bg,
+                                &full_src.to_string_lossy(),
+                                &rel_path,
+                            );
+                            match write_strm_if_changed(
+                                &sp,
+                                &link,
+                                scoped_task_bg.force_overwrite_strm,
+                                dry_run,
+                            )? {
+                                StrmWriteOutcome::Created => {
+                                    local_strm_created += 1;
+                                    if local_sample_actions.len() < sample_room {
+                                        local_sample_actions.push(format!("[+STRM] {}", rel_path));
+                                    }
+                                    local_downstream_events.push(DownstreamChangeEvent {
+                                        action: "create".into(),
+                                        media_kind: "strm".into(),
+                                        is_dir: false,
+                                        cloud_rel_path: rel_path,
+                                        local_path: sp.to_string_lossy().to_string(),
+                                        file_size: fsize,
+                                    });
+                                }
+                                StrmWriteOutcome::Updated => local_strm_updated += 1,
+                                StrmWriteOutcome::Unchanged => {}
                             }
-                            stats.meta_downloaded += 1;
+                        } else if meta_exts_bg.contains(&ext) {
+                            let dst_meta = match Self::join_rel(&m_strm_root_bg, &rel_path) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        rel = %rel_path,
+                                        error = %e,
+                                        "Skipping unsafe metadata path in local full sync"
+                                    );
+                                    local_errors.push(format!("{}: {}", rel_path, e));
+                                    continue;
+                                }
+                            };
+                            local_expected_meta_paths.insert(dst_meta.clone());
+                            let dst_exists = dst_meta.exists();
+                            let same = dst_exists
+                                && dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1)
+                                    == fsize;
+                            let src_mtime = entry
+                                .metadata()
+                                .ok()
+                                .and_then(|md| md.modified().ok())
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            let dst_mtime = dst_meta
+                                .metadata()
+                                .and_then(|md| md.modified())
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+
+                            let dec = evaluate_alive_metadata(
+                                &scoped_task_bg,
+                                true,
+                                dst_exists,
+                                same,
+                                src_mtime,
+                                dst_mtime,
+                                false,
+                                false,
+                            );
+                            if matches!(
+                                dec,
+                                AliveMetaDecision::DownloadFromCloud
+                                    | AliveMetaDecision::OverwriteLocalFromCloud
+                            ) {
+                                if !dry_run {
+                                    if let Some(p) = dst_meta.parent() {
+                                        std::fs::create_dir_all(p)?;
+                                    }
+                                    std::fs::copy(full_src, &dst_meta)?;
+                                }
+                                local_meta_downloaded += 1;
+                            }
                         }
                     }
-                }
+
+                    Ok(FullLocalScanOutcome {
+                        was_cancelled: local_cancelled,
+                        scanned_entries_total: cur_scanned,
+                        last_progress_report: cur_last_report,
+                        strm_created: local_strm_created,
+                        strm_updated: local_strm_updated,
+                        meta_downloaded: local_meta_downloaded,
+                        sample_actions: local_sample_actions,
+                        errors: local_errors,
+                        downstream_events: local_downstream_events,
+                        expected_strm_paths: local_expected_strm_paths,
+                        expected_meta_paths: local_expected_meta_paths,
+                    })
+                })
+                .await
+                .map_err(|e| anyhow!("本地扫描任务异常: {}", e))??;
+
+                was_cancelled = scan_res.was_cancelled;
+                scanned_entries_total = scan_res.scanned_entries_total;
+                last_progress_report = scan_res.last_progress_report;
+                stats.strm_created += scan_res.strm_created;
+                stats.strm_updated += scan_res.strm_updated;
+                stats.meta_downloaded += scan_res.meta_downloaded;
+                stats.sample_actions.extend(scan_res.sample_actions);
+                stats.errors.extend(scan_res.errors);
+                downstream_events.extend(scan_res.downstream_events);
+                expected_strm_paths.extend(scan_res.expected_strm_paths);
+                expected_meta_paths.extend(scan_res.expected_meta_paths);
             } else {
                 let drive = maybe_drive
                     .as_ref()
@@ -4177,213 +4528,300 @@ impl SyncCoordinator {
                     file_name: String,
                     src: PathBuf,
                 }
-                let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
-                let mut pending_meta_ups: Vec<PendingMetaUp> = Vec::new();
+                struct FullTreeReconcileOutcome {
+                    was_cancelled: bool,
+                    strm_created: usize,
+                    strm_updated: usize,
+                    meta_downloaded: usize,
+                    meta_uploaded: usize,
+                    duplicate_conflicts_skipped: usize,
+                    duplicate_conflicts: Vec<DuplicateStrmConflict>,
+                    sample_actions: Vec<String>,
+                    errors: Vec<String>,
+                    downstream_events: Vec<DownstreamChangeEvent>,
+                    expected_strm_paths: HashSet<PathBuf>,
+                    expected_meta_paths: HashSet<PathBuf>,
+                    pending_meta_dls: Vec<PendingMetaDl>,
+                    pending_meta_ups: Vec<PendingMetaUp>,
+                }
 
-                for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
-                    if task_ctrl.is_cancelled() {
-                        was_cancelled = true;
-                        break;
-                    }
-                    if (idx + 1) % 300 == 0 {
-                        self.update_job_progress(
-                            &task_job_id,
-                            format!("已对账 {}/{} 个节点（新建 {} STRM）", idx + 1, subtree_total, stats.strm_created),
-                            idx + 1,
-                            Some(subtree_total),
-                        );
-                    }
-                    if node.is_dir {
-                        continue;
-                    }
-                    if is_excluded_by_keywords(&rel_path, &exclude_kws)
-                        || (scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
-                    {
-                        continue;
-                    }
-                    let full_cp = format!("{}/{}", monitor_prefix.trim_end_matches('/'), rel_path);
-                    let ext = file_ext_lower(&node.name);
-                    if strm_exts.contains(&ext) {
-                        if node.size > 0 && node.size < min_bytes {
+                let coord_bg = self.clone();
+                let ctrl_bg = task_ctrl.clone();
+                let job_id_bg = task_job_id.clone();
+                let scoped_task_bg = scoped_task.clone();
+                let m_strm_root_bg = m_strm_root.clone();
+                let strm_exts_bg = strm_exts.clone();
+                let meta_exts_bg = meta_exts.clone();
+                let upload_exts_bg = upload_exts.clone();
+                let exclude_kws_bg = exclude_kws.clone();
+                let base_strm_created = stats.strm_created;
+                let sample_room = 40usize.saturating_sub(stats.sample_actions.len());
+                let conflict_room = 200usize.saturating_sub(stats.duplicate_conflicts.len());
+                let mut exp_strms_bg = std::mem::take(&mut expected_strm_paths);
+                let mut exp_metas_bg = std::mem::take(&mut expected_meta_paths);
+
+                let reconcile = tokio::task::spawn_blocking(move || -> Result<FullTreeReconcileOutcome> {
+                    let mut local_cancelled = false;
+                    let mut local_strm_created = 0usize;
+                    let mut local_strm_updated = 0usize;
+                    let mut local_meta_downloaded = 0usize;
+                    let mut local_meta_uploaded = 0usize;
+                    let mut local_dup_skipped = 0usize;
+                    let mut local_dup_conflicts: Vec<DuplicateStrmConflict> = Vec::new();
+                    let mut local_sample_actions: Vec<String> = Vec::new();
+                    let mut local_errors: Vec<String> = Vec::new();
+                    let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
+                    let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
+                    let mut pending_meta_ups: Vec<PendingMetaUp> = Vec::new();
+
+                    for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
+                        if ctrl_bg.is_cancelled() {
+                            local_cancelled = true;
+                            break;
+                        }
+                        if (idx + 1) % 300 == 0 {
+                            coord_bg.update_job_progress(
+                                &job_id_bg,
+                                format!(
+                                    "已对账 {}/{} 个节点（新建 {} STRM）",
+                                    idx + 1,
+                                    subtree_total,
+                                    base_strm_created + local_strm_created
+                                ),
+                                idx + 1,
+                                Some(subtree_total),
+                            );
+                        }
+                        if node.is_dir {
                             continue;
                         }
-                        let sp = match target_strm_file_path(&m_strm_root, &rel_path) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                tracing::warn!(
-                                    rel = %rel_path,
-                                    error = %e,
-                                    "Skipping unsafe STRM path in cloud full sync"
-                                );
-                                stats.errors.push(format!("{}: {}", rel_path, e));
+                        if is_excluded_by_keywords(&rel_path, &exclude_kws_bg)
+                            || (scoped_task_bg.skip_bdmv_fragments
+                                && is_bdmv_or_dvd_fragment(&rel_path))
+                        {
+                            continue;
+                        }
+                        let full_cp =
+                            format!("{}/{}", monitor_prefix.trim_end_matches('/'), rel_path);
+                        let ext = file_ext_lower(&node.name);
+                        if strm_exts_bg.contains(&ext) {
+                            if node.size > 0 && node.size < min_bytes {
                                 continue;
                             }
-                        };
-                        let is_first_for_sp = expected_strm_paths.insert(sp.clone());
-                        if !is_first_for_sp {
-                            continue;
-                        }
-
-                        // Detect duplicate ancestor folder or duplicate sibling file
-                        let mut dup_reason: Option<(&'static str, String, usize)> = None;
-                        let mut cur_parent = node.parent_id.as_str();
-                        let mut hop_guard = 0usize;
-                        while !cur_parent.is_empty()
-                            && cur_parent != root_folder_id
-                            && hop_guard < 64
-                        {
-                            hop_guard += 1;
-                            if let Some((dir_rel, cnt)) = dup_dir_by_id.get(cur_parent) {
-                                // Keep walking up so outermost duplicate folder is reported
-                                dup_reason = Some(("duplicate_dir", dir_rel.clone(), *cnt));
-                            }
-                            match parent_of.get(cur_parent) {
-                                Some(next_p) => cur_parent = next_p.as_str(),
-                                None => break,
-                            }
-                        }
-                        if dup_reason.is_none() {
-                            if let Some((file_rel, cnt)) = dup_file_by_id.get(&node.id) {
-                                dup_reason = Some(("duplicate_file", file_rel.clone(), *cnt));
-                            }
-                        }
-
-                        if let Some((kind, target, count)) = dup_reason {
-                            if !sp.exists() {
-                                let skipped = duplicate_policy == DuplicateStrmPolicy::Skip;
-                                if stats.duplicate_conflicts.len() < 200 {
-                                    stats.duplicate_conflicts.push(DuplicateStrmConflict {
-                                        rel_path: rel_path.clone(),
-                                        conflict_kind: kind.to_string(),
-                                        conflict_target: target,
-                                        duplicate_count: count,
-                                        skipped,
-                                    });
-                                }
-                                if skipped {
-                                    stats.duplicate_conflicts_skipped += 1;
-                                    if stats.sample_actions.len() < 40 {
-                                        stats
-                                            .sample_actions
-                                            .push(format!("[跳过重名冲突] {}", rel_path));
-                                    }
+                            let sp = match target_strm_file_path(&m_strm_root_bg, &rel_path) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        rel = %rel_path,
+                                        error = %e,
+                                        "Skipping unsafe STRM path in cloud full sync"
+                                    );
+                                    local_errors.push(format!("{}: {}", rel_path, e));
                                     continue;
                                 }
-                            }
-                        }
-
-                        let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
-                        match write_strm_if_changed(
-                            &sp,
-                            &link,
-                            scoped_task.force_overwrite_strm,
-                            dry_run,
-                        )? {
-                            StrmWriteOutcome::Created => {
-                                stats.strm_created += 1;
-                                if stats.sample_actions.len() < 40 {
-                                    stats.sample_actions.push(format!("[+STRM] {}", rel_path));
-                                }
-                                downstream_events.push(DownstreamChangeEvent {
-                                    action: "create".into(),
-                                    media_kind: "strm".into(),
-                                    is_dir: false,
-                                    cloud_rel_path: full_cp,
-                                    local_path: sp.to_string_lossy().to_string(),
-                                    file_size: node.size,
-                                });
-                            }
-                            StrmWriteOutcome::Updated => stats.strm_updated += 1,
-                            StrmWriteOutcome::Unchanged => {}
-                        }
-                    } else if meta_exts.contains(&ext) {
-                        let dst_meta = match Self::join_rel(&m_strm_root, &rel_path) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                tracing::warn!(
-                                    rel = %rel_path,
-                                    error = %e,
-                                    "Skipping unsafe metadata path in cloud full sync"
-                                );
-                                stats.errors.push(format!("{}: {}", rel_path, e));
+                            };
+                            let is_first_for_sp = exp_strms_bg.insert(sp.clone());
+                            if !is_first_for_sp {
                                 continue;
                             }
-                        };
-                        expected_meta_paths.insert(dst_meta.clone());
 
-                        let local_exists = dst_meta.exists();
-                        let same_content = if local_exists {
-                            if !node.md5_checksum.is_empty() {
-                                compute_file_md5(&dst_meta)
-                                    .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
-                                    .unwrap_or(false)
-                            } else {
-                                dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1)
-                                    == node.size
+                            // Detect duplicate ancestor folder or duplicate sibling file
+                            let mut dup_reason: Option<(&'static str, String, usize)> = None;
+                            let mut cur_parent = node.parent_id.as_str();
+                            let mut hop_guard = 0usize;
+                            while !cur_parent.is_empty()
+                                && cur_parent != root_folder_id
+                                && hop_guard < 64
+                            {
+                                hop_guard += 1;
+                                if let Some((dir_rel, cnt)) = dup_dir_by_id.get(cur_parent) {
+                                    // Keep walking up so outermost duplicate folder is reported
+                                    dup_reason = Some(("duplicate_dir", dir_rel.clone(), *cnt));
+                                }
+                                match parent_of.get(cur_parent) {
+                                    Some(next_p) => cur_parent = next_p.as_str(),
+                                    None => break,
+                                }
                             }
-                        } else {
-                            false
-                        };
-                        let local_mtime = dst_meta
-                            .metadata()
-                            .and_then(|md| md.modified())
-                            .ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-                        let can_upload =
-                            upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
-                        let dec = evaluate_alive_metadata(
-                            &scoped_task,
-                            true,
-                            local_exists,
-                            same_content,
-                            node.modified_time,
-                            local_mtime,
-                            false,
-                            can_upload,
-                        );
-                        match dec {
-                            AliveMetaDecision::DownloadFromCloud
-                            | AliveMetaDecision::OverwriteLocalFromCloud => {
-                                if dry_run {
-                                    stats.meta_downloaded += 1;
-                                    if stats.sample_actions.len() < 40 {
-                                        stats.sample_actions.push(format!("[+元数据] {}", rel_path));
+                            if dup_reason.is_none() {
+                                if let Some((file_rel, cnt)) = dup_file_by_id.get(&node.id) {
+                                    dup_reason = Some(("duplicate_file", file_rel.clone(), *cnt));
+                                }
+                            }
+
+                            if let Some((kind, target, count)) = dup_reason {
+                                if !sp.exists() {
+                                    let skipped = duplicate_policy == DuplicateStrmPolicy::Skip;
+                                    if local_dup_conflicts.len() < conflict_room {
+                                        local_dup_conflicts.push(DuplicateStrmConflict {
+                                            rel_path: rel_path.clone(),
+                                            conflict_kind: kind.to_string(),
+                                            conflict_target: target,
+                                            duplicate_count: count,
+                                            skipped,
+                                        });
                                     }
-                                } else {
-                                    let use_local_mount = scoped_task.meta_download_source
-                                        == MetaDownloadSource::LocalMount
-                                        && !scoped_task.local_mount_root.trim().is_empty();
-                                    pending_meta_dls.push(PendingMetaDl {
-                                        node,
-                                        full_cp,
-                                        rel_path,
-                                        dst: dst_meta,
-                                        local_mount_root: scoped_task.local_mount_root.clone(),
-                                        use_local_mount,
-                                        is_overwrite: dec
-                                            == AliveMetaDecision::OverwriteLocalFromCloud,
-                                    });
+                                    if skipped {
+                                        local_dup_skipped += 1;
+                                        if local_sample_actions.len() < sample_room {
+                                            local_sample_actions
+                                                .push(format!("[跳过重名冲突] {}", rel_path));
+                                        }
+                                        continue;
+                                    }
                                 }
                             }
-                            AliveMetaDecision::UploadOverwriteToCloud => {
-                                if dry_run {
-                                    stats.meta_uploaded += 1;
-                                } else {
-                                    pending_meta_ups.push(PendingMetaUp {
-                                        drive_id: node.drive_id.clone(),
-                                        parent_id: node.parent_id.clone(),
-                                        existing_file_id: Some(node.id.clone()),
-                                        file_name: node.name.clone(),
-                                        src: dst_meta,
+
+                            let link = build_strm_content(&scoped_task_bg, &full_cp, &rel_path);
+                            match write_strm_if_changed(
+                                &sp,
+                                &link,
+                                scoped_task_bg.force_overwrite_strm,
+                                dry_run,
+                            )? {
+                                StrmWriteOutcome::Created => {
+                                    local_strm_created += 1;
+                                    if local_sample_actions.len() < sample_room {
+                                        local_sample_actions.push(format!("[+STRM] {}", rel_path));
+                                    }
+                                    local_downstream_events.push(DownstreamChangeEvent {
+                                        action: "create".into(),
+                                        media_kind: "strm".into(),
+                                        is_dir: false,
+                                        cloud_rel_path: full_cp,
+                                        local_path: sp.to_string_lossy().to_string(),
+                                        file_size: node.size,
                                     });
                                 }
+                                StrmWriteOutcome::Updated => local_strm_updated += 1,
+                                StrmWriteOutcome::Unchanged => {}
                             }
-                            _ => {}
+                        } else if meta_exts_bg.contains(&ext) {
+                            let dst_meta = match Self::join_rel(&m_strm_root_bg, &rel_path) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        rel = %rel_path,
+                                        error = %e,
+                                        "Skipping unsafe metadata path in cloud full sync"
+                                    );
+                                    local_errors.push(format!("{}: {}", rel_path, e));
+                                    continue;
+                                }
+                            };
+                            exp_metas_bg.insert(dst_meta.clone());
+
+                            let local_exists = dst_meta.exists();
+                            let same_content = if local_exists {
+                                if !node.md5_checksum.is_empty() {
+                                    compute_file_md5(&dst_meta)
+                                        .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
+                                        .unwrap_or(false)
+                                } else {
+                                    dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1)
+                                        == node.size
+                                }
+                            } else {
+                                false
+                            };
+                            let local_mtime = dst_meta
+                                .metadata()
+                                .and_then(|md| md.modified())
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            let can_upload = upload_exts_bg.contains(&ext)
+                                && !is_stream_tech_cache(&node.name);
+                            let dec = evaluate_alive_metadata(
+                                &scoped_task_bg,
+                                true,
+                                local_exists,
+                                same_content,
+                                node.modified_time,
+                                local_mtime,
+                                false,
+                                can_upload,
+                            );
+                            match dec {
+                                AliveMetaDecision::DownloadFromCloud
+                                | AliveMetaDecision::OverwriteLocalFromCloud => {
+                                    if dry_run {
+                                        local_meta_downloaded += 1;
+                                        if local_sample_actions.len() < sample_room {
+                                            local_sample_actions
+                                                .push(format!("[+元数据] {}", rel_path));
+                                        }
+                                    } else {
+                                        let use_local_mount = scoped_task_bg.meta_download_source
+                                            == MetaDownloadSource::LocalMount
+                                            && !scoped_task_bg.local_mount_root.trim().is_empty();
+                                        pending_meta_dls.push(PendingMetaDl {
+                                            node,
+                                            full_cp,
+                                            rel_path,
+                                            dst: dst_meta,
+                                            local_mount_root: scoped_task_bg
+                                                .local_mount_root
+                                                .clone(),
+                                            use_local_mount,
+                                            is_overwrite: dec
+                                                == AliveMetaDecision::OverwriteLocalFromCloud,
+                                        });
+                                    }
+                                }
+                                AliveMetaDecision::UploadOverwriteToCloud => {
+                                    if dry_run {
+                                        local_meta_uploaded += 1;
+                                    } else {
+                                        pending_meta_ups.push(PendingMetaUp {
+                                            drive_id: node.drive_id.clone(),
+                                            parent_id: node.parent_id.clone(),
+                                            existing_file_id: Some(node.id.clone()),
+                                            file_name: node.name.clone(),
+                                            src: dst_meta,
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
-                }
+
+                    Ok(FullTreeReconcileOutcome {
+                        was_cancelled: local_cancelled,
+                        strm_created: local_strm_created,
+                        strm_updated: local_strm_updated,
+                        meta_downloaded: local_meta_downloaded,
+                        meta_uploaded: local_meta_uploaded,
+                        duplicate_conflicts_skipped: local_dup_skipped,
+                        duplicate_conflicts: local_dup_conflicts,
+                        sample_actions: local_sample_actions,
+                        errors: local_errors,
+                        downstream_events: local_downstream_events,
+                        expected_strm_paths: exp_strms_bg,
+                        expected_meta_paths: exp_metas_bg,
+                        pending_meta_dls,
+                        pending_meta_ups,
+                    })
+                })
+                .await
+                .map_err(|e| anyhow!("目录树对账任务异常: {}", e))??;
+
+                was_cancelled = reconcile.was_cancelled;
+                stats.strm_created += reconcile.strm_created;
+                stats.strm_updated += reconcile.strm_updated;
+                stats.meta_downloaded += reconcile.meta_downloaded;
+                stats.meta_uploaded += reconcile.meta_uploaded;
+                stats.duplicate_conflicts_skipped += reconcile.duplicate_conflicts_skipped;
+                stats.duplicate_conflicts.extend(reconcile.duplicate_conflicts);
+                stats.sample_actions.extend(reconcile.sample_actions);
+                stats.errors.extend(reconcile.errors);
+                downstream_events.extend(reconcile.downstream_events);
+                expected_strm_paths = reconcile.expected_strm_paths;
+                expected_meta_paths = reconcile.expected_meta_paths;
+                let pending_meta_dls = reconcile.pending_meta_dls;
+                let pending_meta_ups = reconcile.pending_meta_ups;
 
                 // Concurrent SA-pooled metadata downloads for this mapping (auto-adaptive + 429 dynamic backoff)
                 if !was_cancelled && !pending_meta_dls.is_empty() {
@@ -4414,46 +4852,17 @@ impl SyncCoordinator {
                         0,
                         Some(dl_total),
                     );
-                    let active_conc = Arc::new(AtomicUsize::new(dl_conc));
-                    let inflight = Arc::new(AtomicUsize::new(0));
-                    let rl_streak = Arc::new(AtomicUsize::new(0));
-                    let slot_notify = Arc::new(tokio::sync::Notify::new());
+                    let limiter = AdaptiveSlotLimiter::new(dl_conc);
                     let done_cnt = Arc::new(AtomicUsize::new(0));
                     let read_accts = Arc::new(read_accts);
                     let mut handles = Vec::with_capacity(dl_total);
 
                     for item in pending_meta_dls {
                         // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
-                        loop {
-                            if task_ctrl.wait_if_paused_or_cancelled().await {
-                                was_cancelled = true;
-                                break;
-                            }
-                            let cur_cap = active_conc.load(Ordering::Relaxed).max(1);
-                            let cur_in = inflight.load(Ordering::Acquire);
-                            if cur_in < cur_cap {
-                                if inflight
-                                    .compare_exchange(
-                                        cur_in,
-                                        cur_in + 1,
-                                        Ordering::AcqRel,
-                                        Ordering::Relaxed,
-                                    )
-                                    .is_ok()
-                                {
-                                    break;
-                                }
-                            } else {
-                                let _ = tokio::time::timeout(
-                                    Duration::from_millis(250),
-                                    slot_notify.notified(),
-                                )
-                                .await;
-                            }
-                        }
-                        if was_cancelled {
+                        let Some(slot_guard) = limiter.acquire(&task_ctrl).await else {
+                            was_cancelled = true;
                             break;
-                        }
+                        };
                         let hub = self.gdrive.clone();
                         let accts = read_accts.clone();
                         let pkey = read_pkey.clone();
@@ -4463,33 +4872,29 @@ impl SyncCoordinator {
                         let dc = done_cnt.clone();
                         let ctrl = task_ctrl.clone();
                         let acct_n = accts.len();
-                        let ac_ref = active_conc.clone();
-                        let in_ref = inflight.clone();
-                        let rl_ref = rl_streak.clone();
-                        let nfy_ref = slot_notify.clone();
+                        let lim = limiter.clone();
 
                         handles.push(tokio::spawn(async move {
-                            struct SlotGuard(Arc<AtomicUsize>, Arc<tokio::sync::Notify>);
-                            impl Drop for SlotGuard {
-                                fn drop(&mut self) {
-                                    self.0.fetch_sub(1, Ordering::Release);
-                                    self.1.notify_one();
-                                }
-                            }
-                            let _slot_guard = SlotGuard(in_ref, nfy_ref);
+                            let _slot_guard = slot_guard;
                             if ctrl.is_cancelled() {
                                 return None;
                             }
                             let res: Result<()> = async {
-                                if let Some(p) = item.dst.parent() {
-                                    std::fs::create_dir_all(p)?;
-                                }
                                 if item.use_local_mount {
                                     let src = Self::join_rel(
                                         Path::new(&item.local_mount_root),
                                         &item.rel_path,
                                     )?;
-                                    std::fs::copy(src, &item.dst)?;
+                                    let dst = item.dst.clone();
+                                    tokio::task::spawn_blocking(move || -> Result<()> {
+                                        if let Some(p) = dst.parent() {
+                                            std::fs::create_dir_all(p)?;
+                                        }
+                                        std::fs::copy(src, &dst)?;
+                                        Ok(())
+                                    })
+                                    .await
+                                    .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
                                 } else {
                                     let bytes = hub
                                         .download_file_bytes_pooled(
@@ -4501,52 +4906,45 @@ impl SyncCoordinator {
                                             &item.node.id,
                                         )
                                         .await?;
-                                    std::fs::write(&item.dst, &bytes)?;
+                                    let dst = item.dst.clone();
+                                    tokio::task::spawn_blocking(move || -> Result<()> {
+                                        if let Some(p) = dst.parent() {
+                                            std::fs::create_dir_all(p)?;
+                                        }
+                                        std::fs::write(&dst, &bytes)?;
+                                        Ok(())
+                                    })
+                                    .await
+                                    .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
                                 }
                                 Ok(())
                             }
                             .await;
                             match &res {
                                 Ok(()) => {
-                                    rl_ref.store(0, Ordering::Relaxed);
+                                    lim.record_success();
                                 }
                                 Err(e) => {
                                     if !item.use_local_mount
                                         && GoogleDriveHub::classify_error(&e.to_string())
                                             == PoolErrorKind::RateLimited
                                     {
-                                        let streak = rl_ref.fetch_add(1, Ordering::Relaxed) + 1;
-                                        if streak >= 2 {
-                                            rl_ref.store(0, Ordering::Relaxed);
-                                            let prev = ac_ref.load(Ordering::Relaxed);
-                                            if prev > 2 {
-                                                let next = (prev / 2).max(2);
-                                                if ac_ref
-                                                    .compare_exchange(
-                                                        prev,
-                                                        next,
-                                                        Ordering::AcqRel,
-                                                        Ordering::Relaxed,
-                                                    )
-                                                    .is_ok()
-                                                {
-                                                    coord.emit_log(
-                                                        "WARN",
-                                                        "SyncMeta",
-                                                        format!(
-                                                            "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
-                                                            prev, next
-                                                        ),
-                                                    );
-                                                }
-                                            }
+                                        if let Some((prev, next)) = lim.record_rate_limit() {
+                                            coord.emit_log(
+                                                "WARN",
+                                                "SyncMeta",
+                                                format!(
+                                                    "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                                    prev, next
+                                                ),
+                                            );
                                         }
                                     }
                                 }
                             }
                             let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
                             if done % 10 == 0 || done == dl_total {
-                                let cur_c = ac_ref.load(Ordering::Relaxed);
+                                let cur_c = lim.current_cap();
                                 coord.update_job_progress(
                                     &jid,
                                     format!(
@@ -4679,28 +5077,71 @@ impl SyncCoordinator {
                 ),
             );
         } else {
-            for (m_strm_root, m_cloud_path) in &scanned_roots {
-                if !m_strm_root.exists() {
-                    continue;
-                }
-                for entry in WalkDir::new(m_strm_root).into_iter().flatten() {
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-                    let p = entry.path().to_path_buf();
-                    let fname = entry.file_name().to_string_lossy();
-                    let ext = file_ext_lower(&fname);
-                    if ext == ".strm" {
-                        if !expected_strm_paths.contains(&p) {
-                            stale_strms.push((p, m_strm_root.clone()));
+            let roots_bg = scanned_roots.clone();
+            let exp_strms_bg = expected_strm_paths.clone();
+            let exp_metas_bg = expected_meta_paths.clone();
+            let meta_exts_bg = meta_exts.clone();
+            let ctrl_bg = task_ctrl.clone();
+            let (found_stale, found_local_metas, orphan_cancelled) =
+                tokio::task::spawn_blocking(move || {
+                    let mut stale: Vec<(PathBuf, PathBuf)> = Vec::new();
+                    let mut local_metas: Vec<(PathBuf, String, String, String)> = Vec::new();
+                    let mut cancelled = false;
+                    for (m_strm_root, m_cloud_path) in &roots_bg {
+                        if ctrl_bg.is_cancelled() {
+                            cancelled = true;
+                            break;
                         }
-                    } else if meta_exts.contains(&ext) && !expected_meta_paths.contains(&p) {
-                        if let Ok(rel_os) = p.strip_prefix(m_strm_root) {
-                            let rel_s = rel_os.to_string_lossy().replace('\\', "/");
-                            local_only_metas.push((p, rel_s, ext, m_cloud_path.clone()));
+                        if !m_strm_root.exists() {
+                            continue;
+                        }
+                        for entry in WalkDir::new(m_strm_root).into_iter().flatten() {
+                            if ctrl_bg.is_cancelled() {
+                                cancelled = true;
+                                break;
+                            }
+                            if !entry.file_type().is_file() {
+                                continue;
+                            }
+                            let p = entry.path().to_path_buf();
+                            let fname = entry.file_name().to_string_lossy();
+                            let ext = file_ext_lower(&fname);
+                            if ext == ".strm" {
+                                if !exp_strms_bg.contains(&p) {
+                                    stale.push((p, m_strm_root.clone()));
+                                }
+                            } else if meta_exts_bg.contains(&ext) && !exp_metas_bg.contains(&p) {
+                                if let Ok(rel_os) = p.strip_prefix(m_strm_root) {
+                                    let rel_s = rel_os.to_string_lossy().replace('\\', "/");
+                                    local_metas.push((p, rel_s, ext, m_cloud_path.clone()));
+                                }
+                            }
+                        }
+                        if cancelled {
+                            break;
                         }
                     }
-                }
+                    (stale, local_metas, cancelled)
+                })
+                .await
+                .map_err(|e| anyhow!("孤儿扫描任务异常: {}", e))?;
+
+            if orphan_cancelled {
+                was_cancelled = true;
+                stats
+                    .sample_actions
+                    .push("[已手动停止] 已跳过孤儿清理阶段，本次已生成的 STRM 已保留".into());
+                self.emit_log(
+                    "WARN",
+                    "TaskSync",
+                    format!(
+                        "任务 '{}' 已手动停止，安全跳过孤儿清理（本次已新建 {} STRM）",
+                        task.name, stats.strm_created
+                    ),
+                );
+            } else {
+                stale_strms = found_stale;
+                local_only_metas = found_local_metas;
             }
         }
 
@@ -5212,6 +5653,17 @@ impl SyncCoordinator {
             .map(|t| parse_ext_set(&t.meta_exts))
             .unwrap_or_default();
 
+        let drive_id = task
+            .as_ref()
+            .map(|t| t.drive_id.clone())
+            .unwrap_or_default();
+        let drive_guard = if !drive_id.is_empty() {
+            let lock = self.lock_for_drive(&drive_id);
+            Some(lock.lock_owned().await)
+        } else {
+            None
+        };
+
         let mut stats = SyncExecutionStats {
             task_id: batch.task_id.clone(),
             task_name: batch.task_name.clone(),
@@ -5251,6 +5703,7 @@ impl SyncCoordinator {
                 }
             }
         }
+        drop(drive_guard);
         self.db.append_history(&stats)?;
         self.emit_log(
             "SUCCESS",
@@ -10903,6 +11356,7 @@ mod tests {
             endpoint: "/vfs/refresh".into(),
             username: String::new(),
             password: String::new(),
+            clear_password: false,
             timeout_seconds: 30,
             wait_sync: false,
             regex_mappings: vec![],
@@ -10916,6 +11370,7 @@ mod tests {
             url: "http://127.0.0.1:8095/webhook".into(),
             format: WebhookFormat::Clouddrive2Compat,
             secret: String::new(),
+            clear_secret: false,
             notify_unmatched: true,
             expand_folder_delete: false,
             headers: HashMap::new(),
@@ -11200,6 +11655,396 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_deletes() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_lazy_del_guard_{}", Uuid::new_v4()));
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(strm_dir.join("ShowA")).unwrap();
+        // Seed an existing STRM file
+        std::fs::write(strm_dir.join("ShowA/Existing.strm"), b"/mnt/ShowA/Existing.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("lazy.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let acc = GoogleAccount {
+            id: "acc_lazy".into(),
+            name: "Acc".into(),
+            email: "lazy@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv_lazy".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MediaDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 2,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let mut task = SyncTask {
+            id: "task_lazy".into(),
+            name: "LazyTask".into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/MediaDrive".into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: "/mnt".into(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Alist,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: true,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 50,
+            max_delete_ratio: 0.3,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        let cfg = AppConfig::default();
+        let overlay = StagedTreeOverlay::default();
+
+        // 1) Addition-only batch (planned_strm_deletes == 0) must NOT call count_surviving_main_strms
+        test_reset_count_surviving_calls_for_dir(&strm_dir);
+        let add_change = ResolvedCloudChange {
+            file_id: "f_new".into(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some("/MediaDrive/ShowA/NewEp.mkv".into()),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: "f_new".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_show".into(),
+                name: "NewEp.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 100,
+                md5_checksum: "abc".into(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        };
+        let (stats, _) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &[add_change], &overlay, &cfg, "inc", false)
+            .await
+            .unwrap();
+        assert_eq!(stats.strm_created, 1);
+        assert!(strm_dir.join("ShowA/NewEp.strm").exists());
+        assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+        // 2) Delete in dry_run mode must also skip count_surviving_main_strms
+        let del_change = ResolvedCloudChange {
+            file_id: "f_exist".into(),
+            is_dir: false,
+            old_path: Some("/MediaDrive/ShowA/Existing.mkv".into()),
+            new_path: None,
+            old_name: "Existing.mkv".into(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        };
+        let _ = coord
+            .apply_changes_to_task(
+                &task,
+                &acc,
+                &drive,
+                std::slice::from_ref(&del_change),
+                &overlay,
+                &cfg,
+                "inc",
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+        // 3) Real delete with circuit_breaker_enabled=true DOES run lazy count once
+        let (del_stats, _) = coord
+            .apply_changes_to_task(
+                &task,
+                &acc,
+                &drive,
+                std::slice::from_ref(&del_change),
+                &overlay,
+                &cfg,
+                "inc",
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_stats.strm_deleted, 1);
+        assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 1);
+
+        // 4) Real delete with circuit_breaker_enabled=false skips count_surviving_main_strms
+        task.circuit_breaker_enabled = false;
+        test_reset_count_surviving_calls_for_dir(&strm_dir);
+        let del_new = ResolvedCloudChange {
+            file_id: "f_new".into(),
+            is_dir: false,
+            old_path: Some("/MediaDrive/ShowA/NewEp.mkv".into()),
+            new_path: None,
+            old_name: "NewEp.mkv".into(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        };
+        let (del_stats2, _) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &[del_new], &overlay, &cfg, "inc", false)
+            .await
+            .unwrap();
+        assert_eq!(del_stats2.strm_deleted, 1);
+        assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_emit_log_buffered_writer_persists_and_rotates() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_log_writer_{}", Uuid::new_v4()));
+        let log_dir = tmp_dir.join("logs");
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("log.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = true;
+        cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let mut rx = coord.log_tx.subscribe();
+        coord.emit_log("INFO", "BufferedTest", "line-one");
+        coord.emit_log("WARN", "BufferedTest", "line-two");
+
+        // In-memory ring and broadcast are updated immediately
+        let ring = coord.get_buffered_logs();
+        assert_eq!(ring.len(), 2);
+        assert_eq!(rx.recv().await.unwrap().message, "line-one");
+        assert_eq!(rx.recv().await.unwrap().message, "line-two");
+
+        // Background writer flushes lines to daily log file asynchronously
+        let today_file = log_dir.join(format!("strmflow-{}.log", Utc::now().format("%Y-%m-%d")));
+        let mut content = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("line-one") && s.contains("line-two") {
+                    content = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(content.contains("line-one"), "expected line-one in {}", content);
+        assert!(content.contains("line-two"), "expected line-two in {}", content);
+
+        // Verify date rotation in write_log_entry_buffered
+        let rot_dir = tmp_dir.join("rot_logs");
+        let mut state = None;
+        write_log_entry_buffered(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: rot_dir.clone(),
+                date: "2026-01-01".into(),
+                line: "day1-msg".into(),
+            },
+        );
+        write_log_entry_buffered(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: rot_dir.clone(),
+                date: "2026-01-02".into(),
+                line: "day2-msg".into(),
+            },
+        );
+        if let Some((_, _, mut w)) = state.take() {
+            w.flush().unwrap();
+        }
+        assert!(std::fs::read_to_string(rot_dir.join("strmflow-2026-01-01.log"))
+            .unwrap()
+            .contains("day1-msg"));
+        assert!(std::fs::read_to_string(rot_dir.join("strmflow-2026-01-02.log"))
+            .unwrap()
+            .contains("day2-msg"));
+
+        // Verify FlushAndClose drops the open file handle so deleting today's log file
+        // allows subsequent logs to recreate and write to today's file cleanly.
+        coord.flush_and_close_log_writer().await;
+        std::fs::remove_file(&today_file).unwrap();
+        assert!(!today_file.exists());
+
+        coord.emit_log("INFO", "BufferedTest", "after-clear-line");
+        let mut after_clear = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("after-clear-line") {
+                    after_clear = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            after_clear.contains("after-clear-line"),
+            "expected recreated log file to contain after-clear-line, got: {}",
+            after_clear
+        );
+
+        // Verify explicit shutdown flushes pending logs and exits even while another clone exists
+        let _detached_clone = coord.clone();
+        coord.emit_log("INFO", "BufferedTest", "before-shutdown-line");
+        coord.shutdown_log_writer().await;
+        let final_content = std::fs::read_to_string(&today_file).unwrap();
+        assert!(
+            final_content.contains("before-shutdown-line"),
+            "expected shutdown flush to persist before-shutdown-line, got: {}",
+            final_content
+        );
+        assert!(coord.log_writer_handle.lock().is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_full_local_sync_offloads_to_blocking_pool() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_full_local_bg_{}", Uuid::new_v4()));
+        let mount_dir = tmp_dir.join("mount");
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(mount_dir.join("MovieA")).unwrap();
+        std::fs::write(mount_dir.join("MovieA/Film.mkv"), vec![0u8; 32]).unwrap();
+        std::fs::write(mount_dir.join("MovieA/Film.nfo"), b"<movie/>").unwrap();
+
+        let db = Database::open(&tmp_dir.join("local.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let task = SyncTask {
+            id: "task_local".into(),
+            name: "LocalTask".into(),
+            enabled: true,
+            drive_id: String::new(),
+            cloud_monitor_path: String::new(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Alist,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::LocalMount,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::CloudOverwrite,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: true,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 50,
+            max_delete_ratio: 0.3,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).unwrap();
+
+        let stats = coord
+            .run_task_full_sync(&task.id, SyncTriggerMode::FullLocal, false, false)
+            .await
+            .unwrap();
+        assert_eq!(stats.strm_created, 1);
+        assert_eq!(stats.meta_downloaded, 1);
+        assert!(strm_dir.join("MovieA/Film.strm").exists());
+        assert_eq!(
+            std::fs::read_to_string(strm_dir.join("MovieA/Film.nfo")).unwrap(),
+            "<movie/>"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
     async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
         use axum::{routing::post, Router};
 
@@ -11244,6 +12089,7 @@ mod tests {
             format: WebhookFormat::NativeJson,
             custom_body_template: String::new(),
             secret: String::new(),
+            clear_secret: false,
             headers: HashMap::new(),
             timeout_seconds: 10,
             notify_unmatched: true,
@@ -12053,5 +12899,418 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_drive_locks_mutual_exclusion_and_cross_drive_parallelism() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_drive_locks_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        // 1. Mutual exclusion for the same drive_id.
+        let active_same = Arc::new(AtomicUsize::new(0));
+        let max_same = Arc::new(AtomicUsize::new(0));
+        let start_barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = coord.clone();
+            let active = active_same.clone();
+            let max_seen = max_same.clone();
+            let barrier = start_barrier.clone();
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let lock = c.lock_for_drive("drv_same");
+                let _guard = lock.lock().await;
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(now, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(
+            max_same.load(Ordering::SeqCst),
+            1,
+            "same drive_id must never overlap inside lock_for_drive"
+        );
+
+        // 2. Different drives must acquire independently in parallel.
+        let parallel_barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let c1 = coord.clone();
+        let b1 = parallel_barrier.clone();
+        let h1 = tokio::spawn(async move {
+            let lock = c1.lock_for_drive("drv_alpha");
+            let _guard = lock.lock().await;
+            b1.wait().await;
+        });
+        let c2 = coord.clone();
+        let b2 = parallel_barrier.clone();
+        let h2 = tokio::spawn(async move {
+            let lock = c2.lock_for_drive("drv_beta");
+            let _guard = lock.lock().await;
+            b2.wait().await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            h1.await.unwrap();
+            h2.await.unwrap();
+        })
+        .await
+        .expect("locks for distinct drives must not block each other");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_approve_pending_batch_waits_for_drive_lock() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_approve_lock_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let strm_file = strm_dir.join("Movie.strm");
+        std::fs::write(&strm_file, "/mnt/media/Movie.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let task = SyncTask {
+            id: "task_approve_1".into(),
+            name: "ApproveTask".into(),
+            enabled: true,
+            drive_id: "drv_approve_lock".into(),
+            cloud_monitor_path: "/Drive/Movies".into(),
+            cloud_monitor_folder_id: "dir_movies".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 2,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 200,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).unwrap();
+
+        let batch = PendingApprovalBatch {
+            id: "batch_lock_1".into(),
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "circuit breaker test".into(),
+            delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+            delete_folder_paths: vec![],
+        };
+        db.save_pending_approval(&batch).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        // Hold the drive lock simulating an active sync job.
+        let drive_lock = coord.lock_for_drive("drv_approve_lock");
+        let drive_guard = drive_lock.lock_owned().await;
+
+        let c = coord.clone();
+        let mut approve_handle =
+            tokio::spawn(async move { c.approve_pending_batch("batch_lock_1").await });
+
+        // Give the spawned approval task time to take the batch and block on lock_for_drive.
+        let timed_out =
+            tokio::time::timeout(Duration::from_millis(80), &mut approve_handle).await;
+        assert!(
+            timed_out.is_err(),
+            "approve_pending_batch must wait while lock_for_drive is held"
+        );
+        assert!(
+            strm_file.exists(),
+            "local STRM file must not be deleted before drive lock is released"
+        );
+
+        // Release the drive lock and confirm approve_pending_batch completes and deletes the file.
+        drop(drive_guard);
+        let stats = tokio::time::timeout(Duration::from_secs(3), approve_handle)
+            .await
+            .expect("approve_pending_batch must complete after drive lock release")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.strm_deleted, 1);
+        assert!(
+            !strm_file.exists(),
+            "local STRM file must be deleted once drive lock is released"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_unified_job_state_concurrent_stress_no_deadlock_or_orphans() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_job_stress_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        // Silence noisy log output during high-frequency stress test.
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_level = "quiet".into();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let done = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(tokio::sync::Barrier::new(10));
+
+        // 4 job-lifecycle worker tasks: begin_job, update progress, and drop ActiveJobGuard rapidly.
+        let mut workers = Vec::new();
+        for w in 0..4usize {
+            let c = coord.clone();
+            let b = barrier.clone();
+            workers.push(tokio::spawn(async move {
+                b.wait().await;
+                for i in 0..80usize {
+                    let target = format!("drv_{}_{}", w, i % 4);
+                    let guard = c.begin_job("tree_pull", &target, &target, "拉取", "init");
+                    let jid = guard.id().to_string();
+                    c.update_job_progress(&jid, "step1", i, Some(100));
+                    if i % 3 == 0 {
+                        let _ = c.pause_job(&jid);
+                        let _ = c.resume_job(&jid);
+                    }
+                    if i % 5 == 0 {
+                        let _ = c.cancel_job(&jid);
+                    }
+                    tokio::task::yield_now().await;
+                    drop(guard);
+                }
+            }));
+        }
+
+        // 4 controller tasks: concurrently list_active_jobs and call pause/resume/cancel on observed IDs.
+        let mut controllers = Vec::new();
+        for t in 0..4usize {
+            let c = coord.clone();
+            let b = barrier.clone();
+            let done_flag = done.clone();
+            controllers.push(tokio::spawn(async move {
+                b.wait().await;
+                while !done_flag.load(Ordering::Acquire) {
+                    let active = c.list_active_jobs();
+                    for job in active {
+                        let _ = c.get_job_control(&job.id);
+                        match t % 3 {
+                            0 => {
+                                let _ = c.pause_job(&job.id);
+                            }
+                            1 => {
+                                let _ = c.resume_job(&job.id);
+                            }
+                            _ => {
+                                let _ = c.cancel_job(&job.id);
+                            }
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        // 2 pure-reader tasks continuously listing active jobs and checking invariants.
+        let mut readers = Vec::new();
+        for _ in 0..2usize {
+            let c = coord.clone();
+            let b = barrier.clone();
+            let done_flag = done.clone();
+            readers.push(tokio::spawn(async move {
+                b.wait().await;
+                while !done_flag.load(Ordering::Acquire) {
+                    let _ = c.list_active_jobs();
+                    let _ = c.has_active_job("tree_pull", "drv_0_0");
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for w in workers {
+                w.await.unwrap();
+            }
+            done.store(true, Ordering::Release);
+            for ctrl in controllers {
+                ctrl.await.unwrap();
+            }
+            for r in readers {
+                r.await.unwrap();
+            }
+        })
+        .await
+        .expect("concurrent job state stress test must not deadlock");
+
+        assert!(
+            coord.list_active_jobs().is_empty(),
+            "no active jobs may remain after all ActiveJobGuards drop"
+        );
+        assert!(
+            coord.active_jobs.lock().controls.is_empty(),
+            "no orphaned JobControl entries may remain after all ActiveJobGuards drop"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_adaptive_slot_limiter_cap_backoff_cancellation_and_panic() {
+        // 1. Concurrency cap enforcement (never exceeds cap, and utilizes full cap).
+        let limiter = AdaptiveSlotLimiter::new(4);
+        let ctrl = Arc::new(JobControl::new());
+        let max_inflight = Arc::new(AtomicUsize::new(0));
+        let full_cap_barrier = Arc::new(tokio::sync::Barrier::new(4));
+
+        // First 4 tasks synchronize at full capacity; remaining 8 must wait for slots.
+        let mut handles = Vec::new();
+        for idx in 0..12usize {
+            let lim = limiter.clone();
+            let c = ctrl.clone();
+            let max_seen = max_inflight.clone();
+            let bar = full_cap_barrier.clone();
+            handles.push(tokio::spawn(async move {
+                let guard = lim.acquire(&c).await.expect("slot must be acquired");
+                let cur = lim.inflight();
+                assert!(cur <= 4, "inflight {} exceeded cap 4", cur);
+                max_seen.fetch_max(cur, Ordering::SeqCst);
+                if idx < 4 {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), bar.wait()).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+                drop(guard);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(limiter.inflight(), 0);
+        assert!(max_inflight.load(Ordering::SeqCst) <= 4);
+
+        // 2. 429 backoff reduction and success streak reset.
+        let backoff_lim = AdaptiveSlotLimiter::new(8);
+        assert_eq!(backoff_lim.current_cap(), 8);
+        assert_eq!(backoff_lim.record_rate_limit(), None); // streak = 1
+        backoff_lim.record_success(); // streak reset to 0
+        assert_eq!(backoff_lim.record_rate_limit(), None); // streak = 1
+        assert_eq!(backoff_lim.record_rate_limit(), Some((8, 4))); // streak = 2 -> halved
+        assert_eq!(backoff_lim.current_cap(), 4);
+        assert_eq!(backoff_lim.record_rate_limit(), None); // streak = 1
+        assert_eq!(backoff_lim.record_rate_limit(), Some((4, 2))); // streak = 2 -> floor 2
+        assert_eq!(backoff_lim.current_cap(), 2);
+        assert_eq!(backoff_lim.record_rate_limit(), None);
+        assert_eq!(backoff_lim.record_rate_limit(), None); // stays at floor 2
+        assert_eq!(backoff_lim.current_cap(), 2);
+
+        // 3. Cancellation while parked waiting for a slot returns None immediately.
+        let cancel_ctrl = Arc::new(JobControl::new());
+        let g1 = backoff_lim.acquire(&cancel_ctrl).await.unwrap();
+        let g2 = backoff_lim.acquire(&cancel_ctrl).await.unwrap();
+        assert_eq!(backoff_lim.inflight(), 2);
+
+        let lim_wait = backoff_lim.clone();
+        let ctrl_wait = cancel_ctrl.clone();
+        let waiter = tokio::spawn(async move { lim_wait.acquire(&ctrl_wait).await });
+        tokio::task::yield_now().await;
+        cancel_ctrl.cancel();
+        let waiter_res = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("cancelled waiter must wake promptly")
+            .unwrap();
+        assert!(waiter_res.is_none());
+        drop(g1);
+        drop(g2);
+        assert_eq!(backoff_lim.inflight(), 0);
+
+        // 4. Task abort (cancellation) while holding SlotGuard releases the slot.
+        let fresh_ctrl = Arc::new(JobControl::new());
+        let single_lim = AdaptiveSlotLimiter::new(1);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let lim_abort = single_lim.clone();
+        let ctrl_abort = fresh_ctrl.clone();
+        let abort_handle = tokio::spawn(async move {
+            let _guard = lim_abort.acquire(&ctrl_abort).await.unwrap();
+            let _ = tx.send(());
+            std::future::pending::<()>().await;
+        });
+        rx.await.unwrap();
+        assert_eq!(single_lim.inflight(), 1);
+        abort_handle.abort();
+        let _ = abort_handle.await;
+        assert_eq!(
+            single_lim.inflight(),
+            0,
+            "aborting a task holding SlotGuard must release the slot"
+        );
+
+        // 5. Task panic while holding SlotGuard releases the slot.
+        let lim_panic = single_lim.clone();
+        let ctrl_panic = fresh_ctrl.clone();
+        let panic_handle = tokio::spawn(async move {
+            let _guard = lim_panic.acquire(&ctrl_panic).await.unwrap();
+            panic!("simulated worker panic while holding SlotGuard");
+        });
+        let join_err = panic_handle.await.unwrap_err();
+        assert!(join_err.is_panic());
+        assert_eq!(
+            single_lim.inflight(),
+            0,
+            "panicking while holding SlotGuard must release the slot"
+        );
+        // Confirm a subsequent acquire succeeds immediately.
+        let recovered = tokio::time::timeout(Duration::from_secs(1), single_lim.acquire(&fresh_ctrl))
+            .await
+            .expect("slot must be reacquirable after panic")
+            .expect("acquire must succeed");
+        assert_eq!(single_lim.inflight(), 1);
+        drop(recovered);
+        assert_eq!(single_lim.inflight(), 0);
     }
 }

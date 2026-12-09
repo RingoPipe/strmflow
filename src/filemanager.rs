@@ -1319,7 +1319,7 @@ fn describe_drive_carrier(
         .map(|a| a.name.clone())
         .unwrap_or_else(|| "未绑定账号".into());
     let account_email = primary_acc
-        .map(|a| a.email.clone())
+        .map(|a| mask_email(&a.email))
         .unwrap_or_default();
 
     let Some(acc) = primary_acc else {
@@ -3811,17 +3811,23 @@ pub async fn sync_selected_from_cloud(
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let res: Result<()> = async {
-                    if let Some(parent) = item.dst.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
                     if item.use_local_mount {
                         let raw_src = join_rel_path(Path::new(&item.local_mount_root), &item.rel)?;
-                        let src = resolve_allowed_existing_path_with_roots(
-                            &coord_c,
-                            &raw_src.to_string_lossy(),
-                            &roots_c,
-                        )?;
-                        std::fs::copy(&src, &item.dst)?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            let src = resolve_allowed_existing_path_with_roots(
+                                &coord_c,
+                                &raw_src.to_string_lossy(),
+                                &roots_c,
+                            )?;
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::copy(&src, &dst)?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
                     } else {
                         let bytes = hub
                             .download_file_bytes_pooled(
@@ -3833,7 +3839,16 @@ pub async fn sync_selected_from_cloud(
                                 &item.node.id,
                             )
                             .await?;
-                        std::fs::write(&item.dst, &bytes)?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&dst, &bytes)?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
                     }
                     Ok(())
                 }
@@ -5105,6 +5120,66 @@ mod tests {
         .is_err());
         // Outside dir is rejected
         assert!(resolve_allowed_existing_path(&coord, &outside_dir.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn test_describe_drive_carrier_masks_account_email() {
+        let tmp = std::env::temp_dir().join(format!(
+            "strmflow_fm_mask_email_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp.join("test.db")).unwrap();
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let drive = DriveRecord {
+            drive_id: "drv-email-1".into(),
+            account_id: "acc-1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Media Drive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        };
+        let acc = GoogleAccount {
+            id: "acc-1".into(),
+            name: "Primary".into(),
+            email: "alice.example99@gmail.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rtok".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            oauth_scopes: String::new(),
+            created_at: chrono::Utc::now(),
+        };
+
+        let meta = describe_drive_carrier(&coord, &drive, Some(&acc));
+        assert_eq!(meta.account_email, "ali***99@gmail.com");
+        assert!(!meta.account_email.contains("alice.example99"));
+
+        let unbound = describe_drive_carrier(&coord, &drive, None);
+        assert!(unbound.account_email.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
