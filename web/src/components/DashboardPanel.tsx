@@ -563,7 +563,7 @@ export function DashboardPanel({
                   href={item.emby_web_url || '#'}
                   target="_blank"
                   rel="noreferrer"
-                  className={`group block space-y-1.5 focus:outline-none ${
+                  className={`group block space-y-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900 ${
                     wallExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
                   }`}
                 >
