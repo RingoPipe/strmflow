@@ -1,0 +1,118 @@
+import { api } from '../../../api';
+import type { DriveRecord } from '../../../types';
+import { getErrorMessage } from '../../../utils/error';
+import { useConfirm } from '../../UiPrimitives';
+import type { DriveTreeController } from '../useDriveTree';
+import type { DriveRowActionHandlers } from './driveListTypes';
+
+export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHandlers {
+  const confirmDialog = useConfirm();
+  const {
+    onRefreshAll,
+    triggerJobPoll,
+    scheduleJobPoll,
+    notify,
+    setPendingJobs,
+    setSelectedMap,
+    openEditDriveModal,
+    browseDrive,
+    loadDuplicates,
+    controlDriveJob,
+  } = ctrl;
+
+  const onBrowse = (drive: DriveRecord) => {
+    setSelectedMap({});
+    void browseDrive(drive);
+  };
+
+  const onIncrementalSync = async (drive: DriveRecord) => {
+    setPendingJobs((prev) => ({
+      ...prev,
+      [drive.drive_id]: { label: '增量同步', startedAt: Date.now() },
+    }));
+    scheduleJobPoll(150);
+    try {
+      const res = await api.runDriveIncremental(drive.drive_id, false);
+      notify('success', `增量完成，触发 ${res.length} 个任务`);
+      await onRefreshAll(['tasks', 'approvals']);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setPendingJobs((prev) => {
+        const next = { ...prev };
+        delete next[drive.drive_id];
+        return next;
+      });
+      triggerJobPoll();
+    }
+  };
+
+  const onFullTreePull = async (drive: DriveRecord) => {
+    if (
+      !(await confirmDialog({
+        title: '全量拉取目录树',
+        message: `确认全量重新拉取「${drive.drive_name}」目录树？`,
+        confirmLabel: '确认拉取',
+        danger: false,
+      }))
+    ) {
+      return;
+    }
+    setPendingJobs((prev) => ({
+      ...prev,
+      [drive.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
+    }));
+    try {
+      const res = await api.pullTree(drive.drive_id);
+      notify('info', res.message);
+      scheduleJobPoll(150, 800);
+    } catch (e: unknown) {
+      setPendingJobs((prev) => {
+        const next = { ...prev };
+        delete next[drive.drive_id];
+        return next;
+      });
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const onToggleWatch = async (drive: DriveRecord, hasWatch: boolean) => {
+    try {
+      if (hasWatch) {
+        await api.stopWatch(drive.drive_id);
+        notify('info', '已停用 Push');
+      } else {
+        await api.registerWatch(drive.drive_id);
+        notify('success', '已注册 Push');
+      }
+      await onRefreshAll();
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    }
+  };
+
+  const onDeleteDrive = async (drive: DriveRecord) => {
+    if (
+      !(await confirmDialog({
+        title: '移除网盘',
+        message: `确认移除网盘「${drive.drive_name}」？`,
+        confirmLabel: '确认移除',
+      }))
+    ) {
+      return;
+    }
+    await api.deleteDrive(drive.drive_id);
+    await onRefreshAll(['accounts']);
+  };
+
+  return {
+    onBrowse,
+    onIncrementalSync,
+    onFullTreePull,
+    onToggleWatch,
+    onLoadDuplicates: loadDuplicates,
+    onEditDrive: openEditDriveModal,
+    onDeleteDrive,
+    onControlJob: controlDriveJob,
+  };
+}
