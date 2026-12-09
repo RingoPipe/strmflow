@@ -1253,6 +1253,236 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     incoming
 }
 
+fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| format!("{} must be a valid http:// or https:// URL", field))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(format!(
+                "{} has unsupported URL scheme '{}' (only http and https are permitted)",
+                field, scheme
+            ));
+        }
+    }
+    if parsed.host_str().map(|h| h.trim().is_empty()).unwrap_or(true) {
+        return Err(format!("{} must include a valid host", field));
+    }
+    Ok(())
+}
+
+fn validate_proxy_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| format!("{} must be a valid proxy URL", field))?;
+    match parsed.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => {}
+        scheme => {
+            return Err(format!(
+                "{} has unsupported proxy scheme '{}' (only http, https, socks5, socks5h are permitted)",
+                field, scheme
+            ));
+        }
+    }
+    if parsed.host_str().map(|h| h.trim().is_empty()).unwrap_or(true) {
+        return Err(format!("{} must include a valid host", field));
+    }
+    Ok(())
+}
+
+fn validate_safe_path_no_traversal(
+    field: &str,
+    raw: &str,
+    allow_empty: bool,
+) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        if allow_empty {
+            return Ok(());
+        }
+        return Err(format!("{} must not be empty", field));
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    for comp in Path::new(&normalized).components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!("{} must not contain '..' path traversal", field));
+        }
+    }
+    Ok(())
+}
+
+fn validate_strm_base_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    Ok(())
+}
+
+fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    if !cfg.google.qps_limit.is_finite()
+        || cfg.google.qps_limit < 0.1
+        || cfg.google.qps_limit > 1000.0
+    {
+        return Err("google.qps_limit must be between 0.1 and 1000.0".to_string());
+    }
+    if cfg.google.list_delay_ms > 60_000 {
+        return Err("google.list_delay_ms must be <= 60000".to_string());
+    }
+    if cfg.server.debounce_seconds > 86_400 {
+        return Err("server.debounce_seconds must be <= 86400".to_string());
+    }
+    if cfg.server.rclone_wait_seconds > 3_600 {
+        return Err("server.rclone_wait_seconds must be <= 3600".to_string());
+    }
+    if cfg.server.fallback_poll_minutes > 43_200 {
+        return Err("server.fallback_poll_minutes must be <= 43200".to_string());
+    }
+    if cfg.logging.log_max_size_mb > 10_240
+        || (cfg.logging.log_save_enabled && cfg.logging.log_max_size_mb == 0)
+    {
+        return Err(
+            "logging.log_max_size_mb must be between 1 and 10240 when log_save_enabled is true"
+                .to_string(),
+        );
+    }
+    if cfg.logging.retention_days > 3_650
+        || (cfg.logging.cleanup_enabled && cfg.logging.retention_days == 0)
+    {
+        return Err(
+            "logging.retention_days must be between 1 and 3650 when cleanup_enabled is true"
+                .to_string(),
+        );
+    }
+    if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
+        return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
+    }
+
+    validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
+    validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url)?;
+    validate_strm_base_url_optional(
+        "strm_defaults.default_cloud_base_url",
+        &cfg.strm_defaults.default_cloud_base_url,
+    )?;
+    validate_http_url_optional("wechat.proxy_url", &cfg.wechat.proxy_url)?;
+    validate_http_url_optional("custom_notify.url", &cfg.custom_notify.url)?;
+
+    for (idx, srv) in cfg.emby_servers.iter().enumerate() {
+        validate_http_url_optional(&format!("emby_servers[{}].host", idx), &srv.host)?;
+        validate_http_url_optional(
+            &format!("emby_servers[{}].public_host", idx),
+            &srv.public_host,
+        )?;
+    }
+    for (idx, rc) in cfg.rclone_targets.iter().enumerate() {
+        validate_http_url_optional(&format!("rclone_targets[{}].host", idx), &rc.host)?;
+    }
+    for (idx, al) in cfg.alist_targets.iter().enumerate() {
+        validate_http_url_optional(&format!("alist_targets[{}].host", idx), &al.host)?;
+    }
+    for (idx, wh) in cfg.outbound_webhooks.iter().enumerate() {
+        validate_http_url_optional(&format!("outbound_webhooks[{}].url", idx), &wh.url)?;
+    }
+    for (idx, rule) in cfg.mount_checks.iter().enumerate() {
+        validate_http_url_optional(
+            &format!("mount_checks[{}].sign_file_url", idx),
+            &rule.sign_file_url,
+        )?;
+    }
+
+    validate_safe_path_no_traversal(
+        "strm_defaults.default_strm_output_root",
+        &cfg.strm_defaults.default_strm_output_root,
+        true,
+    )?;
+    validate_safe_path_no_traversal("logging.log_dir", &cfg.logging.log_dir, true)?;
+    for (idx, root) in cfg.file_manager_roots.iter().enumerate() {
+        validate_safe_path_no_traversal(
+            &format!("file_manager_roots[{}].path", idx),
+            &root.path,
+            false,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
+    if !task.max_delete_ratio.is_finite()
+        || task.max_delete_ratio < 0.0
+        || task.max_delete_ratio > 1.0
+    {
+        return Err("max_delete_ratio must be between 0.0 and 1.0".to_string());
+    }
+    if task.max_delete_count > 1_000_000 {
+        return Err("max_delete_count must be <= 1000000".to_string());
+    }
+    if task.num_threads > 512 {
+        return Err("num_threads must be <= 512".to_string());
+    }
+    if task.meta_download_cap > 512 {
+        return Err("meta_download_cap must be <= 512".to_string());
+    }
+    if task.meta_upload_streams > 512 {
+        return Err("meta_upload_streams must be <= 512".to_string());
+    }
+    if task.meta_upload_cap > 512 {
+        return Err("meta_upload_cap must be <= 512".to_string());
+    }
+    if task.poll_interval_seconds > 2_592_000 {
+        return Err("poll_interval_seconds must be <= 2592000".to_string());
+    }
+    if task.full_sync_interval_hours > 8_760 {
+        return Err("full_sync_interval_hours must be <= 8760".to_string());
+    }
+    if task.min_video_size_mb > 1_048_576 {
+        return Err("min_video_size_mb must be <= 1048576".to_string());
+    }
+
+    validate_safe_path_no_traversal("strm_output_dir", &task.strm_output_dir, false)?;
+    validate_safe_path_no_traversal("local_mount_root", &task.local_mount_root, true)?;
+    validate_safe_path_no_traversal("cloud_monitor_path", &task.cloud_monitor_path, true)?;
+    validate_strm_base_url_optional("cloud_base_url", &task.cloud_base_url)?;
+
+    for (idx, m) in task.folder_mappings.iter().enumerate() {
+        validate_safe_path_no_traversal(
+            &format!("folder_mappings[{}].cloud_path", idx),
+            &m.cloud_path,
+            true,
+        )?;
+        validate_safe_path_no_traversal(
+            &format!("folder_mappings[{}].strm_sub_dir", idx),
+            &m.strm_sub_dir,
+            true,
+        )?;
+        validate_safe_path_no_traversal(
+            &format!("folder_mappings[{}].local_mount_path", idx),
+            &m.local_mount_path,
+            true,
+        )?;
+    }
+
+    Ok(())
+}
+
 async fn get_config(State(st): State<ApiState>) -> ApiResult<AppConfig> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
     Ok(Json(redact_config(cfg)))
@@ -1264,6 +1494,7 @@ async fn put_config(
 ) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
     let cfg = merge_preserved_config_secrets(incoming, &existing);
+    validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
     for root in &cfg.file_manager_roots {
         if !root.path.trim().is_empty() {
@@ -1294,7 +1525,6 @@ async fn put_config(
             }
         }
     }
-
     st.coord
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
@@ -4184,6 +4414,12 @@ fn validate_task_local_roots(
         filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
             .map_err(fm_err)?;
     }
+    for m in &task.folder_mappings {
+        let sub = m.strm_sub_dir.trim();
+        if !sub.is_empty() && (Path::new(sub).is_absolute() || sub.contains(':')) {
+            filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
+        }
+    }
     Ok(())
 }
 
@@ -4191,6 +4427,7 @@ async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st.coord, &task)?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
@@ -4206,6 +4443,7 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st.coord, &task)?;
     task.id = id;
     st.coord.db.upsert_task(&task).map_err(internal_err)?;
@@ -4451,7 +4689,16 @@ async fn handle_emby_inbound_webhook(
     Query(q): Query<EmbyWebhookQuery>,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let cfg = st.coord.db.load_config().unwrap_or_default();
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Emby webhook failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
     if !verify_emby_webhook_secret(&cfg.emby_webhook.callback_secret, &q.token) {
         return StatusCode::FORBIDDEN;
     }
@@ -4901,9 +5148,20 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
 
-    let cfg = st.coord.db.load_config().unwrap_or_default();
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Google Drive webhook failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
     let expected_secret = cfg.server.gd_webhook_secret.trim();
-    if !expected_secret.is_empty() && channel_token != expected_secret {
+    if !expected_secret.is_empty()
+        && !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
+    {
         return StatusCode::FORBIDDEN;
     }
 
@@ -10442,5 +10700,881 @@ mod tests {
             "concurrent fan-out must not exceed SYNC_ALL_INCREMENTAL_CONCURRENCY"
         );
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    fn sample_valid_sync_task(strm_dir: &Path) -> SyncTask {
+        SyncTask {
+            id: "task-valid-1".into(),
+            name: "Movies Sync".into(),
+            enabled: true,
+            drive_id: "drive-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "folder-1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![TaskFolderMapping {
+                cloud_path: "/Movies/4K".into(),
+                cloud_folder_id: "folder-4k".into(),
+                strm_sub_dir: "Movies/4K".into(),
+                local_mount_path: String::new(),
+            }],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 4,
+            meta_download_cap: 8,
+            meta_upload_streams: 2,
+            meta_upload_cap: 4,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: "http://127.0.0.1:19798".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: "mkv;mp4".into(),
+            min_video_size_mb: 10,
+            exclude_keywords: "sample".into(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: "nfo;jpg".into(),
+            conflict_policy: MetaConflictPolicy::CloudOverwrite,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: "nfo;srt".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 100,
+            max_delete_ratio: 0.25,
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_http_protected_vs_public_routes_and_auth_failure_modes() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let cfg = db.load_config().unwrap();
+        let token = cfg.auth.api_token.clone();
+        assert!(cfg.auth.enabled);
+
+        // Protected routes reject missing auth, wrong Bearer token, and non-Bearer schemes with 401
+        for uri in [
+            "/api/config",
+            "/api/overview",
+            "/api/tasks",
+            "/api/drives",
+            "/api/workflows",
+            "/api/logs",
+            "/api/system/status",
+        ] {
+            let unauth = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                unauth.status(),
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated GET {} must return 401",
+                uri
+            );
+
+            let wrong_bearer = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, "Bearer wrong-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                wrong_bearer.status(),
+                StatusCode::UNAUTHORIZED,
+                "wrong Bearer token on GET {} must return 401",
+                uri
+            );
+
+            let malformed_scheme = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Basic {}", token))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                malformed_scheme.status(),
+                StatusCode::UNAUTHORIZED,
+                "non-Bearer auth scheme on GET {} must return 401",
+                uri
+            );
+
+            let valid = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                valid.status(),
+                StatusCode::OK,
+                "valid Bearer token on GET {} must return 200",
+                uri
+            );
+        }
+
+        // Public routes remain reachable without API Bearer auth
+        let status_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+
+        let oauth_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=abc&state=unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oauth_resp.status(), StatusCode::BAD_REQUEST);
+
+        let emby_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(emby_resp.status(), StatusCode::FORBIDDEN);
+
+        let gd_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", "wrong")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_resp.status(), StatusCode::FORBIDDEN);
+
+        // Empty configured api_token with auth enabled must fail closed with 401
+        let mut empty_tok_cfg = cfg;
+        empty_tok_cfg.auth.api_token.clear();
+        db.save_config(&empty_tok_cfg).unwrap();
+        let empty_tok_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_tok_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_http_query_token_rejected_and_session_cookie_for_browser_routes() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("QueryCookieTest1!");
+        db.save_config(&cfg).unwrap();
+        let token = cfg.auth.api_token.clone();
+
+        // Query-string ?token=<valid> must be rejected across all protected routes and methods
+        for (method, uri) in [
+            ("GET", format!("/api/config?token={}", token)),
+            ("GET", format!("/api/overview?token={}", token)),
+            ("PUT", format!("/api/config?token={}", token)),
+            ("POST", format!("/api/tasks?token={}", token)),
+            ("GET", format!("/api/events?token={}", token)),
+            (
+                "GET",
+                format!("/api/emby/poster/missing-srv/item1?token={}", token),
+            ),
+            ("GET", format!("/api/fm/raw?token={}", token)),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(&uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "{} {} must reject query token auth",
+                method,
+                uri
+            );
+        }
+
+        // Log in to obtain an HttpOnly session cookie for browser routes
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": "QueryCookieTest1!" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let session_cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("login should set HttpOnly session cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Browser GET routes authenticate via HttpOnly session cookie and reject invalid cookies
+        let events_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events_ok.status(), StatusCode::OK);
+        let ctype = events_ok
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            ctype.contains("text/event-stream"),
+            "SSE endpoint should return text/event-stream, got {}",
+            ctype
+        );
+
+        let events_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events_bad.status(), StatusCode::UNAUTHORIZED);
+
+        // Poster proxy passes auth middleware with valid session cookie (returns 404 for unknown server)
+        let poster_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/emby/poster/missing-srv/item1")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(poster_ok.status(), StatusCode::NOT_FOUND);
+
+        let poster_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/emby/poster/missing-srv/item1")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(poster_bad.status(), StatusCode::UNAUTHORIZED);
+
+        // /api/fm/raw passes auth middleware with valid session cookie (returns 400 for missing params)
+        let fm_raw_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/fm/raw")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fm_raw_ok.status(), StatusCode::BAD_REQUEST);
+
+        let fm_raw_bad = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/fm/raw")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fm_raw_bad.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_http_webhooks_fail_closed_on_config_error_and_secret_mismatch() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let valid_cfg = db.load_config().unwrap();
+
+        // Corrupt config: both webhooks must fail closed with 503
+        db.corrupt_kv_for_test("config", "{broken-json").unwrap();
+
+        let emby_503 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby?token=any")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"Event":"library.deleted","Item":{"Name":"X","Path":"/tmp/a.strm"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(emby_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let gd_503 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", "any")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Restore valid config: GD webhook enforces secret with 403 and returns 204 for unknown channel
+        db.save_config(&valid_cfg).unwrap();
+
+        let gd_403 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", "wrong-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_403.status(), StatusCode::FORBIDDEN);
+
+        let gd_204 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", &valid_cfg.server.gd_webhook_secret)
+                    .header("X-Goog-Channel-Id", "unknown-channel")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn test_http_put_config_validation_rejects_invalid_bounds_urls_and_paths() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let base_cfg = db.load_config().unwrap();
+        let token = base_cfg.auth.api_token.clone();
+
+        type ConfigMutator = fn(&mut AppConfig);
+        let invalid_cases: Vec<(&str, ConfigMutator)> = vec![
+            ("qps_limit too low", |c| c.google.qps_limit = 0.0),
+            ("qps_limit too high", |c| c.google.qps_limit = 5000.0),
+            ("debounce_seconds out of bounds", |c| {
+                c.server.debounce_seconds = 100_000
+            }),
+            ("rclone_wait_seconds out of bounds", |c| {
+                c.server.rclone_wait_seconds = 10_000
+            }),
+            ("log_max_size_mb zero", |c| c.logging.log_max_size_mb = 0),
+            ("retention_days zero", |c| c.logging.retention_days = 0),
+            ("public_url invalid scheme", |c| {
+                c.server.public_url = "file:///etc/passwd".into()
+            }),
+            ("google proxy_url invalid scheme", |c| {
+                c.google.proxy_url = "ftp://proxy.local:21".into()
+            }),
+            ("emby host invalid scheme", |c| {
+                c.emby_servers.push(EmbyServerConfig {
+                    id: "e1".into(),
+                    name: "BadEmby".into(),
+                    enabled: true,
+                    host: "javascript:alert(1)".into(),
+                    public_host: String::new(),
+                    api_key: "k".into(),
+                    time_delay: 1,
+                    refresh_on_strm: true,
+                    refresh_on_metadata: true,
+                    refresh_on_wash: true,
+                    path_mappings: vec![],
+                });
+            }),
+            ("rclone host invalid scheme", |c| {
+                c.rclone_targets.push(RcloneTarget {
+                    id: "rc1".into(),
+                    name: "BadRclone".into(),
+                    enabled: true,
+                    host: "file:///etc/shadow".into(),
+                    endpoint: "/vfs/refresh".into(),
+                    username: String::new(),
+                    password: String::new(),
+                    clear_password: false,
+                    timeout_seconds: 10,
+                    wait_sync: false,
+                    regex_mappings: vec![],
+                    mappings: vec![],
+                });
+            }),
+            ("alist host invalid scheme", |c| {
+                c.alist_targets.push(AlistTarget {
+                    id: "al1".into(),
+                    name: "BadAlist".into(),
+                    enabled: true,
+                    host: "gopher://127.0.0.1:70".into(),
+                    token: String::new(),
+                    timeout_seconds: 60,
+                    regex_mappings: vec![],
+                    mappings: vec![],
+                });
+            }),
+            ("outbound webhook invalid scheme", |c| {
+                c.outbound_webhooks.push(OutboundWebhookConfig {
+                    id: "wh1".into(),
+                    name: "BadHook".into(),
+                    enabled: true,
+                    url: "ftp://example.com/hook".into(),
+                    timeout_seconds: 60,
+                    secret: String::new(),
+                    clear_secret: false,
+                    format: WebhookFormat::NativeJson,
+                    notify_unmatched: true,
+                    expand_folder_delete: false,
+                    headers: HashMap::new(),
+                    custom_body_template: String::new(),
+                    path_mappings: vec![],
+                    regex_mappings: vec![],
+                });
+            }),
+            ("default_cloud_base_url control chars", |c| {
+                c.strm_defaults.default_cloud_base_url = "smb://nas.local/media\n/etc/passwd".into()
+            }),
+            ("default_strm_output_root traversal", |c| {
+                c.strm_defaults.default_strm_output_root = "/tmp/../etc".into()
+            }),
+            ("log_dir traversal", |c| c.logging.log_dir = "../../etc".into()),
+            ("file_manager_roots traversal", |c| {
+                c.file_manager_roots.push(FileManagerRoot {
+                    id: "fm1".into(),
+                    name: "BadRoot".into(),
+                    path: "/data/../secret".into(),
+                });
+            }),
+        ];
+
+        for (label, mutate) in invalid_cases {
+            let mut candidate = base_cfg.clone();
+            mutate(&mut candidate);
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/config")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(serde_json::to_string(&candidate).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "PUT /api/config must reject {} with 400",
+                label
+            );
+        }
+
+        // Valid config update succeeds with 200 (including custom media-player scheme and zero logging bounds when disabled)
+        let mut valid_update = redact_config(base_cfg.clone());
+        valid_update.google.qps_limit = 8.0;
+        valid_update.server.public_url = "https://strmflow.example.com".into();
+        valid_update.strm_defaults.default_cloud_base_url = "smb://nas.local/media".into();
+        valid_update.logging.log_save_enabled = false;
+        valid_update.logging.log_max_size_mb = 0;
+        valid_update.logging.cleanup_enabled = false;
+        valid_update.logging.retention_days = 0;
+        let ok_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&valid_update).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let saved = db.load_config().unwrap();
+        assert_eq!(saved.google.qps_limit, 8.0);
+        assert_eq!(saved.strm_defaults.default_cloud_base_url, "smb://nas.local/media");
+        assert_eq!(saved.auth.api_token, token);
+    }
+
+    #[tokio::test]
+    async fn test_http_task_create_and_update_validation() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let token = db.load_config().unwrap().auth.api_token;
+        let strm_tmp = tempfile::TempDir::new().unwrap();
+        let strm_dir = strm_tmp.path().join("strm_out");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let base_task = sample_valid_sync_task(&strm_dir);
+
+        type TaskMutator = fn(&mut SyncTask);
+        let invalid_cases: Vec<(&str, TaskMutator)> = vec![
+            ("negative max_delete_ratio", |t| t.max_delete_ratio = -0.1),
+            ("max_delete_ratio > 1.0", |t| t.max_delete_ratio = 1.5),
+            ("num_threads > 512", |t| t.num_threads = 513),
+            ("meta_download_cap > 512", |t| t.meta_download_cap = 513),
+            ("empty strm_output_dir", |t| t.strm_output_dir.clear()),
+            ("traversal in strm_output_dir", |t| {
+                t.strm_output_dir = "/tmp/strm/../escape".into()
+            }),
+            ("traversal in local_mount_root", |t| {
+                t.local_mount_root = "/mnt/../escape".into()
+            }),
+            ("traversal in folder_mappings.strm_sub_dir", |t| {
+                t.folder_mappings[0].strm_sub_dir = "../escape".into()
+            }),
+            ("control chars in cloud_base_url", |t| {
+                t.cloud_base_url = "smb://nas.local/media\r\ninjected".into()
+            }),
+        ];
+
+        for (label, mutate) in invalid_cases {
+            let mut candidate = base_task.clone();
+            mutate(&mut candidate);
+            let body = serde_json::to_string(&candidate).unwrap();
+
+            let create_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/tasks")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(body.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                create_resp.status(),
+                StatusCode::BAD_REQUEST,
+                "POST /api/tasks must reject {} with 400",
+                label
+            );
+
+            let update_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/tasks/task-valid-1")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                update_resp.status(),
+                StatusCode::BAD_REQUEST,
+                "PUT /api/tasks/:id must reject {} with 400",
+                label
+            );
+        }
+
+        // Absolute strm_sub_dir override pointing to a protected system directory is rejected by root confinement (403)
+        let mut protected_override = base_task.clone();
+        protected_override.folder_mappings[0].strm_sub_dir = "/etc".into();
+        let protected_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&protected_override).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(protected_resp.status(), StatusCode::FORBIDDEN);
+
+        // Valid create and update succeed with 200 (including multi-SA 320 caps, custom schemes, and absolute strm_sub_dir override)
+        let create_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&base_task).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_ok.status(), StatusCode::OK);
+
+        let override_dir = strm_tmp.path().join("strm_4k");
+        let mut updated = base_task;
+        updated.name = "Movies Sync Updated".into();
+        updated.num_threads = 320;
+        updated.meta_download_cap = 320;
+        updated.cloud_link_type = CloudLinkType::Custom;
+        updated.cloud_base_url = "smb://nas.local/media".into();
+        updated.folder_mappings[0].strm_sub_dir = override_dir.to_string_lossy().to_string();
+        let update_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/tasks/task-valid-1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&updated).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_ok.status(), StatusCode::OK);
+
+        let list_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/tasks")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let tasks = read_json_body(list_resp).await;
+        assert_eq!(tasks[0]["name"], "Movies Sync Updated");
+    }
+
+    #[tokio::test]
+    async fn test_http_outbound_test_endpoints_reject_invalid_schemes_and_metadata_ips() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let token = db.load_config().unwrap().auth.api_token;
+
+        let bad_urls = [
+            "file:///etc/passwd",
+            "ftp://127.0.0.1:21/test",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ];
+
+        for bad_url in bad_urls {
+            let cases: Vec<(&str, serde_json::Value)> = vec![
+                (
+                    "/api/emby/test",
+                    json!({
+                        "id": "e1",
+                        "name": "Emby",
+                        "enabled": true,
+                        "host": bad_url,
+                        "public_host": "",
+                        "api_key": "emby-key",
+                        "path_mappings": [],
+                        "refresh_mode": "partial",
+                        "wait_after_rclone_seconds": 1
+                    }),
+                ),
+                (
+                    "/api/test/rclone",
+                    json!({
+                        "id": "rc1",
+                        "name": "Rclone",
+                        "enabled": true,
+                        "host": bad_url,
+                        "endpoint": "/vfs/refresh",
+                        "username": "",
+                        "password": "",
+                        "timeout_seconds": 5,
+                        "wait_sync": false,
+                        "regex_mappings": [],
+                        "mappings": []
+                    }),
+                ),
+                (
+                    "/api/test/alist",
+                    json!({
+                        "id": "al1",
+                        "name": "Alist",
+                        "enabled": true,
+                        "host": bad_url,
+                        "token": "tok",
+                        "regex_mappings": [],
+                        "mappings": []
+                    }),
+                ),
+                (
+                    "/api/test/mount-check",
+                    json!({
+                        "id": "mc1",
+                        "name": "MountCheck",
+                        "enabled": true,
+                        "sign_file": "",
+                        "sign_file_url": bad_url
+                    }),
+                ),
+                (
+                    "/api/test/notify",
+                    json!({
+                        "channel": "custom",
+                        "config": {
+                            "custom_notify": {
+                                "enabled": true,
+                                "name": "Custom",
+                                "method": "POST",
+                                "url": bad_url,
+                                "headers": {},
+                                "body_template": "{}"
+                            }
+                        }
+                    }),
+                ),
+                (
+                    "/api/test/outbound-webhook",
+                    json!({
+                        "hook": {
+                            "id": "wh1",
+                            "name": "Hook",
+                            "enabled": true,
+                            "url": bad_url,
+                            "timeout_seconds": 60,
+                            "secret": "",
+                            "format": "native_json",
+                            "headers": {}
+                        },
+                        "test_path": "/Movies/test.strm",
+                        "action": "create"
+                    }),
+                ),
+            ];
+
+            for (uri, payload) in cases {
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                            .body(Body::from(payload.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::BAD_REQUEST,
+                    "POST {} must reject {} with 400",
+                    uri,
+                    bad_url
+                );
+            }
+        }
     }
 }
