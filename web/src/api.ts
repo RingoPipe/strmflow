@@ -160,7 +160,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   authStatus: (opts?: ApiRequestOptions) =>
-    req<{ auth_enabled: boolean; username: string }>('/api/auth/status', { signal: opts?.signal }),
+    req<{ auth_enabled: boolean; username?: string }>('/api/auth/status', { signal: opts?.signal }),
   login: (username: string, password: string) => {
     purgeLegacyStoredToken();
     return req<{ ok: boolean; username: string }>('/api/auth/login', {

@@ -1023,7 +1023,10 @@ struct LoginReq {
     password: String,
 }
 
-async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
+async fn auth_status(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(|err| {
         tracing::error!("Failed to load configuration in auth_status: {}", err);
         err_resp(
@@ -1031,9 +1034,28 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
             "Authentication configuration unavailable",
         )
     })?;
-    Ok(Json(
-        json!({ "auth_enabled": cfg.auth.enabled, "username": cfg.auth.username }),
-    ))
+    let include_username = if !cfg.auth.enabled {
+        true
+    } else if cfg.auth.api_token.is_empty() {
+        false
+    } else {
+        let expected_token = cfg.auth.api_token.as_bytes();
+        let header_ok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|t| constant_time_eq(t.as_bytes(), expected_token))
+            .unwrap_or(false);
+        header_ok || verify_session_cookie(&st, &headers, &cfg.auth)
+    };
+    if include_username {
+        Ok(Json(json!({
+            "auth_enabled": cfg.auth.enabled,
+            "username": cfg.auth.username
+        })))
+    } else {
+        Ok(Json(json!({ "auth_enabled": cfg.auth.enabled })))
+    }
 }
 
 async fn auth_login(
@@ -13660,6 +13682,154 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(empty_tok_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_auth_status_omits_username_for_unauthenticated_callers() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "ops-admin-canary".to_string();
+        cfg.auth.password = hash_password("StatusCheckPass1!");
+        db.save_config(&cfg).await.unwrap();
+        let token = cfg.auth.api_token.clone();
+
+        // 1. Unauthenticated caller receives auth_enabled: true without username
+        let unauth_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::OK);
+        let unauth_body = read_json_body(unauth_resp).await;
+        assert_eq!(unauth_body["auth_enabled"], true);
+        assert!(
+            unauth_body.get("username").is_none(),
+            "unauthenticated /api/auth/status must omit username, got: {}",
+            unauth_body
+        );
+
+        // 2. Invalid Bearer token and invalid session cookie still omit username
+        let bad_bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer wrong-token")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_bearer_resp.status(), StatusCode::OK);
+        let bad_bearer_body = read_json_body(bad_bearer_resp).await;
+        assert_eq!(bad_bearer_body["auth_enabled"], true);
+        assert!(bad_bearer_body.get("username").is_none());
+
+        // 3. Valid Bearer token receives username
+        let bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_resp.status(), StatusCode::OK);
+        let bearer_body = read_json_body(bearer_resp).await;
+        assert_eq!(bearer_body["auth_enabled"], true);
+        assert_eq!(bearer_body["username"], "ops-admin-canary");
+
+        // 4. Valid session cookie receives username
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"ops-admin-canary","password":"StatusCheckPass1!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let cookie_pair = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header expected")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let cookie_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cookie_resp.status(), StatusCode::OK);
+        let cookie_body = read_json_body(cookie_resp).await;
+        assert_eq!(cookie_body["auth_enabled"], true);
+        assert_eq!(cookie_body["username"], "ops-admin-canary");
+
+        // 5. Empty configured api_token fails closed and omits username
+        let mut empty_tok_cfg = cfg.clone();
+        empty_tok_cfg.auth.api_token.clear();
+        db.save_config(&empty_tok_cfg).await.unwrap();
+        let empty_tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_tok_resp.status(), StatusCode::OK);
+        let empty_tok_body = read_json_body(empty_tok_resp).await;
+        assert_eq!(empty_tok_body["auth_enabled"], true);
+        assert!(empty_tok_body.get("username").is_none());
+
+        // 6. When auth.enabled is false, username is included without credentials
+        let mut disabled_cfg = cfg;
+        disabled_cfg.auth.enabled = false;
+        db.save_config(&disabled_cfg).await.unwrap();
+        let disabled_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disabled_resp.status(), StatusCode::OK);
+        let disabled_body = read_json_body(disabled_resp).await;
+        assert_eq!(disabled_body["auth_enabled"], false);
+        assert_eq!(disabled_body["username"], "ops-admin-canary");
     }
 
     #[tokio::test]
