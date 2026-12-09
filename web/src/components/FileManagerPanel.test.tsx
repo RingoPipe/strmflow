@@ -1,0 +1,333 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { FileManagerPanel } from './FileManagerPanel';
+import {
+  BatchRenameModal,
+  CompareStrmModal,
+  LocalOrganizeModal,
+} from './FileManagerModals';
+import { confirmMock } from '../test/setup';
+import {
+  installFetchRouter,
+  makeDrive,
+  makeFmEntry,
+  makeMedium,
+  makeTask,
+} from '../test/fixtures';
+
+describe('FileManagerPanel single rename, delete confirmation, and transfer flows', () => {
+  it('supports single rename, respects delete confirmation gate, and copies/moves selected files across dual panes', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+    const gdMedium = makeMedium({
+      id: 'gdrive:drv-1',
+      medium: 'gdrive',
+      group: 'gdrive',
+      drive_id: 'drv-1',
+      label: 'Media Drive',
+      subtitle: 'Media Drive',
+      root_path: '/',
+    });
+
+    const entryA = makeFmEntry({
+      id: 'gd-file-1',
+      name: 'Inception.mkv',
+      path: '/Inception.mkv',
+    });
+
+    const calls = installFetchRouter({
+      'GET /api/fm/media': () => [gdMedium, localMedium],
+      'GET /api/fm/list': (req) => {
+        if (req.url.includes('medium=gdrive')) {
+          return {
+            medium: 'gdrive',
+            drive_id: 'drv-1',
+            current_path: '/',
+            current_id: 'drv-1',
+            source: 'tree',
+            read_only: false,
+            breadcrumbs: [{ name: 'Media Drive', path: '/', id: 'drv-1' }],
+            entries: [entryA],
+          };
+        }
+        return {
+          medium: 'local',
+          drive_id: '',
+          current_path: '/data/strm',
+          current_id: '/data/strm',
+          source: 'local',
+          read_only: false,
+          breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+          entries: [],
+        };
+      },
+      'POST /api/fm/rename': () => ({ ok: true }),
+      'POST /api/fm/delete': () => ({ succeeded: 1, failed: 0, errors: [] }),
+      'POST /api/fm/copy': () => ({ succeeded: 1, failed: 0, errors: [] }),
+      'POST /api/fm/move': () => ({ succeeded: 1, failed: 0, errors: [] }),
+    });
+
+    render(<FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />);
+
+    // Wait for file entry to render in left pane
+    const rowText = await screen.findByText('Inception.mkv');
+    expect(rowText).toBeInTheDocument();
+
+    // Select the row via its checkbox
+    const checkboxes = screen.getAllByRole('checkbox');
+    await user.click(checkboxes[1]);
+
+    // Single rename via row action button
+    await user.click(screen.getByTitle('重命名 (F2)'));
+    const renameInput = await screen.findByDisplayValue('Inception.mkv');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Inception (2010).mkv');
+    await user.click(screen.getByRole('button', { name: '确定' }));
+
+    await waitFor(() => {
+      const renameCall = calls.find((c) => c.method === 'POST' && c.url === '/api/fm/rename');
+      expect(renameCall?.body).toEqual({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        item_id: 'gd-file-1',
+        new_name: 'Inception (2010).mkv',
+      });
+    });
+
+    // Delete canceled by window.confirm -> no POST /api/fm/delete
+    confirmMock.mockReturnValueOnce(false);
+    await user.click(screen.getByTitle('移入回收站 (Del)'));
+    expect(calls.filter((c) => c.url === '/api/fm/delete')).toHaveLength(0);
+
+    // Delete confirmed -> calls POST /api/fm/delete with item_ids
+    confirmMock.mockReturnValueOnce(true);
+    await user.click(screen.getByTitle('移入回收站 (Del)'));
+    await waitFor(() => {
+      const delCall = calls.find((c) => c.method === 'POST' && c.url === '/api/fm/delete');
+      expect(delCall?.body).toEqual({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        item_ids: ['gd-file-1'],
+      });
+    });
+
+    // Switch to dual pane, re-select item, and copy/move to peer pane
+    await user.click(screen.getByRole('button', { name: /双栏分屏/ }));
+    await user.click(screen.getAllByRole('checkbox')[1]);
+    const copyBtn = await screen.findByRole('button', { name: /复制到对侧/ });
+    await user.click(copyBtn);
+    await waitFor(() => {
+      const copyCall = calls.find((c) => c.method === 'POST' && c.url === '/api/fm/copy');
+      expect(copyCall?.body).toEqual({
+        src_medium: 'gdrive',
+        src_drive_id: 'drv-1',
+        item_ids: ['gd-file-1'],
+        dst_medium: 'local',
+        dst_drive_id: '',
+        dst_path: '/data/strm',
+        dst_folder_id: '/data/strm',
+        delete_source: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('checkbox').length).toBeGreaterThan(1);
+    });
+    await user.click(screen.getAllByRole('checkbox')[1]);
+    const moveBtn = await screen.findByRole('button', { name: /移动到对侧/ });
+    await user.click(moveBtn);
+    await waitFor(() => {
+      const moveCall = calls.find((c) => c.method === 'POST' && c.url === '/api/fm/move');
+      expect(moveCall?.body.src_medium).toBe('gdrive');
+      expect(moveCall?.body.dst_medium).toBe('local');
+      expect(moveCall?.body.item_ids).toEqual(['gd-file-1']);
+    });
+  });
+});
+
+describe('FileManagerModals destructive gates', () => {
+  it('BatchRenameModal blocks execution on conflicts and executes when preview is clean', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onDone = vi.fn();
+    const onClose = vi.fn();
+    let returnConflict = true;
+
+    const calls = installFetchRouter({
+      'POST /api/fm/batch-rename/preview': () =>
+        returnConflict
+          ? [
+              {
+                id: 'f1',
+                old_name: 'ep1.mkv',
+                new_name: 'Show S01E01.mkv',
+                changed: true,
+                conflict: '目标名称重复',
+              },
+            ]
+          : [
+              {
+                id: 'f1',
+                old_name: 'ep1.mkv',
+                new_name: 'Show S01E01.mkv',
+                changed: true,
+                conflict: null,
+              },
+            ],
+      'POST /api/fm/batch-rename/execute': () => ({ succeeded: 1, failed: 0, errors: [] }),
+    });
+
+    render(
+      <BatchRenameModal
+        medium="local"
+        driveId=""
+        items={[makeFmEntry({ id: 'f1', name: 'ep1.mkv' })]}
+        onClose={onClose}
+        onDone={onDone}
+        notify={notify}
+      />
+    );
+
+    // Wait for debounced preview with conflict
+    expect(await screen.findByText(/发现 1 处名称冲突/)).toBeInTheDocument();
+    const execBtn = screen.getByRole('button', { name: /执行重命名/ });
+    expect(execBtn).toBeDisabled();
+
+    // Update rule to trigger clean preview
+    returnConflict = false;
+    const titleInput = screen.getByPlaceholderText(/例如：葬送的芙莉莲/);
+    await user.type(titleInput, 'Show');
+
+    await waitFor(() => {
+      expect(screen.queryByText(/发现 1 处名称冲突/)).not.toBeInTheDocument();
+      expect(execBtn).toBeEnabled();
+    });
+
+    await user.click(execBtn);
+    await waitFor(() => {
+      const execCall = calls.find((c) => c.url === '/api/fm/batch-rename/execute');
+      expect(execCall?.body).toEqual({
+        medium: 'local',
+        drive_id: '',
+        items: [
+          {
+            id: 'f1',
+            old_name: 'ep1.mkv',
+            new_name: 'Show S01E01.mkv',
+            changed: true,
+            conflict: null,
+          },
+        ],
+      });
+    });
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('CompareStrmModal deletes orphan STRM files only after confirmation', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    const calls = installFetchRouter({
+      'POST /api/fm/compare-strm': () => ({
+        matched_count: 10,
+        missing_local: [],
+        orphan_local: [
+          { local_path: '/data/strm/Movies/Orphan.strm', rel_path: 'Orphan.strm' },
+        ],
+        local_strm_dir: '/data/strm/Movies',
+      }),
+      'POST /api/fm/delete': () => ({ succeeded: 1, failed: 0, errors: [] }),
+    });
+
+    render(
+      <CompareStrmModal
+        driveId="drv-1"
+        folderId="folder-1"
+        cloudPath="/Movies"
+        tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' })]}
+        onClose={vi.fn()}
+        notify={notify}
+      />
+    );
+
+    // Switch to orphan tab after initial auto-compare
+    const orphanTab = await screen.findByRole('button', { name: /本地孤儿/ });
+    await user.click(orphanTab);
+    expect(await screen.findByText('Orphan.strm')).toBeInTheDocument();
+
+    // Cancel confirmation -> no delete call
+    confirmMock.mockReturnValueOnce(false);
+    await user.click(screen.getByRole('button', { name: /清理全部孤儿/ }));
+    expect(calls.filter((c) => c.url === '/api/fm/delete')).toHaveLength(0);
+
+    // Confirm -> calls POST /api/fm/delete with orphan paths
+    confirmMock.mockReturnValueOnce(true);
+    await user.click(screen.getByRole('button', { name: /清理全部孤儿/ }));
+    await waitFor(() => {
+      const delCall = calls.find((c) => c.url === '/api/fm/delete');
+      expect(delCall?.body).toEqual({
+        medium: 'local',
+        item_ids: ['/data/strm/Movies/Orphan.strm'],
+      });
+    });
+  });
+
+  it('LocalOrganizeModal runs dry-run first and gates live cleanup on dry-run findings', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onDone = vi.fn();
+
+    const calls = installFetchRouter({
+      'POST /api/fm/local-organize': (req) => ({
+        dry_run: req.body.dry_run,
+        empty_dirs: 2,
+        orphan_metas: 1,
+        zero_files: 0,
+        deleted_total: req.body.dry_run ? 0 : 3,
+        items: [{ path: '/data/strm/EmptyDir', kind: 'empty_dir', detail: '空目录' }],
+      }),
+    });
+
+    render(
+      <LocalOrganizeModal
+        rootPath="/data/strm"
+        onClose={vi.fn()}
+        onDone={onDone}
+        notify={notify}
+      />
+    );
+
+    // Initial dry-run scan runs automatically
+    const cleanBtn = await screen.findByRole('button', { name: /确认清理 \(3\)/ });
+    expect(cleanBtn).toBeEnabled();
+    expect(calls[0].body).toMatchObject({
+      root_path: '/data/strm',
+      dry_run: true,
+    });
+
+    // Execute live cleanup
+    await user.click(cleanBtn);
+    await waitFor(() => {
+      expect(calls).toHaveLength(2);
+    });
+    expect(calls[1].body).toMatchObject({
+      root_path: '/data/strm',
+      dry_run: false,
+    });
+    expect(onDone).toHaveBeenCalledTimes(1);
+    // After live cleanup (report.dry_run === false), execute button is disabled again until re-dry-run
+    expect(screen.getByRole('button', { name: /确认清理 \(3\)/ })).toBeDisabled();
+  });
+});
