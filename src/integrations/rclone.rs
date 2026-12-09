@@ -288,7 +288,7 @@ pub(super) async fn test_or_full_refresh_rclone(
             body_snippet = %truncate_body_for_log(&txt, 256),
             "Rclone request returned non-success status"
         );
-        bail!("Rclone [{}] 返回 HTTP {}", target.name, status);
+        bail!("Rclone [{}] 请求失败 (HTTP {})", target.name, status.as_u16());
     }
     Ok(if full_refresh {
         format!("Rclone [{}] 已触发全盘强制刷新", target.name)

@@ -124,7 +124,7 @@ where
             Some(Ok(true)) => Ok(format!("本地标志文件正常 ({})", sign_file)),
             Some(Ok(false)) => bail!("本地标志文件不存在（疑似掉盘）: {}", sign_file),
             Some(Err(e)) => bail!("本地标志文件检测任务异常 ({}): {}", sign_file, e),
-            None => bail!("本地标志文件检测任务异常 ({}): empty result", sign_file),
+            None => bail!("本地标志文件检测任务异常 ({}): 无返回结果", sign_file),
         },
         Ok(Err(e)) => bail!("本地标志文件检测任务异常 ({}): {}", sign_file, e),
         Err(_) => bail!(
