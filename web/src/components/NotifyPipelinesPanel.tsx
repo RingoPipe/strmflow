@@ -10,11 +10,8 @@ import {
   FieldSelect,
   FieldTextarea,
   FormRow,
-  HeadersEditor,
   Modal,
   Panel,
-  PathRulesEditor,
-  RegexRulesEditor,
   SecretInput,
   Switch,
   UnderlineTabs,
@@ -28,6 +25,7 @@ import {
   tableThCls,
   textareaCls,
 } from './UiPrimitives';
+import { HeadersEditor, PathRulesEditor, RegexRulesEditor } from './editors/RuleEditors';
 import { getErrorMessage } from '../utils/error';
 
 const VARS = [

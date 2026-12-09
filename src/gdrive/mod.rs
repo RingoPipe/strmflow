@@ -67,6 +67,7 @@ struct HubInner {
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     account_slots: HashMap<String, Instant>,
     client: Client,
+    transfer_client: Client,
     tokens: HashMap<String, CachedToken>,
     token_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     sa_signing_keys: HashMap<String, CachedSigningKey>,
@@ -259,6 +260,8 @@ impl GoogleDriveHub {
         )));
         let trimmed_proxy = proxy_url.trim();
         let client = Self::build_http_client(trimmed_proxy, outbound_policy.clone())?;
+        let transfer_client =
+            Self::build_transfer_http_client(trimmed_proxy, outbound_policy.clone())?;
         let api_base = api_base_url.trim().trim_end_matches('/');
         let oauth_base = oauth_base_url.trim().trim_end_matches('/');
         Ok(Self {
@@ -278,6 +281,7 @@ impl GoogleDriveHub {
                 outbound_policy,
                 account_slots: HashMap::new(),
                 client,
+                transfer_client,
                 tokens: HashMap::new(),
                 token_locks: HashMap::new(),
                 sa_signing_keys: HashMap::new(),
@@ -372,6 +376,32 @@ impl GoogleDriveHub {
         Ok(builder.build()?)
     }
 
+    fn build_transfer_http_client(
+        proxy_url: &str,
+        outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    ) -> Result<Client> {
+        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
+        let mut builder = Client::builder()
+            .redirect(build_redirect_policy(outbound_policy.clone()))
+            .dns_resolver(resolver)
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(120))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(64)
+            .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Streaming)");
+        let trimmed = proxy_url.trim();
+        if !trimmed.is_empty() {
+            outbound_policy
+                .read()
+                .validate_proxy_url(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+            let proxy = Proxy::all(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+            builder = builder.proxy(proxy);
+        }
+        Ok(builder.build()?)
+    }
+
     pub fn reconfigure(
         &self,
         proxy_url: &str,
@@ -393,9 +423,16 @@ impl GoogleDriveHub {
             std::mem::replace(&mut *policy_guard, new_policy)
         };
         if guard.proxy_url != trimmed {
-            match Self::build_http_client(trimmed, guard.outbound_policy.clone()) {
-                Ok(client) => {
+            let rebuilt = (|| -> Result<(Client, Client)> {
+                let client = Self::build_http_client(trimmed, guard.outbound_policy.clone())?;
+                let transfer_client =
+                    Self::build_transfer_http_client(trimmed, guard.outbound_policy.clone())?;
+                Ok((client, transfer_client))
+            })();
+            match rebuilt {
+                Ok((client, transfer_client)) => {
                     guard.client = client;
+                    guard.transfer_client = transfer_client;
                     guard.proxy_url = trimmed.to_string();
                 }
                 Err(err) => {
@@ -495,6 +532,10 @@ impl GoogleDriveHub {
 
     pub fn get_client(&self) -> Client {
         self.state.lock().client.clone()
+    }
+
+    pub fn get_transfer_client(&self) -> Client {
+        self.state.lock().transfer_client.clone()
     }
 
     #[cfg(test)]
@@ -2304,6 +2345,879 @@ mod tests {
             fallback_hub.oauth_url("/token"),
             "https://oauth2.googleapis.com/token"
         );
+    }
+
+    #[tokio::test]
+    async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
+        let payload_srv = Arc::new(payload.clone());
+        let slow_started = Arc::new(tokio::sync::Notify::new());
+        let slow_started_srv = slow_started.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let p = payload_srv.clone();
+                let notify = slow_started_srv.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                    let req_head = String::from_utf8_lossy(&req_buf[..n]);
+                    if req_head.starts_with("GET /ok") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        for chunk in p.chunks(32 * 1024) {
+                            let _ = stream.write_all(chunk).await;
+                        }
+                        let _ = stream.shutdown().await;
+                    } else if req_head.starts_with("GET /truncated") {
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&vec![0xABu8; 1024]).await;
+                        let _ = stream.shutdown().await;
+                    } else if req_head.starts_with("GET /http_error") {
+                        let body = r#"{"error":"boom"}"#;
+                        let hdr = format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    } else if req_head.starts_with("GET /slow_cancel") {
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&vec![0x42u8; 4096]).await;
+                        let _ = stream.flush().await;
+                        notify.notify_one();
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        hub.set_test_retry_backoff_ms(5);
+        let acc = make_acc("dl-acc", true);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "test-tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Successful multi-chunk streaming download with atomic rename and zero leftover .part files
+        let ok_target = tmp.path().join("nested").join("movie.bin");
+        let written = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/ok", addr),
+                "f-ok",
+                &ok_target,
+            )
+            .await
+            .unwrap();
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(std::fs::read(&ok_target).unwrap(), payload);
+        let nested_entries: Vec<String> = std::fs::read_dir(ok_target.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(nested_entries, vec!["movie.bin"]);
+
+        // 2. Truncated stream fails, cleans up .part file, and preserves pre-existing target file
+        let trunc_dir = tmp.path().join("trunc");
+        std::fs::create_dir_all(&trunc_dir).unwrap();
+        let trunc_target = trunc_dir.join("broken.bin");
+        let sentinel = b"pre-existing-good-content-must-survive";
+        std::fs::write(&trunc_target, sentinel).unwrap();
+        let err = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/truncated", addr),
+                "f-trunc",
+                &trunc_target,
+            )
+            .await
+            .expect_err("truncated stream must fail");
+        assert!(
+            GoogleDriveHub::classify_error(&format!("{:#}", err)) == PoolErrorKind::Transient,
+            "mid-stream truncation must classify as Transient, got: {:#}",
+            err
+        );
+        assert_eq!(
+            std::fs::read(&trunc_target).unwrap(),
+            sentinel,
+            "pre-existing target must remain untouched when overwrite download fails mid-stream"
+        );
+        let trunc_leftovers: Vec<String> = std::fs::read_dir(&trunc_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            trunc_leftovers,
+            vec!["broken.bin"],
+            "failed download must leave no .part files: {:?}",
+            trunc_leftovers
+        );
+
+        // 3. HTTP error fails before creating target or .part
+        let err_target = tmp.path().join("err_case").join("fail.bin");
+        let http_err = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/http_error", addr),
+                "f-500",
+                &err_target,
+            )
+            .await
+            .expect_err("HTTP 500 must fail");
+        assert!(http_err.to_string().contains("500"));
+        assert!(!err_target.exists());
+
+        // 4. Task cancellation waits deterministically for .part creation, then verifies offloaded Drop guard cleanup
+        let cancel_dir = tmp.path().join("cancel");
+        let cancel_target = cancel_dir.join("aborted.bin");
+        let hub_c = hub.clone();
+        let acc_c = acc.clone();
+        let url_c = format!("http://{}/slow_cancel", addr);
+        let cancel_target_c = cancel_target.clone();
+        let handle = tokio::spawn(async move {
+            let _ = hub_c
+                .download_file_to_path_from_url(&acc_c, &url_c, "f-cancel", &cancel_target_c)
+                .await;
+        });
+        slow_started.notified().await;
+        let part_created = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(rd) = std::fs::read_dir(&cancel_dir) {
+                    if rd
+                        .filter_map(|e| e.ok())
+                        .any(|e| e.file_name().to_string_lossy().ends_with(".part"))
+                    {
+                        return true;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or(false);
+        assert!(part_created, "expected .part file to be created before abort");
+
+        handle.abort();
+        let _ = handle.await;
+        assert!(!cancel_target.exists());
+        let cleaned = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let empty = std::fs::read_dir(&cancel_dir)
+                    .map(|rd| rd.filter_map(|e| e.ok()).next().is_none())
+                    .unwrap_or(true);
+                if empty {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or(false);
+        assert!(cleaned, "cancelled download must clean up .part file");
+    }
+
+    #[tokio::test]
+    async fn test_classify_error_401_and_midstream_transient_errors() {
+        assert_eq!(
+            GoogleDriveHub::classify_error("Download file f1 failed (401 Unauthorized): invalid"),
+            PoolErrorKind::AuthDead
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "Resumable upload initiation failed (401 Unauthorized): expired"
+            ),
+            PoolErrorKind::AuthDead
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error("Google Drive API hard error HTTP 401: revoked"),
+            PoolErrorKind::AuthDead
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "Streaming download interrupted for file f1: error reading a body from connection"
+            ),
+            PoolErrorKind::Transient
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "Streaming download incomplete for file f1: received 1024 of 65536 bytes (unexpected eof)"
+            ),
+            PoolErrorKind::Transient
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "Download file f1 network error: error sending request for url (https://www.googleapis.com/drive/v3/files/f1)"
+            ),
+            PoolErrorKind::Transient
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "error sending request for url (https://www.googleapis.com/upload/drive/v3/files)"
+            ),
+            PoolErrorKind::Transient
+        );
+    }
+
+    #[tokio::test]
+    async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_auth_dead() {
+        // 1. Transport error against a closed loopback port preserves reqwest::Error source chain
+        //    and classifies as Transient rather than Fatal.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        hub.set_test_retry_backoff_ms(1);
+        let acc = make_acc("acc-net-err", true);
+        hub.seed_test_access_token(&acc.id, "tok");
+
+        let net_err = hub
+            .download_file_stream_from_url(&acc, &format!("http://{}/file", closed_addr), "f-net")
+            .await
+            .expect_err("closed port must fail with transport error");
+        assert!(
+            net_err.source().is_some(),
+            "transport error must preserve underlying reqwest::Error source"
+        );
+        assert!(
+            net_err.chain().any(|cause| cause.is::<reqwest::Error>()),
+            "error chain must retain reqwest::Error"
+        );
+        let formatted = format!("{:#}", net_err);
+        assert_eq!(
+            GoogleDriveHub::classify_error(&formatted),
+            PoolErrorKind::Transient,
+            "transport error must classify as Transient, got: {}",
+            formatted
+        );
+
+        // 2. Final-attempt 401 (after 3 transient 503s) must return 401 -> AuthDead
+        //    instead of continuing past the loop to "max retries exceeded" -> Fatal.
+        let attempt_counter = Arc::new(AtomicUsize::new(0));
+        let attempt_counter_srv = attempt_counter.clone();
+        let base_url = spawn_mock_http_server(move |_| {
+            let n = attempt_counter_srv.fetch_add(1, Ordering::SeqCst);
+            if n < 3 {
+                (503, "service unavailable".to_string(), 0)
+            } else {
+                (401, r#"{"error":"unauthorized"}"#.to_string(), 0)
+            }
+        })
+        .await;
+
+        let auth_err = hub
+            .download_file_stream_from_url(&acc, &format!("{}/files/f-401", base_url), "f-401")
+            .await
+            .expect_err("final-attempt 401 must fail");
+        let auth_msg = format!("{:#}", auth_err);
+        assert!(
+            !auth_msg.contains("max retries exceeded"),
+            "final-attempt 401 must not fall through to max retries exceeded: {}",
+            auth_msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(&auth_msg),
+            PoolErrorKind::AuthDead,
+            "final-attempt 401 must classify as AuthDead, got: {}",
+            auth_msg
+        );
+    }
+
+    #[tokio::test]
+    async fn test_streaming_download_401_refresh_and_range_resume() {
+        use axum::routing::post;
+        use axum::Router;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Local SA token server that issues "fresh-tok" on force refresh
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let token_app = Router::new().route(
+            "/token",
+            post(move || {
+                let hits = token_hits_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "access_token": "fresh-tok", "expires_in": 3600 }))
+                }
+            }),
+        );
+        let tok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tok_addr = tok_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(tok_listener, token_app).await;
+        });
+
+        // Build SA account with real ephemeral RSA key pointing at local token server
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let mut acc = make_acc("sa-dl-refresh", true);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.sa_private_key = pem;
+        acc.sa_token_uri = String::new();
+
+        let payload: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 13) % 251) as u8).collect();
+        let split_at = 24 * 1024usize;
+        let payload_srv = Arc::new(payload.clone());
+        let range_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let range_seen_srv = range_seen.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let p = payload_srv.clone();
+                let ranges = range_seen_srv.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                    let req_head = String::from_utf8_lossy(&req_buf[..n]);
+                    if !req_head.contains("authorization: Bearer fresh-tok")
+                        && !req_head.contains("Authorization: Bearer fresh-tok")
+                    {
+                        let body = r#"{"error":"unauthorized"}"#;
+                        let hdr = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                    if let Some(range_line) = req_head
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    {
+                        ranges.lock().push(range_line.trim().to_string());
+                        let rest = &p[split_at..];
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            split_at,
+                            p.len() - 1,
+                            p.len(),
+                            rest.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(rest).await;
+                        let _ = stream.shutdown().await;
+                    } else {
+                        // First authenticated attempt: send full Content-Length but drop after split_at bytes
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&p[..split_at]).await;
+                        let _ = stream.shutdown().await;
+                    }
+                });
+            }
+        });
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        hub.set_test_retry_backoff_ms(5);
+        hub.set_test_token_uri_override(format!("http://{}/token", tok_addr));
+        hub.seed_test_access_token(&acc.id, "stale-tok");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("resumed.bin");
+        let written = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/file", addr),
+                "f-resume",
+                &target,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        assert_eq!(
+            token_hits.load(Ordering::SeqCst),
+            1,
+            "401 must trigger exactly one force-refresh token exchange"
+        );
+        assert_eq!(
+            range_seen.lock().len(),
+            1,
+            "mid-stream drop must resume with a Range request"
+        );
+        assert!(range_seen.lock()[0].contains(&format!("bytes={}-", split_at)));
+    }
+
+    #[tokio::test]
+    async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
+        use axum::body::Bytes;
+        use axum::extract::State as AxState;
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::{post, put};
+        use axum::Router;
+
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let token_app = Router::new().route(
+            "/token",
+            post(move || {
+                let hits = token_hits_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }))
+                }
+            }),
+        );
+        let tok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tok_addr = tok_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(tok_listener, token_app).await;
+        });
+
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let mut rw_acc = make_acc("sa-up-refresh", false);
+        rw_acc.auth_type = GoogleAuthType::ServiceAccount;
+        rw_acc.sa_private_key = pem;
+        rw_acc.sa_token_uri = String::new();
+
+        #[derive(Clone, Default)]
+        struct RecoveryState {
+            committed: Arc<Mutex<Vec<u8>>>,
+            injected_503: Arc<AtomicBool>,
+            status_queries: Arc<AtomicUsize>,
+            stall_puts: Arc<AtomicUsize>,
+        }
+
+        async fn init_recovery(headers: HeaderMap) -> impl IntoResponse {
+            let auth = headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != "Bearer fresh-up-tok" {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    HeaderMap::new(),
+                    "expired token".to_string(),
+                );
+            }
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(
+                axum::http::header::LOCATION,
+                "/session/recover".parse().unwrap(),
+            );
+            (StatusCode::OK, hdrs, String::new())
+        }
+
+        async fn put_recovery(
+            AxState(st): AxState<RecoveryState>,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> impl IntoResponse {
+            let cr = headers
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if cr.starts_with("bytes */") {
+                st.status_queries.fetch_add(1, Ordering::SeqCst);
+                let len = st.committed.lock().len();
+                let mut hdrs = HeaderMap::new();
+                if len > 0 {
+                    hdrs.insert(
+                        axum::http::header::RANGE,
+                        format!("bytes=0-{}", len - 1).parse().unwrap(),
+                    );
+                }
+                return (StatusCode::PERMANENT_REDIRECT, hdrs, String::new());
+            }
+
+            let rest = cr.strip_prefix("bytes ").unwrap();
+            let (range_part, total_part) = rest.split_once('/').unwrap();
+            let (start_s, end_s) = range_part.split_once('-').unwrap();
+            let start: usize = start_s.parse().unwrap();
+            let end: usize = end_s.parse().unwrap();
+            let total: usize = total_part.parse().unwrap();
+
+            // Inject a transient 503 on the second chunk AFTER partially committing half of it
+            if start > 0 && !st.injected_503.swap(true, Ordering::SeqCst) {
+                let half = body.len() / 2;
+                let mut buf = st.committed.lock();
+                if buf.len() == start {
+                    buf.extend_from_slice(&body[..half]);
+                }
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    HeaderMap::new(),
+                    "transient 503".to_string(),
+                );
+            }
+
+            {
+                let mut buf = st.committed.lock();
+                assert_eq!(
+                    buf.len(),
+                    start,
+                    "client must resume from exact committed offset"
+                );
+                buf.extend_from_slice(&body);
+            }
+
+            if end + 1 < total {
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    axum::http::header::RANGE,
+                    format!("bytes=0-{}", end).parse().unwrap(),
+                );
+                (StatusCode::PERMANENT_REDIRECT, hdrs, String::new())
+            } else {
+                let json_body = serde_json::json!({
+                    "id": "up-recovered",
+                    "name": "recover.bin",
+                    "parents": ["p1"],
+                    "mimeType": "application/octet-stream",
+                    "size": total.to_string(),
+                    "md5Checksum": "ok"
+                })
+                .to_string();
+                (StatusCode::OK, HeaderMap::new(), json_body)
+            }
+        }
+
+        async fn init_stall() -> impl IntoResponse {
+            (
+                StatusCode::OK,
+                [(axum::http::header::LOCATION, "/session/stall")],
+                "",
+            )
+        }
+
+        async fn put_stall_no_range(AxState(st): AxState<RecoveryState>) -> impl IntoResponse {
+            st.stall_puts.fetch_add(1, Ordering::SeqCst);
+            // 308 without Range header => 0 bytes committed => must not skip ahead or infinite loop
+            (StatusCode::PERMANENT_REDIRECT, HeaderMap::new(), String::new())
+        }
+
+        let state = RecoveryState::default();
+        let app = Router::new()
+            .route("/init_recover", post(init_recovery))
+            .route("/session/recover", put(put_recovery))
+            .route("/init_stall", post(init_stall))
+            .route("/session/stall", put(put_stall_no_range))
+            .with_state(state.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        hub.set_test_retry_backoff_ms(5);
+        hub.set_test_token_uri_override(format!("http://{}/token", tok_addr));
+        hub.seed_test_access_token(&rw_acc.id, "stale-up-tok");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src_path = tmp.path().join("recover.bin");
+        let data: Vec<u8> = (0..(80 * 1024)).map(|i| ((i * 11) % 251) as u8).collect();
+        std::fs::write(&src_path, &data).unwrap();
+
+        // 1. Initiation 401 refresh + chunk 503 offset recovery via `Content-Range: bytes */total`
+        let node = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init_recover", addr),
+                "drv1",
+                "p1",
+                None,
+                "recover.bin",
+                &src_path,
+                32 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(node.id, "up-recovered");
+        assert_eq!(*state.committed.lock(), data);
+        assert_eq!(
+            token_hits.load(Ordering::SeqCst),
+            1,
+            "initiation 401 must trigger force-refresh"
+        );
+        assert_eq!(
+            state.status_queries.load(Ordering::SeqCst),
+            1,
+            "503 must trigger PUT bytes */total status query"
+        );
+
+        // 2. 308 without Range header must treat committed offset as 0 and bail on stall limit
+        let stall_err = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init_stall", addr),
+                "drv1",
+                "p1",
+                None,
+                "recover.bin",
+                &src_path,
+                32 * 1024,
+            )
+            .await
+            .expect_err("308 without Range header must not advance or loop forever");
+        assert!(
+            stall_err.to_string().contains("stalled"),
+            "expected stall error, got: {}",
+            stall_err
+        );
+        assert_eq!(
+            state.stall_puts.load(Ordering::SeqCst),
+            4,
+            "should abort cleanly after RESUMABLE_MAX_STALL_RETRIES + 1 attempts"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
+        use axum::body::Bytes;
+        use axum::extract::State as AxState;
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::{patch, post, put};
+        use axum::Router;
+
+        #[derive(Clone, Default)]
+        struct UploadMockState {
+            received: Arc<Mutex<Vec<u8>>>,
+            ranges: Arc<Mutex<Vec<String>>>,
+            init_methods: Arc<Mutex<Vec<String>>>,
+        }
+
+        async fn init_post(
+            AxState(st): AxState<UploadMockState>,
+            headers: HeaderMap,
+        ) -> impl IntoResponse {
+            st.init_methods.lock().push("POST".into());
+            assert!(headers.contains_key("x-upload-content-type"));
+            assert!(headers.contains_key("x-upload-content-length"));
+            (
+                StatusCode::OK,
+                [(axum::http::header::LOCATION, "/upload/session-1")],
+                "",
+            )
+        }
+
+        async fn init_patch(
+            AxState(st): AxState<UploadMockState>,
+            headers: HeaderMap,
+        ) -> impl IntoResponse {
+            st.init_methods.lock().push("PATCH".into());
+            assert!(headers.contains_key("x-upload-content-length"));
+            (
+                StatusCode::OK,
+                [(axum::http::header::LOCATION, "/upload/session-patch")],
+                "",
+            )
+        }
+
+        async fn put_chunk(
+            AxState(st): AxState<UploadMockState>,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> impl IntoResponse {
+            let cr = headers
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            st.ranges.lock().push(cr.clone());
+            if cr == "bytes */0" {
+                let json_body = serde_json::json!({
+                    "id": "up-empty",
+                    "name": "empty.txt",
+                    "parents": ["parent-1"],
+                    "mimeType": "text/plain",
+                    "size": "0",
+                    "md5Checksum": "d41d8cd98f00b204e9800998ecf8427e"
+                })
+                .to_string();
+                return (StatusCode::OK, HeaderMap::new(), json_body);
+            }
+            st.received.lock().extend_from_slice(&body);
+            // Parse "bytes start-end/total"
+            let rest = cr.strip_prefix("bytes ").unwrap();
+            let (range_part, total_part) = rest.split_once('/').unwrap();
+            let (_start_s, end_s) = range_part.split_once('-').unwrap();
+            let end: u64 = end_s.parse().unwrap();
+            let total: u64 = total_part.parse().unwrap();
+            if end + 1 < total {
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    axum::http::header::RANGE,
+                    format!("bytes=0-{}", end).parse().unwrap(),
+                );
+                (StatusCode::PERMANENT_REDIRECT, hdrs, String::new())
+            } else {
+                let json_body = serde_json::json!({
+                    "id": "up-multi",
+                    "name": "large.bin",
+                    "parents": ["parent-1"],
+                    "mimeType": "application/octet-stream",
+                    "size": total.to_string(),
+                    "md5Checksum": "abc123"
+                })
+                .to_string();
+                (StatusCode::OK, HeaderMap::new(), json_body)
+            }
+        }
+
+        let state = UploadMockState::default();
+        let app = Router::new()
+            .route("/init", post(init_post))
+            .route("/init_patch", patch(init_patch))
+            .route("/upload/session-1", put(put_chunk))
+            .route("/upload/session-patch", put(put_chunk))
+            .with_state(state.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let rw_acc = make_acc("up-rw", false);
+        let ro_acc = make_acc("up-ro", true);
+        hub.state.lock().tokens.insert(
+            rw_acc.id.clone(),
+            CachedToken {
+                access_token: "test-tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src_path = tmp.path().join("large.bin");
+        // 100 KiB payload uploaded in 32 KiB chunks -> 4 chunks (32K, 32K, 32K, 4K)
+        let data: Vec<u8> = (0..(100 * 1024)).map(|i| ((i * 7) % 256) as u8).collect();
+        std::fs::write(&src_path, &data).unwrap();
+
+        // 1. Read-only account is rejected before any network call
+        let ro_err = hub
+            .upload_file_resumable_to_url(
+                &ro_acc,
+                &format!("http://{}/init", addr),
+                "drv1",
+                "parent-1",
+                None,
+                "large.bin",
+                &src_path,
+                32 * 1024,
+            )
+            .await
+            .expect_err("read_only_lock account must be rejected");
+        assert!(ro_err.to_string().contains("Read-Only Lock"));
+        assert!(state.init_methods.lock().is_empty());
+
+        // 2. Multi-chunk POST resumable upload reassembles exact bytes
+        let node = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init", addr),
+                "drv1",
+                "parent-1",
+                None,
+                "large.bin",
+                &src_path,
+                32 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(node.id, "up-multi");
+        assert_eq!(node.size, data.len() as i64);
+        assert_eq!(*state.received.lock(), data);
+        assert_eq!(
+            *state.ranges.lock(),
+            vec![
+                "bytes 0-32767/102400",
+                "bytes 32768-65535/102400",
+                "bytes 65536-98303/102400",
+                "bytes 98304-102399/102400",
+            ]
+        );
+        assert_eq!(*state.init_methods.lock(), vec!["POST"]);
+
+        // 3. Overwrite existing file uses PATCH
+        state.received.lock().clear();
+        state.ranges.lock().clear();
+        let updated = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init_patch", addr),
+                "drv1",
+                "parent-1",
+                Some("existing-id"),
+                "large.bin",
+                &src_path,
+                64 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.id, "up-multi");
+        assert_eq!(*state.received.lock(), data);
+        assert_eq!(state.ranges.lock().len(), 2);
+        assert_eq!(state.init_methods.lock().last().map(String::as_str), Some("PATCH"));
+
+        // 4. 0-byte empty file uses Content-Range: bytes */0
+        let empty_path = tmp.path().join("empty.txt");
+        std::fs::write(&empty_path, b"").unwrap();
+        state.ranges.lock().clear();
+        let empty_node = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init", addr),
+                "drv1",
+                "parent-1",
+                None,
+                "empty.txt",
+                &empty_path,
+                32 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_node.id, "up-empty");
+        assert_eq!(*state.ranges.lock(), vec!["bytes */0"]);
+
+        // 5. Dedicated transfer client survives reconfigure
+        let _tc1 = hub.get_transfer_client();
+        hub.reconfigure("http://127.0.0.1:8888", 10.0, false, &[])
+            .unwrap();
+        let _tc2 = hub.get_transfer_client();
+        hub.reconfigure("", 10.0, false, &[]).unwrap();
     }
 
     #[tokio::test]

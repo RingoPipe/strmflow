@@ -399,6 +399,10 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     await user.click(moreBtn);
 
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    expect(menu).toHaveClass(
+      'data-[state=open]:animate-popover-in',
+      'data-[state=closed]:animate-popover-out'
+    );
     expect(moreBtn).toHaveAttribute('aria-expanded', 'true');
 
     const items = within(menu).getAllByRole('menuitem');
