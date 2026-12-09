@@ -1,3 +1,4 @@
+import { Suspense, lazy } from 'react';
 import {
   ChevronsDownUp,
   ChevronsUpDown,
@@ -12,16 +13,25 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../types';
-import { InvalidAccountAuditModal } from './AccountMaintenanceModals';
 import { Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
-import { PoolAuthAndCleanupModal } from './accounts/modals/PoolAuthAndCleanupModal';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
 import {
   PoolCopySaEmailsModal,
   PoolEditorModal,
 } from './accounts/modals/PoolEditorModal';
+
+const PoolAuthAndCleanupModal = lazy(() =>
+  import('./accounts/modals/PoolAuthAndCleanupModal').then((m) => ({
+    default: m.PoolAuthAndCleanupModal,
+  }))
+);
+const InvalidAccountAuditModal = lazy(() =>
+  import('./AccountMaintenanceModals').then((m) => ({
+    default: m.InvalidAccountAuditModal,
+  }))
+);
 
 export {
   DriveRoleBadge,
@@ -33,7 +43,6 @@ export {
   strategyLabel,
 } from './account-pool/poolScalePresets';
 export type { PoolScalePreset } from './account-pool/poolScalePresets';
-export { ServiceAccountImportTab } from './accounts/modals/ServiceAccountImportTab';
 
 export function AccountPoolTab({
   accounts,
@@ -144,31 +153,33 @@ export function AccountPoolTab({
         />
       )}
 
-      {ctrl.authModalState && (
-        <PoolAuthAndCleanupModal
-          key={`${ctrl.authModalState.pool.id}-${ctrl.authModalState.initialTab}`}
-          pool={ctrl.authModalState.pool}
-          initialTab={ctrl.authModalState.initialTab}
-          accounts={accounts}
-          drives={drives}
-          activeJobs={activeJobs}
-          onTriggerJobPoll={onTriggerJobPoll}
-          onClose={() => ctrl.setAuthModalState(null)}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+      <Suspense fallback={null}>
+        {ctrl.authModalState && (
+          <PoolAuthAndCleanupModal
+            key={`${ctrl.authModalState.pool.id}-${ctrl.authModalState.initialTab}`}
+            pool={ctrl.authModalState.pool}
+            initialTab={ctrl.authModalState.initialTab}
+            accounts={accounts}
+            drives={drives}
+            activeJobs={activeJobs}
+            onTriggerJobPoll={onTriggerJobPoll}
+            onClose={() => ctrl.setAuthModalState(null)}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
 
-      {/* 号池无效账号巡检与清理弹窗 */}
-      {ctrl.auditingPool && (
-        <InvalidAccountAuditModal
-          poolId={ctrl.auditingPool.id}
-          poolName={ctrl.auditingPool.name}
-          onClose={() => ctrl.setAuditingPool(null)}
-          onCleaned={onRefreshAll}
-          notify={notify}
-        />
-      )}
+        {/* 号池无效账号巡检与清理弹窗 */}
+        {ctrl.auditingPool && (
+          <InvalidAccountAuditModal
+            poolId={ctrl.auditingPool.id}
+            poolName={ctrl.auditingPool.name}
+            onClose={() => ctrl.setAuditingPool(null)}
+            onCleaned={onRefreshAll}
+            notify={notify}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
