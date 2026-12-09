@@ -44,6 +44,8 @@ import {
   resolveCarrierSummary,
 } from '../utils/streamCalibration';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   Modal,
   Panel,
@@ -1529,7 +1531,7 @@ export function DrivesPanel({
           }
         >
           <FormRow label="授权账号" required>
-            <select
+            <FieldSelect
               value={newDrive.account_id}
               onChange={(e) => setNewDrive({ ...newDrive, account_id: e.target.value })}
               className={selectCls}
@@ -1541,13 +1543,13 @@ export function DrivesPanel({
                   {a.name}
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow
             label="Webhook / 增量通知账号"
             tip="可选：单独指定用于 Google Push 监听、6 天自动续期与增量拉取的账号（强烈推荐选永不过期的 SA），留空默认跟随主账号"
           >
-            <select
+            <FieldSelect
               value={newDrive.watch_account_id}
               onChange={(e) => setNewDrive({ ...newDrive, watch_account_id: e.target.value })}
               className={selectCls}
@@ -1559,10 +1561,10 @@ export function DrivesPanel({
                   {a.name}
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow label="Drive ID" required tip="团队共享盘 ID 或个人盘填 root">
-            <input
+            <FieldInput
               value={newDrive.drive_id}
               onChange={(e) =>
                 setNewDrive({
@@ -1575,14 +1577,14 @@ export function DrivesPanel({
             />
           </FormRow>
           <FormRow label="显示名称" required>
-            <input
+            <FieldInput
               value={newDrive.drive_name}
               onChange={(e) => setNewDrive({ ...newDrive, drive_name: e.target.value })}
               className={inputCls}
             />
           </FormRow>
           <FormRow label="备注">
-            <input
+            <FieldInput
               value={newDrive.remark}
               onChange={(e) => setNewDrive({ ...newDrive, remark: e.target.value })}
               className={inputCls}
@@ -1625,14 +1627,14 @@ export function DrivesPanel({
           }
         >
           <FormRow label="SQLite 路径" required>
-            <input
+            <FieldInput
               value={importForm.sqlite_path}
               onChange={(e) => setImportForm({ ...importForm, sqlite_path: e.target.value })}
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
           <FormRow label="绑定账号" required>
-            <select
+            <FieldSelect
               value={importForm.account_id}
               onChange={(e) => setImportForm({ ...importForm, account_id: e.target.value })}
               className={selectCls}
@@ -1642,7 +1644,7 @@ export function DrivesPanel({
                   {a.name}
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
         </Modal>
       )}
@@ -1697,7 +1699,7 @@ export function DrivesPanel({
             </>
           }
         >
-          <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加">
+          <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加" group>
             <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 px-3 py-2 text-xs">
               <span className="font-mono text-slate-600 dark:text-zinc-300 break-all">
                 {editDrive.original.drive_id}
@@ -1712,7 +1714,7 @@ export function DrivesPanel({
             required
             tip="切换账号不会清空已拉取的目录树与游标；如需使用「一键整合」写网盘，请绑定关闭只读锁的读写账号"
           >
-            <select
+            <FieldSelect
               value={editDrive.account_id}
               onChange={(e) => setEditDrive({ ...editDrive, account_id: e.target.value })}
               className={selectCls}
@@ -1723,13 +1725,13 @@ export function DrivesPanel({
                   {a.name} ({a.read_only_lock ? '只读锁' : '可读写'})
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow
             label="Webhook / 增量通知账号"
             tip="可选：单独指定 Google Push 注册、6 天自动续期与增量变更拉取的专用账号（强烈推荐选永不过期的 SA），与主账号读写解耦；留空默认跟随主账号"
           >
-            <select
+            <FieldSelect
               value={editDrive.watch_account_id}
               onChange={(e) => setEditDrive({ ...editDrive, watch_account_id: e.target.value })}
               className={selectCls}
@@ -1741,7 +1743,7 @@ export function DrivesPanel({
                   {a.name} ({a.read_only_lock ? '只读锁' : '可读写'})
                 </option>
               ))}
-            </select>
+            </FieldSelect>
             {(() => {
               const oldEff = editDrive.original.watch_account_id || editDrive.original.account_id;
               const newEff = editDrive.watch_account_id || editDrive.account_id;
@@ -1759,7 +1761,7 @@ export function DrivesPanel({
             label="绑定并发读号池"
             tip="可选：绑定后全量拉树自动按时间分片并发加速，元数据下载与实时浏览自动多号分摊与 429/403 故障切换；号池本身不限制并发，并发数在下方按本盘独立控制"
           >
-            <select
+            <FieldSelect
               value={editDrive.pool_id}
               onChange={(e) => setEditDrive({ ...editDrive, pool_id: e.target.value })}
               className={selectCls}
@@ -1770,14 +1772,14 @@ export function DrivesPanel({
                   {p.name}（{p.account_ids.length} 个账号）
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
 
           {editDrive.original.is_team_drive && editDrive.original.drive_id !== 'root' && (
             <FormRow
               label="目录树拉取流策略"
               tip="统一以「流」为执行单位，单账号与号池均为承载流的载体（单账号共享盘同样支持多流分片拉树）。先确定流上限（默认实测推荐上限，支持超配），再选择自动探顶或手动指定流数"
-            >
+             group>
               {(() => {
                 const totalNodes = editDrive.original.total_nodes || 0;
                 const carrier = resolveCarrierSummary(
@@ -2104,7 +2106,7 @@ export function DrivesPanel({
             required
             tip="同时作为目录树根节点名（/<网盘名称>/...），修改后请核对依赖旧前缀的任务路径和 Rclone 映射规则"
           >
-            <input
+            <FieldInput
               value={editDrive.drive_name}
               onChange={(e) => setEditDrive({ ...editDrive, drive_name: e.target.value })}
               className={inputCls}
@@ -2117,7 +2119,7 @@ export function DrivesPanel({
             )}
           </FormRow>
           <FormRow label="备注说明">
-            <input
+            <FieldInput
               value={editDrive.remark}
               onChange={(e) => setEditDrive({ ...editDrive, remark: e.target.value })}
               className={inputCls}
@@ -2315,7 +2317,7 @@ export function DrivesPanel({
               label="限定目录前缀（可选）"
               tip="留空整理整盘；可填子目录如 /pilipili/动漫 或 /_strmflow_e2e_test，仅整理该目录及内部文件"
             >
-              <input
+              <FieldInput
                 value={dedupeOpts.path_prefix}
                 onChange={(e) => {
                   setDedupeReport(null);
@@ -2338,6 +2340,7 @@ export function DrivesPanel({
                 </div>
                 <Switch
                   checked={dedupeOpts.merge_duplicate_dirs}
+                  ariaLabel="合并同名文件夹"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, merge_duplicate_dirs: v });
@@ -2356,6 +2359,7 @@ export function DrivesPanel({
                 </div>
                 <Switch
                   checked={dedupeOpts.dedupe_identical_files}
+                  ariaLabel="清理重复文件"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, dedupe_identical_files: v });
@@ -2374,6 +2378,7 @@ export function DrivesPanel({
                 </div>
                 <Switch
                   checked={dedupeOpts.clean_zero_byte_files}
+                  ariaLabel="清理 0 字节文件"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, clean_zero_byte_files: v });
@@ -2392,6 +2397,7 @@ export function DrivesPanel({
                 </div>
                 <Switch
                   checked={dedupeOpts.clean_empty_dirs}
+                  ariaLabel="清理空文件夹"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, clean_empty_dirs: v });
@@ -2403,7 +2409,7 @@ export function DrivesPanel({
             <FormRow
               label="同名但内容/大小不同文件的处理方式"
               tip="所有策略均会先排除 0B 残缺空文件，再对正常非空文件执行保留规则"
-            >
+             group>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {(
                   [
@@ -2462,7 +2468,7 @@ export function DrivesPanel({
             <FormRow
               label="写入流载体与流数"
               tip="云端回收/搬移/改名需要共享盘「内容管理员」或「管理员」权限且未开启本地只读锁；单可写号推荐上限 6 流（自动 4 流），多可写号池推荐上限 12 流（自动 6～8 流）"
-            >
+             group>
               {(() => {
                 const effN = Math.max(1, effectiveWritableCount);
                 const recWriteCap = recommendedCloudWriteStreamCap(effN);

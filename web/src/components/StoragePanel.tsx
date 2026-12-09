@@ -3,6 +3,8 @@ import { Plus, Save, Trash2 } from 'lucide-react';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../types';
 import { api } from '../api';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   Modal,
   Panel,
@@ -191,6 +193,7 @@ export function StoragePanel({
                     <td className={tableTdCls}>
                       <Switch
                         checked={rc.enabled}
+                        ariaLabel={`启用 Rclone ${rc.name}`}
                         onChange={async (v) => {
                           const list = [...config.rclone_targets];
                           list[idx] = { ...rc, enabled: v };
@@ -232,6 +235,7 @@ export function StoragePanel({
                         </button>
                         <button
                           type="button"
+                          aria-label={`删除 Rclone ${rc.name}`}
                           onClick={async () => {
                             if (!confirm(`删除 Rclone「${rc.name}」？`)) return;
                             await onSaveConfig({
@@ -284,6 +288,7 @@ export function StoragePanel({
                     <td className={tableTdCls}>
                       <Switch
                         checked={al.enabled}
+                        ariaLabel={`启用 Alist ${al.name}`}
                         onChange={async (v) => {
                           const list = [...config.alist_targets];
                           list[idx] = { ...al, enabled: v };
@@ -318,6 +323,7 @@ export function StoragePanel({
                       </button>
                       <button
                         type="button"
+                        aria-label={`删除 Alist ${al.name}`}
                         onClick={async () => {
                           if (!confirm(`删除 Alist「${al.name}」？`)) return;
                           await onSaveConfig({
@@ -363,6 +369,7 @@ export function StoragePanel({
                     <td className={tableTdCls}>
                       <Switch
                         checked={m.enabled}
+                        ariaLabel={`启用掉盘检测 ${m.name}`}
                         onChange={async (v) => {
                           const list = [...config.mount_checks];
                           list[idx] = { ...m, enabled: v };
@@ -397,6 +404,7 @@ export function StoragePanel({
                       </button>
                       <button
                         type="button"
+                        aria-label={`删除掉盘检测 ${m.name}`}
                         onClick={async () => {
                           await onSaveConfig({
                             ...config,
@@ -445,14 +453,14 @@ export function StoragePanel({
           }
         >
           <FormRow label="实例名称" required>
-            <input
+            <FieldInput
               value={editRc.item.name}
               onChange={(e) => setEditRc({ ...editRc, item: { ...editRc.item, name: e.target.value } })}
               className={inputCls}
             />
           </FormRow>
           <FormRow label="RC 地址" required>
-            <input
+            <FieldInput
               value={editRc.item.host}
               onChange={(e) => setEditRc({ ...editRc, item: { ...editRc.item, host: e.target.value } })}
               placeholder="http://127.0.0.1:5572"
@@ -460,7 +468,7 @@ export function StoragePanel({
             />
           </FormRow>
           <FormRow label="刷新端点">
-            <select
+            <FieldSelect
               value={editRc.item.endpoint || '/vfs/refresh'}
               onChange={(e) =>
                 setEditRc({ ...editRc, item: { ...editRc.item, endpoint: e.target.value } })
@@ -469,10 +477,10 @@ export function StoragePanel({
             >
               <option value="/vfs/refresh">/vfs/refresh</option>
               <option value="/rc/vfs/refresh">/rc/vfs/refresh</option>
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow label="用户名">
-            <input
+            <FieldInput
               value={editRc.item.username}
               onChange={(e) =>
                 setEditRc({ ...editRc, item: { ...editRc.item, username: e.target.value } })
@@ -487,7 +495,7 @@ export function StoragePanel({
             />
           </FormRow>
           <FormRow label="超时时间 (秒)">
-            <input
+            <FieldInput
               type="number"
               value={editRc.item.timeout_seconds}
               onChange={(e) =>
@@ -505,7 +513,7 @@ export function StoragePanel({
               onChange={(v) => setEditRc({ ...editRc, item: { ...editRc.item, wait_sync: v } })}
             />
           </FormRow>
-          <FormRow label="专属正则映射">
+          <FormRow label="专属正则映射" group>
             <RegexRulesEditor
               rules={editRc.item.regex_mappings || []}
               sharedRules={config.rclone_shared_mappings}
@@ -515,7 +523,7 @@ export function StoragePanel({
               showTester={false}
             />
           </FormRow>
-          <FormRow label="前缀替换">
+          <FormRow label="前缀替换" group>
             <PathRulesEditor
               rules={editRc.item.mappings}
               onChange={(next) =>
@@ -555,14 +563,14 @@ export function StoragePanel({
           }
         >
           <FormRow label="名称" required>
-            <input
+            <FieldInput
               value={editAl.item.name}
               onChange={(e) => setEditAl({ ...editAl, item: { ...editAl.item, name: e.target.value } })}
               className={inputCls}
             />
           </FormRow>
           <FormRow label="Alist 地址" required>
-            <input
+            <FieldInput
               value={editAl.item.host}
               onChange={(e) => setEditAl({ ...editAl, item: { ...editAl.item, host: e.target.value } })}
               placeholder="http://127.0.0.1:5244"
@@ -575,7 +583,7 @@ export function StoragePanel({
               onChange={(v) => setEditAl({ ...editAl, item: { ...editAl.item, token: v } })}
             />
           </FormRow>
-          <FormRow label="路径前缀映射">
+          <FormRow label="路径前缀映射" group>
             <PathRulesEditor
               rules={editAl.item.mappings}
               onChange={(next) =>
@@ -599,7 +607,7 @@ export function StoragePanel({
           }
         >
           <FormRow label="配置组名称" required>
-            <input
+            <FieldInput
               value={editMount.item.name}
               onChange={(e) =>
                 setEditMount({ ...editMount, item: { ...editMount.item, name: e.target.value } })
@@ -611,7 +619,7 @@ export function StoragePanel({
             label="本地标志文件"
             tip="挂载盘内固定存在的文件路径；若读取不到则判定为掉盘并中止同步"
           >
-            <input
+            <FieldInput
               value={editMount.item.sign_file}
               onChange={(e) =>
                 setEditMount({
@@ -624,7 +632,7 @@ export function StoragePanel({
             />
           </FormRow>
           <FormRow label="远程探活 URL" tip="直链服务健康检查 HTTP 地址">
-            <input
+            <FieldInput
               value={editMount.item.sign_file_url}
               onChange={(e) =>
                 setEditMount({

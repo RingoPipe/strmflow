@@ -27,6 +27,9 @@ import { DirectSaCleanupModal, InvalidAccountAuditModal } from './AccountMainten
 import { AccountPoolTab, HealthBadge, ServiceAccountImportTab } from './AccountPoolTab';
 import { GcpApiEnableCard, SaAutoProvisionTab } from './SaAutoProvisionTab';
 import {
+  FieldInput,
+  FieldSelect,
+  FieldTextarea,
   CopyButton,
   FormRow,
   Modal,
@@ -1413,7 +1416,7 @@ export function OAuthStudioPanel({
         >
           <div className="space-y-1">
             <FormRow label="备注名称" required>
-              <input
+              <FieldInput
                 value={editingAcc.name}
                 onChange={(e) => setEditingAcc({ ...editingAcc, name: e.target.value })}
                 className={inputCls}
@@ -1421,7 +1424,7 @@ export function OAuthStudioPanel({
             </FormRow>
             {editingAcc.auth_type === 'service_account' ? (
               <FormRow label="替换 SA 私钥">
-                <textarea
+                <FieldTextarea
                   rows={4}
                   value={editingAcc.sa_private_key}
                   onChange={(e) => setEditingAcc({ ...editingAcc, sa_private_key: e.target.value })}
@@ -1432,7 +1435,7 @@ export function OAuthStudioPanel({
             ) : (
               <>
                 <FormRow label="Client ID">
-                  <input
+                  <FieldInput
                     value={editingAcc.client_id}
                     onChange={(e) =>
                       setEditingAcc({ ...editingAcc, client_id: e.target.value, reauthUrl: '' })
@@ -1460,7 +1463,7 @@ export function OAuthStudioPanel({
               </>
             )}
             <FormRow label="单号 QPS 上限" tip="留空则继承系统设置中的全局 Google QPS 上限">
-              <input
+              <FieldInput
                 type="number"
                 step="0.5"
                 min="0.5"
@@ -1563,6 +1566,7 @@ export function OAuthStudioPanel({
                   </div>
                   <Switch
                     checked={editingAcc.gcpSaBuilder}
+                    ariaLabel="GCP 自动建 SA 权限"
                     onChange={(v) =>
                       setEditingAcc({ ...editingAcc, gcpSaBuilder: v, reauthUrl: '' })
                     }
@@ -1582,6 +1586,7 @@ export function OAuthStudioPanel({
                   </div>
                   <Switch
                     checked={editingAcc.orgGroupAdmin}
+                    ariaLabel="域名组织群组管理"
                     onChange={(v) =>
                       setEditingAcc({ ...editingAcc, orgGroupAdmin: v, reauthUrl: '' })
                     }
@@ -1919,7 +1924,7 @@ export function OAuthStudioPanel({
           {addTab === 'oauth' && (
             <div className="space-y-1">
               <FormRow label="账号备注">
-                <input
+                <FieldInput
                   value={draft.account_remark}
                   onChange={(e) => setDraft({ ...draft, account_remark: e.target.value })}
                   className={inputCls}
@@ -1930,7 +1935,7 @@ export function OAuthStudioPanel({
                   label="复用已有应用凭证"
                   tip="若多个 Google 账号（如 GCP 建号号 / 管理员号 / 群组管理员）共用同一个 Google Cloud OAuth 客户端，直接选择已有账号即可，下方 Client ID/Secret 可留空（后端自动复用，不暴露密钥）"
                 >
-                  <select
+                  <FieldSelect
                     value={draft.reuse_account_id || ''}
                     onChange={(e) => setDraft({ ...draft, reuse_account_id: e.target.value })}
                     className={selectCls}
@@ -1941,11 +1946,11 @@ export function OAuthStudioPanel({
                         复用：{a.name} ({a.email})
                       </option>
                     ))}
-                  </select>
+                  </FieldSelect>
                 </FormRow>
               )}
               <FormRow label="Client ID" required={!draft.reuse_account_id}>
-                <input
+                <FieldInput
                   value={draft.client_id}
                   onChange={(e) => setDraft({ ...draft, client_id: e.target.value })}
                   placeholder={
@@ -1973,7 +1978,7 @@ export function OAuthStudioPanel({
                 tip="Web 客户端点「当前域名」（自动完成回调）；复用 rclone 等桌面端客户端请点「桌面端 (127.0.0.1)」，授权完成后复制浏览器地址栏完整 URL 粘贴到下方步骤 2 换取"
               >
                 <div className="flex flex-wrap gap-1.5">
-                  <input
+                  <FieldInput
                     value={draft.redirect_uri}
                     onChange={(e) => setDraft({ ...draft, redirect_uri: e.target.value })}
                     className={`${inputCls} font-mono text-xs flex-1 min-w-[200px]`}
@@ -2009,7 +2014,7 @@ export function OAuthStudioPanel({
               <FormRow
                 label="授权范围"
                 tip="可自由组合所需权限：拉树选只读；共享盘加人/去重选读写；自动建 SA 开启 GCP 建号；域名群组管理员再开启组织群组"
-              >
+               group>
                 <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
@@ -2102,7 +2107,7 @@ export function OAuthStudioPanel({
                   highlightOrgGroup={draft.scope_mode === 'org_group_admin'}
                 />
               )}
-              <FormRow label="步骤 1">
+              <FormRow label="步骤 1" group>
                 <button
                   type="button"
                   disabled={busy !== ''}
@@ -2117,7 +2122,7 @@ export function OAuthStudioPanel({
                 tip="本机访问会自动完成回调；若部署在远程 NAS 无法直接回调 127.0.0.1，请复制授权后浏览器地址栏完整 URL 粘贴在此换取"
               >
                 <div className="flex gap-1.5">
-                  <input
+                  <FieldInput
                     value={callbackUrlInput}
                     onChange={(e) => setCallbackUrlInput(e.target.value)}
                     placeholder="粘贴回调 URL (含 ?code=...) 或授权码"
@@ -2143,7 +2148,7 @@ export function OAuthStudioPanel({
                 required
                 tip="支持粘贴包含多个 [remote] 的完整 rclone.conf，自动提取 client_id、client_secret、refresh_token 与 team_drive"
               >
-                <textarea
+                <FieldTextarea
                   rows={6}
                   value={rcloneConf}
                   onChange={(e) => setRcloneConf(e.target.value)}
@@ -2151,7 +2156,7 @@ export function OAuthStudioPanel({
                   className={`${textareaCls} font-mono text-xs`}
                 />
               </FormRow>
-              <FormRow label="导入选项">
+              <FormRow label="导入选项" group>
                 <div className="flex flex-wrap gap-6 pt-1">
                   <Switch
                     checked={rcloneReadonly}
@@ -2181,14 +2186,14 @@ export function OAuthStudioPanel({
           {addTab === 'manual' && (
             <div className="space-y-1">
               <FormRow label="备注名称" required>
-                <input
+                <FieldInput
                   value={manualAcc.name}
                   onChange={(e) => setManualAcc({ ...manualAcc, name: e.target.value })}
                   className={inputCls}
                 />
               </FormRow>
               <FormRow label="Client ID" required>
-                <input
+                <FieldInput
                   value={manualAcc.client_id}
                   onChange={(e) => setManualAcc({ ...manualAcc, client_id: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}

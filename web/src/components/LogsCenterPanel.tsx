@@ -11,7 +11,6 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -25,15 +24,16 @@ import type {
 } from '../types';
 import { api, withAuthToken } from '../api';
 import {
+  FilterSelect,
   Modal,
   Panel,
+  SearchField,
   Toolbar,
   UnderlineTabs,
   btnDangerCls,
   btnGhostCls,
   btnPrimaryCls,
   btnSecondaryCls,
-  inputCls,
   selectInlineCls,
   stickyActionTdCls,
   stickyActionThCls,
@@ -338,7 +338,8 @@ export function LogsCenterPanel({
               left={
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Filter className="h-3.5 w-3.5 text-slate-400" />
-                  <select
+                  <FilterSelect
+                    label="按任务筛选"
                     value={taskFilter}
                     onChange={(e) => setTaskFilter(e.target.value)}
                     className={`${selectInlineCls} max-w-[240px]`}
@@ -349,8 +350,9 @@ export function LogsCenterPanel({
                         {n}
                       </option>
                     ))}
-                  </select>
-                  <select
+                  </FilterSelect>
+                  <FilterSelect
+                    label="按触发模式筛选"
                     value={modeFilter}
                     onChange={(e) => setModeFilter(e.target.value)}
                     className={`${selectInlineCls} w-36`}
@@ -360,7 +362,7 @@ export function LogsCenterPanel({
                     <option value="full_tree">目录树全量</option>
                     <option value="full_local">本地全量</option>
                     <option value="ScheduledIncremental">定时增量</option>
-                  </select>
+                  </FilterSelect>
                   <label className="inline-flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 h-9 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -553,15 +555,13 @@ export function LogsCenterPanel({
                       </button>
                     ))}
                   </div>
-                  <div className="relative w-64">
-                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      value={mediaSearch}
-                      onChange={(e) => setMediaSearch(e.target.value)}
-                      placeholder="按剧名、文件名或任务搜索..."
-                      className={`${inputCls} pl-8`}
-                    />
-                  </div>
+                  <SearchField
+                    value={mediaSearch}
+                    onChange={setMediaSearch}
+                    label="按剧名、文件名或任务搜索"
+                    placeholder="按剧名、文件名或任务搜索..."
+                    className="w-64"
+                  />
                 </div>
               }
             />
@@ -765,7 +765,8 @@ export function LogsCenterPanel({
         count={filteredLogs.length}
         left={
           <div className="flex items-center gap-2">
-            <select
+            <FilterSelect
+              label="按日志级别筛选"
               value={level}
               onChange={(e) => setLevel(e.target.value)}
               className={`${selectInlineCls} w-28`}
@@ -775,16 +776,14 @@ export function LogsCenterPanel({
               <option value="SUCCESS">SUCCESS</option>
               <option value="WARN">WARN</option>
               <option value="ERROR">ERROR</option>
-            </select>
-            <div className="relative w-56">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              <input
-                value={kw}
-                onChange={(e) => setKw(e.target.value)}
-                placeholder="筛选模块或关键字..."
-                className={`${inputCls} pl-8`}
-              />
-            </div>
+            </FilterSelect>
+            <SearchField
+              value={kw}
+              onChange={setKw}
+              label="筛选模块或关键字"
+              placeholder="筛选模块或关键字..."
+              className="w-56"
+            />
           </div>
         }
         right={

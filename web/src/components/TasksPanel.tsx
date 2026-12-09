@@ -11,7 +11,6 @@ import {
   FolderPlus,
   Loader2,
   Plus,
-  Search,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -46,9 +45,13 @@ import {
   resolveCarrierSummary,
 } from '../utils/streamCalibration';
 import {
+  FieldInput,
+  FieldSelect,
+  FilterSelect,
   FormRow,
   Modal,
   Panel,
+  SearchField,
   Switch,
   Toolbar,
   UnderlineTabs,
@@ -384,7 +387,8 @@ export function TasksPanel({
               ))}
             </div>
 
-            <select
+            <FilterSelect
+              label="按网盘筛选"
               value={driveFilter}
               onChange={(e) => setDriveFilter(e.target.value)}
               className={`${selectInlineCls} w-40`}
@@ -395,17 +399,15 @@ export function TasksPanel({
                   {d.drive_name}
                 </option>
               ))}
-            </select>
+            </FilterSelect>
 
-            <div className="relative w-56">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              <input
-                value={kw}
-                onChange={(e) => setKw(e.target.value)}
-                placeholder="搜索任务名或输出路径..."
-                className={`${inputCls} pl-8`}
-              />
-            </div>
+            <SearchField
+              value={kw}
+              onChange={setKw}
+              label="搜索任务名或输出路径"
+              placeholder="搜索任务名或输出路径..."
+              className="w-56"
+            />
           </>
         }
         right={
@@ -488,6 +490,7 @@ export function TasksPanel({
                       <td className={tableTdCls}>
                         <Switch
                           checked={t.enabled}
+                          ariaLabel={`启用任务 ${t.name}`}
                           onChange={async (v) => {
                             await api.updateTask(t.id, { ...t, enabled: v });
                             await onRefreshAll();
@@ -723,6 +726,7 @@ export function TasksPanel({
                             }}
                             className={btnDangerCls}
                             title="删除任务"
+                            aria-label={`删除任务 ${t.name}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -992,14 +996,14 @@ export function TasksPanel({
           {editTab === 'dirs' && (
             <div className="space-y-1">
               <FormRow label="任务名称" required>
-                <input
+                <FieldInput
                   value={editing.name}
                   onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                   className={inputCls}
                 />
               </FormRow>
               <FormRow label="目标网盘" tip="留空则作为纯本地挂载盘目录扫描任务">
-                <select
+                <FieldSelect
                   value={editing.drive_id}
                   onChange={(e) =>
                     setEditing({
@@ -1018,14 +1022,14 @@ export function TasksPanel({
                       {d.drive_name} ({d.total_nodes.toLocaleString()} 节点)
                     </option>
                   ))}
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow
                 label="STRM 输出根目录"
                 required
                 tip="本地存放生成的 .strm 与元数据的主目录"
               >
-                <input
+                <FieldInput
                   value={editing.strm_output_dir}
                   onChange={(e) => setEditing({ ...editing, strm_output_dir: e.target.value })}
                   placeholder="/Media/strm/Anime"
@@ -1036,7 +1040,7 @@ export function TasksPanel({
                 label="本地挂载根目录"
                 tip="仅在使用本地路径模式或本地目录扫描时填写（如 /mnt/rclone/pilipili2）"
               >
-                <input
+                <FieldInput
                   value={editing.local_mount_root}
                   onChange={(e) => setEditing({ ...editing, local_mount_root: e.target.value })}
                   placeholder="可选，如 /mnt/rclone/gd"
@@ -1044,7 +1048,7 @@ export function TasksPanel({
                 />
               </FormRow>
               <FormRow label="掉盘检测组">
-                <select
+                <FieldSelect
                   value={editing.mount_check_group_id || ''}
                   onChange={(e) =>
                     setEditing({ ...editing, mount_check_group_id: e.target.value })
@@ -1057,7 +1061,7 @@ export function TasksPanel({
                       {m.name}
                     </option>
                   ))}
-                </select>
+                </FieldSelect>
               </FormRow>
 
               <FormRow
@@ -1065,7 +1069,7 @@ export function TasksPanel({
                 required
                 fullWidth
                 tip="支持从已扫描的网盘中勾选一个或多个具体文件夹；输出子目录留空则直接输出至输出根目录"
-              >
+               group>
                 <div className="space-y-2.5">
                   <div className="rounded-md border border-slate-200 dark:border-zinc-800 overflow-hidden">
                     <table className="w-full border-collapse">
@@ -1117,6 +1121,8 @@ export function TasksPanel({
                                   );
                                   setMappingsOnEditing(list);
                                 }}
+                                aria-label={`删除第 ${idx + 1} 条目录映射`}
+                                title="删除目录映射"
                                 className={btnDangerCls}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1178,7 +1184,7 @@ export function TasksPanel({
                 </div>
               </FormRow>
               <FormRow label="增量轮询间隔 (秒)" tip="填 0 停用定时轮询；推荐 180 ~ 600">
-                <input
+                <FieldInput
                   type="number"
                   min={0}
                   value={editing.poll_interval_seconds}
@@ -1192,7 +1198,7 @@ export function TasksPanel({
                 />
               </FormRow>
               <FormRow label="定期全量对账 (小时)" tip="填 0 停用定期全量比对">
-                <input
+                <FieldInput
                   type="number"
                   min={0}
                   value={editing.full_sync_interval_hours}
@@ -1208,7 +1214,7 @@ export function TasksPanel({
               <FormRow
                 label="元数据下载流"
                 tip="以「流」为单位调度下载（对象存储通道对并发极宽容，默认兼顾本地小文件落盘 IOPS）；可自定义流上限或手动指定流数，与上传流完全分开"
-              >
+               group>
                 {(() => {
                   const drv = drives.find((d) => d.drive_id === editing.drive_id);
                   const carrier = resolveCarrierSummary(
@@ -1350,7 +1356,7 @@ export function TasksPanel({
               <FormRow
                 label="元数据上传流"
                 tip="独立于下载流：控制本地元数据回传/覆盖至云端的写入流数（实测单可写号推荐上限 6 流、多可写号池推荐上限 12 流）"
-              >
+               group>
                 {(() => {
                   const drv = drives.find((d) => d.drive_id === editing.drive_id);
                   const writableN = Math.max(
@@ -1471,7 +1477,7 @@ export function TasksPanel({
           {editTab === 'strm' && (
             <div className="space-y-1">
               <FormRow label="内容生成模式" required>
-                <select
+                <FieldSelect
                   value={editing.strm_mode}
                   onChange={(e) =>
                     setEditing({ ...editing, strm_mode: e.target.value as StrmMode })
@@ -1480,12 +1486,12 @@ export function TasksPanel({
                 >
                   <option value="local">本地挂载路径</option>
                   <option value="cloud">远程直链 URL</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               {editing.strm_mode === 'cloud' && (
                 <>
                   <FormRow label="直链协议类型">
-                    <select
+                    <FieldSelect
                       value={editing.cloud_link_type}
                       onChange={(e) =>
                         setEditing({
@@ -1499,10 +1505,10 @@ export function TasksPanel({
                       <option value="alist">Alist / OpenList (/d/...)</option>
                       <option value="fastemby_redia">FastEmby / Redia</option>
                       <option value="custom">自定义前缀拼接</option>
-                    </select>
+                    </FieldSelect>
                   </FormRow>
                   <FormRow label="服务地址 (Base URL)" required>
-                    <input
+                    <FieldInput
                       value={editing.cloud_base_url}
                       onChange={(e) =>
                         setEditing({ ...editing, cloud_base_url: e.target.value })
@@ -1512,7 +1518,7 @@ export function TasksPanel({
                     />
                   </FormRow>
                   <FormRow label="附加路径或参数">
-                    <input
+                    <FieldInput
                       value={editing.cloud_url_suffix}
                       onChange={(e) =>
                         setEditing({ ...editing, cloud_url_suffix: e.target.value })
@@ -1521,7 +1527,7 @@ export function TasksPanel({
                     />
                   </FormRow>
                   <FormRow label="剥离网盘前缀" tip="拼接 URL 前从云端路径开头剥离的字符串">
-                    <input
+                    <FieldInput
                       value={editing.strm_strip_prefix}
                       onChange={(e) =>
                         setEditing({ ...editing, strm_strip_prefix: e.target.value })
@@ -1532,7 +1538,7 @@ export function TasksPanel({
                   </FormRow>
                 </>
               )}
-              <FormRow label="输出示例" fullWidth>
+              <FormRow label="输出示例" fullWidth group>
                 <div className="rounded-md bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 px-3 py-2 font-mono text-xs text-slate-700 dark:text-emerald-400 break-all">
                   {previewStrmLine(editing)}
                 </div>
@@ -1543,14 +1549,14 @@ export function TasksPanel({
           {editTab === 'filter' && (
             <div className="space-y-1">
               <FormRow label="视频扩展名" fullWidth tip="分号分隔">
-                <input
+                <FieldInput
                   value={editing.strm_exts}
                   onChange={(e) => setEditing({ ...editing, strm_exts: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}
                 />
               </FormRow>
               <FormRow label="最小文件体积 (MB)" tip="小于该值的视频文件将跳过">
-                <input
+                <FieldInput
                   type="number"
                   min={0}
                   value={editing.min_video_size_mb}
@@ -1564,7 +1570,7 @@ export function TasksPanel({
                 />
               </FormRow>
               <FormRow label="排除关键词" fullWidth tip="路径包含任一关键词则跳过生成，分号分隔">
-                <input
+                <FieldInput
                   value={editing.exclude_keywords}
                   onChange={(e) =>
                     setEditing({ ...editing, exclude_keywords: e.target.value })
@@ -1573,7 +1579,7 @@ export function TasksPanel({
                   className={inputCls}
                 />
               </FormRow>
-              <FormRow label="过滤选项" fullWidth>
+              <FormRow label="过滤选项" fullWidth group>
                 <div className="flex flex-wrap gap-6 pt-1">
                   <Switch
                     checked={editing.skip_bdmv_fragments}
@@ -1592,7 +1598,7 @@ export function TasksPanel({
 
           {editTab === 'meta' && (
             <div className="space-y-1">
-              <FormRow label="快速预设" fullWidth>
+              <FormRow label="快速预设" fullWidth group>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -1653,7 +1659,7 @@ export function TasksPanel({
                 </div>
               </FormRow>
               <FormRow label="缺失补齐方式" tip="网盘有元数据而本地没有时的获取方式">
-                <select
+                <FieldSelect
                   value={editing.download_missing_meta ? editing.meta_download_source : 'off'}
                   onChange={(e) => {
                     if (e.target.value === 'off') {
@@ -1671,7 +1677,7 @@ export function TasksPanel({
                   <option value="drive_api">Google Drive API 下载</option>
                   <option value="local_mount">从本地挂载目录复制</option>
                   <option value="off">关闭</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               {editing.download_missing_meta && (
                 <FormRow
@@ -1729,7 +1735,7 @@ export function TasksPanel({
                             手动指定流数
                           </button>
                           {!isAuto && (
-                            <input
+                            <FieldInput
                               type="number"
                               min={1}
                               value={editing.num_threads}
@@ -1756,7 +1762,7 @@ export function TasksPanel({
                 </FormRow>
               )}
               <FormRow label="差异冲突处理" tip="本地与网盘同名元数据内容不一致时的策略">
-                <select
+                <FieldSelect
                   value={editing.conflict_policy}
                   onChange={(e) =>
                     setEditing({
@@ -1770,13 +1776,13 @@ export function TasksPanel({
                   <option value="cloud_overwrite">以网盘覆盖本地</option>
                   <option value="newer_wins">保留修改时间较新者</option>
                   <option value="local_upload">保留本地并上传覆盖网盘</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow
                 label="本地独有元数据"
                 tip="视频存在但元数据仅在本地生成（如服务端刮削）时的策略"
               >
-                <select
+                <FieldSelect
                   value={editing.local_only_policy}
                   onChange={(e) =>
                     setEditing({
@@ -1790,17 +1796,17 @@ export function TasksPanel({
                   <option value="keep_unless_cloud_deleted">仅网盘显式删除时跟随清理</option>
                   <option value="delete_local">删除本地</option>
                   <option value="upload_to_cloud">上传至网盘</option>
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow label="元数据扩展名" fullWidth>
-                <input
+                <FieldInput
                   value={editing.meta_exts}
                   onChange={(e) => setEditing({ ...editing, meta_exts: e.target.value })}
                   className={`${inputCls} font-mono text-xs`}
                 />
               </FormRow>
               <FormRow label="允许上传后缀" fullWidth>
-                <input
+                <FieldInput
                   value={editing.upload_meta_whitelist}
                   onChange={(e) =>
                     setEditing({ ...editing, upload_meta_whitelist: e.target.value })
@@ -1871,7 +1877,7 @@ export function TasksPanel({
               {editing.circuit_breaker_enabled && (
                 <>
                   <FormRow label="单次删除数量上限">
-                    <input
+                    <FieldInput
                       type="number"
                       min={1}
                       value={editing.max_delete_count}
@@ -1885,7 +1891,7 @@ export function TasksPanel({
                     />
                   </FormRow>
                   <FormRow label="单次删除比例上限" tip="0.01 ~ 1.0，如 0.15 表示 15%">
-                    <input
+                    <FieldInput
                       type="number"
                       step="0.01"
                       min={0.01}

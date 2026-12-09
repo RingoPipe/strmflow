@@ -38,6 +38,9 @@ import { api } from '../api';
 import { InvalidAccountAuditModal } from './AccountMaintenanceModals';
 import { CopySaEmailsBox } from './SaAutoProvisionTab';
 import {
+  FieldInput,
+  FieldSelect,
+  FieldTextarea,
   FormRow,
   Modal,
   Panel,
@@ -1330,7 +1333,7 @@ export function AccountPoolTab({
         >
           <div className="space-y-2">
             <FormRow label="号池名称" required>
-              <input
+              <FieldInput
                 value={editingPool.name}
                 onChange={(e) => setEditingPool({ ...editingPool, name: e.target.value })}
                 placeholder="例如：动漫只读并发池"
@@ -1338,7 +1341,7 @@ export function AccountPoolTab({
               />
             </FormRow>
             <FormRow label="备注说明">
-              <input
+              <FieldInput
                 value={editingPool.description}
                 onChange={(e) => setEditingPool({ ...editingPool, description: e.target.value })}
                 placeholder="选填，说明适用共享盘或项目来源"
@@ -1349,7 +1352,7 @@ export function AccountPoolTab({
               label="API 调度策略"
               tip="最小并发+健康优先会自动避开繁忙和慢响应账号；轮询均匀分发；主备故障转移平时只用首个健康号，撞限流才切备用号"
             >
-              <select
+              <FieldSelect
                 value={editingPool.strategy}
                 onChange={(e) =>
                   setEditingPool({
@@ -1362,13 +1365,13 @@ export function AccountPoolTab({
                 <option value="least_inflight">最小并发 + 健康度优先（推荐）</option>
                 <option value="round_robin">轮询分发（Round-Robin）</option>
                 <option value="failover">主备故障转移（撞限流自动切备用）</option>
-              </select>
+              </FieldSelect>
             </FormRow>
             <FormRow
               label="429 冷却基准（秒）"
               tip="任一账号遇到 Google 429 限流时的首次冷却时长，后续连续触发按指数退避自动拉长；并发数不在此配置，而由各网盘的拉树任务自动探顶锁定或手动设定"
             >
-              <input
+              <FieldInput
                 type="number"
                 min={5}
                 max={600}
@@ -1484,7 +1487,7 @@ export function AccountPoolTab({
 
             {authModalTab === 'grant' ? (
               <div className="space-y-3">
-                <FormRow label="授权模式">
+                <FormRow label="授权模式" group>
                   <div className="flex flex-wrap gap-2">
                     {(
                       [
@@ -1513,7 +1516,7 @@ export function AccountPoolTab({
                   <>
                     <FormRow label="域名群组管理员" required>
                       <div className="flex gap-2">
-                        <select
+                        <FieldSelect
                           value={authOrgAccId}
                           onChange={(e) => {
                             setAuthOrgAccId(e.target.value);
@@ -1527,7 +1530,7 @@ export function AccountPoolTab({
                               {a.name} ({a.email})
                             </option>
                           ))}
-                        </select>
+                        </FieldSelect>
                         <button
                           type="button"
                           disabled={loadingOrgGroups || !authOrgAccId}
@@ -1549,7 +1552,7 @@ export function AccountPoolTab({
                       tip="填写新建或已有域名群组邮箱（若不存在将自动创建）"
                     >
                       <div className="space-y-1.5">
-                        <input
+                        <FieldInput
                           value={authGroupEmail}
                           onChange={(e) => setAuthGroupEmail(e.target.value)}
                           placeholder="sa-pool@your-domain.com"
@@ -1586,7 +1589,7 @@ export function AccountPoolTab({
                     label="免费群组邮箱 (选填)"
                     tip="可留空仅输出分批复制清单，或填入 @googlegroups.com 群组邮箱"
                   >
-                    <input
+                    <FieldInput
                       value={authGroupEmail}
                       onChange={(e) => setAuthGroupEmail(e.target.value)}
                       placeholder="your-group@googlegroups.com"
@@ -1604,7 +1607,7 @@ export function AccountPoolTab({
                       : '留空则不操作共享盘，由你手动将群组添加到目标共享盘'
                   }
                 >
-                  <select
+                  <FieldSelect
                     value={authDriveAdminId}
                     onChange={(e) => setAuthDriveAdminId(e.target.value)}
                     className={selectCls}
@@ -1619,13 +1622,13 @@ export function AccountPoolTab({
                         {a.name} ({a.email})
                       </option>
                     ))}
-                  </select>
+                  </FieldSelect>
                 </FormRow>
 
                 {(authMode === 'direct_sa' || authDriveAdminId) && (
                   <>
                     <FormRow label="授予角色">
-                      <select
+                      <FieldSelect
                         value={authDriveRole}
                         onChange={(e) => setAuthDriveRole(e.target.value as any)}
                         className={selectCls}
@@ -1635,7 +1638,7 @@ export function AccountPoolTab({
                           内容管理员 (Content Manager · 可去重与回传)
                         </option>
                         <option value="contributor">贡献者 (Contributor · 仅可读/上传)</option>
-                      </select>
+                      </FieldSelect>
                     </FormRow>
                     <FormRow label="目标共享盘">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -1732,7 +1735,7 @@ export function AccountPoolTab({
                   {cleanRevokeDrive && (
                     <div className="space-y-2.5 pt-1 pl-5">
                       <FormRow label="共享盘管理员 (角色 B)" required>
-                        <select
+                        <FieldSelect
                           value={authDriveAdminId}
                           onChange={(e) => {
                             setAuthDriveAdminId(e.target.value);
@@ -1746,7 +1749,7 @@ export function AccountPoolTab({
                               {a.name} ({a.email})
                             </option>
                           ))}
-                        </select>
+                        </FieldSelect>
                       </FormRow>
                       <FormRow label="目标共享盘">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -1790,7 +1793,7 @@ export function AccountPoolTab({
                       tip="读取域名群组列表或清理域名群组时必填；免费群组可不选"
                     >
                       <div className="flex gap-2">
-                        <select
+                        <FieldSelect
                           value={authOrgAccId}
                           onChange={(e) => {
                             setAuthOrgAccId(e.target.value);
@@ -1805,7 +1808,7 @@ export function AccountPoolTab({
                               {a.name} ({a.email})
                             </option>
                           ))}
-                        </select>
+                        </FieldSelect>
                         <button
                           type="button"
                           disabled={loadingOrgGroups || !authOrgAccId}
@@ -1827,7 +1830,7 @@ export function AccountPoolTab({
                       tip="阶段 1 会一并从共享盘踢出该群组；若是自有域名群组，下方可勾选移出成员或删除群组"
                     >
                       <div className="space-y-1.5">
-                        <input
+                        <FieldInput
                           value={authGroupEmail}
                           onChange={(e) => {
                             setAuthGroupEmail(e.target.value);
@@ -1930,7 +1933,7 @@ export function AccountPoolTab({
                         提示：GCP 云端 SA 删除后，本地保存的私钥立即永久失效，建议同时勾选下方「阶段 4」一并清理本地 SA 记录和号池。
                       </div>
                       <FormRow label="GCP 建号账号 (角色 A)" required>
-                        <select
+                        <FieldSelect
                           value={authGcpAccId}
                           onChange={(e) => {
                             setAuthGcpAccId(e.target.value);
@@ -1944,7 +1947,7 @@ export function AccountPoolTab({
                               {a.name} ({a.email})
                             </option>
                           ))}
-                        </select>
+                        </FieldSelect>
                       </FormRow>
                     </div>
                   )}
@@ -2575,7 +2578,7 @@ export function ServiceAccountImportTab({
           required
           tip="支持单个 SA JSON 对象、JSON 数组 [ {...}, {...} ] 或多段拼接 JSON，导入前会自动校验 PKCS#8 私钥格式"
         >
-          <textarea
+          <FieldTextarea
             rows={7}
             value={saText}
             onChange={(e) => setSaText(e.target.value)}
@@ -2585,7 +2588,7 @@ export function ServiceAccountImportTab({
         </FormRow>
 
         <FormRow label="账号备注前缀">
-          <input
+          <FieldInput
             value={namePrefix}
             onChange={(e) => setNamePrefix(e.target.value)}
             placeholder="留空自动使用邮箱前缀 + Project ID"
@@ -2597,7 +2600,7 @@ export function ServiceAccountImportTab({
           label="单号 QPS 上限"
           tip="每个账号拥有独立令牌桶；留空则继承「系统设置」中的全局 Google QPS"
         >
-          <input
+          <FieldInput
             type="number"
             step="0.5"
             min="0.5"
@@ -2619,7 +2622,7 @@ export function ServiceAccountImportTab({
           </div>
         </FormRow>
 
-        <FormRow label="自动加入号池">
+        <FormRow label="自动加入号池" group>
           <div className="space-y-2">
             <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-zinc-300 pt-1">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
