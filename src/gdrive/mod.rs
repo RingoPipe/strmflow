@@ -248,6 +248,14 @@ impl GoogleDriveHub {
         })
     }
 
+    pub(super) fn drive_v3_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self.state.lock().test_drive_api_base.as_deref() {
+            return format!("{}{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://www.googleapis.com/drive/v3{}", path)
+    }
+
     #[cfg(test)]
     pub fn set_test_drive_api_base(&self, base_url: impl Into<String>) {
         self.state.lock().test_drive_api_base = Some(base_url.into());
@@ -1911,6 +1919,7 @@ mod tests {
                     drive_id: "drv1",
                     max_attempt_cap: 5,
                     require_writable: false,
+                    record_drive_denied: true,
                     empty_pool_msg: "empty",
                     download_quota_file_id: None,
                 },
@@ -1949,6 +1958,7 @@ mod tests {
                     drive_id: "drv1",
                     max_attempt_cap: 5,
                     require_writable: false,
+                    record_drive_denied: true,
                     empty_pool_msg: "empty",
                     download_quota_file_id: None,
                 },
@@ -1979,6 +1989,7 @@ mod tests {
                     drive_id: "drv1",
                     max_attempt_cap: 5,
                     require_writable: false,
+                    record_drive_denied: true,
                     empty_pool_msg: "empty",
                     download_quota_file_id: Some("file-999"),
                 },
