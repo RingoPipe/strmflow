@@ -269,7 +269,7 @@ describe('FileManagerModals destructive gates', () => {
     );
 
     // Switch to orphan tab after initial auto-compare
-    const orphanTab = await screen.findByRole('button', { name: /本地孤儿/ });
+    const orphanTab = await screen.findByRole('tab', { name: /本地孤儿/ });
     await user.click(orphanTab);
     expect(await screen.findByText('Orphan.strm')).toBeInTheDocument();
 

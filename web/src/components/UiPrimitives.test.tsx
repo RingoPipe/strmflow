@@ -1,0 +1,137 @@
+import { useState } from 'react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it } from 'vitest';
+import { Panel, TabPanel, UnderlineTabs } from './UiPrimitives';
+
+function ControlledTabsHarness() {
+  const [active, setActive] = useState<'one' | 'two' | 'three'>('one');
+  return (
+    <div>
+      <UnderlineTabs
+        ariaLabel="示例切换"
+        idPrefix="demo"
+        active={active}
+        onChange={setActive}
+        tabs={[
+          { key: 'one', label: '第一项', count: 3, panelId: 'demo-panel-one' },
+          { key: 'two', label: '第二项', count: 0, panelId: 'demo-panel-two' },
+          { key: 'three', label: '第三项', panelId: 'demo-panel-three' },
+        ]}
+      />
+      <TabPanel id="demo-panel-one" labelledBy="demo-tab-one" hidden={active !== 'one'}>
+        <p>面板一内容</p>
+      </TabPanel>
+      <TabPanel id="demo-panel-two" labelledBy="demo-tab-two" hidden={active !== 'two'}>
+        <p>面板二内容</p>
+      </TabPanel>
+      <TabPanel id="demo-panel-three" labelledBy="demo-tab-three" hidden={active !== 'three'}>
+        <p>面板三内容</p>
+      </TabPanel>
+    </div>
+  );
+}
+
+describe('UiPrimitives ARIA semantics', () => {
+  it('renders Panel as a section labelled by an h2 by default and supports configurable headingLevel', async () => {
+    const { container } = render(
+      <main>
+        <h1>页面主标题</h1>
+        <Panel title="默认二级标题">
+          <p>默认内容</p>
+        </Panel>
+        <Panel title="三级子标题" headingLevel="h3">
+          <p>三级内容</p>
+        </Panel>
+        <Panel title="四级子标题" headingLevel="h4">
+          <p>四级内容</p>
+        </Panel>
+        <Panel>
+          <p>无标题容器</p>
+        </Panel>
+      </main>
+    );
+
+    const h2 = screen.getByRole('heading', { level: 2, name: '默认二级标题' });
+    const defaultSection = screen.getByRole('region', { name: '默认二级标题' });
+    expect(defaultSection.tagName).toBe('SECTION');
+    expect(defaultSection).toHaveAttribute('aria-labelledby', h2.id);
+
+    const h3 = screen.getByRole('heading', { level: 3, name: '三级子标题' });
+    const h3Section = screen.getByRole('region', { name: '三级子标题' });
+    expect(h3Section).toHaveAttribute('aria-labelledby', h3.id);
+
+    const h4 = screen.getByRole('heading', { level: 4, name: '四级子标题' });
+    const h4Section = screen.getByRole('region', { name: '四级子标题' });
+    expect(h4Section).toHaveAttribute('aria-labelledby', h4.id);
+
+    // Untitled Panel renders a plain div rather than a region landmark
+    expect(screen.getAllByRole('region')).toHaveLength(3);
+    expect(screen.getByText('无标题容器').closest('section')).toBeNull();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('upgrades UnderlineTabs with tablist/tab semantics, roving tabIndex, TabPanel wiring, and keyboard navigation', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<ControlledTabsHarness />);
+
+    const tablist = screen.getByRole('tablist', { name: '示例切换' });
+    expect(tablist).toBeInTheDocument();
+
+    const tab1 = screen.getByRole('tab', { name: /第一项/ });
+    const tab2 = screen.getByRole('tab', { name: /第二项/ });
+    const tab3 = screen.getByRole('tab', { name: /第三项/ });
+
+    // Initial selection and roving tabIndex
+    expect(tab1).toHaveAttribute('aria-selected', 'true');
+    expect(tab1).toHaveAttribute('tabindex', '0');
+    expect(tab1).toHaveAttribute('aria-controls', 'demo-panel-one');
+    expect(tab2).toHaveAttribute('aria-selected', 'false');
+    expect(tab2).toHaveAttribute('tabindex', '-1');
+    expect(tab3).toHaveAttribute('aria-selected', 'false');
+    expect(tab3).toHaveAttribute('tabindex', '-1');
+
+    const panel1 = screen.getByRole('tabpanel', { name: /第一项/ });
+    expect(panel1).toHaveTextContent('面板一内容');
+
+    // ArrowRight moves focus and selection to tab 2
+    tab1.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(tab2).toHaveFocus();
+    expect(tab2).toHaveAttribute('aria-selected', 'true');
+    expect(tab2).toHaveAttribute('tabindex', '0');
+    expect(tab1).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('tabpanel', { name: /第二项/ })).toHaveTextContent('面板二内容');
+
+    // End jumps to last tab
+    await user.keyboard('{End}');
+    expect(tab3).toHaveFocus();
+    expect(tab3).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: /第三项/ })).toHaveTextContent('面板三内容');
+
+    // ArrowRight wraps around to first tab
+    await user.keyboard('{ArrowRight}');
+    expect(tab1).toHaveFocus();
+    expect(tab1).toHaveAttribute('aria-selected', 'true');
+
+    // ArrowLeft wraps around to last tab
+    await user.keyboard('{ArrowLeft}');
+    expect(tab3).toHaveFocus();
+    expect(tab3).toHaveAttribute('aria-selected', 'true');
+
+    // Home jumps back to first tab
+    await user.keyboard('{Home}');
+    expect(tab1).toHaveFocus();
+    expect(tab1).toHaveAttribute('aria-selected', 'true');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});

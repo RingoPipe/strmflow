@@ -79,7 +79,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
 
     // Reopen Add Account modal and switch to Rclone import tab
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
-    await user.click(screen.getByRole('button', { name: /导入 rclone\.conf/ }));
+    await user.click(screen.getByRole('tab', { name: /导入 rclone\.conf/ }));
     const confArea = screen.getByPlaceholderText(/\[gd\]/);
     fireEvent.change(confArea, {
       target: { value: '[gdrive]\ntype = drive\ntoken = {}' },
@@ -210,7 +210,7 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
     });
 
     // Switch to Cleanup tab and run 6-stage dry-run preview
-    await user.click(screen.getByRole('button', { name: /全链路安全清理/ }));
+    await user.click(screen.getByRole('tab', { name: /全链路安全清理/ }));
     expect(screen.getByText(/阶段 1 · 收回共享盘权限/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Dry-Run 预览/ }));

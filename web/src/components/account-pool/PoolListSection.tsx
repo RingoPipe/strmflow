@@ -140,7 +140,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                 noPad
                 collapsed={isCollapsed}
                 title={
-                  <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => togglePoolCollapsed(pool.id)}
@@ -186,7 +186,7 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                         {pool.description}
                       </span>
                     )}
-                  </div>
+                  </span>
                 }
                 right={
                   <div className="flex flex-wrap items-center gap-1.5">
