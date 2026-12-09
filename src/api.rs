@@ -43,11 +43,25 @@ pub struct DriveDebounceState {
     pub worker_active: bool,
 }
 
+const OAUTH_STATE_TTL_SECS: i64 = 10 * 60;
+
+#[derive(Debug, Clone)]
+pub struct PendingOAuthState {
+    pub draft: OAuthAppDraft,
+    pub created_at: chrono::DateTime<Utc>,
+}
+
+impl PendingOAuthState {
+    fn is_expired(&self, now: chrono::DateTime<Utc>) -> bool {
+        now.signed_duration_since(self.created_at) >= chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)
+    }
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
-    pub oauth_states: Arc<Mutex<HashMap<String, OAuthAppDraft>>>,
+    pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub import_root: PathBuf,
 }
 
@@ -632,9 +646,18 @@ async fn generate_oauth_url(
     }
 
     let state_token = Uuid::new_v4().simple().to_string();
-    st.oauth_states
-        .lock()
-        .insert(state_token.clone(), draft.clone());
+    let now = Utc::now();
+    {
+        let mut states = st.oauth_states.lock();
+        states.retain(|_, entry| !entry.is_expired(now));
+        states.insert(
+            state_token.clone(),
+            PendingOAuthState {
+                draft: draft.clone(),
+                created_at: now,
+            },
+        );
+    }
 
     let resolved_scope =
         GoogleDriveHub::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes);
@@ -692,14 +715,37 @@ async fn handle_oauth_callback(
         .into_response();
     }
     if q.code.is_empty() {
-        return Html("<html><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>"),
+        )
+            .into_response();
     }
 
-    let draft = st
-        .oauth_states
-        .lock()
-        .remove(&q.state)
-        .unwrap_or_else(|| st.coord.db.load_config().unwrap_or_default().oauth_draft);
+    let state_key = q.state.trim();
+    if state_key.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 无效或缺少 OAuth state 参数</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>"),
+        )
+            .into_response();
+    }
+
+    let now = Utc::now();
+    let pending = {
+        let mut states = st.oauth_states.lock();
+        states.retain(|_, entry| !entry.is_expired(now));
+        states.remove(state_key)
+    };
+
+    let Some(pending) = pending else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 授权状态无效、已过期或已被使用</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>"),
+        )
+            .into_response();
+    };
+    let draft = pending.draft;
 
     let is_reauth = !draft.target_account_id.trim().is_empty();
     match finish_oauth_exchange(&st, &draft, &q.code).await {
@@ -5185,7 +5231,7 @@ mod tests {
     fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
         db.save_config(cfg).expect("save test config");
-        let gdrive = GoogleDriveHub::new("", 10.0).expect("init gdrive hub");
+        let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, 10.0).expect("init gdrive hub");
         let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
         let import_root =
@@ -5892,5 +5938,261 @@ mod tests {
             !data_dir.join("valid_snapshot.db-shm").exists(),
             "read-only import must not create SHM sidecar"
         );
+    }
+
+    async fn send_oauth_callback_request(state: ApiState, uri: &str) -> StatusCode {
+        let mut app = build_router(state);
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .body(Body::empty())
+            .expect("build oauth callback request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("oauth callback router call");
+        resp.status()
+    }
+
+    async fn send_generate_oauth_url_request(
+        state: ApiState,
+        api_token: &str,
+        draft: &OAuthAppDraft,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut app = build_router(state);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/oauth/url")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(serde_json::to_string(draft).unwrap()))
+            .expect("build oauth url request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("oauth url router call");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("read oauth url response body");
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("parse oauth url response json");
+        (status, json)
+    }
+
+    fn sample_inert_oauth_draft() -> OAuthAppDraft {
+        OAuthAppDraft {
+            account_remark: "Inert Test Account".into(),
+            client_id: "inert-client-id.apps.googleusercontent.com".into(),
+            client_secret: "inert-client-secret".into(),
+            redirect_uri: "http://127.0.0.1:8686/api/oauth/callback".into(),
+            scope_mode: "readonly".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_pending_oauth_state_expiry_boundary() {
+        let created_at = Utc::now();
+        let entry = PendingOAuthState {
+            draft: sample_inert_oauth_draft(),
+            created_at,
+        };
+        assert!(!entry.is_expired(created_at));
+        assert!(!entry.is_expired(created_at + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS - 1)));
+        assert!(entry.is_expired(created_at + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)));
+        assert!(entry.is_expired(created_at + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 1)));
+    }
+
+    #[tokio::test]
+    async fn test_oauth_callback_rejects_missing_unknown_and_replayed_states_without_token_exchange()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Spawn a local TCP listener acting as the configured HTTP proxy so we can assert
+        // whether finish_oauth_exchange attempted an outbound CONNECT to oauth2.googleapis.com.
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("mock proxy addr");
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_bg = proxy_hits.clone();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy_listener.accept().await {
+                proxy_hits_bg.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "test-admin-token".into();
+        cfg.google.proxy_url = format!("http://{}", proxy_addr);
+        cfg.oauth_draft = sample_inert_oauth_draft();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Missing state parameter must return 400 and never call finish_oauth_exchange
+        assert_eq!(
+            send_oauth_callback_request(state.clone(), "/api/oauth/callback?code=inert_test_code")
+                .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Empty and whitespace-only state parameters must return 400 without outbound exchange
+        assert_eq!(
+            send_oauth_callback_request(
+                state.clone(),
+                "/api/oauth/callback?code=inert_test_code&state="
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send_oauth_callback_request(
+                state.clone(),
+                "/api/oauth/callback?code=inert_test_code&state=%20%20"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+        // 3. Unknown state parameter must return 400 and NOT fall back to persisted cfg.oauth_draft
+        assert_eq!(
+            send_oauth_callback_request(
+                state.clone(),
+                "/api/oauth/callback?code=inert_test_code&state=nonexistent_state_marker"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Generate a legitimate state via authenticated POST /api/oauth/url
+        let (gen_status, gen_body) = send_generate_oauth_url_request(
+            state.clone(),
+            "test-admin-token",
+            &sample_inert_oauth_draft(),
+        )
+        .await;
+        assert_eq!(gen_status, StatusCode::OK);
+        let valid_state = gen_body["state"]
+            .as_str()
+            .expect("state token returned")
+            .to_string();
+        assert!(!valid_state.is_empty());
+
+        // 5. First callback with valid state proceeds to finish_oauth_exchange (hits local proxy once)
+        let valid_uri = format!(
+            "/api/oauth/callback?code=inert_test_code&state={}",
+            valid_state
+        );
+        let first_status = send_oauth_callback_request(state.clone(), &valid_uri).await;
+        assert_eq!(first_status, StatusCode::OK);
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            1,
+            "valid single-use state should proceed to token exchange"
+        );
+
+        // 6. Replaying the same state must return 400 and NOT trigger another token exchange
+        assert_eq!(
+            send_oauth_callback_request(state.clone(), &valid_uri).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            1,
+            "replayed state must not trigger outbound token exchange"
+        );
+
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_oauth_callback_rejects_expired_state_and_generate_prunes_stale_entries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("mock proxy addr");
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_bg = proxy_hits.clone();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy_listener.accept().await {
+                proxy_hits_bg.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "test-admin-token".into();
+        cfg.google.proxy_url = format!("http://{}", proxy_addr);
+        cfg.oauth_draft = sample_inert_oauth_draft();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Insert an already-expired state and verify callback rejects it without hitting proxy
+        let expired_state_for_callback = "expired_callback_state".to_string();
+        let expired_ts = Utc::now() - chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 5);
+        state.oauth_states.lock().insert(
+            expired_state_for_callback.clone(),
+            PendingOAuthState {
+                draft: sample_inert_oauth_draft(),
+                created_at: expired_ts,
+            },
+        );
+
+        let expired_uri = format!(
+            "/api/oauth/callback?code=inert_test_code&state={}",
+            expired_state_for_callback
+        );
+        assert_eq!(
+            send_oauth_callback_request(state.clone(), &expired_uri).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "expired state must not trigger outbound token exchange"
+        );
+        assert!(
+            !state.oauth_states.lock().contains_key(&expired_state_for_callback),
+            "expired state should be evicted on callback"
+        );
+
+        // Insert another expired state and verify generate_oauth_url prunes it before inserting
+        let expired_state_for_prune = "expired_prune_state".to_string();
+        state.oauth_states.lock().insert(
+            expired_state_for_prune.clone(),
+            PendingOAuthState {
+                draft: sample_inert_oauth_draft(),
+                created_at: expired_ts,
+            },
+        );
+
+        let (gen_status, gen_body) = send_generate_oauth_url_request(
+            state.clone(),
+            "test-admin-token",
+            &sample_inert_oauth_draft(),
+        )
+        .await;
+        assert_eq!(gen_status, StatusCode::OK);
+        let fresh_state = gen_body["state"].as_str().unwrap().to_string();
+
+        let states = state.oauth_states.lock();
+        assert!(
+            !states.contains_key(&expired_state_for_prune),
+            "generate_oauth_url should prune expired states"
+        );
+        assert!(
+            states.contains_key(&fresh_state),
+            "generate_oauth_url should retain the newly created state"
+        );
+        assert_eq!(states.len(), 1);
+
+        proxy_task.abort();
     }
 }
