@@ -51,6 +51,10 @@ struct CliArgs {
     #[arg(long, env = "STRMFLOW_LOG_LEVEL", default_value = "info")]
     log_level: String,
 
+    /// Probe the local /readyz endpoint and exit 0 if healthy or 1 otherwise
+    #[arg(long, default_value_t = false)]
+    healthcheck: bool,
+
     /// Enable or disable the Prometheus `/metrics` endpoint (overrides ServerConfig)
     #[arg(long, env = "STRMFLOW_METRICS_ENABLED")]
     metrics_enabled: Option<bool>,
@@ -68,9 +72,71 @@ struct CliArgs {
     allowed_local_roots: Vec<PathBuf>,
 }
 
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn build_healthcheck_url(listen: &str) -> Result<String> {
+    let addr: SocketAddr = listen.parse()?;
+    let host = if addr.ip().is_unspecified() {
+        if addr.is_ipv6() {
+            "[::1]".to_string()
+        } else {
+            "127.0.0.1".to_string()
+        }
+    } else if addr.is_ipv6() {
+        format!("[{}]", addr.ip())
+    } else {
+        addr.ip().to_string()
+    };
+    Ok(format!("http://{}:{}/readyz", host, addr.port()))
+}
+
+async fn run_healthcheck(listen: &str) -> Result<()> {
+    let url = build_healthcheck_url(listen)?;
+    let client = reqwest::Client::builder()
+        .timeout(HEALTHCHECK_TIMEOUT)
+        .no_proxy()
+        .build()?;
+    let resp = client.get(&url).send().await?;
+    if resp.status() == reqwest::StatusCode::OK {
+        Ok(())
+    } else {
+        anyhow::bail!("{} returned HTTP {}", url, resp.status().as_u16())
+    }
+}
+
+async fn drain_join_set(tasks: &mut tokio::task::JoinSet<()>, timeout: Duration, label: &str) {
+    if tasks.is_empty() {
+        return;
+    }
+    let drained = tokio::time::timeout(timeout, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await
+    .is_ok();
+    if !drained {
+        let remaining = tasks.len();
+        tracing::warn!(
+            "Timed out waiting for {} {} task(s) to exit; aborting remaining tasks",
+            remaining,
+            label
+        );
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = CliArgs::parse();
+
+    if args.healthcheck {
+        if let Err(err) = run_healthcheck(&args.listen).await {
+            eprintln!("StrmFlow healthcheck failed: {}", err);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -94,12 +160,16 @@ async fn main() -> Result<()> {
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
         .with_allowed_local_roots(args.allowed_local_roots.clone());
 
-    // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
-    spawn_background_schedulers(coord.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
+    let scheduler_handle = spawn_background_schedulers(coord.clone(), shutdown_rx.clone());
+
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
     let api_state = ApiState {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::clone(&webhook_tasks),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -116,6 +186,7 @@ async fn main() -> Result<()> {
         workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
+        shutdown_rx: shutdown_rx.clone(),
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());
@@ -128,14 +199,76 @@ async fn main() -> Result<()> {
         db_path.display()
     );
 
+    let shutdown_started_at = Arc::new(Mutex::new(None::<Instant>));
+    let shutdown_started_at_sig = Arc::clone(&shutdown_started_at);
+    let coord_sig = coord.clone();
+    let shutdown_tx_sig = shutdown_tx.clone();
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        *shutdown_started_at_sig.lock() = Some(Instant::now());
+        let _ = shutdown_tx_sig.send(true);
+        let cancelled = coord_sig.cancel_all_active_jobs();
+        if cancelled > 0 {
+            tracing::info!(
+                "Signalled cooperative cancellation for {} active job(s)",
+                cancelled
+            );
+        }
+    })
     .await?;
+
+    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
+    let _ = shutdown_tx.send(true);
+    let drain_deadline = shutdown_started_at
+        .lock()
+        .unwrap_or_else(Instant::now)
+        + SHUTDOWN_DRAIN_TIMEOUT;
+
+    let remaining = || drain_deadline.saturating_duration_since(Instant::now());
+
+    // 1. Await background scheduler loop and its spawned jobs/cron workflows.
+    let mut scheduler_handle = scheduler_handle;
+    if tokio::time::timeout(remaining(), &mut scheduler_handle)
+        .await
+        .is_err()
+    {
+        tracing::warn!("Timed out waiting for background scheduler task; aborting");
+        scheduler_handle.abort();
+    }
+
+    // 2. Drain any active Google Drive webhook debouncer tasks.
+    let mut pending_webhook_tasks = std::mem::take(&mut *webhook_tasks.lock());
+    drain_join_set(&mut pending_webhook_tasks, remaining(), "webhook debouncer").await;
+
+    // 3. Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
+    if !coord.shutdown_drain(remaining()).await {
+        tracing::warn!("Shutdown drain timeout reached while some jobs/workflows were still active");
+    }
+
+    // 4. Flush and close buffered log writer before checkpointing SQLite.
     coord.shutdown_log_writer().await;
+
+    // 5. Checkpoint SQLite WAL so restarted containers see a clean, truncated WAL.
+    match db.run_blocking(|db| db.checkpoint_wal()).await {
+        Ok((busy, log_frames, checkpointed_frames)) => {
+            tracing::info!(
+                "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
+                busy,
+                log_frames,
+                checkpointed_frames
+            );
+        }
+        Err(err) => {
+            tracing::warn!("SQLite WAL checkpoint failed during shutdown: {}", err);
+        }
+    }
+
     Ok(())
 }
 
@@ -171,6 +304,7 @@ impl InFlightJobTracker {
         }
     }
 
+    #[cfg(test)]
     fn spawn_if_idle<F>(&self, key: impl Into<String>, fut: F) -> bool
     where
         F: Future<Output = ()> + Send + 'static,
@@ -179,6 +313,25 @@ impl InFlightJobTracker {
             return false;
         };
         tokio::spawn(async move {
+            let _guard = guard;
+            fut.await;
+        });
+        true
+    }
+
+    fn spawn_if_idle_on<F>(
+        &self,
+        key: impl Into<String>,
+        tasks: &mut tokio::task::JoinSet<()>,
+        fut: F,
+    ) -> bool
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let Some(guard) = self.try_acquire(key) else {
+            return false;
+        };
+        tasks.spawn(async move {
             let _guard = guard;
             fut.await;
         });
@@ -193,13 +346,17 @@ fn should_renew_watch_channel(drive: &DriveRecord, now_epoch_ms: i64) -> bool {
             .is_some_and(|exp_ms| exp_ms.saturating_sub(now_epoch_ms) < WATCH_RENEW_WINDOW_MS)
 }
 
-fn spawn_background_schedulers(coord: SyncCoordinator) {
+fn spawn_background_schedulers(
+    coord: SyncCoordinator,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_task_poll: HashMap<String, Instant> = HashMap::new();
         let mut last_task_full: HashMap<String, Instant> = HashMap::new();
         let mut last_drive_fallback: HashMap<String, Instant> = HashMap::new();
         let mut fired_cron_minutes: HashMap<String, String> = HashMap::new();
         let in_flight = InFlightJobTracker::default();
+        let mut scheduled_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -207,8 +364,26 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
         ticker.tick().await;
 
         loop {
-            ticker.tick().await;
-            crate::workflow::tick_cron_workflows(&coord, &mut fired_cron_minutes);
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
+                    break;
+                }
+            }
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            while scheduled_tasks.try_join_next().is_some() {}
+
+            crate::workflow::tick_cron_workflows(
+                &coord,
+                &mut fired_cron_minutes,
+                &shutdown_rx,
+                &mut scheduled_tasks,
+            );
             let Ok(cfg) = coord.db.load_config() else {
                 continue;
             };
@@ -253,7 +428,7 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                         let coord_bg = coord.clone();
                         let task_id = t.id.clone();
                         let key = format!("full_sync:{}", task_id);
-                        if in_flight.spawn_if_idle(key, async move {
+                        if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
                             let _ = coord_bg
                                 .run_task_full_sync(&task_id, mode, false, false)
                                 .await;
@@ -267,7 +442,7 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
             for did in drives_to_poll_now {
                 let coord_bg = coord.clone();
                 let key = format!("inc_poll:{}", did);
-                in_flight.spawn_if_idle(key, async move {
+                in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
                     let _ = coord_bg
                         .run_drive_incremental_sync(&did, "ScheduledIncremental", false)
                         .await;
@@ -291,7 +466,7 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                             let coord_bg = coord.clone();
                             let drive_id = d.drive_id.clone();
                             let key = format!("fallback_poll:{}", drive_id);
-                            if in_flight.spawn_if_idle(key, async move {
+                            if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
                                 let _ = coord_bg
                                     .run_drive_incremental_sync(
                                         &drive_id,
@@ -315,7 +490,7 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                         let gd_webhook_path = cfg.server.gd_webhook_path.clone();
                         let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
                         let key = format!("watch_renew:{}", drive_id);
-                        in_flight.spawn_if_idle(key, async move {
+                        in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
                             // Reload fresh drive state right before renewing so we use the latest
                             // start_page_token and abort if the watch channel was stopped or
                             // already renewed by an API call.
@@ -391,7 +566,9 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                 }
             }
         }
-    });
+
+        drain_join_set(&mut scheduled_tasks, SHUTDOWN_DRAIN_TIMEOUT, "scheduled").await;
+    })
 }
 
 async fn shutdown_signal() {
@@ -593,5 +770,110 @@ mod tests {
         // Already renewed by API call (expires in 5 days) -> must abort.
         let already_renewed = sample_drive("ch2", Some(now_ms + 5 * 24 * 3600 * 1000));
         assert!(!should_renew_watch_channel(&already_renewed, now_ms));
+    }
+
+    #[test]
+    fn test_build_healthcheck_url_maps_unspecified_addresses() {
+        assert_eq!(
+            build_healthcheck_url("0.0.0.0:8686").unwrap(),
+            "http://127.0.0.1:8686/readyz"
+        );
+        assert_eq!(
+            build_healthcheck_url("[::]:8686").unwrap(),
+            "http://[::1]:8686/readyz"
+        );
+        assert_eq!(
+            build_healthcheck_url("127.0.0.1:9090").unwrap(),
+            "http://127.0.0.1:9090/readyz"
+        );
+        assert!(build_healthcheck_url("not-a-socket-addr").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_run_healthcheck_against_live_server_and_shutdown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("hc_live.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let api_state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
+            import_root: tmp.path().to_path_buf(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx: shutdown_rx.clone(),
+        };
+        let app = build_router(api_state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (server_stop_tx, server_stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = server_stop_rx.await;
+                })
+                .await;
+        });
+
+        // 1. Healthy server -> run_healthcheck returns Ok(()).
+        run_healthcheck(&addr.to_string())
+            .await
+            .expect("healthcheck should succeed against healthy server");
+
+        // 2. Draining server (/readyz returns 503) -> run_healthcheck returns Err.
+        shutdown_tx.send(true).unwrap();
+        let err = run_healthcheck(&addr.to_string())
+            .await
+            .expect_err("healthcheck should fail with 503 during shutdown drain");
+        assert!(err.to_string().contains("503"));
+
+        // 3. Stopped server -> run_healthcheck returns Err.
+        let _ = server_stop_tx.send(());
+        server_handle.await.unwrap();
+        assert!(
+            run_healthcheck(&addr.to_string()).await.is_err(),
+            "healthcheck should fail when server is unreachable"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_spawn_background_schedulers_exits_on_shutdown_signal() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("sched_shutdown.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+        let handle = spawn_background_schedulers(coord, shutdown_rx);
+        tokio::task::yield_now().await;
+        shutdown_tx.send(true).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("background scheduler should exit promptly after shutdown signal")
+            .expect("background scheduler task should not panic");
     }
 }

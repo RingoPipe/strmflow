@@ -125,11 +125,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   className="rounded border-slate-300 text-blue-600"
                 />
               </th>
-              <th className="w-auto px-2 py-2.5">
+              <th className="w-auto px-2 py-1 lg:py-2.5">
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
-                  className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 hover:text-slate-800 dark:hover:text-zinc-200"
                 >
                   名称
                   {sortKey === 'name' ? (
@@ -143,11 +143,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   )}
                 </button>
               </th>
-              <th className="w-20 px-2 py-2.5 text-right whitespace-nowrap">
+              <th className="w-20 px-2 py-1 lg:py-2.5 text-right whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => toggleSort('size')}
-                  className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 hover:text-slate-800 dark:hover:text-zinc-200"
                 >
                   大小
                   {sortKey === 'size' &&
@@ -155,11 +155,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </button>
               </th>
               {!compact && (
-                <th className="w-36 px-2 py-2.5 whitespace-nowrap">
+                <th className="w-36 px-2 py-1 lg:py-2.5 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => toggleSort('modified_time')}
-                    className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200"
+                    className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 hover:text-slate-800 dark:hover:text-zinc-200"
                   >
                     修改时间
                     {sortKey === 'modified_time' &&
