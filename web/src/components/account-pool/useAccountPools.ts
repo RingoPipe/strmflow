@@ -8,7 +8,7 @@ import type {
   PoolScheduleStrategy,
 } from '../../types';
 import { api } from '../../api';
-import { usePoolAuthCleanup } from './usePoolAuthCleanup';
+import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
 
 export interface UseAccountPoolsParams {
   accounts: GoogleAccount[];
@@ -47,14 +47,7 @@ export function useAccountPools({
     return m;
   }, [accounts]);
 
-  const [editingPool, setEditingPool] = useState<{
-    id?: string;
-    name: string;
-    description: string;
-    account_ids: string[];
-    strategy: PoolScheduleStrategy;
-    cooldown_base_secs: number;
-  } | null>(null);
+  const [editingPool, setEditingPool] = useState<EditingPoolDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [testingPoolId, setTestingPoolId] = useState('');
   const [auditingPool, setAuditingPool] = useState<AccountPool | null>(null);
@@ -105,7 +98,13 @@ export function useAccountPools({
   const [loadingCopyPoolId, setLoadingCopyPoolId] = useState('');
 
   // Pool Shared Drive Auth / Full-Chain Cleanup Modal State
-  const authCleanup = usePoolAuthCleanup({ accounts, drives, onRefreshAll, notify });
+  const [authModalState, setAuthModalState] = useState<{
+    pool: AccountPool;
+    initialTab: 'grant' | 'cleanup';
+  } | null>(null);
+  const handleOpenAuthModal = (pool: AccountPool, initialTab: 'grant' | 'cleanup' = 'grant') => {
+    setAuthModalState({ pool, initialTab });
+  };
 
   const [deletingPool, setDeletingPool] = useState<AccountPool | null>(null);
   const [deletePoolIncludeLocalSas, setDeletePoolIncludeLocalSas] = useState(false);
@@ -295,7 +294,9 @@ export function useAccountPools({
     handleResetPoolHealth,
     handleProbePoolRoles,
     toggleMember,
-    ...authCleanup,
+    authModalState,
+    setAuthModalState,
+    handleOpenAuthModal,
   };
 }
 
