@@ -237,6 +237,27 @@ impl Database {
             .map_err(|e| anyhow::anyhow!("Database blocking task failed: {}", e))?
     }
 
+    pub fn health_check(&self) -> Result<()> {
+        let conn = self.read_conn();
+        let val: i64 = conn.query_row("SELECT 1", [], |r| r.get(0))?;
+        if val != 1 {
+            anyhow::bail!("unexpected SQLite health check result: {}", val);
+        }
+        let _: Option<i64> = conn
+            .query_row("SELECT 1 FROM app_kv LIMIT 1", [], |r| r.get(0))
+            .optional()?;
+        Ok(())
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<(i64, i64, i64)> {
+        let conn = self.writer.lock();
+        let (busy, log_frames, checkpointed_frames): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        Ok((busy, log_frames, checkpointed_frames))
+    }
+
     fn load_or_init_config_on_conn(conn: &Connection) -> Result<AppConfig> {
         let raw: Option<String> = conn
             .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
@@ -3623,6 +3644,45 @@ mod tests {
             "Batch account lookup must execute in a single SQLite query"
         );
         assert_eq!(qstats.get_account_calls, 0);
+    }
+
+    #[test]
+    fn test_health_check_and_checkpoint_wal() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("wal_test.db");
+        let db = Database::open(&db_path).unwrap();
+
+        // Healthy DB passes health_check.
+        db.health_check().expect("healthy DB must pass health_check");
+
+        // Write data so WAL contains frames, then checkpoint with TRUNCATE.
+        let mut cfg = db.load_config().unwrap();
+        cfg.server.debounce_seconds = 12;
+        db.save_config(&cfg).unwrap();
+
+        let (busy, _log_frames, _checkpointed) = db
+            .checkpoint_wal()
+            .expect("PRAGMA wal_checkpoint(TRUNCATE) should succeed");
+        assert_eq!(busy, 0, "checkpoint should not be busy when idle");
+
+        let wal_path = db_path.with_extension("db-wal");
+        if wal_path.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal_path).unwrap().len(),
+                0,
+                "WAL file should be truncated to 0 bytes after TRUNCATE checkpoint"
+            );
+        }
+
+        // Dropping app_kv simulates schema/storage failure and causes health_check to fail.
+        {
+            let writer = db.writer.lock();
+            writer.execute("DROP TABLE app_kv", []).unwrap();
+        }
+        assert!(
+            db.health_check().is_err(),
+            "health_check must return Err when SQLite query fails"
+        );
     }
 
     #[test]

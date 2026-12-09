@@ -15,6 +15,7 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  useConfirm,
 } from './UiPrimitives';
 
 type SettingsSection = 'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'backup';
@@ -42,6 +43,7 @@ export function SystemSettingsPanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [sec, setSec] = useState<SettingsSection>('auth');
+  const confirmDialog = useConfirm();
   const [draft, setDraft] = useState<AppConfig>(() => ({
     ...structuredClone(config),
     strm_defaults: { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) },
@@ -91,7 +93,7 @@ export function SystemSettingsPanel({
               key={s.key}
               type="button"
               onClick={() => setSec(s.key)}
-              className={`w-full text-left rounded-md px-3 py-2 text-[13px] font-medium transition-colors ${
+              className={`w-full text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
                 sec === s.key
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
@@ -615,7 +617,15 @@ export function SystemSettingsPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!confirm('确认删除日志目录下的全部历史日志文件？')) return;
+                    if (
+                      !(await confirmDialog({
+                        title: '清理历史日志',
+                        message: '确认删除日志目录下的全部历史日志文件？',
+                        confirmLabel: '确认删除',
+                      }))
+                    ) {
+                      return;
+                    }
                     const res = await api.clearFileLogs();
                     notify('info', `已删除 ${res.removed_files} 个日志文件`);
                   }}

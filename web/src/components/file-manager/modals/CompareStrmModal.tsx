@@ -10,6 +10,7 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  useConfirm,
 } from '../../UiPrimitives';
 import { formatBytes } from '../formatBytes';
 
@@ -28,6 +29,7 @@ export function CompareStrmModal({
   onClose: () => void;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const confirmDialog = useConfirm();
   const driveTasks = useMemo(() => tasks.filter((t) => t.drive_id === driveId), [tasks, driveId]);
   const [taskId, setTaskId] = useState(driveTasks[0]?.id || '');
   const [localDir, setLocalDir] = useState(driveTasks[0]?.strm_output_dir || '');
@@ -83,7 +85,15 @@ export function CompareStrmModal({
 
   const handleDeleteOrphans = async () => {
     if (!result || result.orphan_local.length === 0) return;
-    if (!window.confirm(`确定删除本地多余的 ${result.orphan_local.length} 个孤儿 STRM 文件吗？`)) return;
+    if (
+      !(await confirmDialog({
+        title: '清理孤儿 STRM 文件',
+        message: `确定删除本地多余的 ${result.orphan_local.length} 个孤儿 STRM 文件吗？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
     setFixing(true);
     try {
       const res = await api.fmDelete({
