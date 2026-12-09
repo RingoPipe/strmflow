@@ -774,7 +774,7 @@ export function TargetDirPickerModal({
           >
             {media.map((m) => (
               <option key={m.id} value={m.id} disabled={m.read_only}>
-                {m.medium === 'gdrive' ? '☁️ ' : '📁 '}
+                {m.medium === 'gdrive' ? '[网盘] ' : '[本地] '}
                 {m.label} ({m.subtitle}){m.read_only ? ' [只读]' : ''}
               </option>
             ))}
@@ -1233,8 +1233,8 @@ export function SyncCloudModal({
                 </select>
               </div>
               {metaSource === 'drive_api' && (
-                <div className="sm:col-span-2 flex flex-wrap items-center gap-3 rounded-md border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 px-3 py-2">
-                  <label className="text-xs font-medium text-indigo-800 dark:text-indigo-200 shrink-0">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     元数据 API 并发数
                   </label>
                   <input
@@ -1242,11 +1242,11 @@ export function SyncCloudModal({
                     min={1}
                     value={concurrency}
                     onChange={(e) => setConcurrency(Math.max(1, Number(e.target.value) || 1))}
-                    className={`${inputCls} w-24 font-mono text-xs`}
+                    className={`${inputCls} font-mono text-xs`}
                   />
-                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                    自动调度该网盘绑定的 SA 号池并发拉取，无硬上限（只读查看者 SA 即可满速使用）
-                  </span>
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                    自动调度绑定 SA 号池并发拉取
+                  </div>
                 </div>
               )}
               <div className={conflictPolicy === 'local_upload' || conflictPolicy === 'newer_wins' ? '' : 'sm:col-span-2'}>

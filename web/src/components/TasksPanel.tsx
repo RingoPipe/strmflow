@@ -36,15 +36,12 @@ import type {
 } from '../types';
 import { api } from '../api';
 import {
-  autoCloudWriteStreams,
   autoMetaDownloadStreams,
   formatPerAccountLoad,
-  hardCloudWriteStreamCap,
-  hardMetaDownloadStreamCap,
-  recommendedCloudWriteStreamCap,
   recommendedMetaDownloadStreamCap,
   resolveCarrierSummary,
 } from '../utils/streamCalibration';
+import { StreamPolicyField } from './StreamPolicyField';
 import {
   FormRow,
   Modal,
@@ -429,7 +426,7 @@ export function TasksPanel({
               <tr>
                 <th className={`${tableThCls} w-14`}>启用</th>
                 <th className={tableThCls}>任务 / 源网盘</th>
-                <th className={tableThCls}>目录映射 (源目录 ➔ 本地输出)</th>
+                <th className={tableThCls}>目录映射 (源目录 → 本地输出)</th>
                 <th className={tableThCls}>模式 / 调度</th>
                 <th className={tableThCls}>最近状态</th>
                 <th className={stickyActionThCls}>操作</th>
@@ -550,7 +547,7 @@ export function TasksPanel({
                               className="inline-flex items-center rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-xs text-slate-700 dark:text-zinc-300 max-w-xs truncate"
                             >
                               {m.cloud_path || '/'}
-                              {m.strm_sub_dir ? ` ➔ ${m.strm_sub_dir}` : ''}
+                              {m.strm_sub_dir ? ` → ${m.strm_sub_dir}` : ''}
                             </span>
                           ))}
                           {mappings.length > 2 && (
@@ -869,36 +866,27 @@ export function TasksPanel({
               </div>
 
               {dupConflicts.length > 0 && (
-                <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/25 p-3.5 space-y-2.5">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="space-y-1 text-xs">
-                      <div className="font-semibold text-amber-900 dark:text-amber-200">
+                <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
                         {dupSkippedCount > 0
-                          ? `发现 ${dupSkippedCount} 个 STRM 存在同名文件夹或同名文件冲突，已跳过生成`
+                          ? `发现 ${dupSkippedCount} 个重名冲突 STRM，已跳过生成（建议先合并同名目录）`
                           : `已强制生成 ${dupConflicts.length} 个存在重名冲突的 STRM`}
-                      </div>
-                      <p className="text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
-                        网盘同级存在同名文件夹或同名文件时，Rclone 本地挂载只会显示其中一份，可能挂载到空目录导致 Emby 无法播放。建议先合并同名文件夹后再重新同步。
-                      </p>
+                      </span>
                     </div>
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0 font-mono">
+                      {groupedConflicts.length} 组
+                    </span>
                   </div>
 
-                  <div className="max-h-56 overflow-y-auto space-y-2 pr-0.5">
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
                     {groupedConflicts.map((g) => (
-                      <div
-                        key={g.key}
-                        className="rounded-md border border-amber-200/90 dark:border-amber-800/70 bg-white dark:bg-zinc-900/90 p-2.5 space-y-1.5"
-                      >
+                      <div key={g.key} className="px-3 py-2 space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                g.conflict_kind === 'duplicate_dir'
-                                  ? 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200'
-                                  : 'bg-orange-100 dark:bg-orange-900/60 text-orange-800 dark:text-orange-200'
-                              }`}
-                            >
+                            <span className="shrink-0 rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-zinc-300">
                               {g.conflict_kind === 'duplicate_dir'
                                 ? `同名文件夹 ×${g.duplicate_count}`
                                 : `同名文件 ×${g.duplicate_count}`}
@@ -910,11 +898,11 @@ export function TasksPanel({
                               {g.conflict_target}
                             </span>
                           </div>
-                          <span className="text-[11px] text-slate-500 shrink-0">
+                          <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">
                             影响 {g.items.length} 个 STRM
                           </span>
                         </div>
-                        <div className="pl-2 border-l-2 border-amber-200 dark:border-amber-800/80 space-y-0.5">
+                        <div className="pl-2 border-l border-slate-200 dark:border-zinc-700 space-y-0.5">
                           {g.items.map((item, idx) => (
                             <div
                               key={`${item.rel_path}-${idx}`}
@@ -923,13 +911,7 @@ export function TasksPanel({
                               <span className="truncate" title={item.rel_path}>
                                 {item.rel_path}
                               </span>
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-sans ${
-                                  item.skipped
-                                    ? 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
-                                    : 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200'
-                                }`}
-                              >
+                              <span className="shrink-0 text-[10px] font-sans text-slate-500 dark:text-zinc-400">
                                 {item.skipped ? '已跳过' : '已强制生成'}
                               </span>
                             </div>
@@ -1034,7 +1016,7 @@ export function TasksPanel({
               </FormRow>
               <FormRow
                 label="本地挂载根目录"
-                tip="仅在使用本地路径模式或本地目录扫描时填写（如 /mnt/rclone/pilipili2）"
+                tip="本地路径模式或本地扫描时填写挂载根路径"
               >
                 <input
                   value={editing.local_mount_root}
@@ -1064,7 +1046,7 @@ export function TasksPanel({
                 label="监控目录列表"
                 required
                 fullWidth
-                tip="支持从已扫描的网盘中勾选一个或多个具体文件夹；输出子目录留空则直接输出至输出根目录"
+                tip="勾选需同步的云端目录，子目录留空输出至根目录"
               >
                 <div className="space-y-2.5">
                   <div className="rounded-md border border-slate-200 dark:border-zinc-800 overflow-hidden">
@@ -1168,7 +1150,7 @@ export function TasksPanel({
             <div className="space-y-1">
               <FormRow
                 label="实时 Webhook 触发"
-                tip="收到该网盘 Google Push 变更推送时自动匹配上述目录范围增量处理"
+                tip="收到网盘 Push 变更时自动增量同步"
               >
                 <div className="pt-1">
                   <Switch
@@ -1205,266 +1187,54 @@ export function TasksPanel({
                   className={`${inputCls} font-mono text-xs w-44`}
                 />
               </FormRow>
-              <FormRow
-                label="元数据下载流"
-                tip="以「流」为单位调度下载（对象存储通道对并发极宽容，默认兼顾本地小文件落盘 IOPS）；可自定义流上限或手动指定流数，与上传流完全分开"
-              >
-                {(() => {
-                  const drv = drives.find((d) => d.drive_id === editing.drive_id);
-                  const carrier = resolveCarrierSummary(
-                    drv?.pool_id,
-                    drv?.account_id,
-                    pools,
-                    accounts
-                  );
-                  const isLocalMeta = editing.meta_download_source === 'local_mount';
-                  const recCap = recommendedMetaDownloadStreamCap(
-                    carrier.accountCount,
-                    carrier.projectCount
-                  );
-                  const hardCap = hardMetaDownloadStreamCap(carrier.accountCount);
-                  const customCap = editing.meta_download_cap || 0;
-                  const hasCustomCap = customCap > 0;
-                  const effCap = isLocalMeta
-                    ? 16
-                    : hasCustomCap
-                    ? Math.max(1, Math.min(customCap, hardCap))
-                    : recCap;
-                  const isAuto = !editing.num_threads || editing.num_threads <= 0;
-                  const autoEff = autoMetaDownloadStreams(
-                    carrier.accountCount,
-                    carrier.projectCount,
-                    isLocalMeta,
-                    customCap
-                  );
-                  const activeStreams = isAuto ? autoEff : Math.min(editing.num_threads, effCap);
-                  return (
-                    <div className="space-y-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-900/40 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-600 dark:text-zinc-300">
-                          读载体：
-                          {carrier.isPool
-                            ? `号池「${carrier.poolName}」(${carrier.accountCount}号 · ${carrier.projectCount}项目)`
-                            : '单主账号 (1号 · 1项目)'}
-                        </span>
-                        {!isLocalMeta && (
-                          <span className="rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/70 px-2 py-0.5 font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
-                            推荐上限 {recCap} 流 · 均摊 {formatPerAccountLoad(activeStreams, carrier.accountCount)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditing({ ...editing, num_threads: 0 })}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            isAuto
-                              ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
-                          }`}
-                        >
-                          自动适配（推荐 · {autoEff} 流）
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditing({
-                              ...editing,
-                              num_threads: isAuto ? autoEff : editing.num_threads,
-                            })
-                          }
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            !isAuto
-                              ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
-                          }`}
-                        >
-                          手动指定流数
-                        </button>
-                        {!isAuto && (
-                          <input
-                            type="number"
-                            min={1}
-                            max={effCap}
-                            value={editing.num_threads}
-                            onChange={(e) =>
-                              setEditing({
-                                ...editing,
-                                num_threads: Math.max(1, Number(e.target.value) || 1),
-                              })
-                            }
-                            className={`${inputCls} font-mono text-xs w-24 h-7`}
-                          />
-                        )}
-                      </div>
-                      {!isLocalMeta && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-600 dark:text-zinc-300">
-                            <input
-                              type="checkbox"
-                              checked={hasCustomCap}
-                              onChange={(e) =>
-                                setEditing({
-                                  ...editing,
-                                  meta_download_cap: e.target.checked ? recCap : 0,
-                                })
-                              }
-                              className="rounded border-slate-300 text-blue-600 h-3.5 w-3.5"
-                            />
-                            自定义下载流上限（硬上限 {hardCap} 流）
-                          </label>
-                          {hasCustomCap && (
-                            <input
-                              type="number"
-                              min={1}
-                              max={hardCap}
-                              value={customCap}
-                              onChange={(e) =>
-                                setEditing({
-                                  ...editing,
-                                  meta_download_cap: Math.max(
-                                    1,
-                                    Math.min(hardCap, Number(e.target.value) || 1)
-                                  ),
-                                })
-                              }
-                              className={`${inputCls} font-mono text-xs w-20 h-7`}
-                            />
-                          )}
-                        </div>
-                      )}
-                      {!isLocalMeta && (effCap > recCap || (!isAuto && editing.num_threads > recCap)) && (
-                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                          提示：高于推荐上限（{recCap} 流）后，可能受到本地小文件写盘 IOPS 或单项目 200 QPS 限制，增益明显递减。
-                        </div>
-                      )}
-                      {isLocalMeta && (
-                        <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                          当前为本地挂载复制模式：自动适配保持温和 4 流以免挤占 Rclone 播放流（切换为 Google Drive API 下载可跑满载体流数）。
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </FormRow>
-              <FormRow
-                label="元数据上传流"
-                tip="独立于下载流：控制本地元数据回传/覆盖至云端的写入流数（实测单可写号推荐上限 6 流、多可写号池推荐上限 12 流）"
-              >
-                {(() => {
-                  const drv = drives.find((d) => d.drive_id === editing.drive_id);
-                  const writableN = Math.max(
-                    1,
-                    countWritableAccountsForDrive(drv, pools, accounts)
-                  );
-                  const recUpCap = recommendedCloudWriteStreamCap(writableN);
-                  const hardUpCap = hardCloudWriteStreamCap(writableN);
-                  const customUpCap = editing.meta_upload_cap || 0;
-                  const hasCustomUpCap = customUpCap > 0;
-                  const effUpCap = hasCustomUpCap
-                    ? Math.max(1, Math.min(customUpCap, hardUpCap))
-                    : recUpCap;
-                  const upStreams = editing.meta_upload_streams || 0;
-                  const isAutoUp = upStreams <= 0;
-                  const autoUp = autoCloudWriteStreams(writableN, customUpCap);
-                  const activeUp = isAutoUp ? autoUp : Math.min(upStreams, effUpCap);
-                  return (
-                    <div className="space-y-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-900/40 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-600 dark:text-zinc-300">
-                          可写载体：约 {writableN} 个可写账号
-                        </span>
-                        <span className="rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/70 px-2 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
-                          推荐上限 {recUpCap} 流 · 均摊 {formatPerAccountLoad(activeUp, writableN)}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditing({ ...editing, meta_upload_streams: 0 })}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            isAutoUp
-                              ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
-                          }`}
-                        >
-                          自动适配（推荐 · {autoUp} 流）
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditing({
-                              ...editing,
-                              meta_upload_streams: isAutoUp ? autoUp : upStreams,
-                            })
-                          }
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            !isAutoUp
-                              ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
-                          }`}
-                        >
-                          手动指定流数
-                        </button>
-                        {!isAutoUp && (
-                          <input
-                            type="number"
-                            min={1}
-                            max={effUpCap}
-                            value={upStreams}
-                            onChange={(e) =>
-                              setEditing({
-                                ...editing,
-                                meta_upload_streams: Math.max(1, Number(e.target.value) || 1),
-                              })
-                            }
-                            className={`${inputCls} font-mono text-xs w-24 h-7`}
-                          />
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-600 dark:text-zinc-300">
-                          <input
-                            type="checkbox"
-                            checked={hasCustomUpCap}
-                            onChange={(e) =>
-                              setEditing({
-                                ...editing,
-                                meta_upload_cap: e.target.checked ? recUpCap : 0,
-                              })
-                            }
-                            className="rounded border-slate-300 text-blue-600 h-3.5 w-3.5"
-                          />
-                          自定义上传流上限（硬上限 {hardUpCap} 流）
-                        </label>
-                        {hasCustomUpCap && (
-                          <input
-                            type="number"
-                            min={1}
-                            max={hardUpCap}
-                            value={customUpCap}
-                            onChange={(e) =>
-                              setEditing({
-                                ...editing,
-                                meta_upload_cap: Math.max(
-                                  1,
-                                  Math.min(hardUpCap, Number(e.target.value) || 1)
-                                ),
-                              })
-                            }
-                            className={`${inputCls} font-mono text-xs w-20 h-7`}
-                          />
-                        )}
-                      </div>
-                      {(effUpCap > recUpCap || (!isAutoUp && upStreams > recUpCap)) && (
-                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                          提示：高于推荐上限（{recUpCap} 流）可能逼近 Google 共享盘写锁天花板（~7.5 次/s），收益有限。
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </FormRow>
+              {(() => {
+                const drv = drives.find((d) => d.drive_id === editing.drive_id);
+                const carrier = resolveCarrierSummary(
+                  drv?.pool_id,
+                  drv?.account_id,
+                  pools,
+                  accounts
+                );
+                const writableN = Math.max(
+                  1,
+                  countWritableAccountsForDrive(drv, pools, accounts)
+                );
+                return (
+                  <>
+                    <StreamPolicyField
+                      mode="meta_stream"
+                      direction="download"
+                      label="元数据下载流"
+                      tip="控制云端元数据下载并发，与上传流独立"
+                      carrier={carrier}
+                      isLocalMount={editing.meta_download_source === 'local_mount'}
+                      streams={editing.num_threads || 0}
+                      streamCap={editing.meta_download_cap || 0}
+                      onStreamsChange={(next) =>
+                        setEditing({ ...editing, num_threads: next })
+                      }
+                      onStreamCapChange={(next) =>
+                        setEditing({ ...editing, meta_download_cap: next })
+                      }
+                    />
+                    <StreamPolicyField
+                      mode="meta_stream"
+                      direction="upload"
+                      label="元数据上传流"
+                      tip="控制本地元数据回传云端的写入并发流数"
+                      writableCount={writableN}
+                      streams={editing.meta_upload_streams || 0}
+                      streamCap={editing.meta_upload_cap || 0}
+                      onStreamsChange={(next) =>
+                        setEditing({ ...editing, meta_upload_streams: next })
+                      }
+                      onStreamCapChange={(next) =>
+                        setEditing({ ...editing, meta_upload_cap: next })
+                      }
+                    />
+                  </>
+                );
+              })()}
             </div>
           )}
 
@@ -1674,10 +1444,7 @@ export function TasksPanel({
                 </select>
               </FormRow>
               {editing.download_missing_meta && (
-                <FormRow
-                  label="下载流快捷配置"
-                  tip="与「触发与流控」页签同步：按网盘载体规模给出实测推荐流上限；如需调整上限或独立设置上传流，可在「触发与流控」页签中微调"
-                >
+                <FormRow label="下载流策略" tip="同步自「触发与流控」页签的下载流配置">
                   {(() => {
                     const drv = drives.find((d) => d.drive_id === editing.drive_id);
                     const carrier = resolveCarrierSummary(
@@ -1687,10 +1454,6 @@ export function TasksPanel({
                       accounts
                     );
                     const isLocalMeta = editing.meta_download_source === 'local_mount';
-                    const recCap = recommendedMetaDownloadStreamCap(
-                      carrier.accountCount,
-                      carrier.projectCount
-                    );
                     const isAuto = !editing.num_threads || editing.num_threads <= 0;
                     const autoEff = autoMetaDownloadStreams(
                       carrier.accountCount,
@@ -1698,58 +1461,32 @@ export function TasksPanel({
                       isLocalMeta,
                       editing.meta_download_cap || 0
                     );
+                    const effStreams = isAuto ? autoEff : editing.num_threads;
                     return (
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditing({ ...editing, num_threads: 0 })}
-                            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                              isAuto
-                                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                                : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
-                            }`}
-                          >
-                            自动适配（推荐 · {autoEff} 流）
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditing({
-                                ...editing,
-                                num_threads: isAuto ? autoEff : editing.num_threads,
-                              })
-                            }
-                            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                              !isAuto
-                                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                                : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
-                            }`}
-                          >
-                            手动指定流数
-                          </button>
-                          {!isAuto && (
-                            <input
-                              type="number"
-                              min={1}
-                              value={editing.num_threads}
-                              onChange={(e) =>
-                                setEditing({
-                                  ...editing,
-                                  num_threads: Math.max(1, Number(e.target.value) || 1),
-                                })
-                              }
-                              className={`${inputCls} font-mono text-xs w-24 h-7`}
-                            />
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-600 dark:text-zinc-300">
+                        <span>
+                          当前：{isAuto ? '自动适配' : '手动指定'}{' '}
+                          <span className="font-mono font-medium text-slate-800 dark:text-zinc-100">
+                            {effStreams}
+                          </span>{' '}
+                          流
+                          {!isLocalMeta && (
+                            <>
+                              {' '}
+                              · 均摊{' '}
+                              <span className="font-mono">
+                                {formatPerAccountLoad(effStreams, carrier.accountCount)}
+                              </span>
+                            </>
                           )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                          {carrier.isPool
-                            ? isLocalMeta
-                              ? `本地挂载复制默认 4 流；改选「Google Drive API 下载」即可按号池「${carrier.poolName}」(${carrier.accountCount}号 · ${carrier.projectCount}项目) 自动跑 ${autoMetaDownloadStreams(carrier.accountCount, carrier.projectCount, false)} 流（推荐上限 ${recCap} 流）。`
-                              : `已继承载体「${carrier.poolName}」(${carrier.accountCount}号 · ${carrier.projectCount}项目)，推荐上限 ${recCap} 流，自动跑 ${autoEff} 流（均摊 ${formatPerAccountLoad(isAuto ? autoEff : editing.num_threads, carrier.accountCount)}）。`
-                            : `当前为单主账号载体（推荐上限 ${recCap} 流，自动 ${autoEff} 流）；绑定号池后将自动扩展流上限。`}
-                        </div>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditTab('schedule')}
+                          className="text-blue-600 dark:text-blue-400 hover:underline font-medium shrink-0"
+                        >
+                          前往「触发与流控」调整
+                        </button>
                       </div>
                     );
                   })()}
@@ -1774,7 +1511,7 @@ export function TasksPanel({
               </FormRow>
               <FormRow
                 label="本地独有元数据"
-                tip="视频存在但元数据仅在本地生成（如服务端刮削）时的策略"
+                tip="视频存在但仅本地有元数据时的处理策略"
               >
                 <select
                   value={editing.local_only_policy}
@@ -1815,7 +1552,7 @@ export function TasksPanel({
             <div className="space-y-1">
               <FormRow
                 label="关联元数据回收"
-                tip="STRM 被删除时，自动按文件名前缀清理配对的孤儿 NFO/缩略图，不影响同目录多版本文件"
+                tip="删除 STRM 时自动清理配对孤儿元数据"
               >
                 <div className="pt-1">
                   <Switch
@@ -1826,7 +1563,7 @@ export function TasksPanel({
               </FormRow>
               <FormRow
                 label="整目录合并删除"
-                tip="网盘删除整个文件夹时合并执行目录删除并只触发一次父目录刷新"
+                tip="整目录删除时合并清理并只刷新一次父目录"
               >
                 <div className="pt-1">
                   <Switch
@@ -1837,7 +1574,7 @@ export function TasksPanel({
                   />
                 </div>
               </FormRow>
-              <FormRow label="保留外挂字幕" tip="删除视频时保留 .ass/.srt/.sup 字幕文件">
+              <FormRow label="保留外挂字幕" tip="删除视频时保留常见外挂字幕文件">
                 <div className="pt-1">
                   <Switch
                     checked={editing.protect_subtitles_on_delete}
@@ -1857,7 +1594,7 @@ export function TasksPanel({
               </FormRow>
               <FormRow
                 label="删除阈值拦截"
-                tip="单次删除超过下方数量或比例时挂起删除动作，需人工确认后执行"
+                tip="单次删除超阈值时挂起，需人工确认"
               >
                 <div className="pt-1">
                   <Switch
