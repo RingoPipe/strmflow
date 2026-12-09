@@ -1,0 +1,173 @@
+import { useCallback, useMemo, useState } from 'react';
+import type { AccountPool, GoogleAccount } from '../../types';
+import {
+  filterOAuthAccounts,
+  filterServiceAccounts,
+  isServiceAccount,
+} from '../accounts/accountFilters';
+import {
+  buildPooledAccountIdSet,
+  buildVisiblePageNumbers,
+  filterAccountsList,
+} from './accountListHelpers';
+import type { AccountPageItem, AccountTypeFilter } from './types';
+
+export interface AccountListState {
+  oauthAccountsCount: number;
+  saAccountsCount: number;
+  accTypeFilter: AccountTypeFilter;
+  accPoolFilter: string;
+  accSearch: string;
+  accPageSize: number;
+  safeAccPage: number;
+  totalPages: number;
+  filteredAccounts: GoogleAccount[];
+  pagedAccounts: GoogleAccount[];
+  visiblePageNumbers: AccountPageItem[];
+  selectedSaIds: string[];
+  liveSelectedSas: GoogleAccount[];
+  pagedSaIds: string[];
+  allPagedSasChecked: boolean;
+  setTypeFilter: (next: AccountTypeFilter) => void;
+  setPoolFilter: (next: string) => void;
+  setSearch: (next: string) => void;
+  setPage: (next: number | ((prev: number) => number)) => void;
+  setPageSize: (next: number) => void;
+  resetFilters: () => void;
+  toggleAllPagedSas: (checked: boolean) => void;
+  toggleSaSelection: (accountId: string, checked: boolean) => void;
+  clearSaSelection: () => void;
+}
+
+export function useAccountListState(
+  accounts: GoogleAccount[],
+  pools: AccountPool[]
+): AccountListState {
+  const [selectedSaIds, setSelectedSaIds] = useState<string[]>([]);
+  const [accTypeFilter, setAccTypeFilter] = useState<AccountTypeFilter>('all');
+  const [accPoolFilter, setAccPoolFilter] = useState<string>('all');
+  const [accSearch, setAccSearch] = useState('');
+  const [accPage, setAccPage] = useState(1);
+  const [accPageSize, setAccPageSize] = useState(15);
+
+  const oauthAccountsCount = useMemo(() => filterOAuthAccounts(accounts).length, [accounts]);
+  const saAccountsCount = useMemo(() => filterServiceAccounts(accounts).length, [accounts]);
+
+  const pooledAccountIdSet = useMemo(() => buildPooledAccountIdSet(pools), [pools]);
+
+  const filteredAccounts = useMemo(
+    () =>
+      filterAccountsList(accounts, {
+        typeFilter: accTypeFilter,
+        poolFilter: accPoolFilter,
+        search: accSearch,
+        pools,
+        pooledAccountIdSet,
+      }),
+    [accounts, accTypeFilter, accPoolFilter, accSearch, pools, pooledAccountIdSet]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredAccounts.length / accPageSize));
+  const safeAccPage = Math.min(accPage, totalPages);
+
+  const pagedAccounts = useMemo(() => {
+    const start = (safeAccPage - 1) * accPageSize;
+    return filteredAccounts.slice(start, start + accPageSize);
+  }, [filteredAccounts, safeAccPage, accPageSize]);
+
+  const liveSelectedSas = useMemo(() => {
+    const set = new Set(selectedSaIds);
+    return accounts.filter((a) => isServiceAccount(a) && set.has(a.id));
+  }, [accounts, selectedSaIds]);
+
+  const pagedSaIds = useMemo(
+    () => pagedAccounts.filter(isServiceAccount).map((a) => a.id),
+    [pagedAccounts]
+  );
+
+  const allPagedSasChecked =
+    pagedSaIds.length > 0 && pagedSaIds.every((id) => selectedSaIds.includes(id));
+
+  const visiblePageNumbers = useMemo(
+    () => buildVisiblePageNumbers(totalPages, safeAccPage),
+    [totalPages, safeAccPage]
+  );
+
+  const setTypeFilter = useCallback((next: AccountTypeFilter) => {
+    setAccTypeFilter(next);
+    setAccPage(1);
+  }, []);
+
+  const setPoolFilter = useCallback((next: string) => {
+    setAccPoolFilter(next);
+    setAccPage(1);
+  }, []);
+
+  const setSearch = useCallback((next: string) => {
+    setAccSearch(next);
+    setAccPage(1);
+  }, []);
+
+  const setPageSize = useCallback((next: number) => {
+    setAccPageSize(next);
+    setAccPage(1);
+  }, []);
+
+  const resetFilters = useCallback(() => {
+    setAccTypeFilter('all');
+    setAccPoolFilter('all');
+    setAccSearch('');
+    setAccPage(1);
+  }, []);
+
+  const toggleAllPagedSas = useCallback(
+    (checked: boolean) => {
+      if (checked) {
+        setSelectedSaIds((prev) => Array.from(new Set([...prev, ...pagedSaIds])));
+      } else {
+        const drop = new Set(pagedSaIds);
+        setSelectedSaIds((prev) => prev.filter((id) => !drop.has(id)));
+      }
+    },
+    [pagedSaIds]
+  );
+
+  const toggleSaSelection = useCallback((accountId: string, checked: boolean) => {
+    if (checked) {
+      setSelectedSaIds((prev) => (prev.includes(accountId) ? prev : [...prev, accountId]));
+    } else {
+      setSelectedSaIds((prev) => prev.filter((id) => id !== accountId));
+    }
+  }, []);
+
+  const clearSaSelection = useCallback(() => {
+    setSelectedSaIds([]);
+  }, []);
+
+  return {
+    oauthAccountsCount,
+    saAccountsCount,
+    accTypeFilter,
+    accPoolFilter,
+    accSearch,
+    accPageSize,
+    safeAccPage,
+    totalPages,
+    filteredAccounts,
+    pagedAccounts,
+    visiblePageNumbers,
+    selectedSaIds,
+    liveSelectedSas,
+    pagedSaIds,
+    allPagedSasChecked,
+    setTypeFilter,
+    setPoolFilter,
+    setSearch,
+    setPage: setAccPage,
+    setPageSize,
+    resetFilters,
+    toggleAllPagedSas,
+    toggleSaSelection,
+    clearSaSelection,
+  };
+}
