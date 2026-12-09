@@ -363,7 +363,7 @@ export function Modal({
               event.preventDefault();
               onClose();
             }}
-            className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden focus:outline-none`}
+            className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden focus:outline-none`}
           >
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800">
               <Dialog.Title asChild>
