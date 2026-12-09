@@ -89,13 +89,13 @@ enum AbortReason {
 
 #[derive(Clone, Copy, Default)]
 struct RequestAbortCtx<'a> {
-    control: Option<&'a crate::engine::JobControl>,
+    control: Option<&'a crate::job_control::JobControl>,
     done_flag: Option<&'a AtomicBool>,
     done_notify: Option<&'a tokio::sync::Notify>,
 }
 
 impl<'a> RequestAbortCtx<'a> {
-    fn from_control(control: Option<&'a crate::engine::JobControl>) -> Self {
+    fn from_control(control: Option<&'a crate::job_control::JobControl>) -> Self {
         Self {
             control,
             done_flag: None,
@@ -104,7 +104,7 @@ impl<'a> RequestAbortCtx<'a> {
     }
 
     fn new(
-        control: Option<&'a crate::engine::JobControl>,
+        control: Option<&'a crate::job_control::JobControl>,
         done_flag: Option<&'a AtomicBool>,
         done_notify: Option<&'a tokio::sync::Notify>,
     ) -> Self {
@@ -1232,7 +1232,7 @@ mod tests {
             .await
             .is_ok());
 
-        let ctrl = Arc::new(crate::engine::JobControl::new());
+        let ctrl = Arc::new(crate::job_control::JobControl::new());
         let ctrl_trigger = ctrl.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1299,7 +1299,7 @@ mod tests {
         );
 
         // 1. User cancel aborts during 429 retry backoff (>1.2s)
-        let ctrl = Arc::new(crate::engine::JobControl::new());
+        let ctrl = Arc::new(crate::job_control::JobControl::new());
         let ctrl_trigger = ctrl.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -1367,7 +1367,7 @@ mod tests {
         };
         let pages_counter = AtomicUsize::new(0);
         let nodes_counter = AtomicUsize::new(0);
-        let ctrl = crate::engine::JobControl::new();
+        let ctrl = crate::job_control::JobControl::new();
         let done_flag = AtomicBool::new(true);
         let done_notify = tokio::sync::Notify::new();
         let cancelled_flag = AtomicBool::new(false);

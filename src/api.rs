@@ -1472,6 +1472,54 @@ fn merge_preserved_proxy_url(incoming: &str, existing: &str) -> String {
     incoming.to_string()
 }
 
+const DEFAULT_WECHAT_PROXY_URL: &str = "https://qyapi.weixin.qq.com";
+
+fn normalized_http_origin(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed
+        .port()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme.to_string(), host.to_ascii_lowercase(), port))
+}
+
+fn target_origin_matches(incoming: &str, existing: &str) -> bool {
+    match (
+        normalized_http_origin(incoming),
+        normalized_http_origin(existing),
+    ) {
+        (Some(inc), Some(ext)) => inc == ext,
+        _ => false,
+    }
+}
+
+fn effective_wechat_proxy_url(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_WECHAT_PROXY_URL
+    } else {
+        trimmed
+    }
+}
+
+fn wechat_origin_matches(incoming_proxy_url: &str, existing_proxy_url: &str) -> bool {
+    target_origin_matches(
+        effective_wechat_proxy_url(incoming_proxy_url),
+        effective_wechat_proxy_url(existing_proxy_url),
+    )
+}
+
 fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
     for node in &mut wf.nodes {
         if let Some(headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut()) {
@@ -1484,17 +1532,6 @@ fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
     }
 }
 
-fn normalized_url_origin(raw: &str) -> Option<(String, String, u16)> {
-    let parsed = url::Url::parse(raw.trim()).ok()?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    let port = parsed.port_or_known_default()?;
-    Some((scheme, host, port))
-}
-
 fn workflow_node_same_origin(
     incoming_cfg: &serde_json::Value,
     existing_cfg: &serde_json::Value,
@@ -1505,10 +1542,7 @@ fn workflow_node_same_origin(
     let Some(prev_url) = existing_cfg.get("url").and_then(|v| v.as_str()) else {
         return false;
     };
-    match (normalized_url_origin(inc_url), normalized_url_origin(prev_url)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    target_origin_matches(inc_url, prev_url)
 }
 
 fn merge_preserved_workflow_node_headers(
@@ -1678,18 +1712,27 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     if incoming.telegram.bot_token.trim().is_empty() {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
-    if incoming.wechat.appsecret.trim().is_empty() {
-        incoming.wechat.appsecret = existing.wechat.appsecret.clone();
+    if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {
+        if incoming.wechat.appsecret.trim().is_empty() {
+            incoming.wechat.appsecret = existing.wechat.appsecret.clone();
+        }
+        if incoming.wechat.bot_webhook_key.trim().is_empty() {
+            incoming.wechat.bot_webhook_key = existing.wechat.bot_webhook_key.clone();
+        }
     }
-    if incoming.wechat.bot_webhook_key.trim().is_empty() {
-        incoming.wechat.bot_webhook_key = existing.wechat.bot_webhook_key.clone();
+    if target_origin_matches(&incoming.custom_notify.url, &existing.custom_notify.url) {
+        merge_preserved_headers(
+            &mut incoming.custom_notify.headers,
+            &existing.custom_notify.headers,
+        );
     }
-    merge_preserved_headers(&mut incoming.custom_notify.headers, &existing.custom_notify.headers);
 
     for srv in &mut incoming.emby_servers {
         if srv.api_key.trim().is_empty() {
             if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
-                srv.api_key = prev.api_key.clone();
+                if target_origin_matches(&srv.host, &prev.host) {
+                    srv.api_key = prev.api_key.clone();
+                }
             }
         }
     }
@@ -1698,7 +1741,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
             rc.password.clear();
         } else if rc.password.trim().is_empty() {
             if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == rc.id) {
-                rc.password = prev.password.clone();
+                if target_origin_matches(&rc.host, &prev.host) {
+                    rc.password = prev.password.clone();
+                }
             }
         }
         rc.clear_password = false;
@@ -1706,7 +1751,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     for al in &mut incoming.alist_targets {
         if al.token.trim().is_empty() {
             if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == al.id) {
-                al.token = prev.token.clone();
+                if target_origin_matches(&al.host, &prev.host) {
+                    al.token = prev.token.clone();
+                }
             }
         }
     }
@@ -1715,10 +1762,12 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
             wh.secret.clear();
         }
         if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == wh.id) {
-            if !wh.clear_secret && wh.secret.trim().is_empty() {
-                wh.secret = prev.secret.clone();
+            if target_origin_matches(&wh.url, &prev.url) {
+                if !wh.clear_secret && wh.secret.trim().is_empty() {
+                    wh.secret = prev.secret.clone();
+                }
+                merge_preserved_headers(&mut wh.headers, &prev.headers);
             }
-            merge_preserved_headers(&mut wh.headers, &prev.headers);
         }
         wh.clear_secret = false;
     }
@@ -2824,40 +2873,7 @@ struct AccountDriveRoleUpdateItem {
     pub error: String,
 }
 
-fn normalize_drive_role_target(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "reader" | "viewer" => Some("reader"),
-        "commenter" => Some("commenter"),
-        "writer" | "contributor" => Some("writer"),
-        "fileOrganizer" | "content_manager" => Some("fileOrganizer"),
-        "organizer" | "manager" => Some("organizer"),
-        "remove" => Some("remove"),
-        _ => None,
-    }
-}
-
-fn drive_role_rank(role: &str) -> u8 {
-    match role.trim() {
-        "organizer" | "manager" => 5,
-        "fileOrganizer" | "content_manager" => 4,
-        "writer" | "contributor" => 3,
-        "commenter" => 2,
-        "reader" | "viewer" => 1,
-        _ => 0,
-    }
-}
-
-fn drive_role_cn_label(role: &str) -> &'static str {
-    match role.trim() {
-        "organizer" | "manager" => "管理员 (manager)",
-        "fileOrganizer" | "content_manager" => "内容管理员 (content_manager)",
-        "writer" | "contributor" => "贡献者 (contributor)",
-        "commenter" => "评论者 (commenter)",
-        "reader" | "viewer" => "查看者 (viewer)",
-        "no_access" | "remove" => "无访问权限",
-        _ => "未知",
-    }
-}
+use crate::drive_role::{drive_role_cn_label, drive_role_rank, normalize_drive_role_target};
 
 async fn update_account_drive_roles(
     State(st): State<ApiState>,
@@ -5102,7 +5118,9 @@ async fn test_emby_connection(
     if srv.api_key.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
-                srv.api_key = prev.api_key.clone();
+                if target_origin_matches(&srv.host, &prev.host) {
+                    srv.api_key = prev.api_key.clone();
+                }
             }
         }
     }
@@ -5386,7 +5404,9 @@ async fn test_rclone_target(
     } else if target.password.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == target.id) {
-                target.password = prev.password.clone();
+                if target_origin_matches(&target.host, &prev.host) {
+                    target.password = prev.password.clone();
+                }
             }
         }
     }
@@ -5455,7 +5475,9 @@ async fn test_alist_target(
     if target.token.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == target.id) {
-                target.token = prev.token.clone();
+                if target_origin_matches(&target.host, &prev.host) {
+                    target.token = prev.token.clone();
+                }
             }
         }
     }
@@ -5497,16 +5519,20 @@ async fn test_message_notify(
         if req.config.telegram.bot_token.trim().is_empty() {
             req.config.telegram.bot_token = existing.telegram.bot_token;
         }
-        if req.config.wechat.appsecret.trim().is_empty() {
-            req.config.wechat.appsecret = existing.wechat.appsecret;
+        if wechat_origin_matches(&req.config.wechat.proxy_url, &existing.wechat.proxy_url) {
+            if req.config.wechat.appsecret.trim().is_empty() {
+                req.config.wechat.appsecret = existing.wechat.appsecret;
+            }
+            if req.config.wechat.bot_webhook_key.trim().is_empty() {
+                req.config.wechat.bot_webhook_key = existing.wechat.bot_webhook_key;
+            }
         }
-        if req.config.wechat.bot_webhook_key.trim().is_empty() {
-            req.config.wechat.bot_webhook_key = existing.wechat.bot_webhook_key;
+        if target_origin_matches(&req.config.custom_notify.url, &existing.custom_notify.url) {
+            merge_preserved_headers(
+                &mut req.config.custom_notify.headers,
+                &existing.custom_notify.headers,
+            );
         }
-        merge_preserved_headers(
-            &mut req.config.custom_notify.headers,
-            &existing.custom_notify.headers,
-        );
     }
     let title = "🔔 StrmFlow 通知管道连通性测试";
     let content = format!(
@@ -5568,10 +5594,12 @@ async fn test_outbound_webhook(
     }
     if let Ok(existing) = st.coord.db.load_config() {
         if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == hook.id) {
-            if !hook.clear_secret && hook.secret.trim().is_empty() {
-                hook.secret = prev.secret.clone();
+            if target_origin_matches(&hook.url, &prev.url) {
+                if !hook.clear_secret && hook.secret.trim().is_empty() {
+                    hook.secret = prev.secret.clone();
+                }
+                merge_preserved_headers(&mut hook.headers, &prev.headers);
             }
-            merge_preserved_headers(&mut hook.headers, &prev.headers);
         }
     }
     hook.enabled = true;
@@ -9350,6 +9378,7 @@ mod tests {
         cfg.telegram.bot_token = "INERT_TG_BOT_TOKEN_MARKER".into();
         cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_MARKER".into();
         cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_MARKER".into();
+        cfg.custom_notify.url = "http://127.0.0.1:9100/notify".into();
         cfg.custom_notify
             .headers
             .insert("Authorization".into(), "Bearer INERT_CUSTOM_AUTH_MARKER".into());
@@ -16054,5 +16083,534 @@ mod tests {
             p95,
             latencies_ms
         );
+    }
+
+    #[test]
+    fn test_target_origin_matches_and_wechat_default_origin() {
+        // Default port normalization and case/path/query invariance
+        assert!(target_origin_matches("http://host:80", "http://host"));
+        assert!(target_origin_matches("http://HOST:80/a/b?x=1", "http://host/c"));
+        assert!(target_origin_matches("https://host:443/hook", "https://HOST"));
+        assert!(target_origin_matches(
+            "http://127.0.0.1:8096/emby",
+            "http://127.0.0.1:8096/"
+        ));
+        assert!(target_origin_matches(
+            "http://[::1]:8096/emby",
+            "http://[::1]:8096"
+        ));
+
+        // Scheme, host, and port mismatches fail closed
+        assert!(!target_origin_matches("https://host", "http://host"));
+        assert!(!target_origin_matches("http://host:81", "http://host"));
+        assert!(!target_origin_matches("https://host:8443", "https://host"));
+        assert!(!target_origin_matches("http://other.local", "http://host"));
+        assert!(!target_origin_matches(
+            "http://127.0.0.1:8097",
+            "http://127.0.0.1:8096"
+        ));
+
+        // Empty, whitespace, invalid, control-char, or non-http(s) URLs fail closed
+        assert!(!target_origin_matches("", ""));
+        assert!(!target_origin_matches("   ", "http://host"));
+        assert!(!target_origin_matches("http://host", ""));
+        assert!(!target_origin_matches("not-a-url", "not-a-url"));
+        assert!(!target_origin_matches("ftp://host:21", "ftp://host:21"));
+        assert!(!target_origin_matches("http://host\r\n/path", "http://host"));
+
+        // WeChat proxy_url treats empty consistently as https://qyapi.weixin.qq.com
+        assert!(wechat_origin_matches("", ""));
+        assert!(wechat_origin_matches("", "https://qyapi.weixin.qq.com"));
+        assert!(wechat_origin_matches("https://qyapi.weixin.qq.com:443/", ""));
+        assert!(wechat_origin_matches(
+            "https://proxy.corp.local:443/prefix",
+            "https://proxy.corp.local"
+        ));
+        assert!(!wechat_origin_matches("", "https://proxy.corp.local"));
+        assert!(!wechat_origin_matches("https://proxy.corp.local", ""));
+        assert!(!wechat_origin_matches(
+            "http://qyapi.weixin.qq.com",
+            "https://qyapi.weixin.qq.com"
+        ));
+        assert!(!wechat_origin_matches("invalid-url", ""));
+    }
+
+    #[test]
+    fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
+        let mut stored = AppConfig::default();
+        stored.wechat.proxy_url = String::new(); // effective https://qyapi.weixin.qq.com
+        stored.wechat.appsecret = "INERT_WECHAT_APPSECRET".into();
+        stored.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY".into();
+        stored.custom_notify.url = "http://notify.local/v1".into();
+        stored
+            .custom_notify
+            .headers
+            .insert("Authorization".into(), "Bearer INERT_CUSTOM_TOKEN".into());
+        stored
+            .custom_notify
+            .headers
+            .insert("X-Source".into(), "strmflow".into());
+        stored.emby_servers.push(EmbyServerConfig {
+            id: "emby-1".into(),
+            name: "Emby".into(),
+            enabled: true,
+            host: "http://emby.local:80".into(),
+            public_host: String::new(),
+            api_key: "INERT_EMBY_KEY".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        });
+        stored.rclone_targets.push(RcloneTarget {
+            id: "rc-1".into(),
+            name: "Rclone".into(),
+            enabled: true,
+            host: "https://rclone.local:443/rc".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: "rcuser".into(),
+            password: "INERT_RCLONE_PASS".into(),
+            clear_password: false,
+            timeout_seconds: 60,
+            wait_sync: true,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        stored.alist_targets.push(AlistTarget {
+            id: "al-1".into(),
+            name: "Alist".into(),
+            enabled: true,
+            host: "http://alist.local:5244".into(),
+            token: "INERT_ALIST_TOKEN".into(),
+            timeout_seconds: 60,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        let mut wh_headers = HashMap::new();
+        wh_headers.insert("X-Webhook-Token".into(), "INERT_WH_HDR_TOKEN".into());
+        wh_headers.insert("X-Custom".into(), "plain".into());
+        stored.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "wh-1".into(),
+            name: "Hook".into(),
+            enabled: true,
+            url: "https://hook.local/events".into(),
+            timeout_seconds: 60,
+            secret: "INERT_WH_SECRET".into(),
+            clear_secret: false,
+            format: WebhookFormat::NativeJson,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            headers: wh_headers,
+            custom_body_template: String::new(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+        });
+
+        // 1. Same normalized origin (including default port normalization and path changes) preserves secrets
+        let mut same_origin = redact_config(stored.clone());
+        same_origin.wechat.proxy_url = "https://QYAPI.WEIXIN.QQ.COM:443/".into();
+        same_origin.custom_notify.url = "http://NOTIFY.LOCAL:80/v2/send".into();
+        same_origin.emby_servers[0].host = "http://emby.local/emby".into();
+        same_origin.emby_servers[0].name = "Renamed Emby".into();
+        same_origin.rclone_targets[0].host = "https://rclone.local".into();
+        same_origin.alist_targets[0].host = "http://ALIST.LOCAL:5244/api".into();
+        same_origin.outbound_webhooks[0].url = "https://hook.local:443/v2/events".into();
+
+        let merged_same = merge_preserved_config_secrets(same_origin, &stored);
+        assert_eq!(merged_same.wechat.appsecret, "INERT_WECHAT_APPSECRET");
+        assert_eq!(merged_same.wechat.bot_webhook_key, "INERT_WECHAT_BOT_KEY");
+        assert_eq!(
+            merged_same.custom_notify.headers.get("Authorization").unwrap(),
+            "Bearer INERT_CUSTOM_TOKEN"
+        );
+        assert_eq!(merged_same.emby_servers[0].api_key, "INERT_EMBY_KEY");
+        assert_eq!(merged_same.rclone_targets[0].password, "INERT_RCLONE_PASS");
+        assert_eq!(merged_same.alist_targets[0].token, "INERT_ALIST_TOKEN");
+        assert_eq!(merged_same.outbound_webhooks[0].secret, "INERT_WH_SECRET");
+        assert_eq!(
+            merged_same.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            "INERT_WH_HDR_TOKEN"
+        );
+
+        // 2. Changed scheme, host, or port must NOT reuse stored secrets or sensitive headers
+        let mut changed_origin = redact_config(stored.clone());
+        changed_origin.wechat.proxy_url = "https://attacker.example".into(); // host change
+        changed_origin.custom_notify.url = "https://notify.local/v1".into(); // scheme change
+        changed_origin.emby_servers[0].host = "http://emby.local:8096".into(); // port change
+        changed_origin.rclone_targets[0].host = "http://rclone.local:443/rc".into(); // scheme change
+        changed_origin.alist_targets[0].host = "http://attacker.example:5244".into(); // host change
+        changed_origin.outbound_webhooks[0].url = "https://hook.local:8443/events".into(); // port change
+
+        let merged_changed = merge_preserved_config_secrets(changed_origin, &stored);
+        assert!(merged_changed.wechat.appsecret.is_empty());
+        assert!(merged_changed.wechat.bot_webhook_key.is_empty());
+        assert_eq!(
+            merged_changed
+                .custom_notify
+                .headers
+                .get("Authorization")
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            merged_changed.custom_notify.headers.get("X-Source").unwrap(),
+            "strmflow"
+        );
+        assert!(merged_changed.emby_servers[0].api_key.is_empty());
+        assert!(merged_changed.rclone_targets[0].password.is_empty());
+        assert!(merged_changed.alist_targets[0].token.is_empty());
+        assert!(merged_changed.outbound_webhooks[0].secret.is_empty());
+        assert_eq!(
+            merged_changed.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            merged_changed.outbound_webhooks[0]
+                .headers
+                .get("X-Custom")
+                .unwrap(),
+            "plain"
+        );
+
+        // 3. Explicit new secret supplied alongside origin change is kept
+        let mut rotated = redact_config(stored.clone());
+        rotated.emby_servers[0].host = "http://new-emby.local:8096".into();
+        rotated.emby_servers[0].api_key = "NEW_EMBY_KEY".into();
+        let merged_rotated = merge_preserved_config_secrets(rotated, &stored);
+        assert_eq!(merged_rotated.emby_servers[0].api_key, "NEW_EMBY_KEY");
+    }
+
+    #[tokio::test]
+    async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
+        use axum::extract::Request as AxumRequest;
+        use base64::Engine;
+        use tower::ServiceExt;
+
+        #[derive(Clone, Debug)]
+        struct CapturedReq {
+            uri: String,
+            headers: Vec<(String, String)>,
+        }
+
+        async fn spawn_mock_target() -> (String, Arc<Mutex<Vec<CapturedReq>>>) {
+            let captured: Arc<Mutex<Vec<CapturedReq>>> = Arc::new(Mutex::new(Vec::new()));
+            let cap_clone = Arc::clone(&captured);
+            let app = axum::Router::new().fallback(move |req: AxumRequest| {
+                let cap = Arc::clone(&cap_clone);
+                async move {
+                    let uri = req.uri().to_string();
+                    let headers: Vec<(String, String)> = req
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_ascii_lowercase(),
+                                v.to_str().unwrap_or("").to_string(),
+                            )
+                        })
+                        .collect();
+                    cap.lock().push(CapturedReq {
+                        uri: uri.clone(),
+                        headers,
+                    });
+                    if uri.starts_with("/System/Info") {
+                        Json(json!({ "ServerName": "MockEmby", "Version": "4.8.0" }))
+                    } else if uri.starts_with("/Library/VirtualFolders") {
+                        Json(json!([]))
+                    } else if uri.starts_with("/cgi-bin/gettoken") {
+                        Json(json!({ "errcode": 0, "access_token": "mock-at", "expires_in": 7200 }))
+                    } else if uri.starts_with("/cgi-bin/message/send")
+                        || uri.starts_with("/cgi-bin/webhook/send")
+                    {
+                        Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                    } else {
+                        Json(json!({ "code": 200, "message": "ok", "data": { "username": "admin" } }))
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (format!("http://{}", addr), captured)
+        }
+
+        let (stored_origin, stored_reqs) = spawn_mock_target().await;
+        let (other_origin, other_reqs) = spawn_mock_target().await;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = false;
+        cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+        cfg.wechat.mode = "webhook_bot".into();
+        cfg.wechat.corpid = "corp-1".into();
+        cfg.wechat.agentid = "1000001".into();
+        cfg.wechat.proxy_url = stored_origin.clone();
+        cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_WIRE".into();
+        cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_WIRE".into();
+        cfg.custom_notify.url = format!("{}/notify", stored_origin);
+        cfg.custom_notify.method = "POST".into();
+        cfg.custom_notify
+            .headers
+            .insert("Authorization".into(), "Bearer INERT_CUSTOM_AUTH_WIRE".into());
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby-wire".into(),
+            name: "Emby Wire".into(),
+            enabled: true,
+            host: stored_origin.clone(),
+            public_host: String::new(),
+            api_key: "INERT_EMBY_KEY_WIRE".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        });
+        cfg.rclone_targets.push(RcloneTarget {
+            id: "rc-wire".into(),
+            name: "Rclone Wire".into(),
+            enabled: true,
+            host: stored_origin.clone(),
+            endpoint: "/vfs/refresh".into(),
+            username: "rcuser".into(),
+            password: "INERT_RCLONE_PASS_WIRE".into(),
+            clear_password: false,
+            timeout_seconds: 10,
+            wait_sync: false,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        cfg.alist_targets.push(AlistTarget {
+            id: "al-wire".into(),
+            name: "Alist Wire".into(),
+            enabled: true,
+            host: stored_origin.clone(),
+            token: "INERT_ALIST_TOKEN_WIRE".into(),
+            timeout_seconds: 10,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        let mut wh_headers = HashMap::new();
+        wh_headers.insert("X-Webhook-Token".into(), "INERT_WH_HDR_WIRE".into());
+        cfg.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "wh-wire".into(),
+            name: "Hook Wire".into(),
+            enabled: true,
+            url: format!("{}/hook", stored_origin),
+            timeout_seconds: 10,
+            secret: "INERT_WH_SECRET_WIRE".into(),
+            clear_secret: false,
+            format: WebhookFormat::NativeJson,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            headers: wh_headers,
+            custom_body_template: String::new(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+        });
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let post = |uri: &str, payload: serde_json::Value| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap();
+                app.oneshot(req).await.unwrap()
+            }
+        };
+
+        let red = redact_config(cfg.clone());
+        let expected_rclone_basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("rcuser:INERT_RCLONE_PASS_WIRE")
+        );
+
+        // --- A. Matching origin: all five handlers preserve and transmit stored secrets ---
+        let r = post("/api/emby/test", serde_json::to_value(&red.emby_servers[0]).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post("/api/test/rclone", serde_json::to_value(&red.rclone_targets[0]).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post("/api/test/alist", serde_json::to_value(&red.alist_targets[0]).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": red }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let mut red_wechat_app = red.clone();
+        red_wechat_app.wechat.mode = "app".into();
+        let r = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": red_wechat_app }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post(
+            "/api/test/notify",
+            json!({ "channel": "custom", "config": red }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post(
+            "/api/test/outbound-webhook",
+            json!({
+                "hook": red.outbound_webhooks[0],
+                "test_path": "/Movies/a.strm",
+                "action": "create"
+            }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        {
+            let captured = stored_reqs.lock();
+            assert!(
+                captured.iter().any(|c| c.uri.contains("INERT_EMBY_KEY_WIRE")),
+                "same-origin Emby test must include stored api_key"
+            );
+            assert!(
+                captured.iter().any(|c| c
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "authorization" && v == &expected_rclone_basic)),
+                "same-origin Rclone test must include stored basic_auth password"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|c| c.uri.starts_with("/api/public/settings")),
+                "same-origin Alist test must reach /api/public/settings"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|c| c.uri.contains("INERT_WECHAT_BOT_KEY_WIRE")),
+                "same-origin WeChat bot test must include stored bot_webhook_key"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|c| c.uri.contains("INERT_WECHAT_APPSECRET_WIRE")),
+                "same-origin WeChat app test must include stored appsecret"
+            );
+            assert!(
+                captured.iter().any(|c| c
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "authorization" && v == "Bearer INERT_CUSTOM_AUTH_WIRE")),
+                "same-origin Custom notify test must include stored Authorization header"
+            );
+            assert!(
+                captured.iter().any(|c| c
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "x-webhook-token" && v == "INERT_WH_HDR_WIRE")
+                    && c.headers.iter().any(|(k, _)| k == "x-strmflow-signature")),
+                "same-origin Outbound webhook test must include stored header and HMAC signature"
+            );
+        }
+
+        // --- B. Different origin: none of the five handlers may send stored secrets to other_origin ---
+        let mut other_emby = red.emby_servers[0].clone();
+        other_emby.host = other_origin.clone();
+        let _ = post("/api/emby/test", serde_json::to_value(&other_emby).unwrap()).await;
+
+        let mut other_rclone = red.rclone_targets[0].clone();
+        other_rclone.host = other_origin.clone();
+        let _ = post("/api/test/rclone", serde_json::to_value(&other_rclone).unwrap()).await;
+
+        let mut other_alist = red.alist_targets[0].clone();
+        other_alist.host = other_origin.clone();
+        let _ = post("/api/test/alist", serde_json::to_value(&other_alist).unwrap()).await;
+
+        let mut other_notify_cfg = red.clone();
+        other_notify_cfg.wechat.proxy_url = other_origin.clone();
+        other_notify_cfg.custom_notify.url = format!("{}/notify", other_origin);
+        let _ = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": other_notify_cfg }),
+        )
+        .await;
+
+        let mut other_wechat_app = other_notify_cfg.clone();
+        other_wechat_app.wechat.mode = "app".into();
+        let _ = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": other_wechat_app }),
+        )
+        .await;
+
+        let _ = post(
+            "/api/test/notify",
+            json!({ "channel": "custom", "config": other_notify_cfg }),
+        )
+        .await;
+
+        let mut other_hook = red.outbound_webhooks[0].clone();
+        other_hook.url = format!("{}/hook", other_origin);
+        let _ = post(
+            "/api/test/outbound-webhook",
+            json!({
+                "hook": other_hook,
+                "test_path": "/Movies/a.strm",
+                "action": "create"
+            }),
+        )
+        .await;
+
+        let leaked = other_reqs.lock();
+        for req in leaked.iter() {
+            for secret in [
+                "INERT_EMBY_KEY_WIRE",
+                "INERT_RCLONE_PASS_WIRE",
+                expected_rclone_basic.as_str(),
+                "INERT_ALIST_TOKEN_WIRE",
+                "INERT_WECHAT_BOT_KEY_WIRE",
+                "INERT_WECHAT_APPSECRET_WIRE",
+                "INERT_CUSTOM_AUTH_WIRE",
+                "INERT_WH_HDR_WIRE",
+                "INERT_WH_SECRET_WIRE",
+            ] {
+                assert!(
+                    !req.uri.contains(secret),
+                    "mismatched-origin request URI leaked secret {}: {:?}",
+                    secret,
+                    req
+                );
+                assert!(
+                    !req.headers.iter().any(|(_, v)| v.contains(secret)),
+                    "mismatched-origin request header leaked secret {}: {:?}",
+                    secret,
+                    req
+                );
+            }
+            assert!(
+                !req.headers.iter().any(|(k, _)| k == "x-strmflow-signature"),
+                "mismatched-origin webhook must not sign with stored secret: {:?}",
+                req
+            );
+        }
     }
 }

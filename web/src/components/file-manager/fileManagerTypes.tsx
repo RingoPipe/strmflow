@@ -36,12 +36,7 @@ export interface ContextMenuState {
 
 export type SortKey = 'name' | 'size' | 'modified_time';
 
-export function formatUnixTime(ts: number): string {
-  if (!ts || ts <= 0) return '-';
-  const d = new Date(ts * 1000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
+export { formatUnixTime } from '../../utils/format';
 
 export function EntryIcon({ kind, isDir }: { kind: string; isDir: boolean }) {
   if (isDir || kind === 'dir') {

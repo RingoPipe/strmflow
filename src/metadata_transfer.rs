@@ -1,0 +1,678 @@
+use crate::db::Database;
+use crate::gdrive::{GoogleDriveHub, PoolErrorKind};
+use crate::job_control::JobControl;
+use crate::models::{CloudNode, DownstreamChangeEvent, GoogleAccount, PoolScheduleStrategy};
+use crate::path_utils::join_rel_path;
+use anyhow::{anyhow, Result};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub(crate) struct AdaptiveSlotLimiter {
+    active_conc: Arc<AtomicUsize>,
+    inflight: Arc<AtomicUsize>,
+    rl_streak: Arc<AtomicUsize>,
+    slot_notify: Arc<tokio::sync::Notify>,
+}
+
+pub(crate) struct SlotGuard {
+    inflight: Arc<AtomicUsize>,
+    slot_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.inflight.fetch_sub(1, Ordering::Release);
+        self.slot_notify.notify_one();
+    }
+}
+
+impl AdaptiveSlotLimiter {
+    pub(crate) fn new(initial_concurrency: usize) -> Self {
+        Self {
+            active_conc: Arc::new(AtomicUsize::new(initial_concurrency.max(1))),
+            inflight: Arc::new(AtomicUsize::new(0)),
+            rl_streak: Arc::new(AtomicUsize::new(0)),
+            slot_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub(crate) fn current_cap(&self) -> usize {
+        self.active_conc.load(Ordering::Relaxed).max(1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inflight(&self) -> usize {
+        self.inflight.load(Ordering::Acquire)
+    }
+
+    /// Acquires a concurrency slot, parking while at capacity or paused.
+    /// Returns `None` if `ctrl` is cancelled before a slot is acquired.
+    pub(crate) async fn acquire(&self, ctrl: &JobControl) -> Option<SlotGuard> {
+        loop {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                return None;
+            }
+            let notified = self.slot_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let cur_cap = self.active_conc.load(Ordering::Relaxed).max(1);
+            let cur_in = self.inflight.load(Ordering::Acquire);
+            if cur_in < cur_cap {
+                if self
+                    .inflight
+                    .compare_exchange(cur_in, cur_in + 1, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some(SlotGuard {
+                        inflight: self.inflight.clone(),
+                        slot_notify: self.slot_notify.clone(),
+                    });
+                }
+                continue;
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = ctrl.cancelled() => return None,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+    }
+
+    pub(crate) fn record_success(&self) {
+        self.rl_streak.store(0, Ordering::Relaxed);
+    }
+
+    /// Records a 429 rate-limit error. After 2 consecutive 429s, halves concurrency down to a floor of 2.
+    /// Returns `Some((prev, next))` when concurrency was reduced.
+    pub(crate) fn record_rate_limit(&self) -> Option<(usize, usize)> {
+        let streak = self.rl_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        if streak >= 2 {
+            self.rl_streak.store(0, Ordering::Relaxed);
+            let prev = self.active_conc.load(Ordering::Relaxed);
+            if prev > 2 {
+                let next = (prev / 2).max(2);
+                if self
+                    .active_conc
+                    .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some((prev, next));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(format!(".strmflow_meta_{}.tmp", Uuid::new_v4().simple()))
+}
+
+fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp_path, dst) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            #[cfg(windows)]
+            {
+                if dst.exists() {
+                    let _ = std::fs::remove_file(dst);
+                    if std::fs::rename(tmp_path, dst).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
+pub(crate) fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let tmp_path = unique_sibling_tmp_path(dst);
+    let res = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp_path, bytes)?;
+        replace_file_atomically(&tmp_path, dst)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    res?;
+    Ok(())
+}
+
+pub(crate) fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let tmp_path = unique_sibling_tmp_path(dst);
+    let res = (|| -> std::io::Result<()> {
+        std::fs::copy(src, &tmp_path)?;
+        replace_file_atomically(&tmp_path, dst)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    res?;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct MetaReadPool {
+    pub accounts: Arc<Vec<GoogleAccount>>,
+    pub pool_key: String,
+    pub strategy: PoolScheduleStrategy,
+    pub cooldown_base_secs: u64,
+}
+
+#[derive(Clone)]
+pub struct MetaWritePool {
+    pub accounts: Arc<Vec<GoogleAccount>>,
+    pub pool_key: String,
+    pub strategy: PoolScheduleStrategy,
+    pub cooldown_base_secs: u64,
+}
+
+#[derive(Clone)]
+pub struct MetaDownloadItem {
+    pub node: CloudNode,
+    pub full_cp: String,
+    pub rel_path: String,
+    pub dst: PathBuf,
+    pub dst_display: String,
+    pub local_mount_root: String,
+    pub use_local_mount: bool,
+    pub is_overwrite: bool,
+}
+
+pub type LocalMountResolver = Arc<dyn Fn(&Path) -> Result<PathBuf> + Send + Sync>;
+pub type RateLimitBackoffCb = Arc<dyn Fn(usize, usize) + Send + Sync>;
+pub type DownloadProgressCb = Arc<dyn Fn(usize, usize, usize) + Send + Sync>;
+
+pub struct MetaDownloadOptions {
+    pub drive_id: String,
+    pub concurrency: usize,
+    pub control: Option<Arc<JobControl>>,
+    pub stream_to_path: bool,
+    pub local_mount_resolver: Option<LocalMountResolver>,
+    pub on_rate_limit_backoff: Option<RateLimitBackoffCb>,
+    pub on_progress: Option<DownloadProgressCb>,
+}
+
+pub struct MetaDownloadOutcome {
+    pub was_cancelled: bool,
+    pub downloaded: usize,
+    pub events: Vec<Option<DownstreamChangeEvent>>,
+    pub succeeded_items: Vec<(usize, MetaDownloadItem)>,
+    pub errors: Vec<(String, String)>,
+}
+
+#[derive(Clone)]
+pub struct MetaUploadItem {
+    pub drive_id: String,
+    pub parent_id: String,
+    pub existing_file_id: Option<String>,
+    pub file_name: String,
+    pub rel_path: String,
+    pub src: PathBuf,
+}
+
+pub struct MetaUploadOptions {
+    pub concurrency: usize,
+    pub use_resumable: bool,
+    pub upsert_node_immediately: bool,
+    pub control: Option<Arc<JobControl>>,
+}
+
+pub struct MetaUploadOutcome {
+    pub was_cancelled: bool,
+    pub uploaded_items: Vec<(String, CloudNode)>,
+    pub errors: Vec<(String, String)>,
+}
+
+/// Shared concurrent metadata download and upload pipeline used by both the sync engine
+/// and the File Manager. Provides SA-pooled failover, local-mount fallback copying,
+/// dynamic 429 concurrency backoff, cooperative `JobControl` pause/cancel, progress
+/// callbacks, and SQLite self-upload recording.
+#[derive(Clone)]
+pub struct MetadataTransferPipeline {
+    gdrive: GoogleDriveHub,
+    db: Database,
+}
+
+impl MetadataTransferPipeline {
+    pub fn new(gdrive: GoogleDriveHub, db: Database) -> Self {
+        Self { gdrive, db }
+    }
+
+    pub async fn download_batch(
+        &self,
+        items: Vec<MetaDownloadItem>,
+        read_pool: &MetaReadPool,
+        opts: MetaDownloadOptions,
+    ) -> MetaDownloadOutcome {
+        let orig_len = items.len();
+        let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
+        let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
+        let unique_dls: Vec<(usize, MetaDownloadItem)> = items
+            .into_iter()
+            .enumerate()
+            .filter(|(_, item)| seen_dsts.insert(item.dst.clone()))
+            .collect();
+        let dl_total = unique_dls.len();
+        let mut errors: Vec<(String, String)> = Vec::new();
+        let mut succeeded_items: Vec<(usize, MetaDownloadItem)> = Vec::new();
+        let mut downloaded = 0usize;
+        let mut was_cancelled = false;
+
+        if dl_total == 0 {
+            return MetaDownloadOutcome {
+                was_cancelled,
+                downloaded,
+                events,
+                succeeded_items,
+                errors,
+            };
+        }
+
+        let limiter = AdaptiveSlotLimiter::new(opts.concurrency.max(1).min(dl_total));
+        let default_ctrl = opts.control.is_none().then(JobControl::new);
+        let effective_ctrl: &JobControl = opts
+            .control
+            .as_deref()
+            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
+        let done_cnt = Arc::new(AtomicUsize::new(0));
+        let read_accts = read_pool.accounts.clone();
+        let read_strat = read_pool.strategy;
+        let read_cd = read_pool.cooldown_base_secs;
+        let mut handles = Vec::with_capacity(dl_total);
+
+        for (idx, item) in unique_dls {
+            let Some(slot_guard) = limiter.acquire(effective_ctrl).await else {
+                was_cancelled = true;
+                break;
+            };
+            let hub = self.gdrive.clone();
+            let accts = read_accts.clone();
+            let pkey = read_pool.pool_key.clone();
+            let did = opts.drive_id.clone();
+            let dc = done_cnt.clone();
+            let ctrl_opt = opts.control.clone();
+            let lim = limiter.clone();
+            let stream_to_path = opts.stream_to_path;
+            let local_mount_resolver = opts.local_mount_resolver.clone();
+            let on_rl = opts.on_rate_limit_backoff.clone();
+            let on_prog = opts.on_progress.clone();
+
+            handles.push(tokio::spawn(async move {
+                let _slot_guard = slot_guard;
+                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    return None;
+                }
+                let res: Result<()> = async {
+                    if item.use_local_mount {
+                        let raw_src =
+                            join_rel_path(Path::new(&item.local_mount_root), &item.rel_path)?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            let src = match local_mount_resolver {
+                                Some(ref resolver) => resolver(&raw_src)?,
+                                None => raw_src,
+                            };
+                            atomic_copy_file(&src, &dst)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
+                    } else if stream_to_path {
+                        hub.download_file_to_path_pooled(
+                            &accts,
+                            &pkey,
+                            read_strat,
+                            read_cd,
+                            &did,
+                            &item.node.id,
+                            &item.dst,
+                        )
+                        .await?;
+                    } else {
+                        let bytes = hub
+                            .download_file_bytes_pooled(
+                                &accts,
+                                &pkey,
+                                read_strat,
+                                read_cd,
+                                &did,
+                                &item.node.id,
+                            )
+                            .await?;
+                        let dst = item.dst.clone();
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            atomic_write_file(&dst, &bytes)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
+                    }
+                    Ok(())
+                }
+                .await;
+
+                match &res {
+                    Ok(()) => {
+                        lim.record_success();
+                    }
+                    Err(e) => {
+                        if !item.use_local_mount
+                            && GoogleDriveHub::classify_error(&e.to_string())
+                                == PoolErrorKind::RateLimited
+                        {
+                            if let Some((prev, next)) = lim.record_rate_limit() {
+                                if let Some(ref cb) = on_rl {
+                                    cb(prev, next);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(ref cb) = on_prog {
+                    cb(done, dl_total, lim.current_cap());
+                }
+                Some((idx, item, res))
+            }));
+        }
+
+        for h in handles {
+            if let Ok(Some((idx, item, res))) = h.await {
+                match res {
+                    Ok(()) => {
+                        downloaded += 1;
+                        events[idx] = Some(DownstreamChangeEvent {
+                            action: if item.is_overwrite {
+                                "update_meta".into()
+                            } else {
+                                "create".into()
+                            },
+                            media_kind: "metadata".into(),
+                            is_dir: false,
+                            cloud_rel_path: item.full_cp.clone(),
+                            local_path: item.dst.to_string_lossy().to_string(),
+                            file_size: item.node.size,
+                        });
+                        succeeded_items.push((idx, item));
+                    }
+                    Err(e) => errors.push((item.rel_path, e.to_string())),
+                }
+            }
+        }
+
+        MetaDownloadOutcome {
+            was_cancelled,
+            downloaded,
+            events,
+            succeeded_items,
+            errors,
+        }
+    }
+
+    pub async fn upload_batch(
+        &self,
+        items: Vec<MetaUploadItem>,
+        write_pool: &MetaWritePool,
+        opts: MetaUploadOptions,
+    ) -> MetaUploadOutcome {
+        let mut uploaded_items = Vec::new();
+        let mut errors = Vec::new();
+        let mut was_cancelled = false;
+
+        if items.is_empty() {
+            return MetaUploadOutcome {
+                was_cancelled,
+                uploaded_items,
+                errors,
+            };
+        }
+
+        let eff_conc = opts.concurrency.max(1).min(items.len());
+        let sem = Arc::new(Semaphore::new(eff_conc));
+        let w_accts = write_pool.accounts.clone();
+        let w_strat = write_pool.strategy;
+        let w_cd = write_pool.cooldown_base_secs;
+        let mut handles = Vec::with_capacity(items.len());
+
+        for item in items {
+            let Ok(permit) = sem.clone().acquire_owned().await else {
+                break;
+            };
+            if let Some(ref ctrl) = opts.control {
+                if ctrl.wait_if_paused_or_cancelled().await {
+                    was_cancelled = true;
+                    drop(permit);
+                    break;
+                }
+            }
+            let hub = self.gdrive.clone();
+            let accts = w_accts.clone();
+            let pkey = write_pool.pool_key.clone();
+            let use_resumable = opts.use_resumable;
+            handles.push(tokio::spawn(async move {
+                let _permit = permit;
+                let upload_res = if use_resumable {
+                    hub.upload_file_resumable_pooled(
+                        &accts,
+                        &pkey,
+                        w_strat,
+                        w_cd,
+                        &item.drive_id,
+                        &item.parent_id,
+                        item.existing_file_id.as_deref(),
+                        &item.file_name,
+                        &item.src,
+                    )
+                    .await
+                } else {
+                    let src_path = item.src.clone();
+                    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&src_path))
+                        .await
+                    {
+                        Ok(Ok(b)) => b,
+                        Ok(Err(e)) => return (item.rel_path, Err(e.to_string())),
+                        Err(e) => {
+                            return (item.rel_path, Err(format!("读取元数据文件任务异常: {}", e)));
+                        }
+                    };
+                    hub.upload_metadata_file_pooled(
+                        &accts,
+                        &pkey,
+                        w_strat,
+                        w_cd,
+                        &item.drive_id,
+                        &item.parent_id,
+                        item.existing_file_id.as_deref(),
+                        &item.file_name,
+                        &bytes,
+                    )
+                    .await
+                };
+
+                match upload_res {
+                    Ok(up_node) => (item.rel_path, Ok(up_node)),
+                    Err(e) => (item.rel_path, Err(e.to_string())),
+                }
+            }));
+        }
+
+        for h in handles {
+            if let Ok((rel_path, res)) = h.await {
+                match res {
+                    Ok(node) => uploaded_items.push((rel_path, node)),
+                    Err(err) => errors.push((rel_path, err)),
+                }
+            }
+        }
+
+        if opts.upsert_node_immediately && !uploaded_items.is_empty() {
+            let nodes: Vec<CloudNode> = uploaded_items
+                .iter()
+                .map(|(_, node)| node.clone())
+                .collect();
+            let _ = self
+                .db
+                .run_blocking_write(move |db| db.record_self_uploads_and_upsert_nodes(&nodes))
+                .await;
+        }
+
+        MetaUploadOutcome {
+            was_cancelled,
+            uploaded_items,
+            errors,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+
+    fn sample_node(id: &str, name: &str) -> CloudNode {
+        CloudNode {
+            id: id.to_string(),
+            drive_id: "drv_test".to_string(),
+            parent_id: "parent_1".to_string(),
+            name: name.to_string(),
+            mime_type: "application/xml".to_string(),
+            is_dir: false,
+            size: 12,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_download_batch_dedup_local_mount_and_progress_callback() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_pipe.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let pipeline = MetadataTransferPipeline::new(hub, db);
+
+        let mount_root = tmp.path().join("mount");
+        let dst_root = tmp.path().join("dst");
+        std::fs::create_dir_all(mount_root.join("ShowA")).unwrap();
+        std::fs::write(mount_root.join("ShowA/poster.nfo"), b"<nfo>ok</nfo>").unwrap();
+
+        let dst = dst_root.join("ShowA/poster.nfo");
+        let item = MetaDownloadItem {
+            node: sample_node("f1", "poster.nfo"),
+            full_cp: "/Drive/ShowA/poster.nfo".into(),
+            rel_path: "ShowA/poster.nfo".into(),
+            dst: dst.clone(),
+            dst_display: dst.to_string_lossy().to_string(),
+            local_mount_root: mount_root.to_string_lossy().to_string(),
+            use_local_mount: true,
+            is_overwrite: false,
+        };
+        let dup_item = MetaDownloadItem {
+            node: sample_node("f2", "poster.nfo"),
+            ..item.clone()
+        };
+
+        let progress_calls: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let progress_calls_cb = Arc::clone(&progress_calls);
+
+        let read_pool = MetaReadPool {
+            accounts: Arc::new(Vec::new()),
+            pool_key: "pool_local".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 5,
+        };
+
+        let outcome = pipeline
+            .download_batch(
+                vec![item, dup_item],
+                &read_pool,
+                MetaDownloadOptions {
+                    drive_id: "drv_test".into(),
+                    concurrency: 2,
+                    control: None,
+                    stream_to_path: false,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: None,
+                    on_progress: Some(Arc::new(move |done, total, _cap| {
+                        progress_calls_cb.lock().push((done, total));
+                    })),
+                },
+            )
+            .await;
+
+        assert!(!outcome.was_cancelled);
+        assert_eq!(outcome.downloaded, 1);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(outcome.events.len(), 2);
+        assert!(outcome.events[0].is_some());
+        assert!(outcome.events[1].is_none());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "<nfo>ok</nfo>");
+        assert_eq!(*progress_calls.lock(), vec![(1, 1)]);
+    }
+
+    #[tokio::test]
+    async fn test_download_batch_respects_job_control_cancellation() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_cancel.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let pipeline = MetadataTransferPipeline::new(hub, db);
+
+        let ctrl = Arc::new(JobControl::new());
+        ctrl.cancel();
+
+        let dst = tmp.path().join("dst/cancel.nfo");
+        let item = MetaDownloadItem {
+            node: sample_node("f_cancel", "cancel.nfo"),
+            full_cp: "/Drive/cancel.nfo".into(),
+            rel_path: "cancel.nfo".into(),
+            dst: dst.clone(),
+            dst_display: dst.to_string_lossy().to_string(),
+            local_mount_root: tmp.path().to_string_lossy().to_string(),
+            use_local_mount: true,
+            is_overwrite: false,
+        };
+        let read_pool = MetaReadPool {
+            accounts: Arc::new(Vec::new()),
+            pool_key: "pool_cancel".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 5,
+        };
+
+        let outcome = pipeline
+            .download_batch(
+                vec![item],
+                &read_pool,
+                MetaDownloadOptions {
+                    drive_id: "drv_test".into(),
+                    concurrency: 2,
+                    control: Some(ctrl),
+                    stream_to_path: false,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: None,
+                    on_progress: None,
+                },
+            )
+            .await;
+
+        assert!(outcome.was_cancelled);
+        assert_eq!(outcome.downloaded, 0);
+        assert!(!dst.exists());
+    }
+}

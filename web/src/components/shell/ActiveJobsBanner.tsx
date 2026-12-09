@@ -1,25 +1,15 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
 import type { ActiveJob } from '../../types';
 import { api } from '../../api';
 import { getErrorMessage } from '../../utils/error';
 import { useActiveJobsState, useJobAnnouncement } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
+import { useJobElapsed } from '../../hooks/useJobElapsed';
 import { useConfirm } from '../UiPrimitives';
 
 function JobElapsedSec({ job, fetchedAt }: { job: ActiveJob; fetchedAt: number }) {
-  const [tick, setTick] = useState(() => Date.now());
-  const isPaused = job.state === 'paused';
-  useEffect(() => {
-    if (isPaused) return;
-    const t = setInterval(() => setTick(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [isPaused]);
-  const deltaSincePoll = isPaused ? 0 : Math.max(0, Math.floor((tick - fetchedAt) / 1000));
-  const elapsedSec =
-    typeof job.elapsed_seconds === 'number'
-      ? job.elapsed_seconds + deltaSincePoll
-      : Math.max(0, Math.floor((tick - new Date(job.started_at).getTime()) / 1000));
+  const elapsedSec = useJobElapsed(job, fetchedAt);
   return (
     <span className="font-mono text-[11px] text-blue-600/80 dark:text-blue-400/80">
       {elapsedSec}s

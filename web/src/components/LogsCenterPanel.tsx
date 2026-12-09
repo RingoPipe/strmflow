@@ -25,6 +25,7 @@ import type {
 } from '../types';
 import { api } from '../api';
 import { getErrorMessage } from '../utils/error';
+import { formatCompactTime, formatDuration } from '../utils/format';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   DEFAULT_VIRTUAL_INITIAL_RECT,
@@ -115,33 +116,6 @@ function modeBadge(mode: string, dryRun?: boolean) {
       )}
     </span>
   );
-}
-
-function formatDuration(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
-  return `${ms} ms`;
-}
-
-function formatCompactTime(ts: string): { main: string; rel: string } {
-  try {
-    const d = new Date(ts);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const main = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
-      d.getMinutes(),
-    )}:${pad(d.getSeconds())}`;
-    const diff = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-    const rel =
-      diff < 60
-        ? '刚刚'
-        : diff < 3600
-        ? `${Math.floor(diff / 60)} 分钟前`
-        : diff < 86400
-        ? `${Math.floor(diff / 3600)} 小时前`
-        : `${Math.floor(diff / 86400)} 天前`;
-    return { main, rel };
-  } catch {
-    return { main: ts, rel: '' };
-  }
 }
 
 function cleanActionPreview(act: string): string {
