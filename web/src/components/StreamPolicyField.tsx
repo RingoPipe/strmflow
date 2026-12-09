@@ -147,7 +147,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
     }
 
     return (
-      <FormRow label={label} tip={tip}>
+      <FormRow label={label} tip={tip} group>
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className={segmentWrapCls}>
@@ -231,6 +231,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="number"
+                aria-label="手动指定拉取流数"
                 min={1}
                 max={effCap}
                 value={manualVal}
@@ -262,6 +263,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
+                    aria-label="自定义拉取流上限"
                     min={1}
                     max={hardCap}
                     value={streamCap}
@@ -321,7 +323,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
     const showOverWarning = !isLocalMount && (effCap > recCap || (!isAuto && streams > recCap));
 
     return (
-      <FormRow label={label} tip={tip}>
+      <FormRow label={label} tip={tip} group>
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className={segmentWrapCls}>
@@ -368,6 +370,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="number"
+                aria-label="手动指定下载流数"
                 min={1}
                 max={effCap}
                 value={streams}
@@ -405,6 +408,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
+                    aria-label="自定义下载流上限"
                     min={1}
                     max={hardCap}
                     value={streamCap}
@@ -462,7 +466,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
     const showOverWarning = effCap > recCap || (!isAuto && streams > recCap);
 
     return (
-      <FormRow label={label} tip={tip}>
+      <FormRow label={label} tip={tip} group>
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className={segmentWrapCls}>
@@ -501,6 +505,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="number"
+                aria-label="手动指定上传流数"
                 min={1}
                 max={effCap}
                 value={streams}
@@ -532,6 +537,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
+                    aria-label="自定义上传流上限"
                     min={1}
                     max={hardCap}
                     value={streamCap}
@@ -593,7 +599,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
   }
 
   return (
-    <FormRow label={label} tip={tip}>
+    <FormRow label={label} tip={tip} group>
       <div className="space-y-2">
         {poolSelector}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -633,6 +639,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="number"
+              aria-label="手动指定写入流数"
               min={1}
               max={effWriteCap}
               value={concurrency}

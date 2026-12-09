@@ -12,11 +12,12 @@ import {
   HardDrive,
   Loader2,
   RefreshCw,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  FilterSelect,
+  SearchField,
   btnGhostCls,
   btnSecondaryCls,
   inputCls,
@@ -94,7 +95,8 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             ) : (
               <HardDrive className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             )}
-            <select
+            <FilterSelect
+              label="选择网盘或目录"
               value={activeMedium?.id || ''}
               onChange={(e) => setSelectedMediumId(e.target.value)}
               className={`${selectInlineCls} h-8 text-xs flex-1 min-w-0`}
@@ -126,11 +128,12 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                   ))}
                 </optgroup>
               )}
-            </select>
+            </FilterSelect>
             {activeMedium?.removable && (
               <button
                 type="button"
                 title="移除该自定义快捷目录"
+                aria-label="移除该自定义快捷目录"
                 onClick={() => void handleRemoveCustomRoot()}
                 className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700 text-slate-400 hover:text-red-500 hover:border-red-200 dark:hover:border-red-800 transition-colors shrink-0"
               >
@@ -222,6 +225,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             disabled={!listing || listing.breadcrumbs.length <= 1 || loading}
             onClick={handleGoParent}
             title="返回上一级"
+            aria-label="返回上一级"
             className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 dark:border-zinc-700/80 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-40 shrink-0"
           >
             <CornerLeftUp className="h-3.5 w-3.5" />
@@ -241,6 +245,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
               <input
                 value={pathDraft}
                 onChange={(e) => setPathDraft(e.target.value)}
+                aria-label="输入目录路径"
                 autoFocus
                 onBlur={() => setEditingPath(false)}
                 className="flex-1 h-7 rounded border border-blue-400 bg-white dark:bg-zinc-950 px-2 text-xs font-mono text-slate-800 dark:text-zinc-100 focus:outline-none"
@@ -302,6 +307,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             disabled={loading}
             onClick={() => void refreshCurrent(false)}
             title="刷新当前列表"
+            aria-label="刷新当前列表"
             className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 dark:border-zinc-700/80 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-blue-500' : ''}`} />
@@ -340,36 +346,27 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             </button>
           </div>
 
-          <div className="relative flex-1 min-w-[120px]">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              value={searchInput}
-              onChange={(e) => {
-                setSearchInput(e.target.value);
-                if (!e.target.value.trim()) setGlobalResults(null);
-              }}
-              placeholder={
-                searchMode === 'global'
-                  ? isGdrive
-                    ? '按回车秒搜全盘目录树...'
-                    : '按回车递归搜索当前目录...'
-                  : '过滤当前目录...'
-              }
-              className="w-full h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-6 text-xs text-slate-800 dark:text-zinc-100 placeholder-slate-400 focus:border-blue-500 focus:outline-none"
-            />
-            {searchInput && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  setGlobalResults(null);
-                }}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
+          <SearchField
+            value={searchInput}
+            onChange={(next) => {
+              setSearchInput(next);
+              if (!next.trim()) setGlobalResults(null);
+            }}
+            onClear={() => {
+              setSearchInput('');
+              setGlobalResults(null);
+            }}
+            label={searchMode === 'global' ? '全局搜索文件' : '过滤当前目录'}
+            placeholder={
+              searchMode === 'global'
+                ? isGdrive
+                  ? '按回车秒搜全盘目录树...'
+                  : '按回车递归搜索当前目录...'
+                : '过滤当前目录...'
+            }
+            className="flex-1 min-w-[120px]"
+            inputClassName="w-full h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-6 text-xs text-slate-800 dark:text-zinc-100 placeholder-slate-400 focus:border-blue-500 focus:outline-none"
+          />
 
           {searchMode === 'global' && (
             <button
@@ -381,7 +378,8 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             </button>
           )}
 
-          <select
+          <FilterSelect
+            label="按文件类型筛选"
             value={kindFilter}
             onChange={(e) => setKindFilter(e.target.value)}
             className="h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 text-xs text-slate-700 dark:text-zinc-300"
@@ -393,7 +391,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             <option value="subtitle">字幕</option>
             <option value="image">图片</option>
             <option value="text">文本/NFO</option>
-          </select>
+          </FilterSelect>
         </form>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
