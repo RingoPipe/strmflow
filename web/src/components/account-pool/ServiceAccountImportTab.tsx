@@ -120,7 +120,7 @@ export function ServiceAccountImportTab({
         <FormRow
           label="SA JSON 内容"
           required
-          tip="支持单个 SA JSON 对象、JSON 数组 [ {...}, {...} ] 或多段拼接 JSON，导入前会自动校验 PKCS#8 私钥格式"
+          tip="支持单个对象、JSON 数组或多段拼接，导入前自动校验私钥格式"
         >
           <textarea
             rows={7}

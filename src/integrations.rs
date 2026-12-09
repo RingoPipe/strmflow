@@ -292,9 +292,15 @@ pub struct IntegrationDispatcher {
 }
 
 impl IntegrationDispatcher {
+    const MAX_CONCURRENT_EMBY_SERVERS: usize = 8;
+    const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
+    const MAX_CONCURRENT_WEBHOOK_TARGETS: usize = 8;
+    const MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET: usize = 4;
+
     pub fn new() -> Result<Self> {
         let lan_client = Client::builder()
             .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
@@ -844,6 +850,7 @@ impl IntegrationDispatcher {
             return logs;
         }
 
+        let mut server_jobs = Vec::new();
         for srv in servers
             .iter()
             .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
@@ -896,44 +903,68 @@ impl IntegrationDispatcher {
             if updates.is_empty() && optimized_deep.is_empty() {
                 continue;
             }
+            server_jobs.push((srv.clone(), updates, optimized_deep));
+        }
 
-            // Honor Symedia's `time_delay` (通知延迟秒数)
-            if srv.time_delay > 0 {
-                tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
-            }
+        let raw_event_count = events.len();
+        let per_server_logs: Vec<Vec<String>> = stream::iter(server_jobs)
+            .map(|(srv, updates, optimized_deep)| async move {
+                let mut srv_logs = Vec::new();
 
-            if !updates.is_empty() {
-                let url = format!(
-                    "{}/emby/Library/Media/Updated?api_key={}",
-                    srv.host.trim_end_matches('/'),
-                    srv.api_key.trim()
-                );
-                match self
-                    .lan_client
-                    .post(&url)
-                    .json(&json!({ "Updates": updates }))
-                    .send()
-                    .await
-                {
-                    Ok(r) if r.status().is_success() => {
-                        logs.push(format!(
-                            "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
-                            srv.name,
-                            updates.len(),
-                            events.len(),
-                            srv.time_delay
-                        ));
+                // Honor Symedia's `time_delay` (通知延迟秒数) concurrently per server
+                if srv.time_delay > 0 {
+                    tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
+                }
+
+                if !updates.is_empty() {
+                    let url = format!(
+                        "{}/emby/Library/Media/Updated?api_key={}",
+                        srv.host.trim_end_matches('/'),
+                        srv.api_key.trim()
+                    );
+                    match self
+                        .lan_client
+                        .post(&url)
+                        .json(&json!({ "Updates": updates }))
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {
+                            srv_logs.push(format!(
+                                "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                                srv.name,
+                                updates.len(),
+                                raw_event_count,
+                                srv.time_delay
+                            ));
+                        }
+                        Ok(r) => srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
+                        Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                     }
-                    Ok(r) => logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
-                    Err(e) => logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                 }
-            }
 
-            for p in optimized_deep {
-                if let Ok(msg) = self.force_refresh_single_server(srv, &p, true, false).await {
-                    logs.push(msg);
+                if !optimized_deep.is_empty() {
+                    let srv_ref = &srv;
+                    let deep_logs: Vec<Option<String>> = stream::iter(optimized_deep)
+                        .map(|p| async move {
+                            self.force_refresh_single_server(srv_ref, &p, true, false)
+                                .await
+                                .ok()
+                        })
+                        .buffer_unordered(Self::MAX_CONCURRENT_EMBY_DEEP_REFRESHES)
+                        .collect()
+                        .await;
+                    srv_logs.extend(deep_logs.into_iter().flatten());
                 }
-            }
+
+                srv_logs
+            })
+            .buffer_unordered(Self::MAX_CONCURRENT_EMBY_SERVERS)
+            .collect()
+            .await;
+
+        for srv_logs in per_server_logs {
+            logs.extend(srv_logs);
         }
         logs
     }
@@ -1328,11 +1359,33 @@ impl IntegrationDispatcher {
         (summaries, latest_items, title_poster_map)
     }
 
+    pub const MAX_EMBY_POSTER_BYTES: usize = 5 * 1024 * 1024;
+
+    pub fn validate_poster_content_type(raw: Option<&str>) -> Result<&'static str> {
+        let Some(value) = raw else {
+            bail!("Emby 海报缺少 Content-Type 响应头");
+        };
+        let media_type = value
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        match media_type.as_str() {
+            "image/jpeg" => Ok("image/jpeg"),
+            "image/png" => Ok("image/png"),
+            "image/webp" => Ok("image/webp"),
+            "image/gif" => Ok("image/gif"),
+            "image/avif" => Ok("image/avif"),
+            _ => bail!("不支持的 Emby 海报 Content-Type: {}", value),
+        }
+    }
+
     pub async fn proxy_emby_poster(
         &self,
         srv: &EmbyServerConfig,
         item_id: &str,
-    ) -> Result<(Vec<u8>, String)> {
+    ) -> Result<(Vec<u8>, &'static str)> {
         if item_id.is_empty()
             || !item_id
                 .chars()
@@ -1343,7 +1396,7 @@ impl IntegrationDispatcher {
         let base = srv.host.trim().trim_end_matches('/');
         let key = srv.api_key.trim();
         let url = format!("{}/emby/Items/{}/Images/Primary", base, item_id);
-        let resp = self
+        let mut resp = self
             .lan_client
             .get(&url)
             .query(&[("maxWidth", "340"), ("quality", "85"), ("api_key", key)])
@@ -1353,13 +1406,40 @@ impl IntegrationDispatcher {
         if !resp.status().is_success() {
             bail!("Emby 海报拉取失败 HTTP {}", resp.status());
         }
-        let ctype = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("image/jpeg")
-            .to_string();
-        let bytes = resp.bytes().await?.to_vec();
+
+        let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
+        let first_ctype = ctype_headers.next();
+        if ctype_headers.next().is_some() {
+            bail!("Emby 海报返回多个 Content-Type 响应头");
+        }
+        let raw_ctype = first_ctype.and_then(|v| v.to_str().ok());
+        let ctype = Self::validate_poster_content_type(raw_ctype)?;
+
+        if let Some(content_len) = resp.content_length() {
+            if content_len > Self::MAX_EMBY_POSTER_BYTES as u64 {
+                bail!(
+                    "Emby 海报响应体过大 ({} bytes > {} bytes)",
+                    content_len,
+                    Self::MAX_EMBY_POSTER_BYTES
+                );
+            }
+        }
+
+        let initial_cap = resp
+            .content_length()
+            .map(|len| (len as usize).min(64 * 1024))
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = resp.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > Self::MAX_EMBY_POSTER_BYTES {
+                bail!(
+                    "Emby 海报响应体超过大小限制 ({} bytes)",
+                    Self::MAX_EMBY_POSTER_BYTES
+                );
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
         Ok((bytes, ctype))
     }
 
@@ -1449,6 +1529,7 @@ impl IntegrationDispatcher {
             return logs;
         }
 
+        let mut hook_jobs = Vec::new();
         for hook in hooks
             .iter()
             .filter(|h| h.enabled && !h.url.trim().is_empty())
@@ -1532,55 +1613,73 @@ impl IntegrationDispatcher {
                 }
             };
 
-            let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
-            let total_batches = payloads.len();
-            for (batch_idx, body_bytes) in payloads.into_iter().enumerate() {
-                let mut req = self
-                    .lan_client
-                    .post(hook.url.trim())
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
+            hook_jobs.push((hook.clone(), payloads));
+        }
 
-                for (hk, hv) in &hook.headers {
-                    if !hk.trim().is_empty() {
-                        req = req.header(hk.trim(), hv.trim());
-                    }
-                }
-                if !hook.secret.trim().is_empty() {
-                    if let Ok(mut mac) = HmacSha256::new_from_slice(hook.secret.as_bytes()) {
-                        mac.update(&body_bytes);
-                        let sig = mac
-                            .finalize()
-                            .into_bytes()
-                            .iter()
-                            .map(|b| format!("{:02x}", b))
-                            .collect::<String>();
-                        req = req.header("X-StrmFlow-Signature", format!("sha256={}", sig));
-                    }
-                }
+        let per_hook_logs: Vec<Vec<String>> = stream::iter(hook_jobs)
+            .map(|(hook, payloads)| async move {
+                let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
+                let total_batches = payloads.len();
+                let hook_ref = &hook;
+                stream::iter(payloads.into_iter().enumerate())
+                    .map(|(batch_idx, body_bytes)| async move {
+                        let mut req = self
+                            .lan_client
+                            .post(hook_ref.url.trim())
+                            .timeout(timeout)
+                            .header("Content-Type", "application/json")
+                            .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
 
-                let batch_suffix = if total_batches > 1 {
-                    format!(" (批次 {}/{})", batch_idx + 1, total_batches)
-                } else {
-                    String::new()
-                };
-                match req.body(body_bytes).send().await {
-                    Ok(r) if r.status().is_success() => {
-                        logs.push(format!("下游管道 [{}] 投递成功{}", hook.name, batch_suffix));
-                    }
-                    Ok(r) => logs.push(format!(
-                        "下游管道 [{}] HTTP {}{}",
-                        hook.name,
-                        r.status(),
-                        batch_suffix
-                    )),
-                    Err(e) => logs.push(format!(
-                        "下游管道 [{}] 异常{}: {}",
-                        hook.name, batch_suffix, e
-                    )),
-                }
-            }
+                        for (hk, hv) in &hook_ref.headers {
+                            if !hk.trim().is_empty() {
+                                req = req.header(hk.trim(), hv.trim());
+                            }
+                        }
+                        if !hook_ref.secret.trim().is_empty() {
+                            if let Ok(mut mac) =
+                                HmacSha256::new_from_slice(hook_ref.secret.as_bytes())
+                            {
+                                mac.update(&body_bytes);
+                                let sig = mac
+                                    .finalize()
+                                    .into_bytes()
+                                    .iter()
+                                    .map(|b| format!("{:02x}", b))
+                                    .collect::<String>();
+                                req = req.header("X-StrmFlow-Signature", format!("sha256={}", sig));
+                            }
+                        }
+
+                        let batch_suffix = if total_batches > 1 {
+                            format!(" (批次 {}/{})", batch_idx + 1, total_batches)
+                        } else {
+                            String::new()
+                        };
+                        match req.body(body_bytes).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                format!("下游管道 [{}] 投递成功{}", hook_ref.name, batch_suffix)
+                            }
+                            Ok(r) => format!(
+                                "下游管道 [{}] HTTP {}{}",
+                                hook_ref.name,
+                                r.status(),
+                                batch_suffix
+                            ),
+                            Err(e) => {
+                                format!("下游管道 [{}] 异常{}: {}", hook_ref.name, batch_suffix, e)
+                            }
+                        }
+                    })
+                    .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET)
+                    .collect::<Vec<String>>()
+                    .await
+            })
+            .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_TARGETS)
+            .collect()
+            .await;
+
+        for hook_logs in per_hook_logs {
+            logs.extend(hook_logs);
         }
         logs
     }
@@ -2171,5 +2270,418 @@ mod tests {
             alist_dirs,
             vec!["/gd/Anime".to_string(), "/gd/Anime/Show (2026)".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn test_lan_client_connect_timeout_fails_fast_on_unreachable_port() {
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        // Bind an ephemeral port and immediately drop the listener so TCP connect fails fast.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unused_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let t0 = std::time::Instant::now();
+        let res = dispatcher
+            .lan_client
+            .post(format!("http://127.0.0.1:{}/unreachable", unused_port))
+            .send()
+            .await;
+        assert!(res.is_err(), "request to closed port must fail");
+        let err = res.unwrap_err();
+        assert!(
+            err.is_connect() || err.is_timeout(),
+            "expected connect or timeout error, got: {}",
+            err
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "unreachable endpoint must fail fast, took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_emby_changes_dispatches_servers_concurrently() {
+        use axum::{routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let mut servers = Vec::new();
+        let mut handles = Vec::new();
+
+        // Spawn 3 mock Emby servers, each configured with time_delay = 1s.
+        // Sequential dispatch would take >= 3.0s; concurrent dispatch should finish in ~1.0s.
+        for i in 0..3 {
+            let hits_c = hits.clone();
+            let app = Router::new().route(
+                "/emby/Library/Media/Updated",
+                post(move || {
+                    let h = hits_c.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            servers.push(EmbyServerConfig {
+                id: format!("emby_{}", i),
+                name: format!("Emby-{}", i),
+                enabled: true,
+                host: format!("http://{}", addr),
+                public_host: String::new(),
+                api_key: "test-key".into(),
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                time_delay: 1,
+                path_mappings: vec![],
+            });
+        }
+
+        let events = vec![DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Movies/Test (2026)/Test.mkv".into(),
+            local_path: "/strm/Movies/Test (2026)/Test.strm".into(),
+            file_size: 1024,
+        }];
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = std::time::Instant::now();
+        let logs = dispatcher
+            .notify_emby_changes(&servers, &events, &["/strm/Movies".into()])
+            .await;
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(logs.len(), 3);
+        assert!(
+            elapsed < Duration::from_millis(2400),
+            "3 Emby servers with 1s delay each should run concurrently (<2.4s), took {:?}",
+            elapsed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_notify_outbound_webhooks_dispatches_concurrently_and_preserves_hmac() {
+        use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let secret = "super-secret-hmac-key";
+        let hits = Arc::new(AtomicUsize::new(0));
+        let valid_sigs = Arc::new(AtomicUsize::new(0));
+        let mut hooks = Vec::new();
+        let mut handles = Vec::new();
+
+        // Spawn 3 mock webhook endpoints, each sleeping 300ms per POST.
+        // With 3 hooks x 2 CustomTemplate events = 6 POSTs:
+        // Sequential would take >= 1800ms; concurrent hooks + concurrent batches should finish in < 900ms.
+        for i in 0..3 {
+            let hits_c = hits.clone();
+            let sigs_c = valid_sigs.clone();
+            let app = Router::new().route(
+                "/hook",
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let h = hits_c.clone();
+                    let s = sigs_c.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if let Some(sig_hdr) = headers
+                            .get("X-StrmFlow-Signature")
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+                            mac.update(&body);
+                            let expected = format!(
+                                "sha256={}",
+                                mac.finalize()
+                                    .into_bytes()
+                                    .iter()
+                                    .map(|b| format!("{:02x}", b))
+                                    .collect::<String>()
+                            );
+                            if sig_hdr == expected {
+                                s.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            hooks.push(OutboundWebhookConfig {
+                id: format!("wh_{}", i),
+                name: format!("Hook-{}", i),
+                enabled: true,
+                url: format!("http://{}/hook", addr),
+                format: WebhookFormat::CustomTemplate,
+                custom_body_template: String::new(),
+                secret: secret.into(),
+                headers: HashMap::new(),
+                timeout_seconds: 10,
+                notify_unmatched: true,
+                expand_folder_delete: false,
+                regex_mappings: vec![],
+                path_mappings: vec![],
+            });
+        }
+
+        let events = vec![
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Drive/Movies/A/A.mkv".into(),
+                local_path: "/strm/Movies/A/A.strm".into(),
+                file_size: 100,
+            },
+            DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Drive/Movies/B/B.mkv".into(),
+                local_path: "/strm/Movies/B/B.strm".into(),
+                file_size: 200,
+            },
+        ];
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let t0 = std::time::Instant::now();
+        let logs = dispatcher
+            .notify_outbound_webhooks(&hooks, "TaskA", "drv1", &events, &["/strm/Movies".into()])
+            .await;
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        assert_eq!(valid_sigs.load(Ordering::SeqCst), 6);
+        assert_eq!(logs.len(), 6);
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "3 hooks x 2 batches (300ms each) should dispatch concurrently (<1.2s), took {:?}",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn test_validate_poster_content_type_allowlist() {
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/jpeg")).unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/png")).unwrap(),
+            "image/png"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/webp")).unwrap(),
+            "image/webp"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/gif")).unwrap(),
+            "image/gif"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/avif")).unwrap(),
+            "image/avif"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("IMAGE/JPEG; charset=binary"))
+                .unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("  image/png ; foo=bar "))
+                .unwrap(),
+            "image/png"
+        );
+
+        for rejected in [
+            None,
+            Some(""),
+            Some("text/html"),
+            Some("text/html; charset=utf-8"),
+            Some("image/svg+xml"),
+            Some("image/svg+xml; charset=utf-8"),
+            Some("application/javascript"),
+            Some("application/octet-stream"),
+            Some("image/jpeg, text/html"),
+        ] {
+            assert!(
+                IntegrationDispatcher::validate_poster_content_type(rejected).is_err(),
+                "expected {:?} to be rejected",
+                rejected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_poster_mime_validation_and_size_caps() {
+        use axum::{
+            body::Body,
+            extract::Path as AxumPath,
+            http::{header, StatusCode},
+            response::{IntoResponse, Response},
+            routing::get,
+            Router,
+        };
+        use std::convert::Infallible;
+
+        async fn stub_poster(AxumPath(item_id): AxumPath<String>) -> Response {
+            match item_id.as_str() {
+                "jpeg" => (
+                    [(header::CONTENT_TYPE, "image/jpeg; charset=binary")],
+                    b"jpeg-bytes".to_vec(),
+                )
+                    .into_response(),
+                "png" => {
+                    ([(header::CONTENT_TYPE, "image/png")], b"png-bytes".to_vec()).into_response()
+                }
+                "webp" => (
+                    [(header::CONTENT_TYPE, "image/webp")],
+                    b"webp-bytes".to_vec(),
+                )
+                    .into_response(),
+                "gif" => {
+                    ([(header::CONTENT_TYPE, "image/gif")], b"gif-bytes".to_vec()).into_response()
+                }
+                "avif" => (
+                    [(header::CONTENT_TYPE, "image/avif")],
+                    b"avif-bytes".to_vec(),
+                )
+                    .into_response(),
+                "html" => (
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    r#"<div data-marker="inert">canary</div>"#,
+                )
+                    .into_response(),
+                "svg" => (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                )
+                    .into_response(),
+                "missing_ct" => Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(b"raw-bytes".to_vec()))
+                    .unwrap(),
+                "oversized_cl" => (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xABu8; IntegrationDispatcher::MAX_EMBY_POSTER_BYTES + 1],
+                )
+                    .into_response(),
+                "oversized_chunked" => {
+                    let chunk_size = 64 * 1024;
+                    let total_chunks =
+                        (IntegrationDispatcher::MAX_EMBY_POSTER_BYTES / chunk_size) + 2;
+                    let chunks = (0..total_chunks)
+                        .map(move |_| Ok::<_, Infallible>(vec![0xCDu8; chunk_size]));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/png")
+                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                        .unwrap()
+                }
+                "exact_cap" => {
+                    let chunk_size = 64 * 1024;
+                    let total_chunks = IntegrationDispatcher::MAX_EMBY_POSTER_BYTES / chunk_size;
+                    let chunks = (0..total_chunks)
+                        .map(move |_| Ok::<_, Infallible>(vec![0xEFu8; chunk_size]));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/jpeg")
+                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                        .unwrap()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let stub_app = Router::new().route("/emby/Items/:item_id/Images/Primary", get(stub_poster));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub_app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-test".into(),
+            name: "Stub Emby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "test-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        };
+
+        for (item_id, expected_ct, expected_body) in [
+            ("jpeg", "image/jpeg", b"jpeg-bytes".as_slice()),
+            ("png", "image/png", b"png-bytes".as_slice()),
+            ("webp", "image/webp", b"webp-bytes".as_slice()),
+            ("gif", "image/gif", b"gif-bytes".as_slice()),
+            ("avif", "image/avif", b"avif-bytes".as_slice()),
+        ] {
+            let (body, ctype) = dispatcher
+                .proxy_emby_poster(&srv, item_id)
+                .await
+                .unwrap_or_else(|e| panic!("expected {} to succeed, got {:?}", item_id, e));
+            assert_eq!(ctype, expected_ct);
+            assert_eq!(body.as_slice(), expected_body);
+        }
+
+        let (exact_body, exact_ct) = dispatcher
+            .proxy_emby_poster(&srv, "exact_cap")
+            .await
+            .expect("exact cap should succeed");
+        assert_eq!(exact_ct, "image/jpeg");
+        assert_eq!(
+            exact_body.len(),
+            IntegrationDispatcher::MAX_EMBY_POSTER_BYTES
+        );
+
+        for rejected_id in [
+            "html",
+            "svg",
+            "missing_ct",
+            "oversized_cl",
+            "oversized_chunked",
+        ] {
+            assert!(
+                dispatcher
+                    .proxy_emby_poster(&srv, rejected_id)
+                    .await
+                    .is_err(),
+                "expected {} to be rejected",
+                rejected_id
+            );
+        }
     }
 }

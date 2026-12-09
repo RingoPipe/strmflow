@@ -1,8 +1,9 @@
 import {
+  Check,
   CheckCircle2,
   Loader2,
-  XCircle,
 } from 'lucide-react';
+import { CleanupStepRows } from '../CleanupStageList';
 import type { AccountPoolsController } from './useAccountPools';
 
 export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }) {
@@ -18,9 +19,9 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
   return (
     <>
                 {authBusy && cleanupRunMode && (
-                  <div className="rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/80 dark:bg-blue-950/35 p-3.5 space-y-2">
+                  <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-2">
                     <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-blue-800 dark:text-blue-200">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
                         <Loader2 className="h-4 w-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
                         <span>
                           {cleanupRunMode === 'execute'
@@ -28,11 +29,11 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                             : '正在扫描云端与本地待清理清单（只读 Dry-Run）…'}
                         </span>
                       </div>
-                      <span className="font-mono text-xs font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                      <span className="font-mono text-xs font-semibold text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                         已耗时 {cleanupElapsedSec}s
                       </span>
                     </div>
-                    <div className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                       {cleanupLiveJob?.phase
                         ? `当前进度：${cleanupLiveJob.phase}`
                         : cleanupRunMode === 'execute'
@@ -41,7 +42,7 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                     </div>
                     {cleanupLiveJob && typeof cleanupLiveJob.total === 'number' && cleanupLiveJob.total > 0 ? (
                       <div className="space-y-1">
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-blue-200/80 dark:bg-blue-900/70">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
                           <div
                             className="h-full rounded-full bg-blue-600 dark:bg-blue-400 transition-all duration-300"
                             style={{
@@ -49,13 +50,13 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                             }}
                           />
                         </div>
-                        <div className="flex justify-between font-mono text-[10px] text-blue-700/80 dark:text-blue-300/80">
+                        <div className="flex justify-between font-mono text-[10px] text-slate-500 dark:text-zinc-400">
                           <span>已完成 {cleanupLiveJob.processed} / {cleanupLiveJob.total}</span>
                           <span>{Math.min(100, Math.round((cleanupLiveJob.processed / cleanupLiveJob.total) * 100))}%</span>
                         </div>
                       </div>
                     ) : (
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200/70 dark:bg-blue-900/60">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
                         <div className="h-full w-1/3 rounded-full bg-blue-500 animate-pulse" />
                       </div>
                     )}
@@ -113,34 +114,42 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                         <span className={summaryBadgeCls}>
                           共享盘收回 {cleanupReport.dry_run ? cleanupReport.drive_matched : `${cleanupReport.drive_revoked}/${cleanupReport.drive_matched}`}
                         </span>
-                        <span className={summaryBadgeCls}>
-                          群组移出 {cleanupReport.dry_run ? cleanupReport.org_group_members_matched : `${cleanupReport.org_group_members_removed}/${cleanupReport.org_group_members_matched}`}
-                          {cleanupReport.org_group_will_delete
-                            ? cleanupReport.dry_run
-                              ? ' + 删群'
-                              : cleanupReport.org_group_deleted
-                                ? ' + 已删群 ✓'
-                                : ' + 删群失败'
-                            : ''}
+                        <span className={`${summaryBadgeCls} inline-flex items-center gap-1`}>
+                          <span>
+                            群组移出 {cleanupReport.dry_run ? cleanupReport.org_group_members_matched : `${cleanupReport.org_group_members_removed}/${cleanupReport.org_group_members_matched}`}
+                          </span>
+                          {cleanupReport.org_group_will_delete &&
+                            (cleanupReport.dry_run ? (
+                              <span>+ 删群</span>
+                            ) : cleanupReport.org_group_deleted ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                + 已删群 <Check className="h-3.5 w-3.5 shrink-0" />
+                              </span>
+                            ) : (
+                              <span>+ 删群失败</span>
+                            ))}
                         </span>
                         <span className={summaryBadgeCls}>
                           GCP SA {cleanupReport.dry_run ? cleanupReport.gcp_sas_matched : `${cleanupReport.gcp_sas_deleted}/${cleanupReport.gcp_sas_matched}`}
                         </span>
-                        <span className={summaryBadgeCls}>
-                          本地 SA {cleanupReport.dry_run ? cleanupReport.local_sas_matched : `${cleanupReport.local_sas_deleted}/${cleanupReport.local_sas_matched}`}
-                          {cleanupReport.pool_will_delete
-                            ? cleanupReport.dry_run
-                              ? ' + 删池'
-                              : cleanupReport.pool_deleted
-                                ? ' + 已删池 ✓'
-                                : ''
-                            : ''}
+                        <span className={`${summaryBadgeCls} inline-flex items-center gap-1`}>
+                          <span>
+                            本地 SA {cleanupReport.dry_run ? cleanupReport.local_sas_matched : `${cleanupReport.local_sas_deleted}/${cleanupReport.local_sas_matched}`}
+                          </span>
+                          {cleanupReport.pool_will_delete &&
+                            (cleanupReport.dry_run ? (
+                              <span>+ 删池</span>
+                            ) : cleanupReport.pool_deleted ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                + 已删池 <Check className="h-3.5 w-3.5 shrink-0" />
+                              </span>
+                            ) : null)}
                         </span>
                       </div>
 
                       {isDone && cleanupReport.gcp_sas_deleted > 0 && cleanupReport.local_sas_deleted === 0 && !cleanupReport.pool_deleted && (
-                        <div className="rounded-md border border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
-                          提示：GCP 云端 SA 已全部删除，但本次未勾选「阶段 4 · 删除本地 SA 记录 / 删除号池」，因此页面列表里仍留有失效的本地记录。可直接勾选上方阶段 4 再执行清理，或点击号池卡片上的删除按钮（勾选“同步删除池内本地 SA”）一键清空。
+                        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400 leading-relaxed">
+                          云端 SA 已删除，本地记录尚未清理；可勾选上方阶段 4 继续清理，或在号池删除弹窗中同步清理本地 SA。
                         </div>
                       )}
 
@@ -170,7 +179,10 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                                   <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{it.email}</td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {it.revoked ? (
-                                      <span className={okPillCls}>✓ {it.role} · 已收回</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>{it.role} · 已收回</span>
+                                      </span>
                                     ) : it.error ? (
                                       <span className={errPillCls}>{it.error}</span>
                                     ) : (
@@ -205,7 +217,10 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                                   </td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {m.removed ? (
-                                      <span className={okPillCls}>✓ 已移出</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>已移出</span>
+                                      </span>
                                     ) : m.error ? (
                                       <span className={errPillCls}>{m.error}</span>
                                     ) : (
@@ -240,7 +255,10 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                                   </td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {g.deleted ? (
-                                      <span className={okPillCls}>✓ 已删除</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>已删除</span>
+                                      </span>
                                     ) : !g.exists_in_gcp ? (
                                       <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-slate-500">
                                         云端已不存在
@@ -277,7 +295,10 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                                   </td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {ls.deleted ? (
-                                      <span className={okPillCls}>✓ 已删除</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>已删除</span>
+                                      </span>
                                     ) : ls.will_delete ? (
                                       <span className={waitPillCls}>待删除</span>
                                     ) : ls.used_as_drive_primary ? (
@@ -297,27 +318,7 @@ export function PoolAuthCleanupReport({ ctrl }: { ctrl: AccountPoolsController }
                         </div>
                       )}
 
-                      <div className="space-y-0.5 pt-1">
-                        {cleanupReport.steps.map((s, idx) => (
-                          <div
-                            key={idx}
-                            className={`text-[11px] ${
-                              allCleanOk
-                                ? 'text-emerald-800/90 dark:text-emerald-300/90'
-                                : 'text-slate-600 dark:text-zinc-400'
-                            }`}
-                          >
-                            {s.ok ? '✓' : '✗'} {s.message}
-                          </div>
-                        ))}
-                      </div>
-                      {cleanupReport.errors.length > 0 && (
-                        <div className="rounded border border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 p-2 space-y-1 text-[11px] text-red-700 dark:text-red-300">
-                          {cleanupReport.errors.map((err, i) => (
-                            <div key={i}>• {err}</div>
-                          ))}
-                        </div>
-                      )}
+                      <CleanupStepRows steps={cleanupReport.steps} errors={cleanupReport.errors} />
                     </div>
                   );
                 })()}
