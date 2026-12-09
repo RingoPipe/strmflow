@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../../api';
 import type { ActiveJob } from '../../types';
 
 export interface UseActiveJobPollingOptions {
   enabled: boolean;
+  activeJobs: ActiveJob[];
   matchJob: (jobs: ActiveJob[]) => ActiveJob | null | undefined;
-  intervalMs: number;
+  onTriggerJobPoll?: () => void;
   trackElapsed?: boolean;
   pollImmediately?: boolean;
   preserveLastHit?: boolean;
@@ -13,8 +13,9 @@ export interface UseActiveJobPollingOptions {
 
 export function useActiveJobPolling({
   enabled,
+  activeJobs,
   matchJob,
-  intervalMs,
+  onTriggerJobPoll,
   trackElapsed = false,
   pollImmediately = true,
   preserveLastHit = false,
@@ -26,6 +27,8 @@ export function useActiveJobPolling({
   const [elapsedSec, setElapsedSec] = useState(0);
   const matchJobRef = useRef(matchJob);
   matchJobRef.current = matchJob;
+  const onTriggerJobPollRef = useRef(onTriggerJobPoll);
+  onTriggerJobPollRef.current = onTriggerJobPoll;
 
   useEffect(() => {
     if (!enabled) {
@@ -33,44 +36,32 @@ export function useActiveJobPolling({
       return;
     }
 
-    let tickTimer: number | undefined;
-    if (trackElapsed) {
-      const startedAt = Date.now();
-      setElapsedSec(0);
-      tickTimer = window.setInterval(() => {
-        setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-      }, 500);
-    }
-
-    let cancelled = false;
-    const pollJob = async () => {
-      try {
-        const jobs = await api.listActiveJobs();
-        if (cancelled) return;
-        const hit = matchJobRef.current(jobs) ?? null;
-        if (hit || !preserveLastHit) {
-          setActiveJob(hit);
-        }
-      } catch {
-        // ignore transient poll errors
-      }
-    };
-
     if (pollImmediately) {
-      void pollJob();
+      onTriggerJobPollRef.current?.();
     }
-    const pollTimer = window.setInterval(() => {
-      void pollJob();
-    }, intervalMs);
+
+    if (!trackElapsed) {
+      return;
+    }
+
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const tickTimer = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 500);
 
     return () => {
-      cancelled = true;
-      if (tickTimer !== undefined) {
-        window.clearInterval(tickTimer);
-      }
-      window.clearInterval(pollTimer);
+      window.clearInterval(tickTimer);
     };
-  }, [enabled, intervalMs, trackElapsed, pollImmediately, preserveLastHit]);
+  }, [enabled, trackElapsed, pollImmediately]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const hit = matchJobRef.current(activeJobs) ?? null;
+    if (hit || !preserveLastHit) {
+      setActiveJob(hit);
+    }
+  }, [enabled, activeJobs, preserveLastHit]);
 
   return { activeJob, elapsedSec };
 }

@@ -289,6 +289,7 @@ pub fn build_router(mut state: ApiState) -> Router {
         // Multi-medium File Manager
         .route("/fm/media", get(fm_list_media))
         .route("/fm/roots", post(fm_add_root))
+        .route("/fm/roots/init", post(fm_init_root))
         .route("/fm/roots/:id", delete(fm_delete_root))
         .route("/fm/list", get(fm_list_dir))
         .route("/fm/search", get(fm_search))
@@ -5580,6 +5581,14 @@ async fn fm_add_root(
     cfg.file_manager_roots.push(item.clone());
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
     Ok(Json(item))
+}
+
+async fn fm_init_root(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmInitRootReq>,
+) -> ApiResult<serde_json::Value> {
+    let created_path = filemanager::init_local_root(&st.coord, &req.path).map_err(fm_err)?;
+    Ok(Json(json!({ "ok": true, "path": created_path })))
 }
 
 async fn fm_delete_root(
