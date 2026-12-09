@@ -426,7 +426,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               <div className="space-y-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-900 dark:text-zinc-100">
-                    {dedupeReport.dry_run ? '预览演练报告 (Dry-Run)' : '真实执行结果报告'}
+                    {dedupeReport.dry_run ? '演练预览 (Dry-Run) 报告' : '真实执行结果报告'}
                   </span>
                   <span className="font-mono text-[11px] text-ink-muted">
                     耗时 {dedupeReport.duration_ms}ms · 剩余重名组 {dedupeReport.remaining_duplicate_groups}

@@ -9,8 +9,8 @@ use strmflow::models::{CloudNode, PendingApprovalBatch, SyncTriggerMode};
 #[tokio::test]
 async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
-    let drv_cancel = h.seed_drive("drv_cancel", "acc1", "tok_before");
+    h.seed_account("acc1").await;
+    let drv_cancel = h.seed_drive("drv_cancel", "acc1", "tok_before").await;
 
     // Seed existing DB tree + existing STRM on disk before starting the full pull.
     h.db.replace_drive_tree(
@@ -30,8 +30,10 @@ async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() 
             trashed: false,
         }],
     )
+    .await
     .unwrap();
     h.db.refresh_drive_stats_and_token("drv_cancel", "tok_before")
+        .await
         .unwrap();
     let existing_strm = h.strm_dir.join("Existing.strm");
     std::fs::write(&existing_strm, "http://127.0.0.1:5244/d/MediaDrive/Existing.mkv").unwrap();
@@ -74,9 +76,9 @@ async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() 
     );
 
     // Existing token, DB nodes, and STRM files must be completely untouched.
-    let drv = h.db.get_drive("drv_cancel").unwrap().unwrap();
+    let drv = h.db.get_drive("drv_cancel").await.unwrap().unwrap();
     assert_eq!(drv.start_page_token, "tok_before");
-    let nodes = h.db.list_all_drive_nodes("drv_cancel").unwrap();
+    let nodes = h.db.list_all_drive_nodes("drv_cancel").await.unwrap();
     assert!(
         nodes.iter().any(|n| n.id == "vid_existing"),
         "existing node must be preserved"
@@ -91,9 +93,9 @@ async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() 
 #[tokio::test]
 async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_strms() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
-    let drv_orph = h.seed_drive("drv_orph", "acc1", "tok_1");
-    h.seed_task("task_orph", "drv_orph", "/MediaDrive/Movies");
+    h.seed_account("acc1").await;
+    let drv_orph = h.seed_drive("drv_orph", "acc1", "tok_1").await;
+    h.seed_task("task_orph", "drv_orph", "/MediaDrive/Movies").await;
 
     h.db.replace_drive_tree(
         &drv_orph,
@@ -128,8 +130,10 @@ async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_
             },
         ],
     )
+    .await
     .unwrap();
     h.db.refresh_drive_stats_and_token("drv_orph", "tok_1")
+        .await
         .unwrap();
 
     // Place both an expected STRM and an un-indexed "orphan" STRM on disk.
@@ -203,9 +207,9 @@ async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_
 #[tokio::test]
 async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
-    h.seed_drive("drv_app", "acc1", "tok_1");
-    h.seed_task("task_app", "drv_app", "/MediaDrive/Movies");
+    h.seed_account("acc1").await;
+    h.seed_drive("drv_app", "acc1", "tok_1").await;
+    h.seed_task("task_app", "drv_app", "/MediaDrive/Movies").await;
 
     // 1. Happy path: deletes both individual STRM and folder subtree, removes approval row.
     let movie_strm = h.strm_dir.join("MovieA.strm");
@@ -224,7 +228,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         delete_strm_paths: vec![movie_strm.to_string_lossy().to_string()],
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
     };
-    h.db.save_pending_approval(&happy_batch).unwrap();
+    h.db.save_pending_approval(&happy_batch).await.unwrap();
 
     let stats = h
         .coord
@@ -236,7 +240,10 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
     assert!(!movie_strm.exists());
     assert!(!show_dir.exists());
     assert!(
-        h.db.get_pending_approval("batch_happy").unwrap().is_none(),
+        h.db.get_pending_approval("batch_happy")
+            .await
+            .unwrap()
+            .is_none(),
         "approval row must be removed after successful deletion"
     );
 
@@ -262,7 +269,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         ],
         delete_folder_paths: Vec::new(),
     };
-    h.db.save_pending_approval(&fail_batch).unwrap();
+    h.db.save_pending_approval(&fail_batch).await.unwrap();
 
     let res = h.coord.approve_pending_batch("batch_partial_fail").await;
     assert!(
@@ -279,6 +286,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
     );
     assert!(
         h.db.get_pending_approval("batch_partial_fail")
+            .await
             .unwrap()
             .is_some(),
         "pending approval row MUST be retained in SQLite when local delete fails"
@@ -296,6 +304,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
     assert!(!locked_strm.exists());
     assert!(
         h.db.get_pending_approval("batch_partial_fail")
+            .await
             .unwrap()
             .is_none(),
         "pending approval row should be removed once retry succeeds"

@@ -1,0 +1,264 @@
+import { useState } from 'react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { ConfirmProvider } from './UiPrimitives';
+import { SystemSettingsPanel } from './SystemSettingsPanel';
+import { NotifyPipelinesPanel } from './NotifyPipelinesPanel';
+import { StoragePanel } from './StoragePanel';
+import { EmbyPluginPanel } from './EmbyPluginPanel';
+import type { AppConfig } from '../types';
+import {
+  installFetchRouter,
+  makeAccount,
+  makeConfig,
+  makeDrive,
+  makeOverview,
+  makeTask,
+} from '../test/fixtures';
+
+function buildAppRoutes(configOverride?: AppConfig) {
+  let currentConfig =
+    configOverride ??
+    makeConfig({
+      auth: { enabled: false, username: 'admin', password: '', api_token: '' },
+    });
+  return {
+    'GET /api/overview': () => makeOverview(),
+    'GET /api/config': () => currentConfig,
+    'PUT /api/config': (req: { body: AppConfig }) => {
+      currentConfig = req.body;
+      return currentConfig;
+    },
+    'GET /api/accounts': () => [makeAccount()],
+    'GET /api/pools': () => ({ pools: [], health: [], drive_roles: [] }),
+    'GET /api/drives': () => [makeDrive()],
+    'GET /api/tasks': () => [makeTask()],
+    'GET /api/approvals': () => [],
+    'GET /api/logs': () => [],
+    'GET /api/jobs/active': () => [],
+    'GET /api/dashboard/media': () => ({
+      emby_summaries: [],
+      recent_added: [],
+      recent_deleted: [],
+      generated_at: '2026-01-01T00:00:00Z',
+    }),
+  };
+}
+
+describe('Config panels draft tracking, sticky bar, discard, and JSON backup restore', () => {
+  afterEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('SystemSettingsPanel disables save when clean, shows sticky bar on edit, resets allowlistText on discard, and syncs on JSON backup restore', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const initialConfig = makeConfig({
+      server: {
+        ...makeConfig().server,
+        block_private_outbound: true,
+        outbound_allowlist: ['127.0.0.1', 'emby'],
+      },
+    });
+
+    function Wrapper() {
+      const [cfg, setCfg] = useState<AppConfig>(initialConfig);
+      return (
+        <ConfirmProvider>
+          <SystemSettingsPanel
+            config={cfg}
+            onSaveConfig={async (next) => {
+              // Simulate server normalizing response
+              setCfg(structuredClone(next));
+            }}
+            notify={notify}
+          />
+        </ConfirmProvider>
+      );
+    }
+
+    render(<Wrapper />);
+
+    // Clean state: header save button disabled, sticky bar hidden
+    const headerSaveBtn = screen.getByRole('button', { name: /保存当前设置/ });
+    expect(headerSaveBtn).toBeDisabled();
+    expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+
+    // Switch to network section and edit outbound allowlist
+    await user.click(screen.getByRole('button', { name: /网络代理与限流/ }));
+    const allowlistBox = screen.getByRole('textbox', { name: '出站内网白名单' });
+    expect(allowlistBox).toHaveValue('127.0.0.1\nemby');
+
+    await user.clear(allowlistBox);
+    await user.type(allowlistBox, '10.0.0.1\n192.168.1.0/24');
+
+    // Dirty state: header save enabled, sticky bar visible, beforeunload active
+    expect(headerSaveBtn).toBeEnabled();
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    expect(within(stickyBar).getByText('当前页面有未保存的修改')).toBeInTheDocument();
+
+    const unloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+
+    // Clicking 放弃修改 restores both draft and allowlistText and hides sticky bar
+    await user.click(within(stickyBar).getByRole('button', { name: '放弃修改' }));
+    expect(allowlistBox).toHaveValue('127.0.0.1\nemby');
+    expect(headerSaveBtn).toBeDisabled();
+    expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+
+    const cleanUnloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnloadEvent);
+    expect(cleanUnloadEvent.defaultPrevented).toBe(false);
+
+    // JSON backup restore updates both draft and allowlistText from saved response
+    await user.click(screen.getByRole('button', { name: /配置备份与恢复/ }));
+    const restoredConfig = makeConfig({
+      auth: { ...initialConfig.auth, username: 'restored_ops' },
+      server: {
+        ...initialConfig.server,
+        block_private_outbound: true,
+        outbound_allowlist: ['172.16.0.0/12', 'plex'],
+      },
+    });
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([JSON.stringify(restoredConfig)], 'backup.json', {
+      type: 'application/json',
+    });
+    await user.upload(fileInput, file);
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('success', '配置已恢复');
+    });
+
+    // Verify restored draft & allowlistText are synced and clean
+    await user.click(screen.getByRole('button', { name: /常规与访问鉴权/ }));
+    expect(screen.getByLabelText('管理员账号')).toHaveValue('restored_ops');
+    await user.click(screen.getByRole('button', { name: /网络代理与限流/ }));
+    expect(screen.getByRole('textbox', { name: '出站内网白名单' })).toHaveValue(
+      '172.16.0.0/12\nplex'
+    );
+    expect(screen.queryByRole('region', { name: '未保存修改操作栏' })).not.toBeInTheDocument();
+  });
+
+  it('NotifyPipelinesPanel, StoragePanel (shared_regex), and EmbyPluginPanel (webhook) track dirty state and discard cleanly', async () => {
+    const user = userEvent.setup();
+    const cfg = makeConfig();
+    const onSaveConfig = vi.fn(async () => {});
+    const notify = vi.fn();
+
+    // 1. NotifyPipelinesPanel
+    const notifyView = render(
+      <ConfirmProvider>
+        <NotifyPipelinesPanel config={cfg} onSaveConfig={onSaveConfig} notify={notify} />
+      </ConfirmProvider>
+    );
+    const notifySaveBtn = screen.getByRole('button', { name: /保存配置/ });
+    expect(notifySaveBtn).toBeDisabled();
+    const chatIdInput = screen.getByLabelText(/Chat ID/);
+    await user.type(chatIdInput, '-100999');
+    expect(notifySaveBtn).toBeEnabled();
+    const notifyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(notifyBar).getByRole('button', { name: '放弃修改' }));
+    expect(chatIdInput).toHaveValue('');
+    expect(notifySaveBtn).toBeDisabled();
+    notifyView.unmount();
+
+    // 2. StoragePanel (shared_regex)
+    const storageView = render(
+      <ConfirmProvider>
+        <StoragePanel config={cfg} onSaveConfig={onSaveConfig} notify={notify} />
+      </ConfirmProvider>
+    );
+    await user.click(screen.getByRole('tab', { name: /Rclone 全局正则映射/ }));
+    const storageSaveBtn = screen.getByRole('button', { name: /保存规则/ });
+    expect(storageSaveBtn).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /添加正则规则/ }));
+    expect(storageSaveBtn).toBeEnabled();
+    const storageBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(storageBar).getByRole('button', { name: '放弃修改' }));
+    expect(storageSaveBtn).toBeDisabled();
+    storageView.unmount();
+
+    // 3. EmbyPluginPanel (webhook)
+    const embyView = render(
+      <ConfirmProvider>
+        <EmbyPluginPanel config={cfg} tasks={[]} onSaveConfig={onSaveConfig} notify={notify} />
+      </ConfirmProvider>
+    );
+    await user.click(screen.getByRole('tab', { name: /Webhook 回调与同步删除/ }));
+    const embySaveBtn = screen.getByRole('button', { name: /保存配置/ });
+    expect(embySaveBtn).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '重置密钥' }));
+    expect(embySaveBtn).toBeEnabled();
+    const embyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(embyBar).getByRole('button', { name: '放弃修改' }));
+    expect(embySaveBtn).toBeDisabled();
+    embyView.unmount();
+  });
+
+  it('guards sidebar tab switches, browser Back navigation, and beforeunload when SystemSettingsPanel is dirty', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    installFetchRouter(buildAppRoutes());
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Navigate to System Settings
+    const settingsNavBtn = await screen.findByRole('button', { name: /系统设置/ });
+    await user.click(settingsNavBtn);
+
+    const adminInput = await screen.findByLabelText('管理员账号');
+    await user.clear(adminInput);
+    await user.type(adminInput, 'admin_ops');
+
+    // Sidebar amber dot & sticky bar appear, beforeunload prevents unload
+    expect(screen.getByTestId('sidebar-unsaved-dot')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    // Attempt sidebar tab switch -> ConfirmDialog appears
+    await user.click(screen.getByRole('button', { name: /仪表盘/ }));
+    expect(await screen.findByText('离开当前页面？')).toBeInTheDocument();
+    expect(
+      screen.getByText('系统设置中有未保存的修改。如果现在切换页面，这些修改将会丢失。')
+    ).toBeInTheDocument();
+
+    // Cancel -> stays on System Settings with edits intact
+    await user.click(screen.getByRole('button', { name: '留在当前页' }));
+    expect(screen.getByLabelText('管理员账号')).toHaveValue('admin_ops');
+    expect(window.location.pathname).toBe('/settings');
+
+    // Simulate browser Back button (popstate to '/') -> ConfirmDialog appears
+    window.history.replaceState({}, '', '/');
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(await screen.findByText('离开当前页面？')).toBeInTheDocument();
+
+    // Cancel browser Back -> restores URL back to /settings and keeps edits
+    await user.click(screen.getByRole('button', { name: '留在当前页' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/settings');
+    });
+    expect(screen.getByLabelText('管理员账号')).toHaveValue('admin_ops');
+
+    // Confirm sidebar leave -> navigates to Dashboard and removes beforeunload listener
+    await user.click(screen.getByRole('button', { name: /仪表盘/ }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改并离开' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('管理员账号')).not.toBeInTheDocument();
+    });
+
+    const cleanUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+});

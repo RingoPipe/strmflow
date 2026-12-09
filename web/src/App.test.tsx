@@ -69,14 +69,30 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       </ConfirmProvider>
     );
 
-    // 401 during bootstrap triggers the login screen
-    expect(await screen.findByText('StrmFlow 登录')).toBeInTheDocument();
+    // 401 during bootstrap triggers the login screen with main landmark and h1 heading
+    const loginHeading = await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' });
+    expect(loginHeading).toBeInTheDocument();
+    const loginMain = screen.getByRole('main');
+    expect(loginMain).toContainElement(loginHeading);
 
-    // Failed login shows error message and purges any legacy token
-    const passInput = screen.getByPlaceholderText('密码');
+    // Before login error, credential inputs are valid and do not reference a missing error ID
+    const userInput = screen.getByLabelText('用户名');
+    const passInput = screen.getByLabelText('密码');
+    expect(userInput).toHaveAttribute('aria-invalid', 'false');
+    expect(passInput).toHaveAttribute('aria-invalid', 'false');
+    expect(userInput).not.toHaveAttribute('aria-describedby');
+    expect(passInput).not.toHaveAttribute('aria-describedby');
+
+    // Failed login shows alert banner, binds inputs via aria-invalid/aria-describedby, and purges legacy token
     await user.type(passInput, 'wrong-pass');
     await user.click(screen.getByRole('button', { name: '登录' }));
-    expect(await screen.findByText('用户名或密码错误')).toBeInTheDocument();
+    const errAlert = await screen.findByRole('alert');
+    expect(errAlert).toHaveTextContent('用户名或密码错误');
+    expect(errAlert.id).toBeTruthy();
+    expect(userInput).toHaveAttribute('aria-invalid', 'true');
+    expect(passInput).toHaveAttribute('aria-invalid', 'true');
+    expect(userInput).toHaveAttribute('aria-describedby', errAlert.id);
+    expect(passInput).toHaveAttribute('aria-describedby', errAlert.id);
     expect(localStorage.getItem('strmflow_token')).toBeNull();
 
     // Successful login leaves auth gate and opens cookie-authenticated SSE to /api/events
@@ -105,6 +121,32 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     expect(calls.some((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toBe(true);
     const lastEs = MockEventSource.instances[MockEventSource.instances.length - 1];
     expect(lastEs.closed).toBe(true);
+  });
+
+  it('exposes ViewSkeleton as a busy status live region during initial bootstrap loading', async () => {
+    let resolveConfig!: (value: ReturnType<typeof makeConfig>) => void;
+    const pendingConfig = new Promise<ReturnType<typeof makeConfig>>((resolve) => {
+      resolveConfig = resolve;
+    });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => pendingConfig,
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    const loadingStatus = await screen.findByRole('status', { name: '加载中' });
+    expect(loadingStatus).toHaveAttribute('aria-busy', 'true');
+    expect(loadingStatus).toHaveAttribute('aria-label', '加载中');
+
+    resolveConfig(makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } }));
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
   });
 
   it('opens circuit-breaker modal and supports approving and rejecting pending deletion batches', async () => {

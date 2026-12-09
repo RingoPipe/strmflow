@@ -182,6 +182,10 @@ async fn main() -> Result<()> {
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(strmflow::api::LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::LOGIN_VERIFY_CONCURRENCY,
+        )),
         metrics_handle,
         metrics_overrides: MetricsRuntimeOverrides {
             enabled: args.metrics_enabled,
@@ -264,7 +268,7 @@ async fn main() -> Result<()> {
     coord.shutdown_log_writer().await;
 
     // 5. Checkpoint SQLite WAL so restarted containers see a clean, truncated WAL.
-    match db.run_blocking(|db| db.checkpoint_wal()).await {
+    match db.checkpoint_wal().await {
         Ok((busy, log_frames, checkpointed_frames)) => {
             tracing::info!(
                 "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
@@ -379,13 +383,6 @@ fn spawn_background_schedulers(
             }
             while scheduled_tasks.try_join_next().is_some() {}
 
-            strmflow::workflow::tick_cron_workflows(
-                &coord,
-                &mut fired_cron_minutes,
-                &shutdown_rx,
-                &mut scheduled_tasks,
-            );
-
             // Scheduled log retention cleanup based on LoggingConfig.cleanup_cron
             let logging_cfg = coord.logging_config();
             let now_local = chrono::Local::now();
@@ -417,15 +414,29 @@ fn spawn_background_schedulers(
                     },
                 );
             }
+
             let Ok(cfg) = coord.db.load_config() else {
                 continue;
             };
-            let Ok(tasks) = coord.db.list_tasks() else {
+            let Ok((workflows, tasks, drives)) = coord
+                .db
+                .run_blocking(|db| {
+                    let workflows = db.list_workflows()?;
+                    let tasks = db.list_tasks()?;
+                    let drives = db.list_drives()?;
+                    Ok((workflows, tasks, drives))
+                })
+                .await
+            else {
                 continue;
             };
-            let Ok(drives) = coord.db.list_drives() else {
-                continue;
-            };
+            strmflow::workflow::tick_cron_workflows_with_loaded(
+                &coord,
+                workflows,
+                &mut fired_cron_minutes,
+                &shutdown_rx,
+                &mut scheduled_tasks,
+            );
 
             let now = Instant::now();
 
@@ -767,7 +778,7 @@ mod tests {
         let db = Database::open(&tmp.path().join("hc_live.db")).unwrap();
         let mut cfg = db.load_config().unwrap();
         cfg.auth.enabled = true;
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db,
@@ -782,6 +793,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(strmflow::api::LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                strmflow::api::LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: strmflow::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),

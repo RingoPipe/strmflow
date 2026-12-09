@@ -153,7 +153,7 @@ pub(super) async fn test_alist(
             body_snippet = %truncate_body_for_log(&txt, 256),
             "Alist test returned non-success status"
         );
-        bail!("Alist HTTP {}", status);
+        bail!("Alist [{}] 连接失败 (HTTP {})", target.name, status.as_u16());
     }
     let val: serde_json::Value = resp.json().await.unwrap_or_default();
     let ver = val
