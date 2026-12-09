@@ -453,25 +453,29 @@ export function WorkflowsPanel({
 
   const connectNodes = useCallback(
     (source: string, sourcePort: string, target: string) => {
-      if (!source || !target || source === target) return;
-      let added = false;
+      if (!draft || !source || !target || source === target) return;
+      const targetNode = draft.nodes.find((n) => n.id === target);
+      if (!targetNode || isTriggerNode(targetNode.kind)) return;
+      const exists = draft.edges.some(
+        (e) => e.source === source && e.source_port === sourcePort && e.target === target
+      );
+      if (exists) return;
       setDraft((prev) => {
         if (!prev) return null;
-        const targetNode = prev.nodes.find((n) => n.id === target);
-        if (!targetNode || isTriggerNode(targetNode.kind)) return prev;
-        const exists = prev.edges.some(
+        const prevTarget = prev.nodes.find((n) => n.id === target);
+        if (!prevTarget || isTriggerNode(prevTarget.kind)) return prev;
+        const prevExists = prev.edges.some(
           (e) => e.source === source && e.source_port === sourcePort && e.target === target
         );
-        if (exists) return prev;
-        added = true;
+        if (prevExists) return prev;
         return {
           ...prev,
           edges: [...prev.edges, { id: uid('e'), source, source_port: sourcePort, target }],
         };
       });
-      if (added) setDirty(true);
+      setDirty(true);
     },
-    []
+    [draft]
   );
 
   const deleteEdgeById = useCallback(

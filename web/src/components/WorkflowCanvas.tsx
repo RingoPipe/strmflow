@@ -436,13 +436,20 @@ export function WorkflowCanvas({
 
   const panBy = useCallback(
     (dx: number, dy: number, directionLabel: string) => {
-      setPan((prev) => {
-        const next = { x: prev.x + dx, y: prev.y + dy };
-        announce(`${directionLabel}，当前偏移 (${Math.round(next.x)}, ${Math.round(next.y)})`);
-        return next;
-      });
+      const next = { x: pan.x + dx, y: pan.y + dy };
+      setPan(next);
+      announce(`${directionLabel}，当前偏移 (${Math.round(next.x)}, ${Math.round(next.y)})`);
     },
-    [announce]
+    [pan, announce]
+  );
+
+  const zoomBy = useCallback(
+    (delta: number) => {
+      const next = Math.max(0.45, Math.min(1.6, Number((zoom + delta).toFixed(2))));
+      setZoom(next);
+      announce(`画布缩放 ${Math.round(next * 100)}%`);
+    },
+    [zoom, announce]
   );
 
   const fitView = useCallback(() => {
@@ -618,18 +625,10 @@ export function WorkflowCanvas({
           panBy(-step, 0, '向右平移画布');
         } else if (e.key === '+' || e.key === '=') {
           e.preventDefault();
-          setZoom((z) => {
-            const next = Math.min(1.6, Number((z + 0.1).toFixed(2)));
-            announce(`画布缩放 ${Math.round(next * 100)}%`);
-            return next;
-          });
+          zoomBy(0.1);
         } else if (e.key === '-' || e.key === '_') {
           e.preventDefault();
-          setZoom((z) => {
-            const next = Math.max(0.45, Number((z - 0.1).toFixed(2)));
-            announce(`画布缩放 ${Math.round(next * 100)}%`);
-            return next;
-          });
+          zoomBy(-0.1);
         } else if (e.key === '0') {
           e.preventDefault();
           fitView();
@@ -676,13 +675,7 @@ export function WorkflowCanvas({
           type="button"
           title="缩小"
           aria-label="缩小画布"
-          onClick={() =>
-            setZoom((z) => {
-              const next = Math.max(0.45, Number((z - 0.1).toFixed(2)));
-              announce(`画布缩放 ${Math.round(next * 100)}%`);
-              return next;
-            })
-          }
+          onClick={() => zoomBy(-0.1)}
           className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <ZoomOut className="h-3.5 w-3.5" />
@@ -694,13 +687,7 @@ export function WorkflowCanvas({
           type="button"
           title="放大"
           aria-label="放大画布"
-          onClick={() =>
-            setZoom((z) => {
-              const next = Math.min(1.6, Number((z + 0.1).toFixed(2)));
-              announce(`画布缩放 ${Math.round(next * 100)}%`);
-              return next;
-            })
-          }
+          onClick={() => zoomBy(0.1)}
           className="p-1 rounded hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <ZoomIn className="h-3.5 w-3.5" />
