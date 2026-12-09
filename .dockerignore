@@ -1,7 +1,15 @@
+.git
+.gitignore
 target
 web/node_modules
 web/dist
+web/tsconfig.tsbuildinfo
+vendor/sqlite3_win64
 data
 *.db
 *.db-wal
 *.db-shm
+*.md
+build.sh
+build.ps1
+docker-compose.yml
