@@ -1,4 +1,4 @@
-import { AlertTriangle, Eye, Loader2, Play, Square, Trash2 } from 'lucide-react';
+import { AlertTriangle, Eye, Loader2, Play, Square } from 'lucide-react';
 import type { AccountPool, GoogleAccount, SizeMismatchPolicy } from '../../types';
 import { StreamPolicyField } from '../StreamPolicyField';
 import {
@@ -6,13 +6,11 @@ import {
   FormRow,
   Modal,
   Switch,
-  btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
   selectCls,
 } from '../UiPrimitives';
-import { formatBytes } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
 export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
@@ -23,7 +21,6 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
     accountDriveRoles,
     activeJobs,
     dupDriveId,
-    dupSummary,
     showDedupeModal,
     setShowDedupeModal,
     dedupeOpts,

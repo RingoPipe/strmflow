@@ -26,6 +26,7 @@ import {
   scopeModeToOAuthPerms,
   type OAuthPermSelection,
 } from '../oauthScopeHelpers';
+import { getErrorMessage } from '../../../utils/error';
 
 export function AddAccountModal({
   config,
@@ -108,8 +109,8 @@ export function AddAccountModal({
       const res = await api.generateOAuthUrl(buildAddOAuthDraft());
       window.open(res.url, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -127,8 +128,8 @@ export function AddAccountModal({
       onClose();
       notify('success', `已绑定账号 ${acc.email || acc.name}`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -146,8 +147,8 @@ export function AddAccountModal({
       onClose();
       notify('success', `导入账号 ${res.accounts_added} 个，共享盘 ${res.drives_added} 个`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -169,8 +170,8 @@ export function AddAccountModal({
       onClose();
       notify('success', '账号已保存');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }

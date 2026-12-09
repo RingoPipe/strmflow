@@ -1,5 +1,5 @@
 use super::NodeExecOutput;
-use crate::engine::SyncCoordinator;
+use crate::engine::{JobControl, SyncCoordinator};
 use crate::models::{
     DriveDedupeOptions, DuplicateStrmPolicy, SizeMismatchPolicy, SyncTriggerMode,
 };
@@ -9,6 +9,7 @@ use serde_json::Value;
 pub(crate) async fn exec_drive_pull_tree(
     coord: &SyncCoordinator,
     cfg: &Value,
+    ctrl: &JobControl,
 ) -> Result<NodeExecOutput> {
     let drive_id = cfg
         .get("drive_id")
@@ -18,7 +19,9 @@ pub(crate) async fn exec_drive_pull_tree(
     if drive_id.is_empty() {
         bail!("未配置目标网盘 drive_id");
     }
-    let drv = coord.pull_drive_full_tree(drive_id).await?;
+    let drv = coord
+        .pull_drive_full_tree_with_control(drive_id, Some(ctrl))
+        .await?;
     Ok(NodeExecOutput::with_summary(format!(
         "目录树拉取完成：{}（{} 节点）",
         drv.drive_name, drv.total_nodes
@@ -28,6 +31,7 @@ pub(crate) async fn exec_drive_pull_tree(
 pub(crate) async fn exec_drive_incremental(
     coord: &SyncCoordinator,
     cfg: &Value,
+    ctrl: &JobControl,
 ) -> Result<NodeExecOutput> {
     let drive_id = cfg
         .get("drive_id")
@@ -42,7 +46,7 @@ pub(crate) async fn exec_drive_incremental(
         bail!("未配置目标网盘 drive_id");
     }
     let reps = coord
-        .run_drive_incremental_sync(drive_id, "WorkflowIncremental", dry_run)
+        .run_drive_incremental_sync_with_control(drive_id, "WorkflowIncremental", dry_run, Some(ctrl))
         .await?;
     let c: usize = reps.iter().map(|r| r.strm_created).sum();
     let d: usize = reps.iter().map(|r| r.strm_deleted).sum();
@@ -121,6 +125,7 @@ fn parse_dedupe_options(cfg: &Value) -> DriveDedupeOptions {
 pub(crate) async fn exec_drive_dedupe(
     coord: &SyncCoordinator,
     cfg: &Value,
+    ctrl: &JobControl,
 ) -> Result<NodeExecOutput> {
     let drive_id = cfg
         .get("drive_id")
@@ -131,7 +136,9 @@ pub(crate) async fn exec_drive_dedupe(
         bail!("未配置目标网盘 drive_id");
     }
     let opts = parse_dedupe_options(cfg);
-    let rep = coord.reconcile_drive_duplicates(drive_id, &opts).await?;
+    let rep = coord
+        .reconcile_drive_duplicates_with_control(drive_id, &opts, Some(ctrl))
+        .await?;
     let ops = rep.dirs_merged
         + rep.identical_files_trashed
         + rep.mismatch_files_trashed
@@ -166,6 +173,7 @@ async fn exec_task_sync_incremental(
     coord: &SyncCoordinator,
     task_id: &str,
     dry_run: bool,
+    ctrl: &JobControl,
 ) -> Result<NodeExecOutput> {
     let task = coord
         .db
@@ -175,7 +183,12 @@ async fn exec_task_sync_incremental(
         bail!("该任务未绑定网盘，无法执行增量同步");
     }
     let reps = coord
-        .run_drive_incremental_sync(&task.drive_id, "WorkflowIncremental", dry_run)
+        .run_drive_incremental_sync_with_control(
+            &task.drive_id,
+            "WorkflowIncremental",
+            dry_run,
+            Some(ctrl),
+        )
         .await?;
     let matched = reps.into_iter().find(|r| r.task_id == task.id);
     let (c, d, m) = matched
@@ -209,6 +222,7 @@ async fn exec_task_sync_full(
     mode: SyncTriggerMode,
     dry_run: bool,
     cfg: &Value,
+    ctrl: &JobControl,
 ) -> Result<NodeExecOutput> {
     let dup_policy = match cfg
         .get("duplicate_policy")
@@ -219,7 +233,14 @@ async fn exec_task_sync_full(
         _ => DuplicateStrmPolicy::Skip,
     };
     let rep = coord
-        .run_task_full_sync_with_policy(task_id, mode, false, dry_run, dup_policy)
+        .run_task_full_sync_with_policy_and_control(
+            task_id,
+            mode,
+            false,
+            dry_run,
+            dup_policy,
+            Some(ctrl),
+        )
         .await?;
     let changed = rep.strm_created
         + rep.strm_deleted
@@ -257,6 +278,7 @@ async fn exec_task_sync_full(
 pub(crate) async fn exec_task_sync(
     coord: &SyncCoordinator,
     cfg: &Value,
+    ctrl: &JobControl,
 ) -> Result<NodeExecOutput> {
     let task_id = cfg
         .get("task_id")
@@ -280,8 +302,8 @@ pub(crate) async fn exec_task_sync(
         _ => SyncTriggerMode::FullTree,
     };
     if mode == SyncTriggerMode::IncrementalApi {
-        exec_task_sync_incremental(coord, task_id, dry_run).await
+        exec_task_sync_incremental(coord, task_id, dry_run, ctrl).await
     } else {
-        exec_task_sync_full(coord, task_id, mode, dry_run, cfg).await
+        exec_task_sync_full(coord, task_id, mode, dry_run, cfg, ctrl).await
     }
 }

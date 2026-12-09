@@ -11,7 +11,6 @@ import {
   Loader2,
   Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
   ShieldOff,
@@ -25,7 +24,6 @@ import {
   btnDangerCls,
   btnGhostCls,
   btnPrimaryCls,
-  btnSecondaryCls,
   tableTdCls,
   tableThCls,
 } from '../UiPrimitives';

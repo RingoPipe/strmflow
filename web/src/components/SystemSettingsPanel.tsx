@@ -17,6 +17,7 @@ import {
   selectCls,
   useConfirm,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 type SettingsSection = 'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'backup';
 
@@ -63,8 +64,8 @@ export function SystemSettingsPanel({
     try {
       await onSaveConfig(draft);
       notify('success', '系统设置已保存');
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -664,8 +665,8 @@ export function SystemSettingsPanel({
                       setDraft(parsed);
                       await onSaveConfig(parsed);
                       notify('success', '配置已恢复');
-                    } catch (err: any) {
-                      notify('error', err.message);
+                    } catch (err: unknown) {
+                      notify('error', getErrorMessage(err));
                     }
                   };
                   r.readAsText(f);

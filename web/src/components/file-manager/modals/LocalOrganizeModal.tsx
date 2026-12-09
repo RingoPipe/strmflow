@@ -7,6 +7,7 @@ import {
   btnDangerCls,
   btnSecondaryCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({
   rootPath,
@@ -42,8 +43,8 @@ export function LocalOrganizeModal({
         notify('success', `本地目录整理完成：已清理 ${res.deleted_total} 项`);
         onDone();
       }
-    } catch (e: any) {
-      notify('error', e.message || '目录整理失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '目录整理失败'));
     } finally {
       setLoading(false);
       setExecuting(false);

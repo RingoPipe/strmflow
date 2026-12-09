@@ -24,6 +24,7 @@ import {
   inputCls,
   selectCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 type SyncPresetKey = 'task' | 'standard' | 'strm_only' | 'force_overwrite';
 
@@ -293,8 +294,8 @@ export function SyncCloudModal({
         }
         onDone?.();
       }
-    } catch (e: any) {
-      notify('error', e.message || '同步失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '同步失败'));
       dispatch({ type: 'SYNC_ERROR' });
     }
   };

@@ -5,10 +5,10 @@ import type {
   AccountPool,
   DriveRecord,
   GoogleAccount,
-  PoolScheduleStrategy,
 } from '../../types';
 import { api } from '../../api';
 import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
+import { getErrorMessage } from '../../utils/error';
 
 export interface UseAccountPoolsParams {
   accounts: GoogleAccount[];
@@ -119,8 +119,8 @@ export function useAccountPools({
         return;
       }
       setCopyEmailsModal({ poolName: pool.name, emails: res.emails });
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setLoadingCopyPoolId('');
     }
@@ -137,8 +137,8 @@ export function useAccountPools({
       notify('info', `已删除号池「${deletingPool.name}」${extra}`);
       setDeletingPool(null);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '删除号池失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '删除号池失败'));
     } finally {
       setDeletingPoolBusy(false);
     }
@@ -186,8 +186,8 @@ export function useAccountPools({
       notify('success', `号池「${editingPool.name.trim()}」已保存`);
       setEditingPool(null);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '保存号池失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '保存号池失败'));
     } finally {
       setSaving(false);
     }
@@ -205,8 +205,8 @@ export function useAccountPools({
         notify('error', `测活完成：正常 ${res.ok_count}，异常 ${res.total - res.ok_count}`);
       }
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '批量测活失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '批量测活失败'));
     } finally {
       setTestingPoolId('');
     }
@@ -217,8 +217,8 @@ export function useAccountPools({
       await api.resetPoolHealth(pool.id);
       notify('info', `已重置「${pool.name}」内全部账号的冷却与异常状态`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '重置失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '重置失败'));
     }
   };
 
@@ -237,8 +237,8 @@ export function useAccountPools({
         `权限检测完成（${res.drives_probed} 盘）：${desc}`
       );
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '检测网盘权限失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '检测网盘权限失败'));
     } finally {
       setProbingRolesPoolId('');
     }

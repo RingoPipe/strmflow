@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { PathRule, RegexMappingRule } from '../types';
 import { api } from '../api';
+import { getErrorMessage } from '../utils/error';
 
 export const inputCls =
   'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder:text-ink-subtle shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
@@ -1048,8 +1049,8 @@ export function RegexRulesEditor({
         rules,
       });
       setPreviewOut(res);
-    } catch (e: any) {
-      setPreviewErr(e.message || String(e));
+    } catch (e: unknown) {
+      setPreviewErr(getErrorMessage(e));
     }
   };
 
