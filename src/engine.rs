@@ -225,6 +225,7 @@ pub struct SyncCoordinator {
     active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
     job_controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    drain_notify: Arc<tokio::sync::Notify>,
 }
 
 pub struct ActiveJobGuard {
@@ -232,6 +233,7 @@ pub struct ActiveJobGuard {
     jobs: Arc<Mutex<Vec<ActiveJob>>>,
     controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
     control: Arc<JobControl>,
+    drain_notify: Arc<tokio::sync::Notify>,
 }
 
 impl ActiveJobGuard {
@@ -248,6 +250,7 @@ impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
         self.jobs.lock().retain(|j| j.id != self.id);
         self.controls.lock().remove(&self.id);
+        self.drain_notify.notify_waiters();
     }
 }
 
@@ -549,6 +552,7 @@ impl SyncCoordinator {
             active_jobs: Arc::new(Mutex::new(Vec::new())),
             job_controls: Arc::new(Mutex::new(HashMap::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            drain_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -558,6 +562,7 @@ impl SyncCoordinator {
 
     pub fn unmark_workflow_running(&self, wf_id: &str) {
         self.running_workflows.lock().remove(wf_id);
+        self.drain_notify.notify_waiters();
     }
 
     pub fn begin_job(
@@ -596,6 +601,7 @@ impl SyncCoordinator {
             jobs: self.active_jobs.clone(),
             controls: self.job_controls.clone(),
             control,
+            drain_notify: self.drain_notify.clone(),
         }
     }
 
@@ -689,6 +695,56 @@ impl SyncCoordinator {
             format!("已请求安全停止任务 '{}'，等待当前步骤结束...", target_name),
         );
         Ok(())
+    }
+
+    pub fn cancel_all_active_jobs(&self) -> usize {
+        let controls: Vec<Arc<JobControl>> = self.job_controls.lock().values().cloned().collect();
+        {
+            let mut jobs = self.active_jobs.lock();
+            for job in jobs.iter_mut() {
+                job.state = "cancelling".to_string();
+                job.phase = "正在安全停止...".to_string();
+            }
+        }
+        let count = controls.len();
+        for ctrl in controls {
+            ctrl.cancel();
+        }
+        count
+    }
+
+    pub fn has_active_work(&self) -> bool {
+        !self.active_jobs.lock().is_empty() || !self.running_workflows.lock().is_empty()
+    }
+
+    pub async fn wait_for_drain(&self, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, async {
+            loop {
+                if !self.has_active_work() {
+                    return;
+                }
+                let notified = self.drain_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !self.has_active_work() {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    pub async fn shutdown_drain(&self, timeout: Duration) -> bool {
+        let cancelled = self.cancel_all_active_jobs();
+        if cancelled > 0 {
+            tracing::info!(
+                "Requested cooperative cancellation for {} active job(s) during shutdown",
+                cancelled
+            );
+        }
+        self.wait_for_drain(timeout).await
     }
 
     pub fn update_job_progress(
@@ -12831,5 +12887,45 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_shutdown_drain_cancels_active_jobs_and_waits_for_workflows() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("drain_test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        // 1. Cooperative cancellation + workflow completion drains cleanly before timeout.
+        let guard = coord.begin_job("task_sync", "t1", "Task 1", "Sync", "Running");
+        let ctrl = guard.control();
+        assert!(coord.try_mark_workflow_running("wf-drain-1"));
+        assert!(coord.has_active_work());
+
+        let coord_bg = coord.clone();
+        let worker = tokio::spawn(async move {
+            ctrl.cancelled().await;
+            drop(guard);
+            coord_bg.unmark_workflow_running("wf-drain-1");
+        });
+
+        let drained = coord.shutdown_drain(Duration::from_secs(2)).await;
+        assert!(drained, "shutdown_drain should succeed once cooperative worker exits");
+        assert!(!coord.has_active_work());
+        worker.await.unwrap();
+
+        // 2. If a job refuses to exit, shutdown_drain returns false after bounded timeout.
+        let _stuck_guard = coord.begin_job("task_sync", "t2", "Task 2", "Sync", "Stuck");
+        assert!(coord.has_active_work());
+        let drained_stuck = coord.shutdown_drain(Duration::from_millis(50)).await;
+        assert!(
+            !drained_stuck,
+            "shutdown_drain must respect bounded timeout when a job does not exit"
+        );
+        assert!(
+            _stuck_guard.control().is_cancelled(),
+            "stuck job should still have been signalled for cancellation"
+        );
     }
 }
