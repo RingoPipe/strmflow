@@ -13,12 +13,13 @@ import {
   btnSecondaryCls,
 } from './UiPrimitives';
 import type { AppDomainKey } from '../hooks/useAppDomains';
-import { DedupeModal } from './drives/DedupeModal';
-import { DirectoryTreeBrowser } from './drives/DirectoryTreeBrowser';
-import { DriveAddImportModals } from './drives/DriveAddImportModals';
-import { DriveEditModal } from './drives/DriveEditModal';
-import { DriveTableSection } from './drives/DriveTableSection';
-import { DuplicatesTabSection } from './drives/DuplicatesTabSection';
+import { AddDriveModal } from './drives/AddDriveModal';
+import { DriveDedupeModal } from './drives/DriveDedupeModal';
+import { DriveDuplicatesTab } from './drives/DriveDuplicatesTab';
+import { DrivesListTab } from './drives/DrivesListTab';
+import { DriveTreeTab } from './drives/DriveTreeTab';
+import { EditDriveModal } from './drives/EditDriveModal';
+import { ImportBenchDbModal } from './drives/ImportBenchDbModal';
 import { useDriveTree } from './drives/useDriveTree';
 
 export function DrivesPanel({
@@ -120,14 +121,15 @@ export function DrivesPanel({
       />
 
       <div key={ctrl.subTab} className="animate-tab-enter">
-        {ctrl.subTab === 'list' && <DriveTableSection ctrl={ctrl} />}
-        {ctrl.subTab === 'tree' && <DirectoryTreeBrowser ctrl={ctrl} />}
-        {ctrl.subTab === 'duplicates' && <DuplicatesTabSection ctrl={ctrl} />}
+        {ctrl.subTab === 'list' && <DrivesListTab ctrl={ctrl} />}
+        {ctrl.subTab === 'tree' && <DriveTreeTab ctrl={ctrl} />}
+        {ctrl.subTab === 'duplicates' && <DriveDuplicatesTab ctrl={ctrl} />}
       </div>
 
-      <DriveAddImportModals ctrl={ctrl} />
-      <DriveEditModal ctrl={ctrl} />
-      <DedupeModal ctrl={ctrl} />
+      <AddDriveModal ctrl={ctrl} />
+      <ImportBenchDbModal ctrl={ctrl} />
+      <EditDriveModal ctrl={ctrl} />
+      <DriveDedupeModal ctrl={ctrl} />
     </div>
   );
 }

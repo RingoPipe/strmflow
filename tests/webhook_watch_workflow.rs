@@ -35,7 +35,11 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
         coord: h.coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        metrics_handle: strmflow::metrics::install_prometheus_recorder()
+            .expect("install prometheus recorder"),
+        metrics_overrides: strmflow::metrics::MetricsRuntimeOverrides::default(),
         import_root: h.temp_dir.path().to_path_buf(),
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             SYNC_ALL_INCREMENTAL_CONCURRENCY,

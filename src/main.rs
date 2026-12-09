@@ -14,6 +14,7 @@ use strmflow::engine::{
 };
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
+use strmflow::metrics::MetricsRuntimeOverrides;
 use strmflow::models::SyncTriggerMode;
 use tokio::time::{Instant, MissedTickBehavior};
 use tower_http::compression::CompressionLayer;
@@ -37,6 +38,22 @@ struct CliArgs {
     /// Log level (`debug`, `info`, `warn`, `error`)
     #[arg(long, env = "STRMFLOW_LOG_LEVEL", default_value = "info")]
     log_level: String,
+
+    /// Enable or disable the Prometheus `/metrics` endpoint (overrides ServerConfig)
+    #[arg(long, env = "STRMFLOW_METRICS_ENABLED")]
+    metrics_enabled: Option<bool>,
+
+    /// Dedicated bearer token required to scrape `/metrics` (overrides ServerConfig; falls back to auth.api_token when auth is enabled)
+    #[arg(long, env = "STRMFLOW_METRICS_TOKEN")]
+    metrics_token: Option<String>,
+
+    /// Restrict `/metrics` scrapes to loopback peer addresses only (defaults to true in ServerConfig)
+    #[arg(long, env = "STRMFLOW_METRICS_LOOPBACK_ONLY")]
+    metrics_loopback_only: Option<bool>,
+
+    /// Comma-separated base directories allowed to be added as local file manager roots
+    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
+    allowed_local_roots: Vec<PathBuf>,
 }
 
 #[tokio::main]
@@ -49,6 +66,8 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    let metrics_handle = strmflow::metrics::install_prometheus_recorder()?;
+
     std::fs::create_dir_all(&args.data_dir)?;
     let import_root = std::fs::canonicalize(&args.data_dir)?;
     let db_path = args.data_dir.join("strmflow.db");
@@ -60,7 +79,8 @@ async fn main() -> Result<()> {
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+        .with_allowed_local_roots(args.allowed_local_roots.clone());
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     spawn_background_schedulers(coord.clone());
@@ -69,7 +89,14 @@ async fn main() -> Result<()> {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        metrics_handle,
+        metrics_overrides: MetricsRuntimeOverrides {
+            enabled: args.metrics_enabled,
+            token: args.metrics_token,
+            loopback_only: args.metrics_loopback_only,
+        },
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -90,9 +117,12 @@ async fn main() -> Result<()> {
     );
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     coord.shutdown_log_writer().await;
     Ok(())
 }

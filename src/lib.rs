@@ -5,6 +5,7 @@ pub mod filemanager;
 pub mod gdrive;
 pub mod integrations;
 pub mod metadata;
+pub mod metrics;
 pub mod models;
 pub mod outbound;
 pub mod strm;

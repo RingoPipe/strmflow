@@ -1168,6 +1168,7 @@ pub async fn execute_workflow(
         "failed".to_string()
     };
     let duration_ms = t0.elapsed().as_millis();
+    crate::metrics::record_workflow_run(&status, duration_ms as f64 / 1000.0);
     let summary = format!(
         "成功 {} / 失败 {} / 跳过 {}（{}ms）",
         success_cnt, failed_cnt, skipped_cnt, duration_ms
