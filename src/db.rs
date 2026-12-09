@@ -14,6 +14,18 @@ use std::time::Instant;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const READER_POOL_SIZE: usize = 6;
+const SQLITE_IN_CHUNK_SIZE: usize = 500;
+
+fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
+    let date = now.date_naive();
+    let start_naive = date.and_hms_opt(0, 0, 0).expect("valid UTC midnight");
+    let end_naive = (date + chrono::Days::new(1))
+        .and_hms_opt(0, 0, 0)
+        .expect("valid next UTC midnight");
+    let start = DateTime::<Utc>::from_naive_utc_and_offset(start_naive, Utc);
+    let end = DateTime::<Utc>::from_naive_utc_and_offset(end_naive, Utc);
+    (start.to_rfc3339(), end.to_rfc3339())
+}
 
 const DRIVE_SELECT_COLS: &str = "drive_id, account_id, drive_name, is_team_drive, start_page_token,
                     watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
@@ -573,6 +585,8 @@ impl Database {
                 remark TEXT NOT NULL DEFAULT '',
                 pool_id TEXT NOT NULL DEFAULT ''
             );
+            CREATE INDEX IF NOT EXISTS idx_drives_watch_channel
+                ON gd_drives(watch_channel_id);
 
             CREATE TABLE IF NOT EXISTS gd_nodes (
                 id TEXT PRIMARY KEY,
@@ -626,6 +640,8 @@ impl Database {
                 task_id TEXT NOT NULL,
                 json TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_sync_history_created
+                ON sync_history(created_at);
 
             CREATE TABLE IF NOT EXISTS media_activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1319,10 +1335,18 @@ impl BlockingReadDb {
     }
 
     pub fn find_drive_by_channel(&self, channel_id: &str) -> Result<Option<DriveRecord>> {
-        Ok(self
-            .list_drives()?
-            .into_iter()
-            .find(|d| !d.watch_channel_id.is_empty() && d.watch_channel_id == channel_id))
+        if channel_id.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.read_conn();
+        let sql = format!(
+            "SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
+            DRIVE_SELECT_COLS
+        );
+        let row = conn
+            .query_row(&sql, params![channel_id], Self::drive_record_from_row)
+            .optional()?;
+        Ok(row)
     }
 }
 
@@ -1720,6 +1744,127 @@ impl BlockingReadDb {
             )?);
         }
         Ok(paths)
+    }
+
+    /// Batch-loads nodes and resolves their full paths on a single read connection.
+    ///
+    /// - Chunks `IN (...)` queries to at most `SQLITE_IN_CHUNK_SIZE` (500) IDs.
+    /// - Reuses `resolve_ancestor_path_cached` so shared ancestor chains are walked once.
+    /// - Matches exact `(get_node(id), resolve_node_path(id))` semantics (including `trashed` nodes
+    ///   returning `(node, None)`).
+    pub fn get_nodes_with_paths_batch(
+        &self,
+        file_ids: &[&str],
+    ) -> Result<HashMap<String, (CloudNode, Option<String>)>> {
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for &id in file_ids {
+            if !id.is_empty() && seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let conn = self.read_conn();
+        let mut nodes_by_id: HashMap<String, CloudNode> = HashMap::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE id IN ({})",
+                placeholders
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| {
+                Ok(CloudNode {
+                    id: r.get(0)?,
+                    drive_id: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    name: r.get(3)?,
+                    mime_type: r.get(4)?,
+                    is_dir: r.get::<_, i64>(5)? != 0,
+                    size: r.get(6)?,
+                    md5_checksum: r.get(7)?,
+                    modified_time: r.get(8)?,
+                    shortcut_target_id: r.get(9)?,
+                    shortcut_target_mime: r.get(10)?,
+                    trashed: r.get::<_, i64>(11)? != 0,
+                })
+            })?;
+            for row in rows {
+                let node = row?;
+                nodes_by_id.insert(node.id.clone(), node);
+            }
+        }
+
+        if nodes_by_id.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut path_cache: HashMap<String, Option<String>> =
+            HashMap::with_capacity(nodes_by_id.len());
+        let mut anc_stmt = conn.prepare_cached(
+            "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
+        )?;
+        let mut fetch_node = |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
+            if let Some(n) = nodes_by_id.get(id) {
+                return Ok(Some((
+                    n.id.clone(),
+                    n.drive_id.clone(),
+                    n.parent_id.clone(),
+                    n.name.clone(),
+                    n.trashed,
+                )));
+            }
+            anc_stmt
+                .query_row(params![id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                })
+                .optional()
+                .map_err(Into::into)
+        };
+
+        let mut resolved_paths: HashMap<String, Option<String>> =
+            HashMap::with_capacity(nodes_by_id.len());
+        for (id, n) in &nodes_by_id {
+            let path = if n.trashed {
+                path_cache.insert(id.clone(), None);
+                None
+            } else {
+                let seg = Database::sanitize_drive_segment(&n.name);
+                let resolved = if n.parent_id.is_empty() || n.id == n.drive_id {
+                    Some(format!("/{}", seg))
+                } else if n.parent_id == n.id {
+                    None
+                } else {
+                    Self::resolve_ancestor_path_cached(&n.parent_id, &mut path_cache, &mut fetch_node)?
+                        .map(|parent_path| format!("{}/{}", parent_path, seg))
+                };
+                path_cache.insert(id.clone(), resolved.clone());
+                resolved
+            };
+            resolved_paths.insert(id.clone(), path);
+        }
+
+        let mut out = HashMap::with_capacity(nodes_by_id.len());
+        for (id, node) in nodes_by_id {
+            let path = resolved_paths.remove(&id).flatten();
+            out.insert(id, (node, path));
+        }
+        Ok(out)
     }
 }
 
@@ -2845,6 +2990,54 @@ impl BlockingReadDb {
             .unwrap_or(false))
     }
 
+    /// Batch-loads stored MD5 checksums from `self_uploads` for the given `file_ids`
+    /// using chunked `IN (...)` queries (`<= 500` IDs per query).
+    pub fn get_self_upload_md5s_batch(&self, file_ids: &[&str]) -> Result<HashMap<String, String>> {
+        let mut unique_ids: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for &id in file_ids {
+            if !id.is_empty() && seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let conn = self.read_conn();
+        let mut out = HashMap::new();
+        for chunk in unique_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT file_id, md5_checksum FROM self_uploads WHERE file_id IN ({})",
+                placeholders
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (fid, md5) = row?;
+                out.insert(fid, md5);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn is_self_upload_match(
+        stored_md5s: &HashMap<String, String>,
+        file_id: &str,
+        md5_checksum: &str,
+    ) -> bool {
+        stored_md5s
+            .get(file_id)
+            .map(|m| m == md5_checksum || md5_checksum.is_empty())
+            .unwrap_or(false)
+    }
+
     pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
@@ -2995,12 +3188,16 @@ impl BlockingWriteDb {
 
 impl BlockingReadDb {
     pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
+        self.count_completed_runs_at(Utc::now())
+    }
+
+    pub(crate) fn count_completed_runs_at(&self, now: DateTime<Utc>) -> Result<(usize, usize)> {
         let conn = self.read_conn();
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
-        let today_prefix = Utc::now().format("%Y-%m-%d").to_string();
+        let (day_start, next_day_start) = utc_day_bounds(now);
         let today: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sync_history WHERE created_at LIKE ?1",
-            params![format!("{}%", today_prefix)],
+            "SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+            params![day_start, next_day_start],
             |r| r.get(0),
         )?;
         Ok((today as usize, total as usize))
@@ -3197,17 +3394,23 @@ impl BlockingReadDb {
     }
 
     pub fn count_today_media_activities(&self) -> Result<(usize, usize)> {
+        self.count_today_media_activities_at(Utc::now())
+    }
+
+    pub(crate) fn count_today_media_activities_at(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<(usize, usize)> {
         let conn = self.read_conn();
-        let today_prefix = format!("{}%", Utc::now().format("%Y-%m-%d"));
-        let added: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('added', 'updated')",
-            params![today_prefix],
-            |r| r.get(0),
-        )?;
-        let deleted: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM media_activity WHERE created_at LIKE ?1 AND action IN ('deleted', 'folder_deleted')",
-            params![today_prefix],
-            |r| r.get(0),
+        let (day_start, next_day_start) = utc_day_bounds(now);
+        let (added, deleted): (i64, i64) = conn.query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN action IN ('added', 'updated') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN action IN ('deleted', 'folder_deleted') THEN 1 ELSE 0 END), 0)
+             FROM media_activity
+             WHERE created_at >= ?1 AND created_at < ?2",
+            params![day_start, next_day_start],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok((added as usize, deleted as usize))
     }
@@ -6438,5 +6641,248 @@ mod tests {
         while let Some(res) = join_set.join_next().await {
             res.expect("concurrent duplicate inspection task must succeed");
         }
+    }
+
+    #[test]
+    fn test_get_drive_and_find_drive_by_channel_direct_select_and_index() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("drive_lookup.db")).unwrap();
+        let bdb = db.blocking();
+
+        let mut d1 = sample_drive("drv_1", "Alpha");
+        d1.watch_channel_id = "ch_alpha".into();
+        let mut d2 = sample_drive("drv_2", "Beta");
+        d2.watch_channel_id = String::new();
+        let mut d3 = sample_drive("drv_3", "Gamma");
+        d3.watch_channel_id = "ch_gamma".into();
+        bdb.upsert_drive(&d1).unwrap();
+        bdb.upsert_drive(&d2).unwrap();
+        bdb.upsert_drive(&d3).unwrap();
+
+        let list_before = db.inner.query_stats.list_drives_calls.load(Ordering::Relaxed);
+        assert_eq!(bdb.get_drive("drv_1").unwrap().unwrap().drive_name, "Alpha");
+        assert!(bdb.get_drive("drv_missing").unwrap().is_none());
+
+        assert_eq!(
+            bdb.find_drive_by_channel("ch_gamma").unwrap().unwrap().drive_id,
+            "drv_3"
+        );
+        assert!(bdb.find_drive_by_channel("ch_missing").unwrap().is_none());
+        assert!(
+            bdb.find_drive_by_channel("").unwrap().is_none(),
+            "empty channel_id must never match drives with empty watch_channel_id"
+        );
+        let list_after = db.inner.query_stats.list_drives_calls.load(Ordering::Relaxed);
+        assert_eq!(
+            list_before, list_after,
+            "get_drive and find_drive_by_channel must not call list_drives()"
+        );
+
+        let conn = bdb.read_conn();
+        let mut stmt = conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT {} FROM gd_drives WHERE watch_channel_id = ?1 LIMIT 1",
+                DRIVE_SELECT_COLS
+            ))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["ch_gamma"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan_joined = plan.join(" | ");
+        assert!(
+            plan_joined.contains("USING INDEX idx_drives_watch_channel"),
+            "find_drive_by_channel must use idx_drives_watch_channel; plan was: {}",
+            plan_joined
+        );
+    }
+
+    #[test]
+    fn test_daily_counters_utc_day_boundaries_and_explain_query_plan() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("daily_bounds.db")).unwrap();
+        let bdb = db.blocking();
+
+        {
+            let conn = bdb.lock_writer();
+            let history_rows = [
+                ("2026-06-14T23:59:59.999999999+00:00", "t1"),
+                ("2026-06-14T23:59:59.999Z", "t1"),
+                ("2026-06-15T00:00:00+00:00", "t1"),
+                ("2026-06-15T00:00:00Z", "t1"),
+                ("2026-06-15T00:00:00.000001+00:00", "t1"),
+                ("2026-06-15T12:34:56.789Z", "t1"),
+                ("2026-06-15T23:59:59.999999+00:00", "t1"),
+                ("2026-06-16T00:00:00+00:00", "t1"),
+                ("2026-06-16T00:00:00Z", "t1"),
+                ("2026-06-16T00:00:00.000001+00:00", "t1"),
+            ];
+            for (ts, tid) in history_rows {
+                conn.execute(
+                    "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, '{}')",
+                    params![ts, tid],
+                )
+                .unwrap();
+            }
+
+            let activity_rows = [
+                ("2026-06-14T23:59:59.999999+00:00", "added"),
+                ("2026-06-15T00:00:00+00:00", "added"),
+                ("2026-06-15T00:00:00Z", "updated"),
+                ("2026-06-15T00:00:00.000001+00:00", "deleted"),
+                ("2026-06-15T23:59:59.999999Z", "folder_deleted"),
+                ("2026-06-16T00:00:00+00:00", "added"),
+                ("2026-06-16T00:00:00Z", "deleted"),
+            ];
+            for (ts, action) in activity_rows {
+                conn.execute(
+                    "INSERT INTO media_activity (
+                        created_at, task_id, task_name, action, media_title
+                     ) VALUES (?1, 't1', 'Task', ?2, 'Show')",
+                    params![ts, action],
+                )
+                .unwrap();
+            }
+        }
+
+        let target_now = DateTime::parse_from_rfc3339("2026-06-15T15:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let (today_runs, total_runs) = bdb.count_completed_runs_at(target_now).unwrap();
+        assert_eq!(today_runs, 5, "exact 5 sync_history rows fall on 2026-06-15 UTC");
+        assert_eq!(total_runs, 10);
+
+        let (added, deleted) = bdb.count_today_media_activities_at(target_now).unwrap();
+        assert_eq!(added, 2, "exact 2 added/updated media_activity rows fall on 2026-06-15 UTC");
+        assert_eq!(deleted, 2, "exact 2 deleted/folder_deleted media_activity rows fall on 2026-06-15 UTC");
+
+        // Verify EXPLAIN QUERY PLAN uses idx_sync_history_created and idx_media_activity_created
+        let (day_start, next_day_start) = utc_day_bounds(target_now);
+        let conn = bdb.read_conn();
+
+        let mut hist_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+            )
+            .unwrap();
+        let hist_plan: Vec<String> = hist_stmt
+            .query_map(params![&day_start, &next_day_start], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let hist_plan_joined = hist_plan.join(" | ");
+        assert!(
+            hist_plan_joined.contains("idx_sync_history_created"),
+            "count_completed_runs must use idx_sync_history_created; plan was: {}",
+            hist_plan_joined
+        );
+
+        let mut act_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT
+                     COALESCE(SUM(CASE WHEN action IN ('added', 'updated') THEN 1 ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN action IN ('deleted', 'folder_deleted') THEN 1 ELSE 0 END), 0)
+                 FROM media_activity
+                 WHERE created_at >= ?1 AND created_at < ?2",
+            )
+            .unwrap();
+        let act_plan: Vec<String> = act_stmt
+            .query_map(params![&day_start, &next_day_start], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let act_plan_joined = act_plan.join(" | ");
+        assert!(
+            act_plan_joined.contains("idx_media_activity_created"),
+            "count_today_media_activities must use idx_media_activity_created; plan was: {}",
+            act_plan_joined
+        );
+    }
+
+    #[test]
+    fn test_batched_self_uploads_and_nodes_with_paths_over_500_chunking() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("batch_lookup.db")).unwrap();
+        let bdb = db.blocking();
+
+        // Empty input handling
+        assert!(bdb.get_self_upload_md5s_batch(&[]).unwrap().is_empty());
+        assert!(bdb.get_nodes_with_paths_batch(&[]).unwrap().is_empty());
+
+        let drive = sample_drive("drv_batch", "BatchDrive");
+        bdb.upsert_drive(&drive).unwrap();
+
+        let mut nodes = vec![
+            sample_node("dir_movies", "drv_batch", "drv_batch", "Movies", true),
+            sample_node("dir_sub", "drv_batch", "dir_movies", "2026", true),
+        ];
+        // Insert 620 alive files (> 500 chunk boundary) + 1 trashed file + 1 orphan file
+        let mut query_ids: Vec<String> = Vec::new();
+        for i in 0..620usize {
+            let id = format!("file_{:04}", i);
+            let mut n = sample_node(&id, "drv_batch", "dir_sub", &format!("ep_{:04}.mkv", i), false);
+            n.md5_checksum = format!("md5_{:04}", i);
+            nodes.push(n);
+            query_ids.push(id.clone());
+            if i % 2 == 0 {
+                bdb.record_self_upload(&id, &format!("md5_{:04}", i)).unwrap();
+            }
+        }
+        let mut trashed_node = sample_node("file_trashed", "drv_batch", "dir_sub", "old.mkv", false);
+        trashed_node.trashed = true;
+        nodes.push(trashed_node);
+        nodes.push(sample_node(
+            "file_orphan",
+            "drv_batch",
+            "missing_parent",
+            "orphan.mkv",
+            false,
+        ));
+        bdb.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Include duplicates, root, trashed, orphan, and non-existent IDs
+        query_ids.push("file_0000".into());
+        query_ids.push("file_0619".into());
+        query_ids.push("drv_batch".into());
+        query_ids.push("file_trashed".into());
+        query_ids.push("file_orphan".into());
+        query_ids.push("does_not_exist".into());
+        let id_refs: Vec<&str> = query_ids.iter().map(|s| s.as_str()).collect();
+
+        // 1. Batched self_uploads parity
+        let stored_md5s = bdb.get_self_upload_md5s_batch(&id_refs).unwrap();
+        assert_eq!(stored_md5s.len(), 310);
+        assert!(BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0000", "md5_0000"));
+        assert!(BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0000", ""));
+        assert!(!BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0000", "wrong_md5"));
+        assert!(!BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0001", "md5_0001"));
+        assert!(BlockingReadDb::is_self_upload_match(&stored_md5s, "file_0618", "md5_0618"));
+
+        // 2. Batched get_nodes_with_paths parity
+        let snapshots = bdb.get_nodes_with_paths_batch(&id_refs).unwrap();
+        assert_eq!(snapshots.len(), 623); // 620 alive + root + trashed + orphan
+        assert!(!snapshots.contains_key("does_not_exist"));
+
+        let (n0, p0) = snapshots.get("file_0000").unwrap();
+        assert_eq!(n0.name, "ep_0000.mkv");
+        assert_eq!(p0.as_deref(), Some("/BatchDrive/Movies/2026/ep_0000.mkv"));
+
+        let (n619, p619) = snapshots.get("file_0619").unwrap();
+        assert_eq!(n619.name, "ep_0619.mkv");
+        assert_eq!(p619.as_deref(), Some("/BatchDrive/Movies/2026/ep_0619.mkv"));
+
+        let (_, proot) = snapshots.get("drv_batch").unwrap();
+        assert_eq!(proot.as_deref(), Some("/BatchDrive"));
+
+        let (nt, pt) = snapshots.get("file_trashed").unwrap();
+        assert!(nt.trashed);
+        assert!(pt.is_none(), "trashed node must resolve to None path");
+
+        let (no, po) = snapshots.get("file_orphan").unwrap();
+        assert_eq!(no.parent_id, "missing_parent");
+        assert!(po.is_none(), "orphan node must resolve to None path");
     }
 }
