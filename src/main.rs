@@ -7,6 +7,7 @@ mod integrations;
 mod metadata;
 mod metrics;
 mod models;
+mod outbound;
 mod strm;
 mod workflow;
 
@@ -81,7 +82,10 @@ async fn main() -> Result<()> {
     let cfg = db.load_config()?;
 
     let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, cfg.google.qps_limit)?;
-    let dispatcher = IntegrationDispatcher::new()?;
+    let dispatcher = IntegrationDispatcher::new_with_policy(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    )?;
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
@@ -98,6 +102,12 @@ async fn main() -> Result<()> {
             loopback_only: args.metrics_loopback_only,
         },
         import_root,
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());

@@ -2,6 +2,8 @@ import { ArrowRight, Loader2, Trash2 } from 'lucide-react';
 import type { PoolScheduleStrategy } from '../../types';
 import { CopySaEmailsBox } from '../SaAutoProvisionTab';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   Modal,
   btnDangerCls,
@@ -62,7 +64,7 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
         >
           <div className="space-y-2">
             <FormRow label="号池名称" required>
-              <input
+              <FieldInput
                 value={editingPool.name}
                 onChange={(e) => setEditingPool({ ...editingPool, name: e.target.value })}
                 placeholder="例如：动漫只读并发池"
@@ -70,7 +72,7 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
               />
             </FormRow>
             <FormRow label="备注说明">
-              <input
+              <FieldInput
                 value={editingPool.description}
                 onChange={(e) => setEditingPool({ ...editingPool, description: e.target.value })}
                 placeholder="选填，说明适用共享盘或项目来源"
@@ -81,7 +83,7 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
               label="API 调度策略"
               tip="最小并发+健康优先会自动避开繁忙和慢响应账号；轮询均匀分发；主备故障转移平时只用首个健康号，撞限流才切备用号"
             >
-              <select
+              <FieldSelect
                 value={editingPool.strategy}
                 onChange={(e) =>
                   setEditingPool({
@@ -94,13 +96,13 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
                 <option value="least_inflight">最小并发 + 健康度优先（推荐）</option>
                 <option value="round_robin">轮询分发（Round-Robin）</option>
                 <option value="failover">主备故障转移（撞限流自动切备用）</option>
-              </select>
+              </FieldSelect>
             </FormRow>
             <FormRow
               label="429 冷却基准（秒）"
               tip="触发 429 限流后的首次冷却秒数，连续触发将指数退避拉长"
             >
-              <input
+              <FieldInput
                 type="number"
                 min={5}
                 max={600}
@@ -117,6 +119,7 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
             <FormRow
               label={`成员账号 (${editingPool.account_ids.length})`}
               tip="请确保勾选的账号或 SA 组均已被加入目标共享盘的成员列表"
+              group
             >
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
                 {accounts.length === 0 ? (

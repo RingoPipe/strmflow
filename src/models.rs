@@ -320,6 +320,10 @@ pub struct ServerConfig {
     pub metrics_token: String,
     #[serde(default = "default_metrics_loopback_only")]
     pub metrics_loopback_only: bool,
+    #[serde(default)]
+    pub block_private_outbound: bool,
+    #[serde(default)]
+    pub outbound_allowlist: Vec<String>,
 }
 
 fn default_debounce() -> u64 {
@@ -354,6 +358,8 @@ impl Default for ServerConfig {
             metrics_enabled: true,
             metrics_token: String::new(),
             metrics_loopback_only: true,
+            block_private_outbound: false,
+            outbound_allowlist: Vec::new(),
         }
     }
 }

@@ -2,6 +2,7 @@ import { AlertTriangle, Eye, Loader2, Play, Square, Trash2 } from 'lucide-react'
 import type { AccountPool, GoogleAccount, SizeMismatchPolicy } from '../../types';
 import { StreamPolicyField } from '../StreamPolicyField';
 import {
+  FieldInput,
   FormRow,
   Modal,
   Switch,
@@ -228,7 +229,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               label="限定目录前缀（可选）"
               tip="留空整理整盘，或填写指定子目录路径"
             >
-              <input
+              <FieldInput
                 value={dedupeOpts.path_prefix}
                 onChange={(e) => {
                   setDedupeReport(null);
@@ -251,6 +252,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                 </div>
                 <Switch
                   checked={dedupeOpts.merge_duplicate_dirs}
+                  ariaLabel="合并同名文件夹"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, merge_duplicate_dirs: v });
@@ -269,6 +271,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                 </div>
                 <Switch
                   checked={dedupeOpts.dedupe_identical_files}
+                  ariaLabel="清理重复文件"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, dedupe_identical_files: v });
@@ -287,6 +290,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                 </div>
                 <Switch
                   checked={dedupeOpts.clean_zero_byte_files}
+                  ariaLabel="清理 0 字节文件"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, clean_zero_byte_files: v });
@@ -305,6 +309,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                 </div>
                 <Switch
                   checked={dedupeOpts.clean_empty_dirs}
+                  ariaLabel="清理空文件夹"
                   onChange={(v) => {
                     setDedupeReport(null);
                     setDedupeOpts({ ...dedupeOpts, clean_empty_dirs: v });
@@ -316,6 +321,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
             <FormRow
               label="同名但内容/大小不同文件的处理方式"
               tip="先排除 0B 空文件，再按策略保留正常文件"
+              group
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {(
@@ -383,6 +389,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               writeBlocked={dedupeWriteBlocked}
               poolSelector={
                 <select
+                  aria-label="选择写入流载体号池"
                   value={dedupeOpts.write_pool_id || ''}
                   onChange={(e) => {
                     setDedupeReport(null);
