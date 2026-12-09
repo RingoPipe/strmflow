@@ -1,0 +1,302 @@
+import { useMemo, useState } from 'react';
+import type {
+  AccountDriveRole,
+  AccountHealthSnapshot,
+  AccountPool,
+  DriveRecord,
+  GoogleAccount,
+  PoolScheduleStrategy,
+} from '../../types';
+import { api } from '../../api';
+import { usePoolAuthCleanup } from './usePoolAuthCleanup';
+
+export interface UseAccountPoolsParams {
+  accounts: GoogleAccount[];
+  pools: AccountPool[];
+  healthList: AccountHealthSnapshot[];
+  driveRoles?: AccountDriveRole[];
+  drives?: DriveRecord[];
+  onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+export function useAccountPools({
+  accounts,
+  pools,
+  healthList,
+  driveRoles = [],
+  drives = [],
+  onRefreshAll,
+  notify,
+}: UseAccountPoolsParams) {
+  const healthMap = useMemo(() => {
+    const m = new Map<string, AccountHealthSnapshot>();
+    healthList.forEach((h) => m.set(h.account_id, h));
+    return m;
+  }, [healthList]);
+
+  const roleMap = useMemo(() => {
+    const m = new Map<string, AccountDriveRole>();
+    driveRoles.forEach((r) => m.set(`${r.account_id}::${r.drive_id}`, r));
+    return m;
+  }, [driveRoles]);
+
+  const accountMap = useMemo(() => {
+    const m = new Map<string, GoogleAccount>();
+    accounts.forEach((a) => m.set(a.id, a));
+    return m;
+  }, [accounts]);
+
+  const [editingPool, setEditingPool] = useState<{
+    id?: string;
+    name: string;
+    description: string;
+    account_ids: string[];
+    strategy: PoolScheduleStrategy;
+    cooldown_base_secs: number;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [testingPoolId, setTestingPoolId] = useState('');
+  const [auditingPool, setAuditingPool] = useState<AccountPool | null>(null);
+  const [probingRolesPoolId, setProbingRolesPoolId] = useState('');
+  const [selectedRoleDriveByPool, setSelectedRoleDriveByPool] = useState<Record<string, string>>(
+    {}
+  );
+  const [collapsedPools, setCollapsedPools] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem('strmflow_collapsed_pools');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const updateCollapsedPools = (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
+    setCollapsedPools((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem('strmflow_collapsed_pools', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const togglePoolCollapsed = (poolId: string) => {
+    updateCollapsedPools((prev) => ({ ...prev, [poolId]: !prev[poolId] }));
+  };
+
+  const allCollapsed = pools.length > 0 && pools.every((p) => Boolean(collapsedPools[p.id]));
+  const toggleAllPoolsCollapsed = () => {
+    const nextVal = !allCollapsed;
+    updateCollapsedPools((prev) => {
+      const next = { ...prev };
+      pools.forEach((p) => {
+        next[p.id] = nextVal;
+      });
+      return next;
+    });
+  };
+  const [copyEmailsModal, setCopyEmailsModal] = useState<{
+    poolName: string;
+    emails: string[];
+  } | null>(null);
+  const [loadingCopyPoolId, setLoadingCopyPoolId] = useState('');
+
+  // Pool Shared Drive Auth / Full-Chain Cleanup Modal State
+  const authCleanup = usePoolAuthCleanup({ accounts, drives, onRefreshAll, notify });
+
+  const [deletingPool, setDeletingPool] = useState<AccountPool | null>(null);
+  const [deletePoolIncludeLocalSas, setDeletePoolIncludeLocalSas] = useState(false);
+  const [deletingPoolBusy, setDeletingPoolBusy] = useState(false);
+
+  const handleOpenCopyEmails = async (pool: AccountPool) => {
+    setLoadingCopyPoolId(pool.id);
+    try {
+      const res = await api.getPoolSaEmails(pool.id);
+      if (res.emails.length === 0) {
+        notify('info', `号池「${pool.name}」内没有 Service Account 成员`);
+        return;
+      }
+      setCopyEmailsModal({ poolName: pool.name, emails: res.emails });
+    } catch (e: any) {
+      notify('error', e.message);
+    } finally {
+      setLoadingCopyPoolId('');
+    }
+  };
+
+  const handleConfirmDeletePool = async () => {
+    if (!deletingPool) return;
+    setDeletingPoolBusy(true);
+    try {
+      const res = await api.deletePool(deletingPool.id, deletePoolIncludeLocalSas);
+      const extra = deletePoolIncludeLocalSas
+        ? `，已同步删除 ${res.deleted_sa_count ?? 0} 个本地 SA 记录`
+        : '（池内账号记录已保留）';
+      notify('info', `已删除号池「${deletingPool.name}」${extra}`);
+      setDeletingPool(null);
+      await onRefreshAll();
+    } catch (e: any) {
+      notify('error', e.message || '删除号池失败');
+    } finally {
+      setDeletingPoolBusy(false);
+    }
+  };
+  const [testReports, setTestReports] = useState<
+    Record<
+      string,
+      {
+        total: number;
+        ok_count: number;
+        results: {
+          account_id: string;
+          name: string;
+          email: string;
+          ok: boolean;
+          latency_ms: number;
+          message: string;
+        }[];
+      }
+    >
+  >({});
+
+  const openNewPool = () => {
+    setEditingPool({
+      name: '',
+      description: '',
+      account_ids: accounts.filter((a) => a.enabled !== false).map((a) => a.id),
+      strategy: 'least_inflight',
+      cooldown_base_secs: 15,
+    });
+  };
+
+  const handleSavePool = async () => {
+    if (!editingPool || !editingPool.name.trim()) {
+      notify('error', '请填写号池名称');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.savePool({
+        ...editingPool,
+        name: editingPool.name.trim(),
+        description: editingPool.description.trim(),
+      });
+      notify('success', `号池「${editingPool.name.trim()}」已保存`);
+      setEditingPool(null);
+      await onRefreshAll();
+    } catch (e: any) {
+      notify('error', e.message || '保存号池失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestPool = async (poolId: string) => {
+    setTestingPoolId(poolId);
+    try {
+      const res = await api.testPoolAccounts(poolId);
+      setTestReports((prev) => ({ ...prev, [poolId]: res }));
+      updateCollapsedPools((prev) => (prev[poolId] ? { ...prev, [poolId]: false } : prev));
+      if (res.ok_count === res.total) {
+        notify('success', `测活完成：${res.ok_count} / ${res.total} 个账号令牌签发正常`);
+      } else {
+        notify('error', `测活完成：正常 ${res.ok_count}，异常 ${res.total - res.ok_count}`);
+      }
+      await onRefreshAll();
+    } catch (e: any) {
+      notify('error', e.message || '批量测活失败');
+    } finally {
+      setTestingPoolId('');
+    }
+  };
+
+  const handleResetPoolHealth = async (pool: AccountPool) => {
+    try {
+      await api.resetPoolHealth(pool.id);
+      notify('info', `已重置「${pool.name}」内全部账号的冷却与异常状态`);
+      await onRefreshAll();
+    } catch (e: any) {
+      notify('error', e.message || '重置失败');
+    }
+  };
+
+  const handleProbePoolRoles = async (pool: AccountPool, targetDriveId = '') => {
+    setProbingRolesPoolId(pool.id);
+    try {
+      const res = await api.probePoolRoles(pool.id, targetDriveId);
+      const firstSum = res.summary_by_drive[0];
+      const desc = firstSum
+        ? `${firstSum.drive_name}：管理员 ${firstSum.manager} · 内容管理员 ${firstSum.content_manager} · 查看者 ${firstSum.viewer}${
+            firstSum.no_access > 0 ? ` · 无权限 ${firstSum.no_access}` : ''
+          }`
+        : `已检测 ${res.drives_probed} 个网盘`;
+      notify(
+        'success',
+        `权限检测完成（${res.drives_probed} 盘）：${desc}`
+      );
+      await onRefreshAll();
+    } catch (e: any) {
+      notify('error', e.message || '检测网盘权限失败');
+    } finally {
+      setProbingRolesPoolId('');
+    }
+  };
+
+  const toggleMember = (aid: string) => {
+    if (!editingPool) return;
+    const exists = editingPool.account_ids.includes(aid);
+    setEditingPool({
+      ...editingPool,
+      account_ids: exists
+        ? editingPool.account_ids.filter((x) => x !== aid)
+        : [...editingPool.account_ids, aid],
+    });
+  };
+
+  return {
+    accounts,
+    pools,
+    drives,
+    onRefreshAll,
+    notify,
+    healthMap,
+    roleMap,
+    accountMap,
+    editingPool,
+    setEditingPool,
+    saving,
+    testingPoolId,
+    auditingPool,
+    setAuditingPool,
+    probingRolesPoolId,
+    selectedRoleDriveByPool,
+    setSelectedRoleDriveByPool,
+    collapsedPools,
+    togglePoolCollapsed,
+    allCollapsed,
+    toggleAllPoolsCollapsed,
+    copyEmailsModal,
+    setCopyEmailsModal,
+    loadingCopyPoolId,
+    deletingPool,
+    setDeletingPool,
+    deletePoolIncludeLocalSas,
+    setDeletePoolIncludeLocalSas,
+    deletingPoolBusy,
+    handleOpenCopyEmails,
+    handleConfirmDeletePool,
+    testReports,
+    openNewPool,
+    handleSavePool,
+    handleTestPool,
+    handleResetPoolHealth,
+    handleProbePoolRoles,
+    toggleMember,
+    ...authCleanup,
+  };
+}
+
+export type AccountPoolsController = ReturnType<typeof useAccountPools>;

@@ -709,7 +709,14 @@ impl SyncCoordinator {
         if sub_path.is_absolute() || sub.contains(':') {
             return sub_path.to_path_buf();
         }
-        Self::join_rel(base_strm_dir, sub)
+        Self::join_rel(base_strm_dir, sub).unwrap_or_else(|e| {
+            tracing::warn!(
+                sub = %sub,
+                error = %e,
+                "Unsafe strm_sub_dir rejected; falling back to base_strm_dir"
+            );
+            base_strm_dir.to_path_buf()
+        })
     }
 
     pub fn resolve_mapping_mount_root(
@@ -2330,13 +2337,24 @@ impl SyncCoordinator {
                     (None, Some(n_rel)) => {
                         if ch.is_dir {
                             if !n_rel.is_empty() {
-                                let new_local_dir = Self::join_rel(&m_strm_root, &n_rel);
-                                let new_cloud_dir = format!(
-                                    "{}/{}",
-                                    monitor_prefix.trim_end_matches('/'),
-                                    n_rel
-                                );
-                                created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
+                                match Self::join_rel(&m_strm_root, &n_rel) {
+                                    Ok(new_local_dir) => {
+                                        let new_cloud_dir = format!(
+                                            "{}/{}",
+                                            monitor_prefix.trim_end_matches('/'),
+                                            n_rel
+                                        );
+                                        created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            rel = %n_rel,
+                                            error = %e,
+                                            "Skipping unsafe new directory path in incremental sync"
+                                        );
+                                        stats.errors.push(format!("{}: {}", n_rel, e));
+                                    }
+                                }
                             }
                             if let Ok(descendants) = overlay
                                 .list_subtree_files_with_rel_path(&self.db, &drive.drive_id, &ch.file_id)
@@ -2402,31 +2420,64 @@ impl SyncCoordinator {
                             o_rel
                         );
                         if ch.is_dir {
-                            let local_folder = Self::join_rel(&m_strm_root, &o_rel);
-                            if local_folder.exists() {
-                                let est_strms = count_surviving_main_strms(&local_folder);
-                                pending_folder_deletes.push((
-                                    local_folder,
-                                    o_rel,
-                                    est_strms,
-                                    m_strm_root.clone(),
-                                    cloud_fp,
-                                ));
+                            match Self::join_rel(&m_strm_root, &o_rel) {
+                                Ok(local_folder) => {
+                                    if local_folder.exists() {
+                                        let est_strms = count_surviving_main_strms(&local_folder);
+                                        pending_folder_deletes.push((
+                                            local_folder,
+                                            o_rel,
+                                            est_strms,
+                                            m_strm_root.clone(),
+                                            cloud_fp,
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        rel = %o_rel,
+                                        error = %e,
+                                        "Skipping unsafe folder delete path in incremental sync"
+                                    );
+                                    stats.errors.push(format!("{}: {}", o_rel, e));
+                                }
                             }
                         } else {
                             let ext = file_ext_lower(&ch.old_name);
                             if strm_exts.contains(&ext) {
-                                let sp = target_strm_file_path(&m_strm_root, &o_rel);
-                                if sp.exists() {
-                                    pending_strm_deletes.push((
-                                        sp,
-                                        o_rel,
-                                        m_strm_root.clone(),
-                                        cloud_fp,
-                                    ));
+                                match target_strm_file_path(&m_strm_root, &o_rel) {
+                                    Ok(sp) => {
+                                        if sp.exists() {
+                                            pending_strm_deletes.push((
+                                                sp,
+                                                o_rel,
+                                                m_strm_root.clone(),
+                                                cloud_fp,
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            rel = %o_rel,
+                                            error = %e,
+                                            "Skipping unsafe STRM delete path in incremental sync"
+                                        );
+                                        stats.errors.push(format!("{}: {}", o_rel, e));
+                                    }
                                 }
                             } else if meta_exts.contains(&ext) {
-                                let local_meta = Self::join_rel(&m_strm_root, &o_rel);
+                                let local_meta = match Self::join_rel(&m_strm_root, &o_rel) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            rel = %o_rel,
+                                            error = %e,
+                                            "Skipping unsafe metadata delete path in incremental sync"
+                                        );
+                                        stats.errors.push(format!("{}: {}", o_rel, e));
+                                        continue;
+                                    }
+                                };
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task,
                                     false,
@@ -2464,25 +2515,48 @@ impl SyncCoordinator {
                                 o_rel
                             );
                             if ch.is_dir {
-                                let old_folder = Self::join_rel(&m_strm_root, &o_rel);
-                                if old_folder.exists() {
-                                    let est = count_surviving_main_strms(&old_folder);
-                                    pending_folder_deletes.push((
-                                        old_folder,
-                                        o_rel,
-                                        est,
-                                        m_strm_root.clone(),
-                                        cloud_fp,
-                                    ));
+                                match Self::join_rel(&m_strm_root, &o_rel) {
+                                    Ok(old_folder) => {
+                                        if old_folder.exists() {
+                                            let est = count_surviving_main_strms(&old_folder);
+                                            pending_folder_deletes.push((
+                                                old_folder,
+                                                o_rel,
+                                                est,
+                                                m_strm_root.clone(),
+                                                cloud_fp,
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            rel = %o_rel,
+                                            error = %e,
+                                            "Skipping unsafe old folder delete path on move/rename"
+                                        );
+                                        stats.errors.push(format!("{}: {}", o_rel, e));
+                                    }
                                 }
                                 if !n_rel.is_empty() {
-                                    let new_local_dir = Self::join_rel(&m_strm_root, &n_rel);
-                                    let new_cloud_dir = format!(
-                                        "{}/{}",
-                                        monitor_prefix.trim_end_matches('/'),
-                                        n_rel
-                                    );
-                                    created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
+                                    match Self::join_rel(&m_strm_root, &n_rel) {
+                                        Ok(new_local_dir) => {
+                                            let new_cloud_dir = format!(
+                                                "{}/{}",
+                                                monitor_prefix.trim_end_matches('/'),
+                                                n_rel
+                                            );
+                                            created_or_moved_dirs
+                                                .push((new_local_dir, new_cloud_dir));
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                rel = %n_rel,
+                                                error = %e,
+                                                "Skipping unsafe new folder path on move/rename"
+                                            );
+                                            stats.errors.push(format!("{}: {}", n_rel, e));
+                                        }
+                                    }
                                 }
                                 if let Ok(descendants) = overlay
                                     .list_subtree_files_with_rel_path(
@@ -2540,19 +2614,42 @@ impl SyncCoordinator {
                                 } else {
                                     let old_ext = file_ext_lower(&ch.old_name);
                                     if strm_exts.contains(&old_ext) {
-                                        pending_strm_deletes.push((
-                                            target_strm_file_path(&m_strm_root, &o_rel),
-                                            o_rel,
-                                            m_strm_root.clone(),
-                                            cloud_fp,
-                                        ));
-                                    } else if meta_exts.contains(&old_ext) {
-                                        let old_meta = Self::join_rel(&m_strm_root, &o_rel);
-                                        if old_meta.exists() {
-                                            if !dry_run {
-                                                let _ = std::fs::remove_file(&old_meta);
+                                        match target_strm_file_path(&m_strm_root, &o_rel) {
+                                            Ok(sp) => {
+                                                pending_strm_deletes.push((
+                                                    sp,
+                                                    o_rel,
+                                                    m_strm_root.clone(),
+                                                    cloud_fp,
+                                                ));
                                             }
-                                            stats.meta_deleted_or_gc += 1;
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    rel = %o_rel,
+                                                    error = %e,
+                                                    "Skipping unsafe old STRM delete path on move/rename"
+                                                );
+                                                stats.errors.push(format!("{}: {}", o_rel, e));
+                                            }
+                                        }
+                                    } else if meta_exts.contains(&old_ext) {
+                                        match Self::join_rel(&m_strm_root, &o_rel) {
+                                            Ok(old_meta) => {
+                                                if old_meta.exists() {
+                                                    if !dry_run {
+                                                        let _ = std::fs::remove_file(&old_meta);
+                                                    }
+                                                    stats.meta_deleted_or_gc += 1;
+                                                }
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    rel = %o_rel,
+                                                    error = %e,
+                                                    "Skipping unsafe old metadata delete path on move/rename"
+                                                );
+                                                stats.errors.push(format!("{}: {}", o_rel, e));
+                                            }
                                         }
                                     }
                                 }
@@ -2574,7 +2671,18 @@ impl SyncCoordinator {
                                         && !node.md5_checksum.is_empty())
                                         || node.size != ch.old_size)
                                 {
-                                    let sp = target_strm_file_path(&m_strm_root, &n_rel);
+                                    let sp = match target_strm_file_path(&m_strm_root, &n_rel) {
+                                        Ok(p) => p,
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                rel = %n_rel,
+                                                error = %e,
+                                                "Skipping unsafe wash-upgrade STRM path"
+                                            );
+                                            stats.errors.push(format!("{}: {}", n_rel, e));
+                                            continue;
+                                        }
+                                    };
                                     if sp.exists() {
                                         if !dry_run {
                                             if let Ok(c) = std::fs::read(&sp) {
@@ -2613,7 +2721,18 @@ impl SyncCoordinator {
                                     // Fast-skip pure permission/attribute touches on metadata files when
                                     // local file already exists and cloud md5/size did not change, avoiding
                                     // needless local disk MD5 hashing during permission storms.
-                                    let local_meta = Self::join_rel(&m_strm_root, &n_rel);
+                                    let local_meta = match Self::join_rel(&m_strm_root, &n_rel) {
+                                        Ok(p) => p,
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                rel = %n_rel,
+                                                error = %e,
+                                                "Skipping unsafe metadata path in incremental sync"
+                                            );
+                                            stats.errors.push(format!("{}: {}", n_rel, e));
+                                            continue;
+                                        }
+                                    };
                                     let cloud_unchanged = !node.md5_checksum.is_empty()
                                         && node.md5_checksum == ch.old_md5
                                         && node.size == ch.old_size;
@@ -2769,7 +2888,18 @@ impl SyncCoordinator {
                 if node.size > 0 && node.size < min_bytes {
                     continue;
                 }
-                let strm_path = target_strm_file_path(&m_strm_root, &rel_path);
+                let strm_path = match target_strm_file_path(&m_strm_root, &rel_path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            rel = %rel_path,
+                            error = %e,
+                            "Skipping unsafe STRM path in incremental sync"
+                        );
+                        stats.errors.push(format!("{}: {}", rel_path, e));
+                        continue;
+                    }
+                };
                 let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
                 match write_strm_if_changed(
                     &strm_path,
@@ -3338,7 +3468,18 @@ impl SyncCoordinator {
                         if fsize > 0 && fsize < min_bytes {
                             continue;
                         }
-                        let sp = target_strm_file_path(&m_strm_root, &rel_path);
+                        let sp = match target_strm_file_path(&m_strm_root, &rel_path) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                tracing::warn!(
+                                    rel = %rel_path,
+                                    error = %e,
+                                    "Skipping unsafe STRM path in local full sync"
+                                );
+                                stats.errors.push(format!("{}: {}", rel_path, e));
+                                continue;
+                            }
+                        };
                         expected_strm_paths.insert(sp.clone());
                         let link = build_strm_content(
                             &scoped_task,
@@ -3369,7 +3510,18 @@ impl SyncCoordinator {
                             StrmWriteOutcome::Unchanged => {}
                         }
                     } else if meta_exts.contains(&ext) {
-                        let dst_meta = Self::join_rel(&m_strm_root, &rel_path);
+                        let dst_meta = match Self::join_rel(&m_strm_root, &rel_path) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                tracing::warn!(
+                                    rel = %rel_path,
+                                    error = %e,
+                                    "Skipping unsafe metadata path in local full sync"
+                                );
+                                stats.errors.push(format!("{}: {}", rel_path, e));
+                                continue;
+                            }
+                        };
                         expected_meta_paths.insert(dst_meta.clone());
                         let dst_exists = dst_meta.exists();
                         let same = dst_exists
@@ -3543,7 +3695,18 @@ impl SyncCoordinator {
                         if node.size > 0 && node.size < min_bytes {
                             continue;
                         }
-                        let sp = target_strm_file_path(&m_strm_root, &rel_path);
+                        let sp = match target_strm_file_path(&m_strm_root, &rel_path) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                tracing::warn!(
+                                    rel = %rel_path,
+                                    error = %e,
+                                    "Skipping unsafe STRM path in cloud full sync"
+                                );
+                                stats.errors.push(format!("{}: {}", rel_path, e));
+                                continue;
+                            }
+                        };
                         let is_first_for_sp = expected_strm_paths.insert(sp.clone());
                         if !is_first_for_sp {
                             continue;
@@ -3622,7 +3785,18 @@ impl SyncCoordinator {
                             StrmWriteOutcome::Unchanged => {}
                         }
                     } else if meta_exts.contains(&ext) {
-                        let dst_meta = Self::join_rel(&m_strm_root, &rel_path);
+                        let dst_meta = match Self::join_rel(&m_strm_root, &rel_path) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                tracing::warn!(
+                                    rel = %rel_path,
+                                    error = %e,
+                                    "Skipping unsafe metadata path in cloud full sync"
+                                );
+                                stats.errors.push(format!("{}: {}", rel_path, e));
+                                continue;
+                            }
+                        };
                         expected_meta_paths.insert(dst_meta.clone());
 
                         let local_exists = dst_meta.exists();
@@ -3802,7 +3976,7 @@ impl SyncCoordinator {
                                     let src = Self::join_rel(
                                         Path::new(&item.local_mount_root),
                                         &item.rel_path,
-                                    );
+                                    )?;
                                     std::fs::copy(src, &item.dst)?;
                                 } else {
                                     let bytes = hub
@@ -4416,7 +4590,18 @@ impl SyncCoordinator {
         stats: &mut SyncExecutionStats,
         downstream_events: &mut Vec<DownstreamChangeEvent>,
     ) {
-        let dst = Self::join_rel(strm_root, rel_path);
+        let dst = match Self::join_rel(strm_root, rel_path) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(
+                    rel = %rel_path,
+                    error = %e,
+                    "Skipping unsafe metadata path in sync_single_metadata"
+                );
+                stats.errors.push(format!("{}: {}", rel_path, e));
+                return;
+            }
+        };
         let local_exists = dst.exists();
         let same_content = if local_exists {
             if !node.md5_checksum.is_empty() {
@@ -4468,7 +4653,7 @@ impl SyncCoordinator {
                     if task.meta_download_source == MetaDownloadSource::LocalMount
                         && !task.local_mount_root.trim().is_empty()
                     {
-                        let src = Self::join_rel(Path::new(&task.local_mount_root), rel_path);
+                        let src = Self::join_rel(Path::new(&task.local_mount_root), rel_path)?;
                         std::fs::copy(src, &dst)?;
                     } else {
                         let bytes = if let Ok(Some(drv)) = self.db.get_drive(&node.drive_id) {
@@ -4763,12 +4948,8 @@ impl SyncCoordinator {
         None
     }
 
-    fn join_rel(base: &Path, rel: &str) -> PathBuf {
-        let mut out = base.to_path_buf();
-        for seg in rel.replace('\\', "/").split('/').filter(|s| !s.is_empty()) {
-            out.push(seg);
-        }
-        out
+    fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
+        safe_join_under_root(base, rel)
     }
 
     fn format_human_bytes(bytes: i64) -> String {
@@ -10488,6 +10669,33 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_sync_coordinator_join_rel_enforces_root_containment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("strm_root");
+        std::fs::create_dir_all(&base).unwrap();
+
+        for bad in [
+            r"..\canary.mkv",
+            "../canary.mkv",
+            "..",
+            ".",
+            "a/../../b.mkv",
+            "/abs/escape.mkv",
+            "foo\0bar.mkv",
+        ] {
+            assert!(
+                SyncCoordinator::join_rel(&base, bad).is_err(),
+                "SyncCoordinator::join_rel must reject '{}'",
+                bad
+            );
+        }
+
+        let ok = SyncCoordinator::join_rel(&base, "Anime/Season 1/poster.jpg").unwrap();
+        assert_eq!(ok, base.join("Anime").join("Season 1").join("poster.jpg"));
+        assert!(ok.starts_with(&base));
     }
 
     #[tokio::test]

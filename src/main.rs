@@ -75,6 +75,7 @@ async fn main() -> Result<()> {
     let metrics_handle = crate::metrics::install_prometheus_recorder()?;
 
     std::fs::create_dir_all(&args.data_dir)?;
+    let import_root = std::fs::canonicalize(&args.data_dir)?;
     let db_path = args.data_dir.join("strmflow.db");
     let db = Database::open(&db_path)?;
     let cfg = db.load_config()?;
@@ -96,6 +97,7 @@ async fn main() -> Result<()> {
             token: args.metrics_token,
             loopback_only: args.metrics_loopback_only,
         },
+        import_root,
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());
