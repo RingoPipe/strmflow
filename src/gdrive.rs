@@ -5862,4 +5862,434 @@ mod tests {
             .unwrap();
         assert!(matches!(cancel_outcome, ShardPullOutcome::Cancelled));
     }
+
+    async fn spawn_axum_mock_server(router: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        format!("http://{}", addr)
+    }
+
+    fn make_sa_account_with_token_uri(id: &str, read_only: bool, token_uri: String) -> GoogleAccount {
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let mut acc = make_acc(id, read_only);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.email = format!("{}@demo.iam.gserviceaccount.com", id);
+        acc.sa_private_key = pem;
+        acc.sa_token_uri = token_uri;
+        acc.qps_limit = Some(100.0);
+        acc
+    }
+
+    #[tokio::test]
+    async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit() {
+        use axum::http::{HeaderMap, StatusCode as AxumStatus};
+        use axum::routing::{get, post};
+
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let api_hits = Arc::new(AtomicUsize::new(0));
+        let api_hits_srv = api_hits.clone();
+        let always_401_hits = Arc::new(AtomicUsize::new(0));
+        let always_401_srv = always_401_hits.clone();
+
+        let router = axum::Router::new()
+            .route(
+                "/token",
+                post(move || {
+                    let c = token_hits_srv.clone();
+                    async move {
+                        let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                        (
+                            AxumStatus::OK,
+                            format!(r#"{{"access_token":"fresh_tok_{}"}}"#, n),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/api/resource",
+                get({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            } else {
+                                (AxumStatus::OK, format!(r#"{{"ok":true,"auth":"{}"}}"#, auth))
+                            }
+                        }
+                    }
+                })
+                .patch({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            } else {
+                                (AxumStatus::OK, r#"{"patched":true}"#.to_string())
+                            }
+                        }
+                    }
+                })
+                .post({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            } else {
+                                (AxumStatus::OK, r#"{"posted":true}"#.to_string())
+                            }
+                        }
+                    }
+                })
+                .delete({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            } else {
+                                (AxumStatus::NO_CONTENT, String::new())
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/always-401",
+                get(move || {
+                    let c = always_401_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (AxumStatus::UNAUTHORIZED, r#"{"error":"invalid_credentials"}"#)
+                    }
+                }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+        let acc = make_sa_account_with_token_uri("sa-401", false, format!("{}/token", base_url));
+        let url = format!("{}/api/resource", base_url);
+
+        // Seed stale token and verify GET refreshes on 401
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "stale_tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+        let get_val = hub.get_json_with_retry(&acc, &url, &[]).await.unwrap();
+        assert_eq!(get_val["ok"], true);
+        assert_eq!(get_val["auth"], "Bearer fresh_tok_1");
+
+        // Re-seed stale token and verify PATCH (drive), POST, generic PATCH, DELETE all refresh on 401
+        for op in ["patch", "post", "patch_generic", "delete"] {
+            hub.state.lock().tokens.insert(
+                acc.id.clone(),
+                CachedToken {
+                    access_token: "stale_tok".into(),
+                    obtained_at: Instant::now(),
+                },
+            );
+            match op {
+                "patch" => {
+                    let v = hub
+                        .patch_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
+                        .await
+                        .unwrap();
+                    assert_eq!(v["patched"], true);
+                }
+                "post" => {
+                    let v = hub
+                        .post_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
+                        .await
+                        .unwrap();
+                    assert_eq!(v["posted"], true);
+                }
+                "patch_generic" => {
+                    let v = hub
+                        .patch_json_generic_with_retry(&acc, &url, &[], &json!({"role": "reader"}))
+                        .await
+                        .unwrap();
+                    assert_eq!(v["patched"], true);
+                }
+                "delete" => {
+                    hub.delete_generic_with_retry(&acc, &url, &[])
+                        .await
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(token_hits.load(Ordering::SeqCst), 5);
+        assert_eq!(api_hits.load(Ordering::SeqCst), 10);
+
+        // Persistent 401 must stop refreshing at attempt == 2 (3 total requests: attempts 0, 1, 2)
+        let err = hub
+            .get_json_with_retry(&acc, &format!("{}/api/always-401", base_url), &[])
+            .await
+            .expect_err("persistent 401 should fail with hard error");
+        assert!(err.to_string().contains("401"));
+        assert_eq!(always_401_hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn test_http_retry_429_and_5xx_recovery() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::get;
+
+        let rl_hits = Arc::new(AtomicUsize::new(0));
+        let rl_hits_srv = rl_hits.clone();
+        let err5xx_hits = Arc::new(AtomicUsize::new(0));
+        let err5xx_srv = err5xx_hits.clone();
+
+        let router = axum::Router::new()
+            .route(
+                "/rl",
+                get(move || {
+                    let c = rl_hits_srv.clone();
+                    async move {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (
+                                AxumStatus::TOO_MANY_REQUESTS,
+                                r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                            )
+                        } else {
+                            (AxumStatus::OK, r#"{"recovered":"429"}"#)
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/503",
+                get(move || {
+                    let c = err5xx_srv.clone();
+                    async move {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (AxumStatus::SERVICE_UNAVAILABLE, "backend unavailable")
+                        } else {
+                            (AxumStatus::OK, r#"{"recovered":"503"}"#)
+                        }
+                    }
+                }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+        let mut acc = make_acc("retry-rec-1", false);
+        acc.qps_limit = Some(100.0);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        let v429 = hub
+            .get_json_with_retry(&acc, &format!("{}/rl", base_url), &[])
+            .await
+            .unwrap();
+        assert_eq!(v429["recovered"], "429");
+        assert_eq!(rl_hits.load(Ordering::SeqCst), 2);
+
+        let v503 = hub
+            .get_json_with_retry(&acc, &format!("{}/503", base_url), &[])
+            .await
+            .unwrap();
+        assert_eq!(v503["recovered"], "503");
+        assert_eq!(err5xx_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::{delete, patch, post};
+
+        let router = axum::Router::new()
+            .route("/not-found", delete(|| async { (AxumStatus::NOT_FOUND, "gone") }))
+            .route("/empty-patch", patch(|| async { (AxumStatus::NO_CONTENT, "") }))
+            .route(
+                "/non-json-post",
+                post(|| async { (AxumStatus::OK, "plain text ok") }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+
+        let mut ro_acc = make_acc("ro-1", true);
+        ro_acc.qps_limit = Some(100.0);
+        hub.state.lock().tokens.insert(
+            ro_acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
+        let patch_err = hub
+            .patch_json_with_retry(&ro_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
+            .await
+            .expect_err("read_only_lock must block patch_json_with_retry");
+        assert!(patch_err.to_string().contains("read_only_lock"));
+
+        // 2. post_json_with_retry blocks Google Drive URLs when read_only_lock is true
+        let drive_post_err = hub
+            .post_json_with_retry(
+                &ro_acc,
+                "https://www.googleapis.com/drive/v3/files",
+                &[],
+                &json!({}),
+            )
+            .await
+            .expect_err("read_only_lock must block Drive POST");
+        assert!(drive_post_err.to_string().contains("只读保护"));
+
+        // 3. post_json_with_retry allows non-Drive endpoints (e.g. GCP IAM / loopback) even with read_only_lock
+        let non_json_val = hub
+            .post_json_with_retry(&ro_acc, &format!("{}/non-json-post", base_url), &[], &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(non_json_val, json!({}));
+
+        // 4. Empty 204 body on PATCH falls back to {}
+        let mut rw_acc = make_acc("rw-1", false);
+        rw_acc.qps_limit = Some(100.0);
+        hub.state.lock().tokens.insert(
+            rw_acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+        let empty_patch_val = hub
+            .patch_json_with_retry(&rw_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(empty_patch_val, json!({}));
+
+        // 5. 404 Not Found on DELETE is treated as idempotent success
+        hub.delete_generic_with_retry(&rw_acc, &format!("{}/not-found", base_url), &[])
+            .await
+            .expect("404 DELETE should succeed idempotently");
+    }
+
+    #[test]
+    fn test_format_google_api_hard_error_messages() {
+        let gcp_scope = GoogleDriveHub::format_google_api_hard_error(
+            "https://iam.googleapis.com/v1/projects/p1/serviceAccounts",
+            403,
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        );
+        assert!(gcp_scope.contains("cloud-platform"));
+
+        let org_scope = GoogleDriveHub::format_google_api_hard_error(
+            "https://admin.googleapis.com/admin/directory/v1/groups",
+            403,
+            "insufficient authentication scopes",
+        );
+        assert!(org_scope.contains("域名组织群组管理权限"));
+
+        let perm_scope = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/drv1/permissions",
+            403,
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        );
+        assert!(perm_scope.contains("共享盘管理员"));
+
+        let disabled_with_link = GoogleDriveHub::format_google_api_hard_error(
+            "https://cloudresourcemanager.googleapis.com/v1/projects",
+            403,
+            "SERVICE_DISABLED please enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview",
+        );
+        assert!(disabled_with_link.contains("https://console.developers.google.com/apis/api/iam.googleapis.com/overview"));
+
+        let non_google = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/drv1/permissions",
+            400,
+            "cannotShareTeamDriveWithNonGoogleAccounts",
+        );
+        assert!(non_google.contains("找不到该账号/SA"));
+
+        let generic_drive = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/abc",
+            404,
+            "File not found",
+        );
+        assert!(generic_drive.starts_with("Google Drive API hard error HTTP 404:"));
+    }
+
+    #[tokio::test]
+    async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let ro = make_acc("ro-only", true);
+
+        let dl_err = hub
+            .download_file_bytes_pooled(&[], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
+            .await
+            .expect_err("empty pool should fail");
+        assert!(dl_err.to_string().contains("号池内无可用账号"));
+
+        let trash_err = hub
+            .trash_file_pooled(&[ro.clone()], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
+            .await
+            .expect_err("read-only account must be skipped for trash_file_pooled");
+        assert!(trash_err.to_string().contains("无可用可写账号执行回收操作"));
+
+        let rename_err = hub
+            .rename_file_pooled(&[ro.clone()], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "n")
+            .await
+            .expect_err("read-only account must be skipped for rename_file_pooled");
+        assert!(rename_err.to_string().contains("无可用可写账号执行改名操作"));
+
+        let move_err = hub
+            .move_file_parent_pooled(&[ro.clone()], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "p0", "p1")
+            .await
+            .expect_err("read-only account must be skipped for move_file_parent_pooled");
+        assert!(move_err.to_string().contains("无可用可写账号执行移动操作"));
+
+        let upload_err = hub
+            .upload_metadata_file_pooled(&[ro], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "p0", None, "a.nfo", b"hi")
+            .await
+            .expect_err("read-only account must be skipped for upload_metadata_file_pooled");
+        assert!(upload_err.to_string().contains("无可用可写账号执行元数据上传"));
+    }
 }
