@@ -10,6 +10,8 @@ import {
 import type { SaProvisionAuthMode } from '../../types';
 import { CopySaEmailsBox } from '../SaAutoProvisionTab';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -48,7 +50,7 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
 
   return (
               <div className="space-y-3">
-                <FormRow label="授权模式">
+                <FormRow label="授权模式" group>
                   <div className="flex flex-wrap gap-2">
                     {(
                       [
@@ -77,7 +79,7 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                   <>
                     <FormRow label="域名群组管理员" required>
                       <div className="flex gap-2">
-                        <select
+                        <FieldSelect
                           value={authOrgAccId}
                           onChange={(e) => {
                             setAuthOrgAccId(e.target.value);
@@ -91,7 +93,7 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                               {a.name} ({a.email})
                             </option>
                           ))}
-                        </select>
+                        </FieldSelect>
                         <button
                           type="button"
                           disabled={loadingOrgGroups || !authOrgAccId}
@@ -113,7 +115,7 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                       tip="填写新建或已有域名群组邮箱（若不存在将自动创建）"
                     >
                       <div className="space-y-1.5">
-                        <input
+                        <FieldInput
                           value={authGroupEmail}
                           onChange={(e) => setAuthGroupEmail(e.target.value)}
                           placeholder="sa-pool@your-domain.com"
@@ -150,7 +152,7 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                     label="免费群组邮箱 (选填)"
                     tip="可留空仅输出分批复制清单，或填入 @googlegroups.com 群组邮箱"
                   >
-                    <input
+                    <FieldInput
                       value={authGroupEmail}
                       onChange={(e) => setAuthGroupEmail(e.target.value)}
                       placeholder="your-group@googlegroups.com"
@@ -168,7 +170,7 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                       : '留空则不操作共享盘，由你手动将群组添加到目标共享盘'
                   }
                 >
-                  <select
+                  <FieldSelect
                     value={authDriveAdminId}
                     onChange={(e) => setAuthDriveAdminId(e.target.value)}
                     className={selectCls}
@@ -183,13 +185,13 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                         {a.name} ({a.email})
                       </option>
                     ))}
-                  </select>
+                  </FieldSelect>
                 </FormRow>
 
                 {(authMode === 'direct_sa' || authDriveAdminId) && (
                   <>
                     <FormRow label="授予角色">
-                      <select
+                      <FieldSelect
                         value={authDriveRole}
                         onChange={(e) => setAuthDriveRole(e.target.value as any)}
                         className={selectCls}
@@ -199,9 +201,9 @@ export function PoolAuthGrantTab({ ctrl }: { ctrl: AccountPoolsController }) {
                           内容管理员 (Content Manager · 可去重与回传)
                         </option>
                         <option value="contributor">贡献者 (Contributor · 仅可读/上传)</option>
-                      </select>
+                      </FieldSelect>
                     </FormRow>
-                    <FormRow label="目标共享盘">
+                    <FormRow label="目标共享盘" group>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {teamDrives.map((d) => {
                           const checked = authDriveIds.includes(d.drive_id);

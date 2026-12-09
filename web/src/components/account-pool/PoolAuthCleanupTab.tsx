@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { CleanupStageList } from '../CleanupStageList';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   btnDangerCls,
   btnSecondaryCls,
@@ -79,7 +81,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                       children: cleanRevokeDrive ? (
                         <div className="space-y-2.5">
                           <FormRow label="共享盘管理员 (角色 B)" required>
-                            <select
+                            <FieldSelect
                               value={authDriveAdminId}
                               onChange={(e) => {
                                 setAuthDriveAdminId(e.target.value);
@@ -93,9 +95,9 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                                   {a.name} ({a.email})
                                 </option>
                               ))}
-                            </select>
+                            </FieldSelect>
                           </FormRow>
-                          <FormRow label="目标共享盘">
+                          <FormRow label="目标共享盘" group>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                               {teamDrives.map((d) => {
                                 const checked = authDriveIds.includes(d.drive_id);
@@ -135,7 +137,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                             tip="读取域名群组列表或清理域名群组时必填；免费群组可不选"
                           >
                             <div className="flex gap-2">
-                              <select
+                              <FieldSelect
                                 value={authOrgAccId}
                                 onChange={(e) => {
                                   setAuthOrgAccId(e.target.value);
@@ -150,7 +152,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                                     {a.name} ({a.email})
                                   </option>
                                 ))}
-                              </select>
+                              </FieldSelect>
                               <button
                                 type="button"
                                 disabled={loadingOrgGroups || !authOrgAccId}
@@ -172,7 +174,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                             tip="阶段 1 会一并从共享盘踢出该群组；若是自有域名群组，下方可勾选移出成员或删除群组"
                           >
                             <div className="space-y-1.5">
-                              <input
+                              <FieldInput
                                 value={authGroupEmail}
                                 onChange={(e) => {
                                   setAuthGroupEmail(e.target.value);
@@ -266,7 +268,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                             云端 SA 删除后本地私钥立即失效，建议同时勾选阶段 4 清理本地记录。
                           </div>
                           <FormRow label="GCP 建号账号 (角色 A)" required>
-                            <select
+                            <FieldSelect
                               value={authGcpAccId}
                               onChange={(e) => {
                                 setAuthGcpAccId(e.target.value);
@@ -280,7 +282,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                                   {a.name} ({a.email})
                                 </option>
                               ))}
-                            </select>
+                            </FieldSelect>
                           </FormRow>
                         </div>
                       ) : undefined,
