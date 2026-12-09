@@ -35,7 +35,7 @@ use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 #[derive(RustEmbed)]
-#[folder = "web/dist/"]
+#[folder = "$STRMFLOW_UI_DIST"]
 struct EmbeddedUiAssets;
 
 #[derive(Debug, Clone)]
