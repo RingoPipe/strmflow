@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{
-    build_router, ApiState, SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    build_router, ApiState, LoginRateLimiter, LOGIN_VERIFY_CONCURRENCY,
+    SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
 use strmflow::engine::renew_expiring_watch_channels;
 use strmflow::models::{
@@ -39,6 +40,8 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
         metrics_handle: strmflow::metrics::install_prometheus_recorder()
             .expect("install prometheus recorder"),
         metrics_overrides: strmflow::metrics::MetricsRuntimeOverrides::default(),
