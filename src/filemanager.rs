@@ -1042,8 +1042,10 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
     validate_local_root_inner(coord, trimmed, false, default_log_dir.as_deref())
 }
 
-pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
-    let cfg = coord.db.load_config()?;
+fn collect_allowed_local_roots_with_config(
+    coord: &SyncCoordinator,
+    cfg: &crate::models::AppConfig,
+) -> Result<Vec<PathBuf>> {
     let tasks = coord.db.list_tasks()?;
 
     let mut candidates: Vec<String> = Vec::new();
@@ -1078,6 +1080,11 @@ pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBu
         }
     }
     Ok(roots)
+}
+
+pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
+    let cfg = coord.db.load_config()?;
+    collect_allowed_local_roots_with_config(coord, &cfg)
 }
 
 pub fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
@@ -1204,6 +1211,15 @@ fn resolve_allowed_target_path_with_roots(
 
 pub fn resolve_allowed_target_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord)?;
+    resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
+}
+
+pub fn resolve_allowed_target_path_for_config(
+    coord: &SyncCoordinator,
+    cfg: &crate::models::AppConfig,
+    raw_path: &str,
+) -> Result<PathBuf> {
+    let allowed_roots = collect_allowed_local_roots_with_config(coord, cfg)?;
     resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
 }
 

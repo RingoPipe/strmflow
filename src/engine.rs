@@ -1193,7 +1193,18 @@ impl SyncCoordinator {
             .iter()
             .find(|r| r.id == task.mount_check_group_id && r.enabled)
         {
-            if let Err(e) = self.dispatcher.check_mount_rule(rule).await {
+            let probe_result = async {
+                let mut checked_rule = rule.clone();
+                let sign_file = checked_rule.sign_file.trim();
+                if !sign_file.is_empty() {
+                    let resolved =
+                        crate::filemanager::resolve_allowed_target_path(self, sign_file)?;
+                    checked_rule.sign_file = resolved.to_string_lossy().into_owned();
+                }
+                self.dispatcher.check_mount_rule(&checked_rule).await
+            }
+            .await;
+            if let Err(e) = probe_result {
                 let alert = format!(
                     "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
                     task.name, rule.name, e
@@ -13553,6 +13564,139 @@ mod tests {
             deferred_elapsed < Duration::from_millis(550),
             "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
             deferred_elapsed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ensure_task_mount_healthy_confines_sign_file_to_allowed_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_existing = outside_dir.join("secret.txt");
+        let inside_existing = allowed_dir.join(".mount_ok");
+        let inside_missing = allowed_dir.join(".mount_missing");
+        std::fs::write(&outside_existing, b"secret").unwrap();
+        std::fs::write(&inside_existing, b"ok").unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots = vec![crate::models::FileManagerRoot {
+            id: "r1".into(),
+            name: "Allowed".into(),
+            path: allowed_dir.to_string_lossy().to_string(),
+        }];
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allowed_dir.clone()]);
+
+        let mut task = make_test_meta_task("drv_mount", &allowed_dir, &allowed_dir);
+        task.id = "t_mount".into();
+        task.name = "MountGuardTask".into();
+        task.mount_check_group_id = "mc1".into();
+
+        let make_cfg_with_sign = |sign_file: String| {
+            let mut c = cfg.clone();
+            c.mount_checks = vec![crate::models::CloudStatusRule {
+                id: "mc1".into(),
+                name: "Mount1".into(),
+                enabled: true,
+                sign_file,
+                sign_file_url: String::new(),
+            }];
+            c
+        };
+
+        // 1. Saved rule pointing to existing file outside allowed roots is rejected
+        let out_err = coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(outside_existing.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            out_err
+                .to_string()
+                .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+            "expected access denied error, got: {}",
+            out_err
+        );
+
+        // 2. Saved rule pointing to --data-dir file is rejected
+        let data_err = coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(data_dir.join("strmflow.db").to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            data_err
+                .to_string()
+                .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+            "expected access denied error, got: {}",
+            data_err
+        );
+
+        // 3. Saved rule pointing to escaping symlink inside allowed root is rejected
+        #[cfg(unix)]
+        {
+            let escape_link = allowed_dir.join("escape_engine_link");
+            std::os::unix::fs::symlink(&outside_existing, &escape_link).unwrap();
+            let esc_err = coord
+                .ensure_task_mount_healthy(
+                    &task,
+                    &make_cfg_with_sign(escape_link.to_string_lossy().to_string()),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                esc_err
+                    .to_string()
+                    .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+                "expected access denied error, got: {}",
+                esc_err
+            );
+        }
+
+        // 4. Valid existing sign file inside allowed root succeeds
+        coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(inside_existing.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap();
+
+        // 5. Valid missing sign file inside allowed root reports dropped mount (not access denied)
+        let missing_err = coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(inside_missing.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !missing_err
+                .to_string()
+                .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+            "missing sign file inside allowed root should not be access denied: {}",
+            missing_err
+        );
+        assert!(
+            missing_err.to_string().contains("不存在"),
+            "expected dropped-mount missing message, got: {}",
+            missing_err
         );
     }
 }

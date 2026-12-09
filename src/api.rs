@@ -1457,6 +1457,11 @@ fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
         validate_http_url_optional(&format!("outbound_webhooks[{}].url", idx), &wh.url)?;
     }
     for (idx, rule) in cfg.mount_checks.iter().enumerate() {
+        validate_safe_path_no_traversal(
+            &format!("mount_checks[{}].sign_file", idx),
+            &rule.sign_file,
+            true,
+        )?;
         validate_http_url_optional(
             &format!("mount_checks[{}].sign_file_url", idx),
             &rule.sign_file_url,
@@ -1600,6 +1605,13 @@ async fn put_config(
                     ),
                 ));
             }
+        }
+    }
+    for rule in &cfg.mount_checks {
+        let sign_file = rule.sign_file.trim();
+        if !sign_file.is_empty() {
+            filemanager::resolve_allowed_target_path_for_config(&st.coord, &cfg, sign_file)
+                .map_err(fm_err)?;
         }
     }
 
@@ -4999,8 +5011,14 @@ async fn test_alist_target(
 
 async fn test_mount_rule(
     State(st): State<ApiState>,
-    Json(rule): Json<CloudStatusRule>,
+    Json(mut rule): Json<CloudStatusRule>,
 ) -> ApiResult<serde_json::Value> {
+    let sign_file = rule.sign_file.trim();
+    if !sign_file.is_empty() {
+        let resolved =
+            filemanager::resolve_allowed_target_path(&st.coord, sign_file).map_err(fm_err)?;
+        rule.sign_file = resolved.to_string_lossy().into_owned();
+    }
     let msg = st
         .coord
         .dispatcher
@@ -13703,5 +13721,235 @@ mod tests {
         assert_eq!(png_preview_json["preview_kind"], "image");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_http_mount_check_confines_sign_file_to_allowed_roots() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_existing = outside_dir.join("secret.txt");
+        let outside_missing = outside_dir.join("does_not_exist.txt");
+        let inside_existing = allowed_dir.join(".mount_ok");
+        let inside_missing = allowed_dir.join(".mount_missing");
+        std::fs::write(&outside_existing, b"secret").unwrap();
+        std::fs::write(&inside_existing, b"ok").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = false;
+        cfg.file_manager_roots = vec![FileManagerRoot {
+            id: "r1".into(),
+            name: "Allowed".into(),
+            path: allowed_dir.to_string_lossy().to_string(),
+        }];
+
+        let mut state = build_test_api_state(&data_dir, &cfg);
+        state.allowed_local_roots = vec![allowed_dir.clone()];
+        state.coord.allowed_local_roots = vec![allowed_dir.clone()];
+        let app = build_router(state);
+
+        let post_mount_check = |app: Router, sign_file: String| async move {
+            let body = serde_json::to_vec(&CloudStatusRule {
+                id: "m1".into(),
+                name: "probe".into(),
+                enabled: true,
+                sign_file,
+                sign_file_url: String::new(),
+            })
+            .unwrap();
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/test/mount-check")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            (status, String::from_utf8_lossy(&bytes).to_string())
+        };
+
+        // 1. Existing and missing files outside allowed roots uniformly return 403
+        let (st_out_exist, _) =
+            post_mount_check(app.clone(), outside_existing.to_string_lossy().to_string()).await;
+        assert_eq!(st_out_exist, StatusCode::FORBIDDEN);
+
+        let (st_out_miss, _) =
+            post_mount_check(app.clone(), outside_missing.to_string_lossy().to_string()).await;
+        assert_eq!(st_out_miss, StatusCode::FORBIDDEN);
+
+        // 2. Existing and missing paths inside --data-dir uniformly return 403
+        let (st_data_db, _) = post_mount_check(
+            app.clone(),
+            data_dir.join("strmflow.db").to_string_lossy().to_string(),
+        )
+        .await;
+        assert_eq!(st_data_db, StatusCode::FORBIDDEN);
+
+        let (st_data_miss, _) = post_mount_check(
+            app.clone(),
+            data_dir.join("missing.db").to_string_lossy().to_string(),
+        )
+        .await;
+        assert_eq!(st_data_miss, StatusCode::FORBIDDEN);
+
+        // 3. Protected system path and escaping symlinks return 403
+        #[cfg(unix)]
+        {
+            let (st_sys, _) = post_mount_check(app.clone(), "/etc/passwd".to_string()).await;
+            assert_eq!(st_sys, StatusCode::FORBIDDEN);
+
+            let escape_existing = allowed_dir.join("escape_existing");
+            let escape_missing = allowed_dir.join("escape_missing");
+            std::os::unix::fs::symlink(&outside_existing, &escape_existing).unwrap();
+            std::os::unix::fs::symlink(&outside_missing, &escape_missing).unwrap();
+
+            let (st_esc_exist, _) =
+                post_mount_check(app.clone(), escape_existing.to_string_lossy().to_string()).await;
+            assert_eq!(st_esc_exist, StatusCode::FORBIDDEN);
+
+            let (st_esc_miss, _) =
+                post_mount_check(app.clone(), escape_missing.to_string_lossy().to_string()).await;
+            assert_eq!(st_esc_miss, StatusCode::FORBIDDEN);
+        }
+
+        // 4. Valid existing sign file inside allowed root returns 200
+        let (st_ok, body_ok) =
+            post_mount_check(app.clone(), inside_existing.to_string_lossy().to_string()).await;
+        assert_eq!(st_ok, StatusCode::OK, "body: {}", body_ok);
+        assert!(body_ok.contains("本地标志文件正常"));
+
+        // 5. Valid missing sign file inside allowed root preserves 400 dropped-mount behavior
+        let (st_dropped, body_dropped) =
+            post_mount_check(app.clone(), inside_missing.to_string_lossy().to_string()).await;
+        assert_eq!(st_dropped, StatusCode::BAD_REQUEST, "body: {}", body_dropped);
+        assert!(body_dropped.contains("不存在"));
+    }
+
+    #[tokio::test]
+    async fn test_http_put_config_confines_mount_check_sign_file() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let allowed_sub = allowed_dir.join("mount_b");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&allowed_sub).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_existing = outside_dir.join("secret.txt");
+        let outside_missing = outside_dir.join("missing.txt");
+        let inside_existing = allowed_dir.join(".mount_ok");
+        let inside_missing = allowed_dir.join(".mount_missing");
+        std::fs::write(&outside_existing, b"secret").unwrap();
+        std::fs::write(&inside_existing, b"ok").unwrap();
+
+        let mut base_cfg = AppConfig::default();
+        base_cfg.auth.enabled = false;
+        base_cfg.file_manager_roots = vec![FileManagerRoot {
+            id: "r1".into(),
+            name: "Allowed".into(),
+            path: allowed_dir.to_string_lossy().to_string(),
+        }];
+
+        let mut state = build_test_api_state(&data_dir, &base_cfg);
+        state.allowed_local_roots = vec![allowed_dir.clone()];
+        state.coord.allowed_local_roots = vec![allowed_dir.clone()];
+        let app = build_router(state);
+
+        let put_cfg = |app: Router, cfg: AppConfig| async move {
+            let body = serde_json::to_vec(&cfg).unwrap();
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/config")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            resp.status()
+        };
+
+        let make_rule = |sign_file: String| CloudStatusRule {
+            id: "mc1".into(),
+            name: "Mount1".into(),
+            enabled: true,
+            sign_file,
+            sign_file_url: String::new(),
+        };
+
+        // 1. Path traversal rejected by validate_app_config with 400
+        let mut traversal_cfg = base_cfg.clone();
+        traversal_cfg.mount_checks = vec![make_rule(format!(
+            "{}/../outside/secret.txt",
+            allowed_dir.to_string_lossy()
+        ))];
+        assert_eq!(put_cfg(app.clone(), traversal_cfg).await, StatusCode::BAD_REQUEST);
+
+        // 2. Outside existing, outside missing, and --data-dir paths rejected with 403
+        for bad_path in [
+            outside_existing.to_string_lossy().to_string(),
+            outside_missing.to_string_lossy().to_string(),
+            data_dir.join("strmflow.db").to_string_lossy().to_string(),
+        ] {
+            let mut bad_cfg = base_cfg.clone();
+            bad_cfg.mount_checks = vec![make_rule(bad_path)];
+            assert_eq!(put_cfg(app.clone(), bad_cfg).await, StatusCode::FORBIDDEN);
+        }
+
+        // 3. Escaping symlink inside allowed root rejected with 403
+        #[cfg(unix)]
+        {
+            let escape_link = allowed_dir.join("escape_cfg_link");
+            std::os::unix::fs::symlink(&outside_existing, &escape_link).unwrap();
+            let mut bad_cfg = base_cfg.clone();
+            bad_cfg.mount_checks = vec![make_rule(escape_link.to_string_lossy().to_string())];
+            assert_eq!(put_cfg(app.clone(), bad_cfg).await, StatusCode::FORBIDDEN);
+        }
+
+        // 4. Valid existing and missing sign files inside allowed root accepted with 200
+        for ok_path in [
+            inside_existing.to_string_lossy().to_string(),
+            inside_missing.to_string_lossy().to_string(),
+        ] {
+            let mut ok_cfg = base_cfg.clone();
+            ok_cfg.mount_checks = vec![make_rule(ok_path)];
+            assert_eq!(put_cfg(app.clone(), ok_cfg).await, StatusCode::OK);
+        }
+
+        // 5. Adding a new root and a mount_check inside it in the same PUT /api/config succeeds
+        let mut combined_cfg = base_cfg.clone();
+        combined_cfg.file_manager_roots = vec![FileManagerRoot {
+            id: "r2".into(),
+            name: "MountB".into(),
+            path: allowed_sub.to_string_lossy().to_string(),
+        }];
+        combined_cfg.mount_checks = vec![make_rule(
+            allowed_sub.join(".ready").to_string_lossy().to_string(),
+        )];
+        assert_eq!(put_cfg(app.clone(), combined_cfg).await, StatusCode::OK);
     }
 }
