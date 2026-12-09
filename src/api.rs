@@ -13196,7 +13196,7 @@ mod tests {
         for empty_secret in ["", "   "] {
             let mut empty_cfg = valid_cfg.clone();
             empty_cfg.server.gd_webhook_secret = empty_secret.to_string();
-            db.save_config(&empty_cfg).unwrap();
+            db.save_config(&empty_cfg).await.unwrap();
 
             for token_header in [None, Some(""), Some("   "), Some("any-token")] {
                 let mut req = Request::builder()
@@ -13217,7 +13217,7 @@ mod tests {
         }
 
         // Restore valid config: matching secret still succeeds with 204 for unknown channel
-        db.save_config(&valid_cfg).unwrap();
+        db.save_config(&valid_cfg).await.unwrap();
 
         let gd_204 = app
             .oneshot(
