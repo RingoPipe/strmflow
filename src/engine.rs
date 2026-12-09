@@ -6005,9 +6005,11 @@ impl SyncCoordinator {
         let mut cur = start_id;
         let mut base: Option<(String, usize)> = None;
         let mut hit_cycle_or_limit = false;
+        let mut reached_end = false;
 
         for _ in 0..64 {
             if cur.is_empty() {
+                reached_end = true;
                 break;
             }
             if !seen.insert(cur) {
@@ -6016,23 +6018,28 @@ impl SyncCoordinator {
             }
             if let Some(cached) = cache.get(cur) {
                 base = Some(cached.clone());
+                reached_end = true;
                 break;
             }
             if let Some(node) = nodes.get(cur) {
                 chain.push(cur);
                 if node.parent_id.is_empty() || node.id == node.parent_id {
+                    reached_end = true;
                     break;
                 }
                 cur = node.parent_id.as_str();
             } else {
+                reached_end = true;
                 break;
             }
         }
 
+        if !reached_end && !cur.is_empty() && nodes.contains_key(cur) {
+            hit_cycle_or_limit = true;
+        }
+
         if hit_cycle_or_limit || base.as_ref().map_or(0, |b| b.1) + chain.len() > 64 {
-            let res = Self::resolve_path_in_map(nodes, start_id);
-            cache.insert(start_id.to_string(), res.clone());
-            return res;
+            return Self::resolve_path_in_map(nodes, start_id);
         }
 
         let (mut cur_path, mut cur_depth) = match base {
@@ -6086,6 +6093,9 @@ impl SyncCoordinator {
             );
         }
         let (ppath, pdepth) = Self::resolve_path_cached(nodes, dir_cache, &node.parent_id);
+        if pdepth >= 64 {
+            return Self::resolve_path_in_map(nodes, &node.id);
+        }
         if node.name.is_empty() {
             return if pdepth == 0 {
                 (format!("/_unresolved/{}", node.id), 0)
@@ -8524,6 +8534,135 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_resolve_path_cached_matches_resolve_path_in_map_on_cycles_and_deep_chains() {
+        let mk_node = |id: &str, pid: &str, name: &str, is_dir: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv_path".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        // 1. Cycle parity: A <-> B, C -> A, and files under A and B
+        let mut cycle_nodes: HashMap<String, CloudNode> = HashMap::new();
+        for n in [
+            mk_node("A", "B", "A", true),
+            mk_node("B", "A", "B", true),
+            mk_node("C", "A", "C", true),
+            mk_node("F_A", "A", "ep1.mkv", false),
+            mk_node("F_B", "B", "ep2.mkv", false),
+        ] {
+            cycle_nodes.insert(n.id.clone(), n);
+        }
+        let mut cycle_cache: HashMap<String, (String, usize)> = HashMap::new();
+        for id in ["A", "B", "C", "A", "B"] {
+            let cached =
+                SyncCoordinator::resolve_path_cached(&cycle_nodes, &mut cycle_cache, id);
+            let direct = SyncCoordinator::resolve_path_in_map(&cycle_nodes, id);
+            assert_eq!(cached, direct, "cycle mismatch for node {}", id);
+        }
+        assert!(
+            cycle_cache.is_empty(),
+            "cycle fallback must not poison path_cache: {:?}",
+            cycle_cache
+        );
+        for fid in ["F_A", "F_B"] {
+            let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+                &cycle_nodes,
+                &mut cycle_cache,
+                &cycle_nodes[fid],
+            );
+            let direct = SyncCoordinator::resolve_path_in_map(&cycle_nodes, fid);
+            assert_eq!(cached, direct, "cycle file mismatch for node {}", fid);
+        }
+
+        // 2. 66-deep acyclic chain: n0 (root) -> n1 -> ... -> n65, plus files at depth 64/66
+        let mut deep_nodes: HashMap<String, CloudNode> = HashMap::new();
+        for i in 0..66 {
+            let id = format!("n{}", i);
+            let pid = if i == 0 {
+                String::new()
+            } else {
+                format!("n{}", i - 1)
+            };
+            deep_nodes.insert(id.clone(), mk_node(&id, &pid, &id, true));
+        }
+        let f63 = mk_node("f63", "n63", "deep64.mkv", false);
+        let f65 = mk_node("f65", "n65", "deep66.mkv", false);
+        deep_nodes.insert(f63.id.clone(), f63.clone());
+        deep_nodes.insert(f65.id.clone(), f65.clone());
+
+        // 2a. Cold cache, deepest-first (must not poison n2..n63 with truncated paths)
+        let mut cold_cache: HashMap<String, (String, usize)> = HashMap::new();
+        for id in ["n65", "n64", "n2", "n1", "n0", "n63"] {
+            let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut cold_cache, id);
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, id);
+            assert_eq!(cached, direct, "cold deep-chain mismatch for {}", id);
+        }
+        assert_eq!(
+            cold_cache.get("n2"),
+            Some(&("/n0/n1/n2".to_string(), 3)),
+            "n2 must retain full root-anchored path"
+        );
+        assert!(!cold_cache.contains_key("n64"));
+        assert!(!cold_cache.contains_key("n65"));
+        for i in 0..66 {
+            let id = format!("n{}", i);
+            let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut cold_cache, &id);
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &id);
+            assert_eq!(cached, direct, "cold full sweep mismatch for {}", id);
+        }
+        for file_node in [&f63, &f65] {
+            let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+                &deep_nodes,
+                &mut cold_cache,
+                file_node,
+            );
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &file_node.id);
+            assert_eq!(
+                cached, direct,
+                "depth-64+ file mismatch for {}",
+                file_node.id
+            );
+            assert_eq!(cached.1, 64);
+        }
+
+        // 2b. Warm cache, shallow-first (base.1 + chain.len() > 64 fallback path)
+        let mut warm_cache: HashMap<String, (String, usize)> = HashMap::new();
+        for i in 0..66 {
+            let id = format!("n{}", i);
+            let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut warm_cache, &id);
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &id);
+            assert_eq!(cached, direct, "warm shallow-first mismatch for {}", id);
+        }
+        for file_node in [&f63, &f65] {
+            let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+                &deep_nodes,
+                &mut warm_cache,
+                file_node,
+            );
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &file_node.id);
+            assert_eq!(
+                cached, direct,
+                "warm depth-64+ file mismatch for {}",
+                file_node.id
+            );
+            assert_eq!(cached.1, 64);
+        }
     }
 
     #[tokio::test]
