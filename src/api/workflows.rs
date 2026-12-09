@@ -1,0 +1,281 @@
+use super::config::{
+    merge_preserved_workflow_node_headers, redact_workflow, redact_workflow_node_headers,
+};
+use super::{err_resp, internal_err, ApiResult, ApiState};
+use crate::models::*;
+use axum::{
+    extract::{Path as AxumPath, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post, put},
+    Json, Router,
+};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub(super) fn router() -> Router<ApiState> {
+    Router::new()
+        .route("/workflows", get(list_workflows).post(create_workflow))
+        .route(
+            "/workflows/:id",
+            put(update_workflow).delete(delete_workflow),
+        )
+        .route("/workflows/:id/rotate-token", post(rotate_workflow_token))
+        .route("/workflows/:id/run", post(run_workflow_manual))
+        .route("/workflows/:id/runs", get(list_workflow_runs_api))
+}
+
+pub(super) fn public_router() -> Router<ApiState> {
+    Router::new().route("/api/workflows/:id/trigger", post(trigger_workflow_webhook))
+}
+
+// ============================================================================
+// Visual DAG Workflows API (CRUD, Manual Run, Run History, Public Webhook Trigger)
+// ============================================================================
+
+async fn list_workflows(State(st): State<ApiState>) -> ApiResult<Vec<WorkflowDefinition>> {
+    let workflows = st
+        .coord
+        .db
+        .list_workflows()
+        .await
+        .map_err(internal_err)?
+        .into_iter()
+        .map(redact_workflow)
+        .collect();
+    Ok(Json(workflows))
+}
+
+async fn create_workflow(
+    State(st): State<ApiState>,
+    Json(mut wf): Json<WorkflowDefinition>,
+) -> ApiResult<WorkflowDefinition> {
+    if wf.id.trim().is_empty() {
+        wf.id = format!("wf-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    }
+    if wf.webhook_token.trim().is_empty() {
+        wf.webhook_token = Uuid::new_v4().simple().to_string();
+    }
+    wf.name = wf.name.trim().to_string();
+    if wf.name.is_empty() {
+        wf.name = "未命名工作流".to_string();
+    }
+    crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
+    let now = Utc::now();
+    wf.created_at = now;
+    wf.updated_at = now;
+    st.coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .map_err(internal_err)?;
+    st.coord
+        .emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
+    redact_workflow_node_headers(&mut wf);
+    Ok(Json(wf))
+}
+
+async fn update_workflow(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut wf): Json<WorkflowDefinition>,
+) -> ApiResult<WorkflowDefinition> {
+    wf.id = id.clone();
+    let existing = st.coord.db.get_workflow(&id).await.map_err(internal_err)?;
+    if wf.webhook_token.trim().is_empty() {
+        wf.webhook_token = existing
+            .as_ref()
+            .map(|e| e.webhook_token.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    }
+    if let Some(prev_wf) = existing.as_ref() {
+        merge_preserved_workflow_node_headers(&mut wf, prev_wf);
+    }
+    wf.name = wf.name.trim().to_string();
+    if wf.name.is_empty() {
+        wf.name = "未命名工作流".to_string();
+    }
+    crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
+    wf.updated_at = Utc::now();
+    st.coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(redact_workflow(wf)))
+}
+
+async fn rotate_workflow_token(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<WorkflowDefinition> {
+    let mut wf = st
+        .coord
+        .db
+        .get_workflow(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
+    wf.webhook_token = Uuid::new_v4().simple().to_string();
+    wf.updated_at = Utc::now();
+    st.coord
+        .db
+        .upsert_workflow(&wf)
+        .await
+        .map_err(internal_err)?;
+    st.coord.emit_log(
+        "INFO",
+        "Workflow",
+        format!("已重置工作流 '{}' 的 Webhook 密钥", wf.name),
+    );
+    redact_workflow_node_headers(&mut wf);
+    Ok(Json(wf))
+}
+
+async fn delete_workflow(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<serde_json::Value> {
+    st.coord
+        .db
+        .delete_workflow(&id)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+struct ManualWorkflowRunReq {
+    #[serde(default)]
+    pub entry_node_ids: Vec<String>,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+async fn run_workflow_manual(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ManualWorkflowRunReq>>,
+) -> ApiResult<WorkflowRunRecord> {
+    let wf = st
+        .coord
+        .db
+        .get_workflow(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let rec = crate::workflow::execute_workflow(
+        &st.coord,
+        &wf,
+        "ManualRun",
+        req.entry_node_ids,
+        req.payload,
+    )
+    .await
+    .map_err(internal_err)?;
+    Ok(Json(rec))
+}
+
+async fn list_workflow_runs_api(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Vec<WorkflowRunRecord>> {
+    Ok(Json(
+        st.coord
+            .db
+            .list_workflow_runs(&id, 30)
+            .await
+            .map_err(internal_err)?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct WorkflowWebhookQuery {
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub r#async: bool,
+}
+
+async fn trigger_workflow_webhook(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<WorkflowWebhookQuery>,
+    headers: HeaderMap,
+    raw_body: axum::body::Bytes,
+) -> ApiResult<serde_json::Value> {
+    let wf = st
+        .coord
+        .db
+        .get_workflow(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Workflow not found"))?;
+    if !wf.enabled {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Workflow is disabled"));
+    }
+
+    let hdr_tok = headers
+        .get("x-workflow-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let provided = if !q.token.trim().is_empty() {
+        q.token.trim()
+    } else {
+        hdr_tok
+    };
+    let expected = wf.webhook_token.trim();
+    if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "Invalid workflow webhook token",
+        ));
+    }
+
+    let payload: serde_json::Value = if raw_body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&raw_body)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&raw_body) }))
+    };
+
+    let entry_nodes: Vec<String> = wf
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "trigger_webhook")
+        .map(|n| n.id.clone())
+        .collect();
+
+    if q.r#async {
+        let permit = Arc::clone(&st.workflow_webhook_semaphore)
+            .try_acquire_owned()
+            .map_err(|_| {
+                err_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many concurrent async workflow webhook runs",
+                )
+            })?;
+        let coord = st.coord.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ =
+                crate::workflow::execute_workflow(&coord, &wf, "WebhookAPI", entry_nodes, payload)
+                    .await;
+        });
+        return Ok(Json(json!({ "accepted": true, "mode": "async" })));
+    }
+
+    let rec = crate::workflow::execute_workflow(&st.coord, &wf, "WebhookAPI", entry_nodes, payload)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(serde_json::to_value(rec).map_err(internal_err)?))
+}
+
+#[cfg(test)]
+#[path = "tests/workflows.rs"]
+mod tests;

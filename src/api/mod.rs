@@ -1,0 +1,163 @@
+use crate::engine::SyncCoordinator;
+use crate::filemanager as fm_ops;
+use crate::metrics::MetricsRuntimeOverrides;
+use axum::{
+    body::Body,
+    extract::State,
+    http::{header, HeaderMap, Request, StatusCode, Uri},
+    middleware,
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use metrics_exporter_prometheus::PrometheusHandle;
+use parking_lot::Mutex;
+use rust_embed::RustEmbed;
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+mod accounts;
+mod auth;
+mod config;
+mod drives;
+mod filemanager;
+mod integrations;
+mod oauth;
+mod pools;
+mod sa_provision;
+mod services;
+mod system;
+mod tasks;
+mod workflows;
+
+#[cfg(test)]
+mod test_support;
+
+pub use auth::{AuthSession, LoginRateLimiter, LOGIN_VERIFY_CONCURRENCY};
+pub use drives::DriveDebounceState;
+pub use oauth::PendingOAuthState;
+
+#[derive(RustEmbed)]
+#[folder = "$STRMFLOW_UI_DIST"]
+struct EmbeddedUiAssets;
+
+pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
+#[allow(dead_code)]
+pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
+    crate::engine::DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY;
+pub const BLOCKING_FS_CONCURRENCY: usize = 8;
+
+#[derive(Clone)]
+pub struct ApiState {
+    pub coord: SyncCoordinator,
+    pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
+    pub webhook_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
+    pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
+    pub login_rate_limiter: Arc<Mutex<LoginRateLimiter>>,
+    pub login_verify_semaphore: Arc<tokio::sync::Semaphore>,
+    pub metrics_handle: PrometheusHandle,
+    pub metrics_overrides: MetricsRuntimeOverrides,
+    pub import_root: PathBuf,
+    pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
+    pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
+    pub blocking_fs_semaphore: Arc<tokio::sync::Semaphore>,
+    pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+pub(super) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
+
+pub(super) fn err_resp(
+    code: StatusCode,
+    msg: impl ToString,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (code, Json(json!({ "error": msg.to_string() })))
+}
+
+pub(super) fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    err_resp(StatusCode::BAD_REQUEST, e.to_string())
+}
+
+pub(super) fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    if fm_ops::is_access_denied_error(&msg) {
+        err_resp(StatusCode::FORBIDDEN, msg)
+    } else {
+        err_resp(StatusCode::BAD_REQUEST, msg)
+    }
+}
+
+pub(super) fn default_true_fn() -> bool {
+    true
+}
+
+pub fn build_router(mut state: ApiState) -> Router {
+    if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
+        state.coord.allowed_local_roots = state.allowed_local_roots.clone();
+        state.coord.refresh_validated_log_dir();
+    }
+    let protected_api = Router::new()
+        .merge(system::router())
+        .merge(config::router())
+        .merge(oauth::router())
+        .merge(accounts::router())
+        .merge(pools::router())
+        .merge(sa_provision::router())
+        .merge(drives::router())
+        .merge(tasks::router())
+        .merge(workflows::router())
+        .merge(integrations::router())
+        .merge(filemanager::router())
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::auth_guard_middleware,
+        ));
+
+    Router::new()
+        .merge(system::public_router())
+        .merge(auth::public_router())
+        .merge(oauth::public_router())
+        .merge(integrations::public_router())
+        .merge(workflows::public_router())
+        .nest("/api", protected_api)
+        .merge(drives::public_router())
+        .route_layer(middleware::from_fn(system::http_metrics_middleware))
+        .fallback(fallback_router)
+        .with_state(state)
+}
+
+async fn fallback_router(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    uri: Uri,
+    req: Request<Body>,
+) -> Response {
+    let path = uri.path();
+    let cfg = st.coord.db.load_config().unwrap_or_default();
+    if req.method() == axum::http::Method::POST && path == cfg.server.gd_webhook_path {
+        return drives::handle_gd_webhook(State(st), headers)
+            .await
+            .into_response();
+    }
+
+    let rel = path.trim_start_matches('/');
+    let asset_key = if rel.is_empty() { "index.html" } else { rel };
+
+    if let Some(content) = EmbeddedUiAssets::get(asset_key) {
+        let mime = mime_guess::from_path(asset_key)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+        return ([(header::CONTENT_TYPE, mime)], content.data.into_owned()).into_response();
+    }
+    if let Some(index) = EmbeddedUiAssets::get("index.html") {
+        return (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            index.data.into_owned(),
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "Not Found").into_response()
+}

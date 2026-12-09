@@ -1,0 +1,1559 @@
+use super::*;
+use crate::api::config::redact_config;
+use crate::api::test_support::*;
+use crate::api::*;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use parking_lot::Mutex;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+async fn send_emby_webhook_request(
+    state: ApiState,
+    uri: &str,
+    payload: serde_json::Value,
+) -> StatusCode {
+    let mut app = build_router(state);
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.to_string()))
+        .expect("build webhook request");
+    let resp = tower::Service::call(&mut app, req)
+        .await
+        .expect("webhook router call");
+    resp.status()
+}
+
+#[test]
+fn test_constant_time_eq_and_verify_emby_webhook_secret() {
+    assert!(constant_time_eq(b"secret-123", b"secret-123"));
+    assert!(!constant_time_eq(b"secret-123", b"secret-124"));
+    assert!(!constant_time_eq(b"secret-123", b"secret-12"));
+    assert!(!constant_time_eq(b"", b"secret"));
+
+    assert!(verify_emby_webhook_secret("my-secret", "my-secret"));
+    assert!(!verify_emby_webhook_secret("my-secret", ""));
+    assert!(!verify_emby_webhook_secret("my-secret", "wrong-secret"));
+    assert!(!verify_emby_webhook_secret("", "my-secret"));
+    assert!(!verify_emby_webhook_secret("   ", "my-secret"));
+    assert!(!verify_emby_webhook_secret("", ""));
+}
+
+#[test]
+fn test_collect_canonical_strm_roots_and_confinement() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let default_root = tmp.path().join("default_strm");
+    let task_root = tmp.path().join("task_strm");
+    let missing_root = tmp.path().join("does_not_exist");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(default_root.join("Movie")).unwrap();
+    std::fs::create_dir_all(task_root.join("Anime")).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let in_default = default_root.join("Movie").join("film.strm");
+    let in_task = task_root.join("Anime").join("ep1.strm");
+    let non_strm = default_root.join("Movie").join("film.nfo");
+    let outside_strm = outside_dir.join("secret.strm");
+    std::fs::write(&in_default, "http://example.com/1").unwrap();
+    std::fs::write(&in_task, "http://example.com/2").unwrap();
+    std::fs::write(&non_strm, "<movie/>").unwrap();
+    std::fs::write(&outside_strm, "http://example.com/outside").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.strm_defaults.default_strm_output_root = default_root.to_string_lossy().to_string();
+
+    let task = sample_sync_task("t1", &task_root.to_string_lossy());
+    let missing_task = sample_sync_task("t2", &missing_root.to_string_lossy());
+
+    let roots = collect_canonical_strm_roots(&cfg, &[task, missing_task]);
+    assert_eq!(roots.len(), 2);
+
+    let (matched_default, canon_default) =
+        resolve_confined_strm_path(&in_default, &roots).expect("in-default should be allowed");
+    assert_eq!(
+        matched_default,
+        std::fs::canonicalize(&default_root).unwrap()
+    );
+    assert_eq!(canon_default, std::fs::canonicalize(&in_default).unwrap());
+
+    let (matched_task, canon_task) =
+        resolve_confined_strm_path(&in_task, &roots).expect("in-task should be allowed");
+    assert_eq!(matched_task, std::fs::canonicalize(&task_root).unwrap());
+    assert_eq!(canon_task, std::fs::canonicalize(&in_task).unwrap());
+
+    assert!(resolve_confined_strm_path(&non_strm, &roots).is_none());
+    assert!(resolve_confined_strm_path(&outside_strm, &roots).is_none());
+
+    let traversal_path = default_root
+        .join("Movie")
+        .join("..")
+        .join("..")
+        .join("outside")
+        .join("secret.strm");
+    assert!(resolve_confined_strm_path(&traversal_path, &roots).is_none());
+
+    #[cfg(unix)]
+    {
+        let symlink_escape = default_root.join("Movie").join("escape.strm");
+        std::os::unix::fs::symlink(&outside_strm, &symlink_escape).unwrap();
+        assert!(resolve_confined_strm_path(&symlink_escape, &roots).is_none());
+
+        let symlink_inside = default_root.join("Movie").join("alias.strm");
+        std::os::unix::fs::symlink(&in_default, &symlink_inside).unwrap();
+        assert!(resolve_confined_strm_path(&symlink_inside, &roots).is_none());
+    }
+}
+
+#[tokio::test]
+async fn test_emby_webhook_secret_enforcement() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "super-secret-token".into();
+    cfg.emby_webhook.push_library_new_to_notify = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let payload = json!({
+        "Event": "library.new",
+        "Item": { "Name": "Test", "Path": "/Media/test.strm" }
+    });
+
+    // Missing token query param must fail closed with 403
+    assert_eq!(
+        send_emby_webhook_request(state.clone(), "/api/webhook/emby", payload.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Empty token query param must fail closed with 403
+    assert_eq!(
+        send_emby_webhook_request(state.clone(), "/api/webhook/emby?token=", payload.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Incorrect token must fail closed with 403
+    assert_eq!(
+        send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=wrong-token",
+            payload.clone()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Valid token succeeds with 200
+    assert_eq!(
+        send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=super-secret-token",
+            payload.clone()
+        )
+        .await,
+        StatusCode::OK
+    );
+
+    // Empty configured callback_secret must also fail closed with 403
+    cfg.emby_webhook.callback_secret = "   ".into();
+    state
+        .coord
+        .db
+        .save_config(&cfg)
+        .await
+        .expect("save empty secret");
+    assert_eq!(
+        send_emby_webhook_request(state, "/api/webhook/emby?token=super-secret-token", payload)
+            .await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn test_emby_webhook_delete_path_confinement() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let strm_root = tmp.path().join("strm_root");
+    let show_dir = strm_root.join("ShowA");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let in_root_strm = show_dir.join("ep01.strm");
+    let in_root_nfo = show_dir.join("ep01.nfo");
+    let outside_strm = outside_dir.join("keep.strm");
+    std::fs::write(&in_root_strm, "http://example.com/ep01").unwrap();
+    std::fs::write(&in_root_nfo, "<episodedetails/>").unwrap();
+    std::fs::write(&outside_strm, "http://example.com/outside").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "delete-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.strm_defaults.default_strm_output_root = strm_root.to_string_lossy().to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // Out-of-root path must NOT be deleted
+    let out_payload = json!({
+        "Event": "library.deleted",
+        "Item": { "Name": "Outside", "Path": outside_strm.to_string_lossy() }
+    });
+    assert_eq!(
+        send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=delete-secret",
+            out_payload
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert!(
+        outside_strm.exists(),
+        "out-of-root .strm must not be deleted"
+    );
+
+    // Traversal path escaping root must NOT be deleted
+    let traversal_str = format!(
+        "{}/ShowA/../../outside/keep.strm",
+        strm_root.to_string_lossy()
+    );
+    let traversal_payload = json!({
+        "Event": "library.deleted",
+        "Item": { "Name": "Traversal", "Path": traversal_str }
+    });
+    assert_eq!(
+        send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=delete-secret",
+            traversal_payload
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert!(
+        outside_strm.exists(),
+        "traversal target outside root must not be deleted"
+    );
+
+    // Symlink inside root pointing outside root must NOT be deleted (neither symlink nor target)
+    #[cfg(unix)]
+    {
+        let symlink_escape = show_dir.join("escape.strm");
+        std::os::unix::fs::symlink(&outside_strm, &symlink_escape).unwrap();
+        let symlink_payload = json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "SymlinkEscape", "Path": symlink_escape.to_string_lossy() }
+        });
+        assert_eq!(
+            send_emby_webhook_request(
+                state.clone(),
+                "/api/webhook/emby?token=delete-secret",
+                symlink_payload
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(outside_strm.exists(), "symlink target must not be deleted");
+        assert!(
+            std::fs::symlink_metadata(&symlink_escape).is_ok(),
+            "symlink itself must not be deleted"
+        );
+        let _ = std::fs::remove_file(&symlink_escape);
+    }
+
+    // In-root .strm file IS deleted along with its paired metadata
+    let in_root_payload = json!({
+        "Event": "library.deleted",
+        "Item": { "Name": "Ep01", "Path": in_root_strm.to_string_lossy() }
+    });
+    assert_eq!(
+        send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=delete-secret",
+            in_root_payload
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert!(!in_root_strm.exists(), "in-root .strm should be deleted");
+    assert!(
+        !in_root_nfo.exists(),
+        "paired orphan metadata inside root should be cleaned up"
+    );
+    assert!(strm_root.exists(), "STRM root directory must remain intact");
+
+    // Saved SyncTask strm_output_dir is also recognized as an allowed root
+    let task_strm_root = tmp.path().join("task_strm_root");
+    let task_movie_dir = task_strm_root.join("MovieB");
+    std::fs::create_dir_all(&task_movie_dir).unwrap();
+    let task_strm = task_movie_dir.join("movie.strm");
+    let task_nfo = task_movie_dir.join("movie.nfo");
+    std::fs::write(&task_strm, "http://example.com/movie").unwrap();
+    std::fs::write(&task_nfo, "<movie/>").unwrap();
+
+    let saved_task = sample_sync_task("task-delete-root", &task_strm_root.to_string_lossy());
+    state
+        .coord
+        .db
+        .upsert_task(&saved_task)
+        .await
+        .expect("upsert sync task");
+
+    let task_payload = json!({
+        "Event": "library.deleted",
+        "Item": { "Name": "MovieB", "Path": task_strm.to_string_lossy() }
+    });
+    assert_eq!(
+        send_emby_webhook_request(state, "/api/webhook/emby?token=delete-secret", task_payload)
+            .await,
+        StatusCode::OK
+    );
+    assert!(!task_strm.exists(), "task-root .strm should be deleted");
+    assert!(
+        !task_nfo.exists(),
+        "paired orphan metadata in task root should be cleaned up"
+    );
+    assert!(
+        task_strm_root.exists(),
+        "task STRM root directory must remain intact"
+    );
+}
+
+#[tokio::test]
+async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
+    use axum::body::to_bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = "API_UPSTREAM_LEAK_SECRET_5555";
+                let resp = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    let api_token = cfg.auth.api_token.clone();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    async fn post_json(
+        state: ApiState,
+        token: &str,
+        uri: &str,
+        payload: serde_json::Value,
+    ) -> (StatusCode, String) {
+        let mut app = build_router(state);
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        let resp = tower::Service::call(&mut app, req).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    let loopback_url = format!("http://127.0.0.1:{}", addr.port());
+    let metadata_url = "http://169.254.169.254";
+    let gcp_metadata_url = "http://metadata.google.internal";
+
+    // 1. Default self-hosted mode unconditionally rejects cloud metadata before connecting
+    for host in [metadata_url, gcp_metadata_url] {
+        let (st, _) = post_json(
+            state.clone(),
+            &api_token,
+            "/api/test/rclone",
+            json!({
+                "id": "rc1",
+                "name": "rc1",
+                "enabled": true,
+                "host": host,
+                "endpoint": "/vfs/refresh",
+                "username": "",
+                "password": "",
+                "timeout_seconds": 5,
+                "wait_sync": false,
+                "regex_mappings": [],
+                "mappings": []
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // 2. Default self-hosted mode allows loopback Rclone and sanitizes upstream 500 error body
+    let (st, body) = post_json(
+        state.clone(),
+        &api_token,
+        "/api/test/rclone",
+        json!({
+            "id": "rc1",
+            "name": "rc1",
+            "enabled": true,
+            "host": loopback_url,
+            "endpoint": "/vfs/refresh",
+            "username": "",
+            "password": "",
+            "timeout_seconds": 5,
+            "wait_sync": false,
+            "regex_mappings": [],
+            "mappings": []
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(body.contains("500"));
+    assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+    // 3. Enabling opt-in strict mode via PUT /api/config blocks loopback with zero new hits
+    let mut strict_cfg = cfg.clone();
+    strict_cfg.server.block_private_outbound = true;
+    let mut app = build_router(state.clone());
+    let put_strict = Request::builder()
+        .method("PUT")
+        .uri("/api/config")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+        .body(Body::from(serde_json::to_string(&strict_cfg).unwrap()))
+        .unwrap();
+    let put_strict_resp = tower::Service::call(&mut app, put_strict).await.unwrap();
+    assert_eq!(put_strict_resp.status(), StatusCode::OK);
+
+    let (st, _) = post_json(
+        state.clone(),
+        &api_token,
+        "/api/test/outbound-webhook",
+        json!({
+            "hook": {
+                "id": "h1",
+                "name": "h1",
+                "enabled": true,
+                "url": format!("{}/hook", loopback_url),
+                "format": "native_json",
+                "custom_body_template": "",
+                "secret": "",
+                "headers": {},
+                "path_mappings": [],
+                "regex_mappings": [],
+                "notify_unmatched": true,
+                "timeout_seconds": 5
+            },
+            "test_path": "/Movies/test.strm",
+            "action": "create"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let mut notify_cfg = AppConfig::default();
+    notify_cfg.custom_notify.url = format!("{}/notify", loopback_url);
+    notify_cfg.custom_notify.method = "POST".into();
+    let (st, _) = post_json(
+        state.clone(),
+        &api_token,
+        "/api/test/notify",
+        json!({
+            "channel": "custom",
+            "config": notify_cfg
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "local listener must receive zero new connections when strict mode blocks loopback"
+    );
+
+    // 4. Adding 127.0.0.1 to outbound_allowlist in strict mode re-enables loopback
+    let mut allowed_cfg = strict_cfg;
+    allowed_cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    let mut app = build_router(state.clone());
+    let put_req = Request::builder()
+        .method("PUT")
+        .uri("/api/config")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+        .body(Body::from(serde_json::to_string(&allowed_cfg).unwrap()))
+        .unwrap();
+    let put_resp = tower::Service::call(&mut app, put_req).await.unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+
+    let (st, body) = post_json(
+        state.clone(),
+        &api_token,
+        "/api/test/rclone",
+        json!({
+            "id": "rc1",
+            "name": "rc1",
+            "enabled": true,
+            "host": loopback_url,
+            "endpoint": "/vfs/refresh",
+            "username": "",
+            "password": "",
+            "timeout_seconds": 5,
+            "wait_sync": false,
+            "regex_mappings": [],
+            "mappings": []
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(hits.load(Ordering::SeqCst) >= 2);
+    assert!(body.contains("500"));
+    assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_sync_all_semaphore_bounds_concurrent_fanout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(
+        SYNC_ALL_INCREMENTAL_CONCURRENCY,
+    ));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_seen = Arc::new(AtomicUsize::new(0));
+
+    let mut handles = Vec::new();
+    for _ in 0..32 {
+        let permit = Arc::clone(&sem).acquire_owned().await.unwrap();
+        let in_flight = Arc::clone(&in_flight);
+        let max_seen = Arc::clone(&max_seen);
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            max_seen.fetch_max(cur, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    assert!(
+        max_seen.load(Ordering::SeqCst) <= SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        "concurrent fan-out must not exceed SYNC_ALL_INCREMENTAL_CONCURRENCY"
+    );
+    assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn test_http_webhooks_fail_closed_on_config_error_and_secret_mismatch() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let valid_cfg = db.load_config().unwrap();
+
+    // Corrupt config: both webhooks must fail closed with 503
+    db.corrupt_kv_for_test("config", "{broken-json").unwrap();
+
+    let emby_503 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=any")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"Event":"library.deleted","Item":{"Name":"X","Path":"/tmp/a.strm"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(emby_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let gd_503 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Token", "any")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gd_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Restore valid config: GD webhook enforces secret with 403 and returns 204 for unknown channel
+    db.save_config(&valid_cfg).await.unwrap();
+
+    let gd_403 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Token", "wrong-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gd_403.status(), StatusCode::FORBIDDEN);
+
+    // Missing or whitespace-only channel token must fail closed with 403
+    for bad_token in [None, Some(""), Some("   ")] {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/gd-webhook")
+            .header("X-Goog-Channel-Id", "chan-1")
+            .header("X-Goog-Resource-State", "sync");
+        if let Some(tok) = bad_token {
+            req = req.header("X-Goog-Channel-Token", tok);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    // Empty or whitespace-only configured gd_webhook_secret must fail closed with 403
+    for empty_secret in ["", "   "] {
+        let mut empty_cfg = valid_cfg.clone();
+        empty_cfg.server.gd_webhook_secret = empty_secret.to_string();
+        db.save_config(&empty_cfg).await.unwrap();
+
+        for token_header in [None, Some(""), Some("   "), Some("any-token")] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Id", "chan-1")
+                .header("X-Goog-Resource-State", "sync");
+            if let Some(tok) = token_header {
+                req = req.header("X-Goog-Channel-Token", tok);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    // Restore valid config: matching secret still succeeds with 204 for unknown channel
+    db.save_config(&valid_cfg).await.unwrap();
+
+    let gd_204 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Token", &valid_cfg.server.gd_webhook_secret)
+                .header("X-Goog-Channel-Id", "unknown-channel")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn test_http_outbound_test_endpoints_reject_invalid_schemes_and_metadata_ips() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let token = db.load_config().unwrap().auth.api_token;
+
+    let bad_urls = [
+        "file:///etc/passwd",
+        "ftp://127.0.0.1:21/test",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ];
+
+    for bad_url in bad_urls {
+        let cases: Vec<(&str, serde_json::Value)> = vec![
+            (
+                "/api/emby/test",
+                json!({
+                    "id": "e1",
+                    "name": "Emby",
+                    "enabled": true,
+                    "host": bad_url,
+                    "public_host": "",
+                    "api_key": "emby-key",
+                    "path_mappings": [],
+                    "refresh_mode": "partial",
+                    "wait_after_rclone_seconds": 1
+                }),
+            ),
+            (
+                "/api/test/rclone",
+                json!({
+                    "id": "rc1",
+                    "name": "Rclone",
+                    "enabled": true,
+                    "host": bad_url,
+                    "endpoint": "/vfs/refresh",
+                    "username": "",
+                    "password": "",
+                    "timeout_seconds": 5,
+                    "wait_sync": false,
+                    "regex_mappings": [],
+                    "mappings": []
+                }),
+            ),
+            (
+                "/api/test/alist",
+                json!({
+                    "id": "al1",
+                    "name": "Alist",
+                    "enabled": true,
+                    "host": bad_url,
+                    "token": "tok",
+                    "regex_mappings": [],
+                    "mappings": []
+                }),
+            ),
+            (
+                "/api/test/mount-check",
+                json!({
+                    "id": "mc1",
+                    "name": "MountCheck",
+                    "enabled": true,
+                    "sign_file": "",
+                    "sign_file_url": bad_url
+                }),
+            ),
+            (
+                "/api/test/notify",
+                json!({
+                    "channel": "custom",
+                    "config": {
+                        "custom_notify": {
+                            "enabled": true,
+                            "name": "Custom",
+                            "method": "POST",
+                            "url": bad_url,
+                            "headers": {},
+                            "body_template": "{}"
+                        }
+                    }
+                }),
+            ),
+            (
+                "/api/test/outbound-webhook",
+                json!({
+                    "hook": {
+                        "id": "wh1",
+                        "name": "Hook",
+                        "enabled": true,
+                        "url": bad_url,
+                        "timeout_seconds": 60,
+                        "secret": "",
+                        "format": "native_json",
+                        "headers": {}
+                    },
+                    "test_path": "/Movies/test.strm",
+                    "action": "create"
+                }),
+            ),
+        ];
+
+        for (uri, payload) in cases {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "POST {} must reject {} with 400",
+                uri,
+                bad_url
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_emby_delete_webhook_respects_blocking_fs_semaphore_and_confinement() {
+    use tower::ServiceExt;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_root = tmp.path().join("strm_root");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&strm_root).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let confined_strm = strm_root.join("Movie.strm");
+    let outside_strm = outside_dir.join("Secret.strm");
+    std::fs::write(&confined_strm, "/mnt/media/Movie.mkv").unwrap();
+    std::fs::write(&outside_strm, "/mnt/media/Secret.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "sem_secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby1".into(),
+        name: "Emby".into(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        path_mappings: vec![PathRule {
+            from_prefix: strm_root.to_string_lossy().to_string(),
+            to_prefix: "/emby_strm".into(),
+        }],
+    });
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let task = sample_sync_task("t_emby_sem", &strm_root.to_string_lossy());
+    state.coord.db.upsert_task(&task).await.unwrap();
+    let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+    // Hold the sole semaphore permit so the webhook must wait before running blocking FS ops.
+    let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+    let app = build_router(state);
+
+    let confined_payload = json!({
+        "Event": "library.deleted",
+        "Item": {
+            "Name": "Movie",
+            "Path": "/emby_strm/Movie.strm"
+        }
+    });
+    let app_req = app.clone();
+    let mut handle = tokio::spawn(async move {
+        app_req
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby?token=sem_secret")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(confined_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut handle)
+            .await
+            .is_err(),
+        "Emby delete webhook must wait when blocking_fs_semaphore is exhausted"
+    );
+    assert!(confined_strm.exists());
+
+    drop(held_permit);
+    let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("Emby delete webhook must complete once permit is released")
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!confined_strm.exists());
+
+    // Confinement check: outside STRM must remain untouched.
+    let outside_payload = json!({
+        "Event": "library.deleted",
+        "Item": {
+            "Name": "Secret",
+            "Path": outside_strm.to_string_lossy().to_string()
+        }
+    });
+    let resp2 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=sem_secret")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(outside_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    assert!(
+        outside_strm.exists(),
+        "Emby delete webhook must preserve STRM root confinement"
+    );
+}
+
+#[tokio::test]
+async fn test_action_rclone_full_refresh_runs_targets_in_parallel_and_preserves_order() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    let mut handles = Vec::new();
+    let delays_ms = [180u64, 30, 180];
+
+    for (idx, delay) in delays_ms.iter().copied().enumerate() {
+        let app = Router::new().route(
+            "/vfs/refresh",
+            post(move || async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                StatusCode::OK
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        cfg.rclone_targets.push(RcloneTarget {
+            id: format!("api-rc-{}", idx),
+            name: format!("ApiRC-{}", idx),
+            enabled: true,
+            host: format!("http://{}", addr),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 15,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+    }
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let t0 = std::time::Instant::now();
+    let Json(body) = action_rclone_full_refresh(State(state)).await.unwrap();
+    let elapsed = t0.elapsed();
+
+    for h in handles {
+        h.abort();
+    }
+
+    assert!(
+        elapsed < Duration::from_millis(320),
+        "action_rclone_full_refresh must run targets concurrently (<320ms vs serial >=390ms), took {:?}",
+        elapsed
+    );
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    for (idx, item) in results.iter().enumerate() {
+        let s = item.as_str().unwrap();
+        assert!(
+            s.contains(&format!("Rclone [ApiRC-{}]", idx)),
+            "expected ordered result at idx {}, got: {}",
+            idx,
+            s
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_http_mount_check_confines_sign_file_to_allowed_roots() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed_dir = tmp.path().join("allowed");
+    let rclone_dir = tmp.path().join("rclone");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed_dir).unwrap();
+    std::fs::create_dir_all(&rclone_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let outside_existing = outside_dir.join("secret.txt");
+    let outside_missing = outside_dir.join("does_not_exist.txt");
+    let inside_existing = allowed_dir.join(".mount_ok");
+    let inside_missing = allowed_dir.join(".mount_missing");
+    let rclone_existing = rclone_dir.join(".mount_ok");
+    let rclone_missing = rclone_dir.join(".mount_missing");
+    std::fs::write(&outside_existing, b"secret").unwrap();
+    std::fs::write(&inside_existing, b"ok").unwrap();
+    std::fs::write(&rclone_existing, b"ok").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    // Intentionally only configure allowed_dir in file_manager_roots, NOT rclone_dir
+    cfg.file_manager_roots = vec![FileManagerRoot {
+        id: "r1".into(),
+        name: "Allowed".into(),
+        path: allowed_dir.to_string_lossy().to_string(),
+    }];
+
+    let mut state = build_test_api_state(&data_dir, &cfg);
+    state.allowed_local_roots = vec![allowed_dir.clone(), rclone_dir.clone()];
+    state.coord.allowed_local_roots = vec![allowed_dir.clone(), rclone_dir.clone()];
+    let app = build_router(state);
+
+    let post_mount_check = |app: Router, sign_file: String| async move {
+        let body = serde_json::to_vec(&CloudStatusRule {
+            id: "m1".into(),
+            name: "probe".into(),
+            enabled: true,
+            sign_file,
+            sign_file_url: String::new(),
+        })
+        .unwrap();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/test/mount-check")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    };
+
+    // 1. Existing and missing files outside allowed roots uniformly return 403
+    let (st_out_exist, _) =
+        post_mount_check(app.clone(), outside_existing.to_string_lossy().to_string()).await;
+    assert_eq!(st_out_exist, StatusCode::FORBIDDEN);
+
+    let (st_out_miss, _) =
+        post_mount_check(app.clone(), outside_missing.to_string_lossy().to_string()).await;
+    assert_eq!(st_out_miss, StatusCode::FORBIDDEN);
+
+    // 2. Existing and missing paths inside --data-dir uniformly return 403
+    let (st_data_db, _) = post_mount_check(
+        app.clone(),
+        data_dir.join("strmflow.db").to_string_lossy().to_string(),
+    )
+    .await;
+    assert_eq!(st_data_db, StatusCode::FORBIDDEN);
+
+    let (st_data_miss, _) = post_mount_check(
+        app.clone(),
+        data_dir.join("missing.db").to_string_lossy().to_string(),
+    )
+    .await;
+    assert_eq!(st_data_miss, StatusCode::FORBIDDEN);
+
+    // 3. `..` traversal returns 403
+    let (st_trav, _) = post_mount_check(
+        app.clone(),
+        format!("{}/../outside/secret.txt", allowed_dir.to_string_lossy()),
+    )
+    .await;
+    assert_eq!(st_trav, StatusCode::FORBIDDEN);
+
+    // 4. Protected system path and escaping/dangling symlinks (with and without trailing `/`) return 403
+    #[cfg(unix)]
+    {
+        let (st_sys, _) = post_mount_check(app.clone(), "/etc/passwd".to_string()).await;
+        assert_eq!(st_sys, StatusCode::FORBIDDEN);
+
+        let escape_existing = allowed_dir.join("escape_existing");
+        let escape_data = allowed_dir.join("escape_data");
+        let escape_missing = allowed_dir.join("escape_missing");
+        std::os::unix::fs::symlink(&outside_existing, &escape_existing).unwrap();
+        std::os::unix::fs::symlink(data_dir.join("strmflow.db"), &escape_data).unwrap();
+        std::os::unix::fs::symlink(&outside_missing, &escape_missing).unwrap();
+
+        for bad_link in [
+            escape_existing.to_string_lossy().to_string(),
+            format!("{}/", escape_existing.to_string_lossy()),
+            format!("{}/", escape_data.to_string_lossy()),
+            escape_missing.to_string_lossy().to_string(),
+            format!("{}/", escape_missing.to_string_lossy()),
+        ] {
+            let (st_esc, body) = post_mount_check(app.clone(), bad_link.clone()).await;
+            assert_eq!(
+                st_esc,
+                StatusCode::FORBIDDEN,
+                "expected 403 for '{}', got {} ({})",
+                bad_link,
+                st_esc,
+                body
+            );
+        }
+    }
+
+    // 5. Valid existing sign file inside allowed root or operator STRMFLOW_ALLOWED_LOCAL_ROOTS (even if not in file_manager_roots) returns 200
+    for ok_path in [&inside_existing, &rclone_existing] {
+        let (st_ok, body_ok) =
+            post_mount_check(app.clone(), ok_path.to_string_lossy().to_string()).await;
+        assert_eq!(st_ok, StatusCode::OK, "body: {}", body_ok);
+        assert!(body_ok.contains("本地标志文件正常"));
+    }
+
+    // 6. Valid missing sign file inside allowed root / operator allowlist preserves 400 dropped-mount behavior
+    for missing_path in [&inside_missing, &rclone_missing] {
+        let (st_dropped, body_dropped) =
+            post_mount_check(app.clone(), missing_path.to_string_lossy().to_string()).await;
+        assert_eq!(
+            st_dropped,
+            StatusCode::BAD_REQUEST,
+            "body: {}",
+            body_dropped
+        );
+        assert!(body_dropped.contains("不存在"));
+    }
+}
+
+#[tokio::test]
+async fn test_http_mount_check_unrestricted_self_hosted_policy() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let rclone_dir = tmp.path().join("rclone");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&rclone_dir).unwrap();
+
+    let rclone_ok = rclone_dir.join(".mount_ok");
+    let rclone_missing = rclone_dir.join(".mount_missing");
+    std::fs::write(&rclone_ok, b"ok").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    // No file_manager_roots and no STRMFLOW_ALLOWED_LOCAL_ROOTS (default self-hosted Docker)
+    let state = build_test_api_state(&data_dir, &cfg);
+    let app = build_router(state);
+
+    let post_mount_check = |app: Router, sign_file: String| async move {
+        let body = serde_json::to_vec(&CloudStatusRule {
+            id: "m1".into(),
+            name: "probe".into(),
+            enabled: true,
+            sign_file,
+            sign_file_url: String::new(),
+        })
+        .unwrap();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/test/mount-check")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        resp.status()
+    };
+
+    // Non-system, non-data-dir paths work out of the box when STRMFLOW_ALLOWED_LOCAL_ROOTS is unset
+    assert_eq!(
+        post_mount_check(app.clone(), rclone_ok.to_string_lossy().to_string()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_mount_check(app.clone(), rclone_missing.to_string_lossy().to_string()).await,
+        StatusCode::BAD_REQUEST
+    );
+
+    // --data-dir and protected system paths are still blocked with 403
+    assert_eq!(
+        post_mount_check(
+            app.clone(),
+            data_dir.join("strmflow.db").to_string_lossy().to_string()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            post_mount_check(app.clone(), "/etc/passwd".to_string()).await,
+            StatusCode::FORBIDDEN
+        );
+        let link_to_db = rclone_dir.join("db_link");
+        std::os::unix::fs::symlink(data_dir.join("strmflow.db"), &link_to_db).unwrap();
+        assert_eq!(
+            post_mount_check(app.clone(), format!("{}/", link_to_db.to_string_lossy())).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
+    use axum::extract::Request as AxumRequest;
+    use base64::Engine;
+    use tower::ServiceExt;
+
+    #[derive(Clone, Debug)]
+    struct CapturedReq {
+        uri: String,
+        headers: Vec<(String, String)>,
+    }
+
+    async fn spawn_mock_target() -> (String, Arc<Mutex<Vec<CapturedReq>>>) {
+        let captured: Arc<Mutex<Vec<CapturedReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_clone = Arc::clone(&captured);
+        let app = axum::Router::new().fallback(move |req: AxumRequest| {
+            let cap = Arc::clone(&cap_clone);
+            async move {
+                let uri = req.uri().to_string();
+                let headers: Vec<(String, String)> = req
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.as_str().to_ascii_lowercase(),
+                            v.to_str().unwrap_or("").to_string(),
+                        )
+                    })
+                    .collect();
+                cap.lock().push(CapturedReq {
+                    uri: uri.clone(),
+                    headers,
+                });
+                if uri.starts_with("/System/Info") {
+                    Json(json!({ "ServerName": "MockEmby", "Version": "4.8.0" }))
+                } else if uri.starts_with("/Library/VirtualFolders") {
+                    Json(json!([]))
+                } else if uri.starts_with("/cgi-bin/gettoken") {
+                    Json(json!({ "errcode": 0, "access_token": "mock-at", "expires_in": 7200 }))
+                } else if uri.starts_with("/cgi-bin/message/send")
+                    || uri.starts_with("/cgi-bin/webhook/send")
+                {
+                    Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                } else {
+                    Json(json!({ "code": 200, "message": "ok", "data": { "username": "admin" } }))
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{}", addr), captured)
+    }
+
+    let (stored_origin, stored_reqs) = spawn_mock_target().await;
+    let (other_origin, other_reqs) = spawn_mock_target().await;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.wechat.mode = "webhook_bot".into();
+    cfg.wechat.corpid = "corp-1".into();
+    cfg.wechat.agentid = "1000001".into();
+    cfg.wechat.proxy_url = stored_origin.clone();
+    cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_WIRE".into();
+    cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_WIRE".into();
+    cfg.custom_notify.url = format!("{}/notify", stored_origin);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.headers.insert(
+        "Authorization".into(),
+        "Bearer INERT_CUSTOM_AUTH_WIRE".into(),
+    );
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-wire".into(),
+        name: "Emby Wire".into(),
+        enabled: true,
+        host: stored_origin.clone(),
+        public_host: String::new(),
+        api_key: "INERT_EMBY_KEY_WIRE".into(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        path_mappings: vec![],
+    });
+    cfg.rclone_targets.push(RcloneTarget {
+        id: "rc-wire".into(),
+        name: "Rclone Wire".into(),
+        enabled: true,
+        host: stored_origin.clone(),
+        endpoint: "/vfs/refresh".into(),
+        username: "rcuser".into(),
+        password: "INERT_RCLONE_PASS_WIRE".into(),
+        clear_password: false,
+        timeout_seconds: 10,
+        wait_sync: false,
+        mappings: vec![],
+        regex_mappings: vec![],
+    });
+    cfg.alist_targets.push(AlistTarget {
+        id: "al-wire".into(),
+        name: "Alist Wire".into(),
+        enabled: true,
+        host: stored_origin.clone(),
+        token: "INERT_ALIST_TOKEN_WIRE".into(),
+        timeout_seconds: 10,
+        mappings: vec![],
+        regex_mappings: vec![],
+    });
+    let mut wh_headers = HashMap::new();
+    wh_headers.insert("X-Webhook-Token".into(), "INERT_WH_HDR_WIRE".into());
+    cfg.outbound_webhooks.push(OutboundWebhookConfig {
+        id: "wh-wire".into(),
+        name: "Hook Wire".into(),
+        enabled: true,
+        url: format!("{}/hook", stored_origin),
+        timeout_seconds: 10,
+        secret: "INERT_WH_SECRET_WIRE".into(),
+        clear_secret: false,
+        format: WebhookFormat::NativeJson,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        headers: wh_headers,
+        custom_body_template: String::new(),
+        path_mappings: vec![],
+        regex_mappings: vec![],
+    });
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state);
+
+    let post = |uri: &str, payload: serde_json::Value| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap();
+            app.oneshot(req).await.unwrap()
+        }
+    };
+
+    let red = redact_config(cfg.clone());
+    let expected_rclone_basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("rcuser:INERT_RCLONE_PASS_WIRE")
+    );
+
+    // --- A. Matching origin: all five handlers preserve and transmit stored secrets ---
+    let r = post(
+        "/api/emby/test",
+        serde_json::to_value(&red.emby_servers[0]).unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = post(
+        "/api/test/rclone",
+        serde_json::to_value(&red.rclone_targets[0]).unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = post(
+        "/api/test/alist",
+        serde_json::to_value(&red.alist_targets[0]).unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = post(
+        "/api/test/notify",
+        json!({ "channel": "wechat", "config": red }),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let mut red_wechat_app = red.clone();
+    red_wechat_app.wechat.mode = "app".into();
+    let r = post(
+        "/api/test/notify",
+        json!({ "channel": "wechat", "config": red_wechat_app }),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = post(
+        "/api/test/notify",
+        json!({ "channel": "custom", "config": red }),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = post(
+        "/api/test/outbound-webhook",
+        json!({
+            "hook": red.outbound_webhooks[0],
+            "test_path": "/Movies/a.strm",
+            "action": "create"
+        }),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    {
+        let captured = stored_reqs.lock();
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.uri.contains("INERT_EMBY_KEY_WIRE")),
+            "same-origin Emby test must include stored api_key"
+        );
+        assert!(
+            captured.iter().any(|c| c
+                .headers
+                .iter()
+                .any(|(k, v)| k == "authorization" && v == &expected_rclone_basic)),
+            "same-origin Rclone test must include stored basic_auth password"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.uri.starts_with("/api/public/settings")),
+            "same-origin Alist test must reach /api/public/settings"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.uri.contains("INERT_WECHAT_BOT_KEY_WIRE")),
+            "same-origin WeChat bot test must include stored bot_webhook_key"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|c| c.uri.contains("INERT_WECHAT_APPSECRET_WIRE")),
+            "same-origin WeChat app test must include stored appsecret"
+        );
+        assert!(
+            captured.iter().any(|c| c
+                .headers
+                .iter()
+                .any(|(k, v)| k == "authorization" && v == "Bearer INERT_CUSTOM_AUTH_WIRE")),
+            "same-origin Custom notify test must include stored Authorization header"
+        );
+        assert!(
+            captured.iter().any(|c| c
+                .headers
+                .iter()
+                .any(|(k, v)| k == "x-webhook-token" && v == "INERT_WH_HDR_WIRE")
+                && c.headers.iter().any(|(k, _)| k == "x-strmflow-signature")),
+            "same-origin Outbound webhook test must include stored header and HMAC signature"
+        );
+    }
+
+    // --- B. Different origin: none of the five handlers may send stored secrets to other_origin ---
+    let mut other_emby = red.emby_servers[0].clone();
+    other_emby.host = other_origin.clone();
+    let _ = post("/api/emby/test", serde_json::to_value(&other_emby).unwrap()).await;
+
+    let mut other_rclone = red.rclone_targets[0].clone();
+    other_rclone.host = other_origin.clone();
+    let _ = post(
+        "/api/test/rclone",
+        serde_json::to_value(&other_rclone).unwrap(),
+    )
+    .await;
+
+    let mut other_alist = red.alist_targets[0].clone();
+    other_alist.host = other_origin.clone();
+    let _ = post(
+        "/api/test/alist",
+        serde_json::to_value(&other_alist).unwrap(),
+    )
+    .await;
+
+    let mut other_notify_cfg = red.clone();
+    other_notify_cfg.wechat.proxy_url = other_origin.clone();
+    other_notify_cfg.custom_notify.url = format!("{}/notify", other_origin);
+    let _ = post(
+        "/api/test/notify",
+        json!({ "channel": "wechat", "config": other_notify_cfg }),
+    )
+    .await;
+
+    let mut other_wechat_app = other_notify_cfg.clone();
+    other_wechat_app.wechat.mode = "app".into();
+    let _ = post(
+        "/api/test/notify",
+        json!({ "channel": "wechat", "config": other_wechat_app }),
+    )
+    .await;
+
+    let _ = post(
+        "/api/test/notify",
+        json!({ "channel": "custom", "config": other_notify_cfg }),
+    )
+    .await;
+
+    let mut other_hook = red.outbound_webhooks[0].clone();
+    other_hook.url = format!("{}/hook", other_origin);
+    let _ = post(
+        "/api/test/outbound-webhook",
+        json!({
+            "hook": other_hook,
+            "test_path": "/Movies/a.strm",
+            "action": "create"
+        }),
+    )
+    .await;
+
+    let leaked = other_reqs.lock();
+    for req in leaked.iter() {
+        for secret in [
+            "INERT_EMBY_KEY_WIRE",
+            "INERT_RCLONE_PASS_WIRE",
+            expected_rclone_basic.as_str(),
+            "INERT_ALIST_TOKEN_WIRE",
+            "INERT_WECHAT_BOT_KEY_WIRE",
+            "INERT_WECHAT_APPSECRET_WIRE",
+            "INERT_CUSTOM_AUTH_WIRE",
+            "INERT_WH_HDR_WIRE",
+            "INERT_WH_SECRET_WIRE",
+        ] {
+            assert!(
+                !req.uri.contains(secret),
+                "mismatched-origin request URI leaked secret {}: {:?}",
+                secret,
+                req
+            );
+            assert!(
+                !req.headers.iter().any(|(_, v)| v.contains(secret)),
+                "mismatched-origin request header leaked secret {}: {:?}",
+                secret,
+                req
+            );
+        }
+        assert!(
+            !req.headers.iter().any(|(k, _)| k == "x-strmflow-signature"),
+            "mismatched-origin webhook must not sign with stored secret: {:?}",
+            req
+        );
+    }
+}
