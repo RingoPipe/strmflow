@@ -1,0 +1,313 @@
+use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
+use crate::filemanager;
+use crate::models::FileManagerRoot;
+use axum::{
+    extract::{Path as AxumPath, Query, State},
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+    Json, Router,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+pub(super) fn router() -> Router<ApiState> {
+    Router::new()
+        .route("/fm/media", get(fm_list_media))
+        .route("/fm/roots", post(fm_add_root))
+        .route("/fm/roots/init", post(fm_init_root))
+        .route("/fm/roots/:id", delete(fm_delete_root))
+        .route("/fm/list", get(fm_list_dir))
+        .route("/fm/search", get(fm_search))
+        .route("/fm/mkdir", post(fm_mkdir))
+        .route("/fm/rename", post(fm_rename))
+        .route("/fm/batch-rename/preview", post(fm_batch_rename_preview))
+        .route("/fm/batch-rename/execute", post(fm_batch_rename_execute))
+        .route("/fm/delete", post(fm_delete))
+        .route("/fm/copy", post(fm_copy))
+        .route("/fm/move", post(fm_move))
+        .route("/fm/preview", get(fm_preview))
+        .route("/fm/file-content", put(fm_save_content))
+        .route("/fm/raw", get(fm_raw_file))
+        .route("/fm/sync", post(fm_sync_selected))
+        .route("/fm/generate-strm", post(fm_sync_selected))
+        .route("/fm/compare-strm", post(fm_compare_strm))
+        .route("/fm/notify-refresh", post(fm_notify_refresh))
+        .route("/fm/local-organize", post(fm_local_organize))
+}
+
+// ============================================================================
+// Multi-Medium File Manager Handlers (`/api/fm/*`)
+// ============================================================================
+
+async fn fm_list_media(State(st): State<ApiState>) -> ApiResult<Vec<filemanager::FmStorageMedium>> {
+    let list = filemanager::list_storage_media(&st.coord)
+        .await
+        .map_err(internal_err)?;
+    Ok(Json(list))
+}
+
+async fn fm_add_root(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmAddRootReq>,
+) -> ApiResult<FileManagerRoot> {
+    let raw_path = req.path.trim().to_string();
+    if raw_path.is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
+    }
+    let coord = st.coord.clone();
+    let canon = tokio::task::spawn_blocking(move || {
+        filemanager::validate_configured_local_root(&coord, &raw_path, true)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("校验本地根目录任务异常: {}", e)))?
+    .map_err(fm_err)?;
+
+    let norm_path = filemanager::path_to_display_slash(&canon);
+    let label = if req.name.trim().is_empty() {
+        canon
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| norm_path.clone())
+    } else {
+        req.name.trim().to_string()
+    };
+
+    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
+    if cfg.file_manager_roots.iter().any(|r| {
+        filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path
+    }) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "该目录已存在于收藏根目录中",
+        ));
+    }
+    let item = FileManagerRoot {
+        id: format!("fmroot-{}", Uuid::new_v4().simple()),
+        name: label,
+        path: norm_path,
+    };
+    cfg.file_manager_roots.push(item.clone());
+    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
+    Ok(Json(item))
+}
+
+async fn fm_init_root(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmInitRootReq>,
+) -> ApiResult<serde_json::Value> {
+    let created_path = filemanager::init_local_root(&st.coord, &req.path)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(json!({ "ok": true, "path": created_path })))
+}
+
+async fn fm_delete_root(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<serde_json::Value> {
+    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let before = cfg.file_manager_roots.len();
+    cfg.file_manager_roots.retain(|r| r.id != id);
+    if cfg.file_manager_roots.len() != before {
+        st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn fm_list_dir(
+    State(st): State<ApiState>,
+    Query(q): Query<filemanager::FmListQuery>,
+) -> ApiResult<filemanager::FmListResp> {
+    let resp = filemanager::list_directory(&st.coord, &q)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(resp))
+}
+
+async fn fm_search(
+    State(st): State<ApiState>,
+    Query(q): Query<filemanager::FmSearchQuery>,
+) -> ApiResult<filemanager::FmSearchResp> {
+    let resp = filemanager::search_files(&st.coord, &q)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(resp))
+}
+
+async fn fm_mkdir(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmMkdirReq>,
+) -> ApiResult<filemanager::FmEntry> {
+    let entry = filemanager::mkdir(&st.coord, &req).await.map_err(fm_err)?;
+    Ok(Json(entry))
+}
+
+async fn fm_rename(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmRenameReq>,
+) -> ApiResult<serde_json::Value> {
+    filemanager::rename_item(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn fm_batch_rename_preview(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmBatchRenamePreviewReq>,
+) -> ApiResult<Vec<filemanager::FmBatchRenamePreviewRow>> {
+    let rows = filemanager::preview_batch_rename(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(rows))
+}
+
+async fn fm_batch_rename_execute(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmBatchRenameExecuteReq>,
+) -> ApiResult<filemanager::FmOpResult> {
+    let res = filemanager::execute_batch_rename(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(res))
+}
+
+async fn fm_delete(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmDeleteReq>,
+) -> ApiResult<filemanager::FmOpResult> {
+    let res = filemanager::delete_items(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(res))
+}
+
+async fn fm_copy(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmTransferReq>,
+) -> ApiResult<filemanager::FmOpResult> {
+    let res = filemanager::transfer_items(&st.coord, &req, false)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(res))
+}
+
+async fn fm_move(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmTransferReq>,
+) -> ApiResult<filemanager::FmOpResult> {
+    let res = filemanager::transfer_items(&st.coord, &req, true)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(res))
+}
+
+async fn fm_preview(
+    State(st): State<ApiState>,
+    Query(q): Query<filemanager::FmPreviewQuery>,
+) -> ApiResult<filemanager::FmPreviewResp> {
+    let resp = filemanager::preview_file(&st.coord, &q)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(resp))
+}
+
+async fn fm_save_content(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmSaveContentReq>,
+) -> ApiResult<serde_json::Value> {
+    filemanager::save_file_content(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+const RAW_FILE_CSP: &str = "default-src 'none'; sandbox";
+
+fn is_safe_raster_image_content_type(ctype: &str) -> bool {
+    let media_type = ctype
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        media_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/avif"
+    )
+}
+
+async fn fm_raw_file(
+    State(st): State<ApiState>,
+    Query(q): Query<filemanager::FmPreviewQuery>,
+) -> Response {
+    match filemanager::open_raw_stream(&st.coord, &q).await {
+        Ok((body, ctype)) => {
+            let is_raster = is_safe_raster_image_content_type(&ctype);
+            let mut resp = (
+                [
+                    (header::CONTENT_TYPE, ctype),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
+                ],
+                body,
+            )
+                .into_response();
+            if !is_raster {
+                resp.headers_mut().insert(
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment"),
+                );
+            }
+            resp
+        }
+        Err(e) => fm_err(e).into_response(),
+    }
+}
+
+async fn fm_sync_selected(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmSyncSelectedReq>,
+) -> ApiResult<filemanager::FmSyncSelectedResp> {
+    let res = filemanager::sync_selected_from_cloud(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(res))
+}
+
+async fn fm_compare_strm(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmCompareStrmReq>,
+) -> ApiResult<filemanager::FmCompareStrmResp> {
+    let resp = filemanager::compare_cloud_vs_local_strm(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(resp))
+}
+
+async fn fm_notify_refresh(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmNotifyRefreshReq>,
+) -> ApiResult<filemanager::FmOpResult> {
+    let res = filemanager::notify_refresh_paths(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(res))
+}
+
+async fn fm_local_organize(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmLocalOrganizeReq>,
+) -> ApiResult<filemanager::FmLocalOrganizeResp> {
+    let resp = filemanager::organize_local_dir(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(resp))
+}
+
+#[cfg(test)]
+#[path = "tests/filemanager.rs"]
+mod tests;

@@ -1,0 +1,787 @@
+use super::err_resp;
+use crate::drive_role::{drive_role_cn_label, drive_role_rank, normalize_drive_role_target};
+use crate::engine::SyncCoordinator;
+use crate::gdrive::GoogleDriveHub;
+use crate::models::*;
+use axum::http::StatusCode;
+use axum::Json;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::time::Instant;
+
+pub(super) enum ServiceError {
+    BadRequest(String),
+    NotFound(String),
+}
+
+impl ServiceError {
+    pub(super) fn into_api_error(self) -> (StatusCode, Json<serde_json::Value>) {
+        match self {
+            ServiceError::BadRequest(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
+            ServiceError::NotFound(msg) => err_resp(StatusCode::NOT_FOUND, msg),
+        }
+    }
+}
+
+fn internal_service_err(e: impl std::fmt::Display) -> ServiceError {
+    ServiceError::BadRequest(e.to_string())
+}
+
+#[derive(Serialize)]
+pub(super) struct AccountDriveRoleUpdateItem {
+    pub drive_id: String,
+    pub drive_name: String,
+    pub ok: bool,
+    pub action: String, // "created" | "updated" | "unchanged" | "removed" | "not_direct" | "error"
+    pub effective_role: String,
+    pub note: String,
+    pub error: String,
+}
+
+pub(super) struct AccountDriveRoleUpdateOutcome {
+    pub target_account_id: String,
+    pub target_email: String,
+    pub role: String,
+    pub results: Vec<AccountDriveRoleUpdateItem>,
+}
+
+pub(super) async fn update_account_drive_roles_service(
+    coord: &SyncCoordinator,
+    target_id: &str,
+    admin_account_id: &str,
+    drive_ids: &[String],
+    role: &str,
+) -> Result<AccountDriveRoleUpdateOutcome, ServiceError> {
+    let norm_role = normalize_drive_role_target(role).ok_or_else(|| {
+        ServiceError::BadRequest(
+            "无效的目标角色，仅支持 reader / commenter / writer / fileOrganizer / organizer / remove"
+                .to_string(),
+        )
+    })?;
+
+    if drive_ids.is_empty() {
+        return Err(ServiceError::BadRequest(
+            "请至少选择一个目标共享盘".to_string(),
+        ));
+    }
+
+    let target_id_trimmed = target_id.trim().to_string();
+    let admin_id_trimmed = admin_account_id.trim().to_string();
+    let (target_acc_opt, admin_acc_opt, all_drives) = coord
+        .db
+        .run_blocking(move |db| {
+            let target_acc = db.get_account(&target_id_trimmed)?;
+            let admin_acc = db.get_account(&admin_id_trimmed)?;
+            let all_drives = db.list_drives()?;
+            Ok((target_acc, admin_acc, all_drives))
+        })
+        .await
+        .map_err(internal_service_err)?;
+
+    let target_acc =
+        target_acc_opt.ok_or_else(|| ServiceError::NotFound("未找到目标账号".to_string()))?;
+    let target_email = target_acc.email.trim().to_string();
+    if target_email.is_empty() {
+        return Err(ServiceError::BadRequest(
+            "目标账号缺少邮箱地址，无法在共享盘中配置权限".to_string(),
+        ));
+    }
+
+    let admin_acc = admin_acc_opt
+        .ok_or_else(|| ServiceError::BadRequest("未找到指定的共享盘管理员账号".to_string()))?;
+    if !admin_acc.enabled {
+        return Err(ServiceError::BadRequest(
+            "指定的共享盘管理员账号已禁用，请先启用或更换其他管理员".to_string(),
+        ));
+    }
+    if admin_acc.read_only_lock {
+        return Err(ServiceError::BadRequest(format!(
+            "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+            admin_acc.name
+        )));
+    }
+    if target_acc.id == admin_acc.id && norm_role != "organizer" {
+        return Err(ServiceError::BadRequest(
+            "不能使用账号自身降级或移除自己的管理员权限，请改选其他共享盘管理员操作".to_string(),
+        ));
+    }
+
+    let drive_map: HashMap<String, DriveRecord> = all_drives
+        .into_iter()
+        .map(|d| (d.drive_id.clone(), d))
+        .collect();
+
+    let mut seen_ids = HashSet::new();
+    let mut results: Vec<AccountDriveRoleUpdateItem> = Vec::new();
+    let target_email_low = target_email.to_lowercase();
+
+    for raw_did in drive_ids {
+        let did = raw_did.trim();
+        if did.is_empty() || !seen_ids.insert(did.to_string()) {
+            continue;
+        }
+        let Some(drv) = drive_map.get(did) else {
+            results.push(AccountDriveRoleUpdateItem {
+                drive_id: did.to_string(),
+                drive_name: did.to_string(),
+                ok: false,
+                action: "error".into(),
+                effective_role: String::new(),
+                note: String::new(),
+                error: "共享盘不存在".into(),
+            });
+            continue;
+        };
+        if !drv.is_team_drive {
+            results.push(AccountDriveRoleUpdateItem {
+                drive_id: drv.drive_id.clone(),
+                drive_name: drv.drive_name.clone(),
+                ok: false,
+                action: "error".into(),
+                effective_role: String::new(),
+                note: String::new(),
+                error: "仅共享云端硬盘支持调整成员角色".into(),
+            });
+            continue;
+        }
+
+        let perms = match coord
+            .gdrive
+            .list_drive_permissions(&admin_acc, &drv.drive_id)
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                results.push(AccountDriveRoleUpdateItem {
+                    drive_id: drv.drive_id.clone(),
+                    drive_name: drv.drive_name.clone(),
+                    ok: false,
+                    action: "error".into(),
+                    effective_role: String::new(),
+                    note: String::new(),
+                    error: format!(
+                        "读取共享盘成员失败（请确认管理员拥有 organizer 权限）: {}",
+                        e
+                    ),
+                });
+                continue;
+            }
+        };
+
+        let direct_perm = perms.iter().find(|p| {
+            p.perm_type.eq_ignore_ascii_case("user")
+                && p.email_address.trim().to_lowercase() == target_email_low
+        });
+
+        let mut action = String::new();
+        let mut op_err = String::new();
+        let mut note = String::new();
+
+        if norm_role == "remove" {
+            if let Some(perm) = direct_perm {
+                match coord
+                    .gdrive
+                    .delete_drive_permission(&admin_acc, &drv.drive_id, &perm.id)
+                    .await
+                {
+                    Ok(()) => action = "removed".into(),
+                    Err(e) => op_err = format!("移除直加权限失败: {}", e),
+                }
+            } else {
+                action = "not_direct".into();
+                note =
+                    "未找到该账号的个人直加记录（如仍有访问权，说明权限继承自 Google 群组）".into();
+            }
+        } else if let Some(perm) = direct_perm {
+            if perm.role.eq_ignore_ascii_case(norm_role) {
+                action = "unchanged".into();
+            } else {
+                match coord
+                    .gdrive
+                    .update_drive_permission(&admin_acc, &drv.drive_id, &perm.id, norm_role)
+                    .await
+                {
+                    Ok(()) => action = "updated".into(),
+                    Err(e) => op_err = format!("更新共享盘角色失败: {}", e),
+                }
+            }
+        } else {
+            match coord
+                .gdrive
+                .create_drive_permission(
+                    &admin_acc,
+                    &drv.drive_id,
+                    "user",
+                    &target_email,
+                    norm_role,
+                )
+                .await
+            {
+                Ok(()) => action = "created".into(),
+                Err(e) => op_err = format!("直加到共享盘失败: {}", e),
+            }
+        }
+
+        if !op_err.is_empty() {
+            results.push(AccountDriveRoleUpdateItem {
+                drive_id: drv.drive_id.clone(),
+                drive_name: drv.drive_name.clone(),
+                ok: false,
+                action: "error".into(),
+                effective_role: String::new(),
+                note: String::new(),
+                error: op_err,
+            });
+            continue;
+        }
+
+        if matches!(action.as_str(), "created" | "updated" | "removed") {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        }
+
+        let probed = coord
+            .gdrive
+            .probe_account_drive_role(&target_acc, &drv.drive_id, true)
+            .await;
+        let _ = coord.db.upsert_account_drive_role(&probed).await;
+
+        if drive_role_rank(&probed.role) > drive_role_rank(norm_role) {
+            note = format!(
+                "云端实际生效角色为 {}（高于目标角色，可能继承自所属 Google 群组，Google Drive 按个人与群组取最高权限）",
+                drive_role_cn_label(&probed.role)
+            );
+        }
+
+        results.push(AccountDriveRoleUpdateItem {
+            drive_id: drv.drive_id.clone(),
+            drive_name: drv.drive_name.clone(),
+            ok: true,
+            action,
+            effective_role: probed.role,
+            note,
+            error: String::new(),
+        });
+    }
+
+    let ok_count = results.iter().filter(|r| r.ok).count();
+    coord.emit_log(
+        if ok_count == results.len() {
+            "SUCCESS"
+        } else {
+            "WARN"
+        },
+        "DrivePerm",
+        format!(
+            "管理员「{}」调整账号「{}」在 {} 个共享盘的云端角色为 {}（成功 {}/{}）",
+            admin_acc.name,
+            target_acc.name,
+            results.len(),
+            norm_role,
+            ok_count,
+            results.len()
+        ),
+    );
+
+    Ok(AccountDriveRoleUpdateOutcome {
+        target_account_id: target_acc.id,
+        target_email: mask_email(&target_acc.email),
+        role: norm_role.to_string(),
+        results,
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct AccountAuditItem {
+    pub account_id: String,
+    pub name: String,
+    pub email: String,
+    pub auth_type: GoogleAuthType,
+    pub sa_project_id: String,
+    pub enabled: bool,
+    /// "ok" | "dead" | "no_drive_access" | "transient_error"
+    pub status: String,
+    pub latency_ms: u64,
+    pub reason: String,
+    pub pool_names: Vec<String>,
+    pub bound_drives: Vec<String>,
+    pub is_drive_primary: bool,
+}
+
+pub(super) struct AccountAuditOutcome {
+    pub pool_id: String,
+    pub pool_name: String,
+    pub total: usize,
+    pub ok_count: usize,
+    pub dead_count: usize,
+    pub no_drive_count: usize,
+    pub transient_count: usize,
+    pub dangling_account_ids: Vec<String>,
+    pub items: Vec<AccountAuditItem>,
+}
+
+pub(super) fn classify_audit_token_error(is_sa: bool, err_msg: &str) -> (&'static str, String) {
+    let low = err_msg.to_ascii_lowercase();
+    let is_permanent = low.contains("invalid_grant")
+        || low.contains("account not found")
+        || low.contains("invalid jwt signature")
+        || low.contains("invalid_client")
+        || low.contains("deleted_client")
+        || low.contains("unauthorized_client")
+        || low.contains("token has been expired or revoked")
+        || low.contains("pkcs8")
+        || low.contains("private_key")
+        || low.contains("缺少 client_email")
+        || low.contains("缺少 refresh_token")
+        || low.contains("http 400")
+        || low.contains("http 401")
+        || low.contains("status 400")
+        || low.contains("status 401")
+        || low.contains("(400)")
+        || low.contains("(401)")
+        || low.contains("400 bad request")
+        || low.contains("401 unauthorized");
+
+    let snippet: String = err_msg.chars().take(180).collect();
+    if is_permanent {
+        let prefix = if is_sa {
+            "SA 凭证永久失效（云端 SA 可能已被删除或私钥吊销）"
+        } else {
+            "OAuth 凭证永久失效（令牌已过期、被撤销或客户端无效）"
+        };
+        ("dead", format!("{}：{}", prefix, snippet))
+    } else {
+        (
+            "transient_error",
+            format!("临时网络或限流波动（建议稍后复测，请勿误删）：{}", snippet),
+        )
+    }
+}
+
+fn account_is_drive_scoped(acc: &GoogleAccount) -> bool {
+    if acc.is_service_account() {
+        return true;
+    }
+    let scopes = acc.oauth_scopes.trim().to_ascii_lowercase();
+    scopes.is_empty() || scopes.contains("/auth/drive")
+}
+
+pub(super) async fn audit_accounts_service(
+    coord: &SyncCoordinator,
+    pool_id: &str,
+) -> Result<AccountAuditOutcome, ServiceError> {
+    let (all_accounts, all_pools, all_drives, all_roles) = coord
+        .db
+        .run_blocking(|db| {
+            let all_accounts = db.list_accounts()?;
+            let all_pools = db.list_pools()?;
+            let all_drives = db.list_drives()?;
+            let all_roles = db.list_account_drive_roles()?;
+            Ok((all_accounts, all_pools, all_drives, all_roles))
+        })
+        .await
+        .map_err(internal_service_err)?;
+
+    let acc_by_id: HashMap<String, GoogleAccount> = all_accounts
+        .iter()
+        .cloned()
+        .map(|a| (a.id.clone(), a))
+        .collect();
+
+    let pool_id_trim = pool_id.trim().to_string();
+    let mut dangling_account_ids: Vec<String> = Vec::new();
+    let mut pool_name = String::new();
+    let targets: Vec<GoogleAccount> = if !pool_id_trim.is_empty() {
+        let pool = all_pools
+            .iter()
+            .find(|p| p.id == pool_id_trim)
+            .ok_or_else(|| ServiceError::NotFound("号池不存在".to_string()))?;
+        pool_name = pool.name.clone();
+        let mut list = Vec::new();
+        for aid in &pool.account_ids {
+            if let Some(a) = acc_by_id.get(aid) {
+                list.push(a.clone());
+            } else {
+                dangling_account_ids.push(aid.clone());
+            }
+        }
+        list
+    } else {
+        for p in &all_pools {
+            for aid in &p.account_ids {
+                if !acc_by_id.contains_key(aid) && !dangling_account_ids.contains(aid) {
+                    dangling_account_ids.push(aid.clone());
+                }
+            }
+        }
+        all_accounts.clone()
+    };
+
+    let shared_drive_ids: HashSet<String> = all_drives
+        .iter()
+        .filter(|d| d.is_team_drive)
+        .map(|d| d.drive_id.clone())
+        .collect();
+
+    let mut pools_by_acc: HashMap<String, Vec<String>> = HashMap::new();
+    for p in &all_pools {
+        for aid in &p.account_ids {
+            pools_by_acc
+                .entry(aid.clone())
+                .or_default()
+                .push(p.name.clone());
+        }
+    }
+
+    let mut bound_by_acc: HashMap<String, (Vec<String>, bool)> = HashMap::new();
+    for d in &all_drives {
+        if !d.account_id.trim().is_empty() {
+            let entry = bound_by_acc.entry(d.account_id.clone()).or_default();
+            entry.0.push(format!("{} (主账号)", d.drive_name));
+            entry.1 = true;
+        }
+        if !d.watch_account_id.trim().is_empty() {
+            let entry = bound_by_acc.entry(d.watch_account_id.clone()).or_default();
+            entry.0.push(format!("{} (Watch)", d.drive_name));
+        }
+    }
+
+    let mut roles_by_acc: HashMap<String, Vec<AccountDriveRole>> = HashMap::new();
+    for r in all_roles {
+        if shared_drive_ids.contains(&r.drive_id) {
+            roles_by_acc
+                .entry(r.account_id.clone())
+                .or_default()
+                .push(r);
+        }
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(12));
+    let mut handles = Vec::with_capacity(targets.len());
+
+    for (idx, acc) in targets.into_iter().enumerate() {
+        let permit = sem
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(internal_service_err)?;
+        let hub = coord.gdrive.clone();
+        let pool_names = pools_by_acc.get(&acc.id).cloned().unwrap_or_default();
+        let (bound_drives, is_drive_primary) = bound_by_acc
+            .get(&acc.id)
+            .cloned()
+            .unwrap_or_else(|| (Vec::new(), false));
+        let acc_roles = roles_by_acc.get(&acc.id).cloned().unwrap_or_default();
+        let has_shared_drives = !shared_drive_ids.is_empty();
+
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            let started = Instant::now();
+            let guard = hub.begin_account_call(&acc.id);
+            let is_sa = acc.is_service_account();
+            let (status, reason) = match hub.get_access_token(&acc, true).await {
+                Ok(_) => {
+                    guard.mark_success();
+                    if has_shared_drives
+                        && account_is_drive_scoped(&acc)
+                        && !acc_roles.is_empty()
+                        && acc_roles.iter().all(|r| !r.can_read && r.role == "no_access")
+                    {
+                        (
+                            "no_drive_access".to_string(),
+                            format!(
+                                "令牌有效，但在已检测的 {} 个共享盘中均无可读权限（可能未入盘/未加群）",
+                                acc_roles.len()
+                            ),
+                        )
+                    } else {
+                        ("ok".to_string(), "令牌签发正常".to_string())
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let kind = GoogleDriveHub::classify_error(&msg);
+                    guard.mark_error();
+                    hub.record_pool_error(&acc.id, "", kind, 60, &msg);
+                    let (st_str, friendly) = classify_audit_token_error(is_sa, &msg);
+                    (st_str.to_string(), friendly)
+                }
+            };
+            (
+                idx,
+                AccountAuditItem {
+                    account_id: acc.id,
+                    name: acc.name,
+                    email: mask_email(&acc.email),
+                    auth_type: acc.auth_type,
+                    sa_project_id: acc.sa_project_id,
+                    enabled: acc.enabled,
+                    status,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    reason,
+                    pool_names,
+                    bound_drives,
+                    is_drive_primary,
+                },
+            )
+        }));
+    }
+
+    let mut indexed: Vec<(usize, AccountAuditItem)> = Vec::new();
+    for h in handles {
+        if let Ok(item) = h.await {
+            indexed.push(item);
+        }
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<AccountAuditItem> = indexed.into_iter().map(|(_, it)| it).collect();
+
+    let total = items.len();
+    let ok_count = items.iter().filter(|i| i.status == "ok").count();
+    let dead_count = items.iter().filter(|i| i.status == "dead").count();
+    let no_drive_count = items
+        .iter()
+        .filter(|i| i.status == "no_drive_access")
+        .count();
+    let transient_count = items
+        .iter()
+        .filter(|i| i.status == "transient_error")
+        .count();
+
+    coord.emit_log(
+        if dead_count > 0 || !dangling_account_ids.is_empty() {
+            "WARN"
+        } else {
+            "INFO"
+        },
+        "AccountAudit",
+        format!(
+            "无效账号巡检完成（{}）：共 {} 个，正常 {}，确定失效 {}，无网盘权限 {}，临时异常 {}，悬空池引用 {}",
+            if pool_name.is_empty() {
+                "全部账号".to_string()
+            } else {
+                format!("号池「{}」", pool_name)
+            },
+            total,
+            ok_count,
+            dead_count,
+            no_drive_count,
+            transient_count,
+            dangling_account_ids.len()
+        ),
+    );
+
+    Ok(AccountAuditOutcome {
+        pool_id: pool_id_trim,
+        pool_name,
+        total,
+        ok_count,
+        dead_count,
+        no_drive_count,
+        transient_count,
+        dangling_account_ids,
+        items,
+    })
+}
+
+pub(super) struct DriveUpdateInput {
+    pub account_id: Option<String>,
+    pub watch_account_id: Option<String>,
+    pub pool_id: Option<String>,
+    pub pull_concurrency_mode: Option<String>,
+    pub pull_concurrency: Option<usize>,
+    pub pull_stream_cap: Option<usize>,
+    pub drive_name: Option<String>,
+    pub remark: String,
+}
+
+pub(super) struct DriveUpdateOutcome {
+    pub drive: DriveRecord,
+    pub notice: Option<String>,
+}
+
+pub(super) async fn update_drive_remark_service(
+    coord: &SyncCoordinator,
+    id: &str,
+    req: DriveUpdateInput,
+) -> Result<DriveUpdateOutcome, ServiceError> {
+    let mut drive = coord
+        .db
+        .get_drive(id)
+        .await
+        .map_err(internal_service_err)?
+        .ok_or_else(|| ServiceError::NotFound("Drive not found".to_string()))?;
+
+    let mut notice: Option<String> = None;
+    let old_eff_watch_id = drive.effective_watch_account_id().to_string();
+
+    if let Some(new_acc_id) = req
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if new_acc_id != drive.account_id {
+            let new_acc = coord
+                .db
+                .get_account(new_acc_id)
+                .await
+                .map_err(internal_service_err)?
+                .ok_or_else(|| ServiceError::BadRequest("目标 Google 账号不存在".to_string()))?;
+            drive.account_id = new_acc.id;
+            coord.emit_log(
+                "INFO",
+                "Drive",
+                format!(
+                    "网盘 '{}' ({}) 已换绑主账号 -> '{}'",
+                    drive.drive_name, drive.drive_id, new_acc.name
+                ),
+            );
+        }
+    }
+
+    if let Some(ref wid_raw) = req.watch_account_id {
+        let wid = wid_raw.trim();
+        if wid.is_empty() {
+            if !drive.watch_account_id.is_empty() {
+                drive.watch_account_id.clear();
+                coord.emit_log(
+                    "INFO",
+                    "Drive",
+                    format!(
+                        "网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）",
+                        drive.drive_name
+                    ),
+                );
+            }
+        } else if wid != drive.watch_account_id {
+            let watch_acc = coord
+                .db
+                .get_account(wid)
+                .await
+                .map_err(internal_service_err)?
+                .ok_or_else(|| {
+                    ServiceError::BadRequest("目标 Webhook 通知账号不存在".to_string())
+                })?;
+            drive.watch_account_id = watch_acc.id;
+            coord.emit_log(
+                "INFO",
+                "Drive",
+                format!(
+                    "网盘 '{}' ({}) 已切换 Webhook/增量通知账号 -> '{}'",
+                    drive.drive_name, drive.drive_id, watch_acc.name
+                ),
+            );
+        }
+    }
+
+    // Stop the active Push channel ONLY if the effective watch account actually changed
+    let new_eff_watch_id = drive.effective_watch_account_id().to_string();
+    if new_eff_watch_id != old_eff_watch_id && !drive.watch_channel_id.is_empty() {
+        if let Ok(Some(old_watch_acc)) = coord.db.get_account(&old_eff_watch_id).await {
+            let _ = coord
+                .gdrive
+                .stop_watch_channel(
+                    &old_watch_acc,
+                    &drive.watch_channel_id,
+                    &drive.watch_resource_id,
+                )
+                .await;
+        }
+        drive.watch_channel_id.clear();
+        drive.watch_resource_id.clear();
+        drive.watch_expiration = None;
+        let new_label = coord
+            .db
+            .get_account(&new_eff_watch_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|a| a.name)
+            .unwrap_or(new_eff_watch_id);
+        notice = Some(format!(
+            "Push 通知账号已变更为「{}」，原有 Push 通道已停用，请点击「注册Push」以新通知账号重新开启",
+            new_label
+        ));
+    }
+
+    if let Some(ref pid_raw) = req.pool_id {
+        let pid = pid_raw.trim();
+        if pid.is_empty() {
+            drive.pool_id.clear();
+        } else {
+            let pool = coord
+                .db
+                .get_pool(pid)
+                .await
+                .map_err(internal_service_err)?
+                .ok_or_else(|| ServiceError::BadRequest("目标号池不存在".to_string()))?;
+            drive.pool_id = pool.id;
+        }
+    }
+
+    if let Some(ref mode_raw) = req.pull_concurrency_mode {
+        let mode = mode_raw.trim().to_ascii_lowercase();
+        if mode == "manual" {
+            drive.pull_concurrency_mode = "manual".to_string();
+            if let Some(c) = req.pull_concurrency {
+                drive.pull_concurrency = c.max(1);
+            } else if drive.pull_concurrency == 0 {
+                drive.pull_concurrency = 4;
+            }
+        } else {
+            drive.pull_concurrency_mode = "auto".to_string();
+            if let Some(c) = req.pull_concurrency {
+                drive.pull_concurrency = c;
+                if c == 0 {
+                    drive.pull_calibrated_at = None;
+                }
+            }
+        }
+    } else if let Some(c) = req.pull_concurrency {
+        if drive.pull_concurrency_mode == "manual" {
+            drive.pull_concurrency = c.max(1);
+        } else {
+            drive.pull_concurrency = c;
+            if c == 0 {
+                drive.pull_calibrated_at = None;
+            }
+        }
+    }
+
+    if let Some(cap) = req.pull_stream_cap {
+        drive.pull_stream_cap = cap.min(512);
+    }
+
+    if let Some(n) = req
+        .drive_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if n != drive.drive_name {
+            let old_name = drive.drive_name.clone();
+            drive.drive_name = n.to_string();
+            coord.emit_log(
+                "WARN",
+                "Drive",
+                format!(
+                    "网盘名称已从 '{}' 修改为 '{}'，目录树根节点名已同步更新，请核对依赖旧前缀的同步任务与 Rclone 映射",
+                    old_name, drive.drive_name
+                ),
+            );
+        }
+    }
+
+    drive.remark = req.remark.trim().to_string();
+    coord
+        .db
+        .upsert_drive(&drive)
+        .await
+        .map_err(internal_service_err)?;
+    Ok(DriveUpdateOutcome { drive, notice })
+}
+
+#[cfg(test)]
+#[path = "tests/services.rs"]
+mod tests;
