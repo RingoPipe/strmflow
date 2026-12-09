@@ -1,0 +1,227 @@
+import { useState } from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { SystemSettingsPanel } from './SystemSettingsPanel';
+import { ConfirmProvider } from './UiPrimitives';
+import type { AppConfig } from '../types';
+import { installFetchRouter, makeConfig } from '../test/fixtures';
+
+function renderSettings(options?: {
+  config?: AppConfig;
+  onSaveConfig?: (next: AppConfig) => Promise<void>;
+  notify?: ReturnType<typeof vi.fn>;
+}) {
+  const notify = options?.notify ?? vi.fn();
+  const initialConfig = options?.config ?? makeConfig();
+  const onSaveConfig =
+    options?.onSaveConfig ??
+    vi.fn(async () => {
+      // default no-op resolved save
+    });
+
+  function Harness() {
+    const [cfg, setCfg] = useState<AppConfig>(initialConfig);
+    return (
+      <ConfirmProvider>
+        <SystemSettingsPanel
+          config={cfg}
+          onSaveConfig={async (next) => {
+            await onSaveConfig(next);
+            setCfg(structuredClone(next));
+          }}
+          notify={notify}
+        />
+      </ConfirmProvider>
+    );
+  }
+
+  const view = render(<Harness />);
+  return { ...view, notify, onSaveConfig };
+}
+
+describe('SystemSettingsPanel', () => {
+  it('renders auth section, toggles SSL fields, regenerates API token, and saves changes', async () => {
+    const user = userEvent.setup();
+    const { notify, onSaveConfig } = renderSettings();
+
+    // Save button disabled initially
+    const saveBtn = screen.getByRole('button', { name: /保存当前设置/ });
+    expect(saveBtn).toBeDisabled();
+
+    // SSL certificate fields are hidden until SSL is enabled
+    expect(screen.queryByLabelText('SSL 证书路径')).not.toBeInTheDocument();
+
+    const switches = screen.getAllByRole('switch');
+    // Switches in auth section: 登录密码鉴权 (0), 限制域名访问 (1), 启用内置 SSL (2)
+    await user.click(switches[2]);
+    expect(screen.getByLabelText('SSL 证书路径')).toBeInTheDocument();
+    expect(screen.getByLabelText('SSL 私钥路径')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('SSL 证书路径'), '/certs/fullchain.pem');
+    await user.type(screen.getByLabelText('SSL 私钥路径'), '/certs/privkey.pem');
+
+    // Regenerate API Bearer Token
+    await user.click(screen.getByRole('button', { name: '重新生成' }));
+
+    // Dirty indicator bar and enabled save button
+    expect(saveBtn).toBeEnabled();
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(saved.server.ssl_enabled).toBe(true);
+    expect(saved.server.ssl_cert_path).toBe('/certs/fullchain.pem');
+    expect(saved.server.ssl_key_path).toBe('/certs/privkey.pem');
+    expect(saved.auth.api_token.length).toBeGreaterThan(0);
+    expect(notify).toHaveBeenCalledWith('success', '系统设置已保存');
+    expect(saveBtn).toBeDisabled();
+  });
+
+  it('computes live Google Push callback URL and edits default sync rules', async () => {
+    const user = userEvent.setup();
+    const { onSaveConfig, notify } = renderSettings();
+
+    // Switch to Google Push webhook section
+    await user.click(screen.getByRole('button', { name: /Google Push 监听/ }));
+    const publicUrlInput = screen.getByLabelText('公网 HTTPS 域名');
+    const pathInput = screen.getByLabelText('接收路径');
+    const callbackInput = screen.getByLabelText('完整回调 URL');
+
+    expect(callbackInput).toHaveAttribute('readonly');
+    expect(callbackInput).toHaveValue('https://strm.example.com/gd-webhook');
+
+    await user.clear(publicUrlInput);
+    await user.type(publicUrlInput, 'https://media.example.org///');
+    await user.clear(pathInput);
+    await user.type(pathInput, '///hooks/gd');
+    expect(callbackInput).toHaveValue('https://media.example.org/hooks/gd');
+
+    // Switch to defaults section and change default STRM mode
+    await user.click(screen.getByRole('button', { name: /默认同步规则/ }));
+    await user.selectOptions(screen.getByLabelText('默认 STRM 模式'), 'local');
+    await user.selectOptions(screen.getByLabelText('默认直链协议'), 'alist');
+
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(saved.server.public_url).toBe('https://media.example.org///');
+    expect(saved.strm_defaults?.default_strm_mode).toBe('local');
+    expect(saved.strm_defaults?.default_cloud_link_type).toBe('alist');
+    expect(notify).toHaveBeenCalledWith('success', '系统设置已保存');
+  });
+
+  it('surfaces error feedback when saving config fails and keeps dirty state', async () => {
+    const user = userEvent.setup();
+    const failingSave = vi.fn().mockRejectedValue(new Error('保存超时'));
+    const { notify } = renderSettings({ onSaveConfig: failingSave });
+
+    const adminInput = screen.getByLabelText('管理员账号');
+    await user.clear(adminInput);
+    await user.type(adminInput, 'ops_admin');
+
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', '保存超时');
+    });
+    // Still dirty so user does not lose edits
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+  });
+
+  it('guards destructive log cleanup with ConfirmDialog and calls clearFileLogs on confirm', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'POST /api/logs/clear-files': () => ({ removed_files: 6 }),
+    });
+
+    const { notify } = renderSettings();
+
+    await user.click(screen.getByRole('button', { name: /日志文件策略/ }));
+    const clearBtn = screen.getByRole('button', { name: /立即清理日志文件/ });
+
+    // Cancel first -> no API call
+    await user.click(clearBtn);
+    const cancelDialog = await screen.findByRole('dialog');
+    expect(
+      within(cancelDialog).getByText('确认删除日志目录下的全部历史日志文件？')
+    ).toBeInTheDocument();
+    await user.click(within(cancelDialog).getByRole('button', { name: '取消' }));
+    expect(calls).toHaveLength(0);
+
+    // Confirm -> POST /api/logs/clear-files
+    await user.click(clearBtn);
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/logs/clear-files');
+    expect(notify).toHaveBeenCalledWith('info', '已删除 6 个日志文件');
+  });
+
+  it('reports error when importing malformed JSON backup and triggers download on export', async () => {
+    const user = userEvent.setup();
+    const { notify } = renderSettings();
+
+    await user.click(screen.getByRole('button', { name: /配置备份与恢复/ }));
+
+    // Save button is hidden on backup section
+    expect(screen.queryByRole('button', { name: /保存当前设置/ })).not.toBeInTheDocument();
+
+    // Export config triggers Blob URL creation and revocation
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createUrlMock = vi.fn(() => 'blob:mock-config');
+    const revokeUrlMock = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createUrlMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeUrlMock,
+      configurable: true,
+      writable: true,
+    });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      await user.click(screen.getByRole('button', { name: /导出 JSON 配置文件/ }));
+      expect(createUrlMock).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrlMock).toHaveBeenCalledWith('blob:mock-config');
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        value: origCreateObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        value: origRevokeObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      anchorClickSpy.mockRestore();
+    }
+
+    // Upload invalid JSON -> error toast
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const badFile = new File(['{not valid json'], 'broken.json', { type: 'application/json' });
+    await user.upload(fileInput, badFile);
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', expect.any(String));
+    });
+  });
+});

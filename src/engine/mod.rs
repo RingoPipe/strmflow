@@ -1,0 +1,166 @@
+mod dedupe;
+mod dedupe_exec;
+mod full_sync;
+mod full_sync_exec;
+mod helpers;
+mod incremental;
+mod lifecycle;
+mod locks;
+mod logging;
+mod overlay;
+mod pool;
+mod task_apply;
+mod tree_pull;
+mod watch;
+
+#[cfg(test)]
+mod tests;
+
+pub use crate::job_control::JobControl;
+#[cfg(test)]
+pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
+#[allow(unused_imports)]
+pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
+pub use lifecycle::ActiveJobGuard;
+#[allow(unused_imports)]
+pub(crate) use overlay::StagedTreeOverlay;
+pub use watch::{
+    renew_drive_watch_channel, renew_expiring_watch_channels, should_renew_watch_channel,
+    WATCH_RENEW_WINDOW_MS,
+};
+
+use crate::db::Database;
+use crate::gdrive::GoogleDriveHub;
+use crate::integrations::IntegrationDispatcher;
+use crate::logging::{AsyncLogWriter, LogFilterReloader, LOG_WRITER_CHANNEL_CAPACITY};
+use crate::models::*;
+use lifecycle::ActiveJobsState;
+use locks::StrmDirLockManager;
+use logging::LoggingRuntimeState;
+use parking_lot::{Mutex, RwLock};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::{broadcast, Semaphore};
+
+pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+
+/// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
+/// (`drive_push_completed`, `task_completed`, `circuit_breaker_triggered`) to the workflow
+/// engine without introducing a compile-time dependency from `engine` to `workflow`.
+pub type InternalEventSink = Arc<
+    dyn Fn(SyncCoordinator, String, Option<String>, Option<String>, serde_json::Value)
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+pub struct SyncCoordinator {
+    pub db: Database,
+    pub gdrive: GoogleDriveHub,
+    pub dispatcher: IntegrationDispatcher,
+    pub log_tx: broadcast::Sender<RealtimeLogEvent>,
+    pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
+    log_seq: Arc<AtomicU64>,
+    log_writer: AsyncLogWriter,
+    logging_state: Arc<RwLock<LoggingRuntimeState>>,
+    log_dir_warning_emitted: Arc<AtomicBool>,
+    log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
+    pub started_at: Instant,
+    drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    strm_dir_locks: StrmDirLockManager,
+    active_jobs: Arc<Mutex<ActiveJobsState>>,
+    running_workflows: Arc<Mutex<HashSet<String>>>,
+    workflow_semaphore: Arc<Semaphore>,
+    drain_notify: Arc<tokio::sync::Notify>,
+    internal_event_sink: Option<InternalEventSink>,
+    pub allowed_local_roots: Vec<PathBuf>,
+}
+
+impl SyncCoordinator {
+    pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
+        let (log_tx, _) = broadcast::channel(512);
+        let initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
+        let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
+        let coord = Self {
+            db,
+            gdrive,
+            dispatcher,
+            log_tx,
+            log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
+            log_seq: Arc::new(AtomicU64::new(1)),
+            log_writer,
+            logging_state: Arc::new(RwLock::new(LoggingRuntimeState {
+                config: initial_logging,
+                validated_log_dir: Err("uninitialized".to_string()),
+            })),
+            log_dir_warning_emitted: Arc::new(AtomicBool::new(false)),
+            log_filter_reloader: Arc::new(Mutex::new(None)),
+            started_at: Instant::now(),
+            drive_locks: Arc::new(Mutex::new(HashMap::new())),
+            drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
+            drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
+            strm_dir_locks: StrmDirLockManager::new(),
+            active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
+            running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
+            drain_notify: Arc::new(tokio::sync::Notify::new()),
+            internal_event_sink: None,
+            allowed_local_roots: Vec::new(),
+        };
+        coord.refresh_validated_log_dir();
+        coord
+    }
+
+    pub fn with_internal_event_sink(mut self, sink: InternalEventSink) -> Self {
+        self.internal_event_sink = Some(sink);
+        self
+    }
+
+    pub(super) fn emit_internal_event(
+        &self,
+        event_type: &str,
+        drive_id: Option<String>,
+        task_id: Option<String>,
+        payload: serde_json::Value,
+    ) {
+        if let Some(ref sink) = self.internal_event_sink {
+            sink(
+                self.clone(),
+                event_type.to_string(),
+                drive_id,
+                task_id,
+                payload,
+            );
+        }
+    }
+
+    pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.allowed_local_roots = roots;
+        self.refresh_validated_log_dir();
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_workflow_concurrency(mut self, max_concurrent: usize) -> Self {
+        self.workflow_semaphore = Arc::new(Semaphore::new(max_concurrent.max(1)));
+        self
+    }
+
+    pub fn workflow_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.workflow_semaphore)
+    }
+
+    pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
+        self.running_workflows.lock().insert(wf_id.to_string())
+    }
+
+    pub fn unmark_workflow_running(&self, wf_id: &str) {
+        self.running_workflows.lock().remove(wf_id);
+        self.drain_notify.notify_waiters();
+    }
+}

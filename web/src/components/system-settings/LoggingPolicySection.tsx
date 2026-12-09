@@ -1,0 +1,148 @@
+import { Trash2 } from 'lucide-react';
+import type { AppConfig } from '../../types';
+import { api } from '../../api';
+import {
+  FieldInput,
+  FieldSelect,
+  FormRow,
+  Switch,
+  btnDangerCls,
+  inputCls,
+  selectCls,
+  useConfirm,
+} from '../UiPrimitives';
+import type { SettingsNotifyFn } from './systemSettingsTypes';
+
+interface LoggingPolicySectionProps {
+  draft: AppConfig;
+  onChange: (next: AppConfig) => void;
+  notify: SettingsNotifyFn;
+}
+
+export function LoggingPolicySection({ draft, onChange, notify }: LoggingPolicySectionProps) {
+  const confirmDialog = useConfirm();
+
+  return (
+    <div className="max-w-2xl space-y-1">
+      <FormRow label="日志级别">
+        <FieldSelect
+          value={draft.logging.log_level}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              logging: { ...draft.logging, log_level: e.target.value },
+            })
+          }
+          className={`${selectCls} w-48`}
+        >
+          <option value="quiet">quiet (仅告警与错误)</option>
+          <option value="info">info (标准)</option>
+          <option value="debug">debug (调试)</option>
+        </FieldSelect>
+      </FormRow>
+      <FormRow label="写入磁盘日志">
+        <div className="pt-1">
+          <Switch
+            checked={draft.logging.log_save_enabled}
+            onChange={(v) =>
+              onChange({
+                ...draft,
+                logging: { ...draft.logging, log_save_enabled: v },
+              })
+            }
+          />
+        </div>
+      </FormRow>
+      <FormRow label="日志存储目录">
+        <FieldInput
+          value={draft.logging.log_dir}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              logging: { ...draft.logging, log_dir: e.target.value },
+            })
+          }
+          className={`${inputCls} font-mono text-xs`}
+        />
+      </FormRow>
+      <FormRow label="单文件上限 (MB)">
+        <FieldInput
+          type="number"
+          value={draft.logging.log_max_size_mb}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              logging: {
+                ...draft.logging,
+                log_max_size_mb: Number(e.target.value) || 10,
+              },
+            })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+      <FormRow label="过期日志清理">
+        <div className="pt-1">
+          <Switch
+            checked={draft.logging.cleanup_enabled}
+            onChange={(v) =>
+              onChange({
+                ...draft,
+                logging: { ...draft.logging, cleanup_enabled: v },
+              })
+            }
+          />
+        </div>
+      </FormRow>
+      <FormRow label="保留天数">
+        <FieldInput
+          type="number"
+          value={draft.logging.retention_days}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              logging: {
+                ...draft.logging,
+                retention_days: Number(e.target.value) || 7,
+              },
+            })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+      <FormRow label="清理 Cron">
+        <FieldInput
+          value={draft.logging.cleanup_cron}
+          onChange={(e) =>
+            onChange({
+              ...draft,
+              logging: { ...draft.logging, cleanup_cron: e.target.value },
+            })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+      <FormRow label="磁盘清理" group>
+        <button
+          type="button"
+          onClick={async () => {
+            if (
+              !(await confirmDialog({
+                title: '清理历史日志',
+                message: '确认删除日志目录下的全部历史日志文件？',
+                confirmLabel: '确认删除',
+              }))
+            ) {
+              return;
+            }
+            const res = await api.clearFileLogs();
+            notify('info', `已删除 ${res.removed_files} 个日志文件`);
+          }}
+          className={btnDangerCls}
+        >
+          <Trash2 className="h-3.5 w-3.5" /> 立即清理日志文件
+        </button>
+      </FormRow>
+    </div>
+  );
+}

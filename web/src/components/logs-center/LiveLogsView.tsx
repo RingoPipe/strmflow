@@ -1,0 +1,278 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { api } from '../../api';
+import { getErrorMessage } from '../../utils/error';
+import { copyToClipboard } from '../../utils/clipboard';
+import {
+  DEFAULT_VIRTUAL_INITIAL_RECT,
+  measureVirtualElement,
+  observeVirtualElementRect,
+} from '../../utils/virtualizer';
+import {
+  clearSseLogs,
+  getSseLogArrivalCount,
+  useSseLogArrivalCount,
+  useSseLogs,
+  type DisplayLogEvent,
+} from '../../stores/sseLogStore';
+import { useConfirm } from '../UiPrimitives';
+import { LiveLogsToolbar } from './LiveLogsToolbar';
+import {
+  buildLogExportFilename,
+  filterLiveLogs,
+  formatPlainLogLine,
+  logLevelBadgeClass,
+} from './logsCenterHelpers';
+import type { LogsNotifyFn } from './logsCenterTypes';
+
+export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
+  const confirm = useConfirm();
+  const logs = useSseLogs();
+  const arrivalCount = useSseLogArrivalCount();
+  const [level, setLevel] = useState('ALL');
+  const [kw, setKw] = useState('');
+  const [newestFirst, setNewestFirst] = useState(true);
+  const [autoScrollLock, setAutoScrollLock] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [pausedAtCount, setPausedAtCount] = useState(arrivalCount);
+  const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(programmaticScrollRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!paused) setFrozen(logs);
+  }, [logs, paused]);
+
+  const pausedDelta = paused ? Math.max(0, arrivalCount - pausedAtCount) : 0;
+
+  const filteredLogs = useMemo(
+    () => filterLiveLogs(frozen, level, kw, newestFirst),
+    [frozen, level, kw, newestFirst]
+  );
+
+  const rowVirtualizer = useVirtualizer({
+    count: filteredLogs.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 26,
+    overscan: 12,
+    initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
+    observeElementRect: observeVirtualElementRect,
+    measureElement: measureVirtualElement,
+    getItemKey: (index) => filteredLogs[index]?.id ?? index,
+  });
+
+  const scrollToBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    if (programmaticScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(programmaticScrollRafRef.current);
+      programmaticScrollRafRef.current = null;
+    }
+    if (filteredLogs.length > 0) {
+      rowVirtualizer.scrollToIndex(filteredLogs.length - 1, { align: 'end' });
+    }
+    el.scrollTop = el.scrollHeight;
+    if (typeof requestAnimationFrame === 'function') {
+      programmaticScrollRafRef.current = requestAnimationFrame(() => {
+        programmaticScrollRafRef.current = null;
+        const currentEl = scrollContainerRef.current;
+        if (currentEl) {
+          currentEl.scrollTop = currentEl.scrollHeight;
+        }
+        programmaticScrollRef.current = false;
+      });
+    } else {
+      programmaticScrollRef.current = false;
+    }
+  }, [filteredLogs.length, rowVirtualizer]);
+
+  useEffect(() => {
+    if (!newestFirst && autoScrollLock && !paused && filteredLogs.length > 0) {
+      scrollToBottom();
+    }
+  }, [newestFirst, autoScrollLock, paused, filteredLogs, scrollToBottom]);
+
+  const handleScroll = useCallback(() => {
+    if (newestFirst || !autoScrollLock || programmaticScrollRef.current) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom > 32) {
+      setAutoScrollLock(false);
+    }
+  }, [newestFirst, autoScrollLock]);
+
+  const handleToggleSortOrder = () => {
+    setNewestFirst((prev) => {
+      const next = !prev;
+      setAutoScrollLock(!next);
+      return next;
+    });
+  };
+
+  const handleToggleAutoScrollLock = () => {
+    setAutoScrollLock((prev) => {
+      const next = !prev;
+      if (next) {
+        scrollToBottom();
+      }
+      return next;
+    });
+  };
+
+  const handleTogglePause = () => {
+    setPaused((prev) => {
+      if (!prev) {
+        setPausedAtCount(arrivalCount);
+        return true;
+      }
+      setFrozen(logs);
+      return false;
+    });
+  };
+
+  const handleCopyVisible = async () => {
+    if (filteredLogs.length === 0) {
+      notify('info', '当前无可复制的日志');
+      return;
+    }
+    const text = filteredLogs.map(formatPlainLogLine).join('\n');
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      notify('success', `已复制 ${filteredLogs.length} 条日志`);
+    } else {
+      notify('error', '复制日志失败');
+    }
+  };
+
+  const handleExportLogs = () => {
+    if (filteredLogs.length === 0) {
+      notify('info', '当前无可导出的日志');
+      return;
+    }
+    try {
+      const content = filteredLogs.map(formatPlainLogLine).join('\n');
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = buildLogExportFilename();
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      notify('success', `已导出 ${filteredLogs.length} 条日志`);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '导出日志失败'));
+    }
+  };
+
+  const handleClearBuffer = async () => {
+    const ok = await confirm({
+      title: '清空运行日志缓冲',
+      message: '确认清空当前内存中的实时运行日志缓冲吗？此操作不会删除磁盘日志文件。',
+      confirmLabel: '确认清空',
+      cancelLabel: '取消',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.clearMemLogs();
+      clearSseLogs();
+      setFrozen([]);
+      setPausedAtCount(getSseLogArrivalCount());
+      notify('success', '已清空运行日志缓冲');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '清空运行日志失败'));
+    }
+  };
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+
+  return (
+    <div className="space-y-3">
+      <LiveLogsToolbar
+        count={filteredLogs.length}
+        level={level}
+        keyword={kw}
+        newestFirst={newestFirst}
+        autoScrollLock={autoScrollLock}
+        paused={paused}
+        pausedDelta={pausedDelta}
+        onLevelChange={setLevel}
+        onKeywordChange={setKw}
+        onToggleSortOrder={handleToggleSortOrder}
+        onToggleAutoScrollLock={handleToggleAutoScrollLock}
+        onTogglePause={handleTogglePause}
+        onCopyVisible={() => void handleCopyVisible()}
+        onExportLogs={handleExportLogs}
+        onClearBuffer={() => void handleClearBuffer()}
+      />
+
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        role="log"
+        aria-live={paused ? 'off' : 'polite'}
+        aria-relevant="additions"
+        aria-label="实时运行日志"
+        className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-xl border border-slate-800 bg-[#0B1120] p-4 font-mono text-xs"
+      >
+        {filteredLogs.length === 0 ? (
+          <div className="py-16 text-center text-slate-400">暂无日志</div>
+        ) : (
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {virtualItems.map((virtualRow) => {
+              const l = filteredLogs[virtualRow.index];
+              if (!l) return null;
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                  className="flex items-start gap-2.5 px-1.5 py-0.5 rounded leading-relaxed text-slate-200 hover:bg-slate-800/40"
+                >
+                  <span className="shrink-0 text-slate-400 tabular-nums select-none">
+                    {l.formattedTime}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 font-medium text-[11.5px] ${logLevelBadgeClass(
+                      l.level
+                    )}`}
+                  >
+                    [{l.level}]
+                  </span>
+                  <span className="shrink-0 text-indigo-300">[{l.scope}]</span>
+                  <span className="break-all text-slate-200">{l.message}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

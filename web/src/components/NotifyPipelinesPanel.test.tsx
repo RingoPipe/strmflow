@@ -1,0 +1,219 @@
+import { useState } from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { NotifyPipelinesPanel } from './NotifyPipelinesPanel';
+import { ConfirmProvider } from './UiPrimitives';
+import type { AppConfig, OutboundWebhookConfig } from '../types';
+import { installFetchRouter, jsonResponse, makeConfig } from '../test/fixtures';
+
+function makeWebhook(overrides: Partial<OutboundWebhookConfig> = {}): OutboundWebhookConfig {
+  return {
+    id: 'wh-1',
+    name: 'Emby Bridge',
+    enabled: true,
+    url: 'http://127.0.0.1:9000/hook',
+    timeout_seconds: 30,
+    secret: '',
+    format: 'native_json',
+    notify_unmatched: true,
+    expand_folder_delete: false,
+    headers: {},
+    custom_body_template: '{"path":"{{FILE_PATH}}"}',
+    path_mappings: [],
+    regex_mappings: [],
+    ...overrides,
+  };
+}
+
+function renderNotifyPanel(options?: {
+  config?: AppConfig;
+  onSaveConfig?: (next: AppConfig) => Promise<void>;
+  notify?: ReturnType<typeof vi.fn>;
+}) {
+  const notify = options?.notify ?? vi.fn();
+  const initialConfig = options?.config ?? makeConfig();
+  const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
+
+  function Harness() {
+    const [cfg, setCfg] = useState<AppConfig>(initialConfig);
+    return (
+      <ConfirmProvider>
+        <NotifyPipelinesPanel
+          config={cfg}
+          onSaveConfig={async (next) => {
+            await onSaveConfig(next);
+            setCfg(structuredClone(next));
+          }}
+          notify={notify}
+        />
+      </ConfirmProvider>
+    );
+  }
+
+  const view = render(<Harness />);
+  return { ...view, notify, onSaveConfig };
+}
+
+describe('NotifyPipelinesPanel', () => {
+  it('edits Telegram settings, sends test notification, and saves configuration', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'POST /api/test/notify': () => ({ message: 'Telegram 测试消息已送达' }),
+    });
+
+    const { notify, onSaveConfig } = renderNotifyPanel();
+
+    const saveBtn = screen.getByRole('button', { name: /保存配置/ });
+    expect(saveBtn).toBeDisabled();
+
+    await user.type(screen.getByLabelText(/Chat ID/), '-100123456');
+    await user.click(screen.getByRole('switch', { name: '增量变更' }));
+
+    expect(saveBtn).toBeEnabled();
+
+    // Send test notification
+    await user.click(screen.getByRole('button', { name: /测试发送/ }));
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].url).toBe('/api/test/notify');
+    expect(calls[0].body.channel).toBe('telegram');
+    expect(calls[0].body.config.telegram.chat_id).toBe('-100123456');
+    expect(notify).toHaveBeenCalledWith('success', 'Telegram 测试消息已送达');
+
+    // Save config
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    expect(notify).toHaveBeenCalledWith('success', '通知配置已保存');
+    expect(saveBtn).toBeDisabled();
+  });
+
+  it('switches WeChat mode between app and webhook_bot and hides Custom Notify body on GET', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/test/notify': () => jsonResponse({ error: '无效的 Webhook Key' }, 400),
+    });
+
+    const { notify } = renderNotifyPanel();
+
+    // Switch to WeChat tab
+    await user.click(screen.getByRole('tab', { name: '企业微信' }));
+    expect(screen.getByRole('textbox', { name: /CorpID/ })).toBeInTheDocument();
+    expect(screen.queryByText('Webhook Key')).not.toBeInTheDocument();
+
+    // Switch mode to webhook_bot
+    await user.selectOptions(screen.getByLabelText('接入模式'), 'webhook_bot');
+    expect(screen.queryByRole('textbox', { name: /CorpID/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Webhook Key')).toBeInTheDocument();
+
+    // Test failure displays error toast
+    await user.click(screen.getByRole('button', { name: /测试发送/ }));
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', '无效的 Webhook Key');
+    });
+
+    // Switch to Custom Notify tab
+    await user.click(screen.getByRole('tab', { name: '自定义推送' }));
+    expect(screen.getByLabelText('Body 模板')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('请求方法'), 'GET');
+    expect(screen.queryByLabelText('Body 模板')).not.toBeInTheDocument();
+  });
+
+  it('manages outbound webhooks: empty state, create modal with template vars, simulate test, toggle, and delete', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'POST /api/test/outbound-webhook': () => ({ results: ['200 OK (12ms)'] }),
+    });
+
+    const { notify, onSaveConfig } = renderNotifyPanel({
+      config: makeConfig({ outbound_webhooks: [] }),
+    });
+
+    // Switch to Outbound Webhooks tab
+    await user.click(screen.getByRole('tab', { name: /下游业务 Webhook/ }));
+    expect(screen.getByText('暂无下游 Webhook')).toBeInTheDocument();
+
+    // Open Add Webhook modal
+    await user.click(screen.getByRole('button', { name: /添加 Webhook/ }));
+    const dialog = await screen.findByRole('dialog', { name: '添加下游 Webhook' });
+
+    const nameInput = within(dialog).getByLabelText(/名称/);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Media Hook');
+
+    // Switch format to custom_template and insert {{TASK_NAME}} variable
+    await user.selectOptions(within(dialog).getByLabelText('报文格式'), 'custom_template');
+    await user.click(within(dialog).getByRole('button', { name: '{{TASK_NAME}}' }));
+    expect((within(dialog).getByLabelText('Body 模板') as HTMLTextAreaElement).value).toContain(
+      '{{TASK_NAME}}'
+    );
+
+    // Run simulate push test inside modal
+    await user.click(within(dialog).getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].url).toBe('/api/test/outbound-webhook');
+    expect(calls[0].body.action).toBe('create');
+    expect(notify).toHaveBeenCalledWith('success', '200 OK (12ms)');
+
+    // Save webhook
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('success', '下游 Webhook 已保存');
+    });
+    expect(await screen.findByText('Media Hook')).toBeInTheDocument();
+
+    // Toggle enable switch using accessible aria-label
+    const toggle = screen.getByRole('switch', { name: '启用 Webhook Media Hook' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(2);
+    });
+
+    // Delete webhook row using accessible aria-label
+    await user.click(screen.getByRole('button', { name: '删除 Webhook Media Hook' }));
+    await waitFor(() => {
+      expect(screen.getByText('暂无下游 Webhook')).toBeInTheDocument();
+    });
+  });
+
+  it('supports editing an existing webhook and toggling clear_secret', async () => {
+    const user = userEvent.setup();
+    const { onSaveConfig } = renderNotifyPanel({
+      config: makeConfig({ outbound_webhooks: [makeWebhook()] }),
+    });
+
+    await user.click(screen.getByRole('tab', { name: /下游业务 Webhook/ }));
+    await user.click(screen.getByRole('button', { name: '编辑 / 测试' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '编辑下游 Webhook' });
+    await user.click(within(dialog).getByRole('button', { name: '清除密钥' }));
+    expect(within(dialog).getByRole('button', { name: '取消清除' })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(saved.outbound_webhooks[0].clear_secret).toBe(true);
+  });
+
+  it('supports keyboard tab navigation across UnderlineTabs', async () => {
+    const user = userEvent.setup();
+    renderNotifyPanel();
+
+    const telegramTab = screen.getByRole('tab', { name: 'Telegram' });
+    const wechatTab = screen.getByRole('tab', { name: '企业微信' });
+    expect(telegramTab).toHaveAttribute('aria-selected', 'true');
+
+    await user.click(telegramTab);
+    await user.keyboard('{ArrowRight}');
+    expect(wechatTab).toHaveFocus();
+  });
+});

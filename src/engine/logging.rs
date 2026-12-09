@@ -1,0 +1,196 @@
+use super::SyncCoordinator;
+use crate::logging::{LogFilterReloader, LogWriteEntry};
+use crate::models::*;
+use chrono::Utc;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+#[derive(Debug, Clone)]
+pub(super) struct LoggingRuntimeState {
+    pub(super) config: LoggingConfig,
+    pub(super) validated_log_dir: Result<PathBuf, String>,
+}
+
+impl SyncCoordinator {
+    pub fn refresh_validated_log_dir(&self) {
+        let raw_log_dir = self.logging_state.read().config.log_dir.clone();
+        let validated =
+            crate::filemanager::validate_log_dir(self, &raw_log_dir).map_err(|e| e.to_string());
+        {
+            let mut guard = self.logging_state.write();
+            if guard.config.log_dir == raw_log_dir {
+                guard.validated_log_dir = validated;
+            }
+        }
+        self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
+    }
+
+    pub fn with_log_filter_reloader(self, reloader: LogFilterReloader) -> Self {
+        *self.log_filter_reloader.lock() = Some(reloader);
+        self
+    }
+
+    pub fn logging_config(&self) -> LoggingConfig {
+        self.logging_state.read().config.clone()
+    }
+
+    pub fn update_logging_config(&self, logging: LoggingConfig) {
+        let new_level = logging.log_level.clone();
+        let validated =
+            crate::filemanager::validate_log_dir(self, &logging.log_dir).map_err(|e| e.to_string());
+        let prev_level = {
+            let mut guard = self.logging_state.write();
+            let prev = guard.config.log_level.clone();
+            guard.config = logging;
+            guard.validated_log_dir = validated;
+            prev
+        };
+        self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
+        if new_level != prev_level {
+            self.reload_log_level(&new_level);
+        }
+    }
+
+    pub fn reload_log_level(&self, level: &str) {
+        if let Some(reloader) = self.log_filter_reloader.lock().as_ref().cloned() {
+            let filter = crate::logging::env_filter_from_log_level(level);
+            if let Err(err) = reloader(filter) {
+                tracing::warn!(
+                    log_level = %level,
+                    error = %err,
+                    "Failed to reload tracing EnvFilter"
+                );
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn dropped_log_events(&self) -> u64 {
+        self.log_writer.dropped_count()
+    }
+
+    pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
+        let msg = message.into();
+        let (logging_cfg, validated_log_dir) = {
+            let guard = self.logging_state.read();
+            (guard.config.clone(), guard.validated_log_dir.clone())
+        };
+        let level_upper = level.to_ascii_uppercase();
+        if logging_cfg.log_level.eq_ignore_ascii_case("quiet")
+            && level_upper != "ERROR"
+            && level_upper != "WARN"
+        {
+            return;
+        }
+        let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
+        match level_upper.as_str() {
+            "ERROR" => {
+                tracing::error!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+            "WARN" | "WARNING" => {
+                tracing::warn!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+            "DEBUG" => {
+                tracing::debug!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+            _ => {
+                tracing::info!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
+        }
+        let ev = RealtimeLogEvent {
+            id,
+            timestamp: Utc::now(),
+            level: level.to_string(),
+            scope: scope.to_string(),
+            message: msg.clone(),
+        };
+        {
+            let mut ring = self.log_ring.lock();
+            if ring.len() >= 500 {
+                ring.pop_front();
+            }
+            ring.push_back(ev.clone());
+        }
+        let _ = self.log_tx.send(ev.clone());
+
+        if logging_cfg.log_save_enabled {
+            match validated_log_dir {
+                Ok(validated_dir) => {
+                    let entry = LogWriteEntry {
+                        log_dir: validated_dir,
+                        date: ev.timestamp.format("%Y-%m-%d").to_string(),
+                        line: format!(
+                            "{} [{}][{}] {}",
+                            ev.timestamp.to_rfc3339(),
+                            level,
+                            scope,
+                            msg
+                        ),
+                        max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
+                    };
+                    self.log_writer.try_write(entry);
+                }
+                Err(err) => {
+                    if !self.log_dir_warning_emitted.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            log_dir = %logging_cfg.log_dir,
+                            error = %err,
+                            "Skipping disk log write because logging.log_dir failed confinement validation"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub async fn flush_and_close_log_writer(&self) {
+        self.log_writer.flush_and_close().await;
+    }
+
+    pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => self.log_writer.clear_files(validated_dir).await,
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping clear_file_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
+    }
+
+    pub async fn cleanup_expired_logs(&self, log_dir: PathBuf, retention_days: u64) -> usize {
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => {
+                self.log_writer
+                    .cleanup_expired(validated_dir, retention_days)
+                    .await
+            }
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping cleanup_expired_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
+    }
+
+    pub async fn shutdown_log_writer(&self) {
+        self.log_writer.shutdown().await;
+    }
+
+    pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {
+        self.log_ring.lock().iter().cloned().collect()
+    }
+
+    pub fn clear_buffered_logs(&self) {
+        self.log_ring.lock().clear();
+    }
+}
