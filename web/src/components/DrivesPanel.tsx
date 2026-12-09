@@ -119,9 +119,11 @@ export function DrivesPanel({
         }
       />
 
-      {ctrl.subTab === 'list' && <DriveTableSection ctrl={ctrl} />}
-      {ctrl.subTab === 'tree' && <DirectoryTreeBrowser ctrl={ctrl} />}
-      {ctrl.subTab === 'duplicates' && <DuplicatesTabSection ctrl={ctrl} />}
+      <div key={ctrl.subTab} className="animate-tab-enter">
+        {ctrl.subTab === 'list' && <DriveTableSection ctrl={ctrl} />}
+        {ctrl.subTab === 'tree' && <DirectoryTreeBrowser ctrl={ctrl} />}
+        {ctrl.subTab === 'duplicates' && <DuplicatesTabSection ctrl={ctrl} />}
+      </div>
 
       <DriveAddImportModals ctrl={ctrl} />
       <DriveEditModal ctrl={ctrl} />
