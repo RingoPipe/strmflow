@@ -1,4 +1,4 @@
-import { Loader2, Trash2 } from 'lucide-react';
+import { ArrowRight, Loader2, Trash2 } from 'lucide-react';
 import type { PoolScheduleStrategy } from '../../types';
 import { CopySaEmailsBox } from '../SaAutoProvisionTab';
 import {
@@ -100,7 +100,7 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
             </FormRow>
             <FormRow
               label="429 冷却基准（秒）"
-              tip="任一账号遇到 Google 429 限流时的首次冷却时长，后续连续触发按指数退避自动拉长；并发数不在此配置，而由各网盘的拉树任务自动探顶锁定或手动设定"
+              tip="触发 429 限流后的首次冷却秒数，连续触发将指数退避拉长"
             >
               <FieldInput
                 type="number"
@@ -240,7 +240,7 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
                   </div>
                 </div>
               </label>
-              <label className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/40 dark:bg-amber-950/20 p-2.5 cursor-pointer">
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 cursor-pointer">
                 <input
                   type="radio"
                   name="deletePoolScope"
@@ -249,17 +249,17 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
                   className="mt-0.5"
                 />
                 <div>
-                  <div className="font-medium text-amber-900 dark:text-amber-200">
+                  <div className="font-medium text-slate-800 dark:text-zinc-100">
                     删除号池 + 同步删除池内本地 SA 记录（仅删本地，不动云端）
                   </div>
-                  <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                     仅删除本池独享的 Service Account 本地记录（绝不删个人 OAuth 账号或被其他号池/网盘引用的账号）。
                   </div>
                 </div>
               </label>
             </div>
-            <div className="rounded-lg border border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/30 p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-indigo-800 dark:text-indigo-300">
+            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600 dark:text-zinc-400">
                 需要连同共享盘权限、域名群组或 GCP 云端 SA 一起彻底清理？
               </span>
               <button
@@ -269,9 +269,10 @@ export function PoolEditModals({ ctrl }: { ctrl: AccountPoolsController }) {
                   setDeletingPool(null);
                   handleOpenAuthModal(target, 'cleanup');
                 }}
-                className="rounded border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50"
+                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
               >
-                打开全链路清理 →
+                <span>打开全链路清理</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
               </button>
             </div>
           </div>
