@@ -2894,40 +2894,7 @@ struct AccountDriveRoleUpdateItem {
     pub error: String,
 }
 
-fn normalize_drive_role_target(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "reader" | "viewer" => Some("reader"),
-        "commenter" => Some("commenter"),
-        "writer" | "contributor" => Some("writer"),
-        "fileOrganizer" | "content_manager" => Some("fileOrganizer"),
-        "organizer" | "manager" => Some("organizer"),
-        "remove" => Some("remove"),
-        _ => None,
-    }
-}
-
-fn drive_role_rank(role: &str) -> u8 {
-    match role.trim() {
-        "organizer" | "manager" => 5,
-        "fileOrganizer" | "content_manager" => 4,
-        "writer" | "contributor" => 3,
-        "commenter" => 2,
-        "reader" | "viewer" => 1,
-        _ => 0,
-    }
-}
-
-fn drive_role_cn_label(role: &str) -> &'static str {
-    match role.trim() {
-        "organizer" | "manager" => "管理员 (manager)",
-        "fileOrganizer" | "content_manager" => "内容管理员 (content_manager)",
-        "writer" | "contributor" => "贡献者 (contributor)",
-        "commenter" => "评论者 (commenter)",
-        "reader" | "viewer" => "查看者 (viewer)",
-        "no_access" | "remove" => "无访问权限",
-        _ => "未知",
-    }
-}
+use crate::drive_role::{drive_role_cn_label, drive_role_rank, normalize_drive_role_target};
 
 async fn update_account_drive_roles(
     State(st): State<ApiState>,
