@@ -98,6 +98,7 @@ export function ServiceAccountImportTab({
         <FormRow
           label="选择 JSON 文件"
           tip="可按住 Ctrl/Shift 一次多选整个 SA 目录下的所有 .json 文件，前端在本地合并后一次性提交"
+          group
         >
           <div className="flex flex-wrap items-center gap-2.5">
             <label className={`${btnSecondaryCls} cursor-pointer`}>

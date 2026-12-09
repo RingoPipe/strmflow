@@ -535,17 +535,26 @@ export function Switch({
 }) {
   const field = useFormField();
   const localLabelId = useId();
-  const useRowField = !label && !ariaLabel && field && !field.group;
+  const bindRowControl = Boolean(field && !field.group && !ariaLabel);
+  const labelledBy = ariaLabel
+    ? undefined
+    : bindRowControl && label
+    ? `${field!.labelId} ${localLabelId}`
+    : label
+    ? localLabelId
+    : bindRowControl
+    ? field!.labelId
+    : undefined;
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button
         type="button"
         role="switch"
-        id={useRowField ? field.controlId : undefined}
+        id={bindRowControl ? field!.controlId : undefined}
         aria-checked={checked}
         aria-label={ariaLabel}
-        aria-labelledby={label ? localLabelId : useRowField ? field.labelId : undefined}
-        aria-describedby={useRowField ? field.hintId : undefined}
+        aria-labelledby={labelledBy}
+        aria-describedby={bindRowControl ? field!.hintId : undefined}
         onClick={() => onChange(!checked)}
         className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors ${
           checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'

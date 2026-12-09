@@ -1622,6 +1622,7 @@ export function TasksPanel({
                 <FormRow
                   label="下载流快捷配置"
                   tip="与「触发与流控」页签同步：按网盘载体规模给出实测推荐流上限；如需调整上限或独立设置上传流，可在「触发与流控」页签中微调"
+                  group
                 >
                   {(() => {
                     const drv = drives.find((d) => d.drive_id === editing.drive_id);
@@ -1677,6 +1678,7 @@ export function TasksPanel({
                             <FieldInput
                               type="number"
                               min={1}
+                              aria-label="手动指定下载流数"
                               value={editing.num_threads}
                               onChange={(e) =>
                                 setEditing({

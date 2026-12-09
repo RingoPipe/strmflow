@@ -1361,7 +1361,7 @@ export function SaAutoProvisionTab({
                     </div>
                   </FormRow>
 
-                  <FormRow label="目标共享盘">
+                  <FormRow label="目标共享盘" group>
                     {teamDrives.length === 0 ? (
                       <div className="text-xs text-slate-500">
                         暂无已添加的共享盘，请先在「账号列表」扫描并添加共享盘。
