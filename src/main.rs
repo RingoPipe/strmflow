@@ -59,6 +59,7 @@ async fn main() -> Result<()> {
         .init();
 
     std::fs::create_dir_all(&args.data_dir)?;
+    let import_root = std::fs::canonicalize(&args.data_dir)?;
     let db_path = args.data_dir.join("strmflow.db");
     let db = Database::open(&db_path)?;
     let cfg = db.load_config()?;
@@ -74,6 +75,7 @@ async fn main() -> Result<()> {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        import_root,
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());

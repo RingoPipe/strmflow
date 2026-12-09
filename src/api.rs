@@ -48,6 +48,7 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, OAuthAppDraft>>>,
+    pub import_root: PathBuf,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -3174,23 +3175,130 @@ struct ImportBenchDbReq {
     pub account_id: String,
 }
 
+fn resolve_confined_sqlite_import_path(raw_path: &str, import_root: &Path) -> anyhow::Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("SQLite 路径不能为空");
+    }
+    if trimmed.contains('\0') {
+        anyhow::bail!("SQLite 路径包含非法空字节");
+    }
+
+    let req_path = Path::new(trimmed);
+    if req_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        anyhow::bail!("SQLite 路径不允许包含相对上级目录遍历 (..)");
+    }
+
+    let canonical_root = std::fs::canonicalize(import_root)
+        .map_err(|e| anyhow::anyhow!("导入根目录不可用: {}", e))?;
+
+    let candidate = if req_path.is_absolute() {
+        req_path.to_path_buf()
+    } else {
+        let mut joined = canonical_root.clone();
+        let mut has_normal = false;
+        for component in req_path.components() {
+            match component {
+                std::path::Component::Normal(seg) => {
+                    joined.push(seg);
+                    has_normal = true;
+                }
+                std::path::Component::CurDir => {}
+                std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir => {
+                    anyhow::bail!("SQLite 相对路径包含非法路径组件");
+                }
+            }
+        }
+        if !has_normal {
+            anyhow::bail!("SQLite 路径不能为空");
+        }
+        joined
+    };
+
+    let sym_meta = std::fs::symlink_metadata(&candidate)
+        .map_err(|_| anyhow::anyhow!("SQLite 快照文件不存在或不可访问"))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+        anyhow::bail!("仅允许导入位于允许目录内的普通 SQLite 文件（禁止符号链接或目录）");
+    }
+
+    let canonical_path = std::fs::canonicalize(&candidate)
+        .map_err(|_| anyhow::anyhow!("无法解析 SQLite 快照文件路径"))?;
+    if !canonical_path.starts_with(&canonical_root) || canonical_path == canonical_root {
+        anyhow::bail!("SQLite 快照文件必须位于允许的导入目录内");
+    }
+
+    let meta = std::fs::metadata(&canonical_path)
+        .map_err(|_| anyhow::anyhow!("无法读取 SQLite 快照文件元数据"))?;
+    if !meta.is_file() {
+        anyhow::bail!("SQLite 快照路径不是普通文件");
+    }
+
+    let has_valid_ext = canonical_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            e.eq_ignore_ascii_case("db")
+                || e.eq_ignore_ascii_case("sqlite")
+                || e.eq_ignore_ascii_case("sqlite3")
+        })
+        .unwrap_or(false);
+    if !has_valid_ext {
+        anyhow::bail!("仅支持导入 .db / .sqlite / .sqlite3 后缀的 SQLite 快照文件");
+    }
+
+    Ok(canonical_path)
+}
+
+fn validate_imported_drive_name(name: &str) -> anyhow::Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || matches!(trimmed, "." | "..")
+        || name.chars().any(|c| c.is_control())
+    {
+        anyhow::bail!(
+            "名称 '{}' 不合法（不能为空、'.'/'..' 或包含 NUL/控制字符）",
+            name
+        );
+    }
+    Ok(())
+}
+
 async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
+    let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+
     let (drives_imported, total_imported) = st
         .coord
         .db
         .run_blocking(move |db| {
-            let src_conn = rusqlite::Connection::open(&req.sqlite_path)?;
+            // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
+            // Imported snapshots should be closed or in rollback journal mode so SQLite
+            // does not need to create WAL/SHM sidecar files.
+            let src_conn = rusqlite::Connection::open_with_flags(
+                &canonical_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
             let mut d_stmt =
                 src_conn.prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")?;
             let drives: Vec<(String, String, String)> = d_stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
 
+            let mut prepared: Vec<(DriveRecord, Vec<CloudNode>)> = Vec::with_capacity(drives.len());
             let mut total_imported = 0usize;
             for (did, dname, tok) in &drives {
+                validate_imported_drive_name(dname)
+                    .map_err(|e| anyhow::anyhow!("导入的共享盘名称不合法 ({}): {}", did, e))?;
+
                 let mut n_stmt = src_conn.prepare(
                     "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
                 )?;
@@ -3218,6 +3326,12 @@ async fn import_existing_sqlite_tree(
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
 
+                for node in &nodes {
+                    validate_imported_drive_name(&node.name).map_err(|e| {
+                        anyhow::anyhow!("导入的节点名称不合法 (id={}): {}", node.id, e)
+                    })?;
+                }
+
                 let rec = DriveRecord {
                     drive_id: did.clone(),
                     account_id: req.account_id.clone(),
@@ -3238,11 +3352,15 @@ async fn import_existing_sqlite_tree(
                     last_full_sync_at: Some(Utc::now()),
                     last_inc_sync_at: None,
                 };
-                db.upsert_drive(&rec)?;
-                db.replace_drive_tree(&rec, &nodes)?;
                 total_imported += nodes.len();
+                prepared.push((rec, nodes));
             }
-            Ok((drives.len(), total_imported))
+
+            for (rec, nodes) in &prepared {
+                db.upsert_drive(rec)?;
+                db.replace_drive_tree(rec, nodes)?;
+            }
+            Ok((prepared.len(), total_imported))
         })
         .await
         .map_err(internal_err)?;
@@ -4673,6 +4791,8 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            import_root: std::fs::canonicalize(tmp.path())
+                .unwrap_or_else(|_| tmp.path().to_path_buf()),
         };
         let app = build_router(state);
         (tmp, db, app)
@@ -5068,10 +5188,13 @@ mod tests {
         let gdrive = GoogleDriveHub::new("", 10.0).expect("init gdrive hub");
         let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let import_root =
+            std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
         ApiState {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            import_root,
         }
     }
 
@@ -5424,6 +5547,350 @@ mod tests {
         assert!(
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
+        );
+    }
+
+    fn create_sample_bench_sqlite(
+        path: &Path,
+        drives: &[(&str, &str, &str)],
+        nodes: &[(&str, &str, &str, &str, i64, i64)],
+    ) {
+        let conn = rusqlite::Connection::open(path).expect("create sample sqlite");
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             CREATE TABLE gd_drives (
+                 drive_id TEXT PRIMARY KEY,
+                 drive_name TEXT NOT NULL,
+                 start_page_token TEXT NOT NULL
+             );
+             CREATE TABLE gd_nodes (
+                 id TEXT NOT NULL,
+                 drive_id TEXT NOT NULL,
+                 parent_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 is_dir INTEGER NOT NULL,
+                 size INTEGER NOT NULL
+             );",
+        )
+        .expect("init sample sqlite schema");
+        for (drive_id, drive_name, tok) in drives {
+            conn.execute(
+                "INSERT INTO gd_drives (drive_id, drive_name, start_page_token) VALUES (?1, ?2, ?3)",
+                rusqlite::params![drive_id, drive_name, tok],
+            )
+            .expect("insert drive");
+        }
+        for (id, drive_id, parent_id, name, is_dir, size) in nodes {
+            conn.execute(
+                "INSERT INTO gd_nodes (id, drive_id, parent_id, name, is_dir, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, drive_id, parent_id, name, is_dir, size],
+            )
+            .expect("insert node");
+        }
+    }
+
+    async fn send_import_bench_db_request(
+        state: ApiState,
+        api_token: &str,
+        sqlite_path: &str,
+        account_id: &str,
+    ) -> StatusCode {
+        let mut app = build_router(state);
+        let payload = json!({
+            "sqlite_path": sqlite_path,
+            "account_id": account_id,
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/drives/import-bench-db")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(payload.to_string()))
+            .expect("build import request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("import router call");
+        resp.status()
+    }
+
+    #[test]
+    fn test_resolve_confined_sqlite_import_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let import_root = tmp.path().join("imports");
+        let sub_dir = import_root.join("snapshots");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let valid_db = sub_dir.join("snap.db");
+        let valid_sqlite = import_root.join("snap.sqlite");
+        let valid_sqlite3 = import_root.join("snap.SQLITE3");
+        let invalid_ext = import_root.join("notes.txt");
+        let no_ext = import_root.join("snapshot");
+        let outside_db = outside_dir.join("external.db");
+
+        std::fs::write(&valid_db, b"").unwrap();
+        std::fs::write(&valid_sqlite, b"").unwrap();
+        std::fs::write(&valid_sqlite3, b"").unwrap();
+        std::fs::write(&invalid_ext, b"").unwrap();
+        std::fs::write(&no_ext, b"").unwrap();
+        std::fs::write(&outside_db, b"").unwrap();
+
+        // Valid absolute and relative paths with allowed extensions
+        assert_eq!(
+            resolve_confined_sqlite_import_path(&valid_db.to_string_lossy(), &import_root).unwrap(),
+            std::fs::canonicalize(&valid_db).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("snapshots/snap.db", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_db).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("./snapshots/snap.db", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_db).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("snap.sqlite", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_sqlite).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("snap.SQLITE3", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_sqlite3).unwrap()
+        );
+
+        // Reject empty, curdir-only, null byte, traversal, nonexistent, directory, outside, and bad extensions
+        assert!(resolve_confined_sqlite_import_path("", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("   ", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path(".", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("snap.db\0.txt", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("../outside/external.db", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path(
+            &format!("{}/../outside/external.db", import_root.to_string_lossy()),
+            &import_root
+        )
+        .is_err());
+        assert!(resolve_confined_sqlite_import_path(
+            &outside_dir.join("missing.db").to_string_lossy(),
+            &import_root
+        )
+        .is_err());
+        assert!(resolve_confined_sqlite_import_path(
+            &outside_db.to_string_lossy(),
+            &import_root
+        )
+        .is_err());
+        assert!(resolve_confined_sqlite_import_path("snapshots", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("notes.txt", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("snapshot", &import_root).is_err());
+
+        // Reject symlinks (both escaping root and internal symlinks, plus symlinked parent dirs)
+        #[cfg(unix)]
+        {
+            let symlink_escape = import_root.join("escape.db");
+            std::os::unix::fs::symlink(&outside_db, &symlink_escape).unwrap();
+            assert!(resolve_confined_sqlite_import_path("escape.db", &import_root).is_err());
+
+            let symlink_inside = import_root.join("alias.db");
+            std::os::unix::fs::symlink(&valid_db, &symlink_inside).unwrap();
+            assert!(resolve_confined_sqlite_import_path("alias.db", &import_root).is_err());
+
+            let symlink_dir = import_root.join("linked_outside");
+            std::os::unix::fs::symlink(&outside_dir, &symlink_dir).unwrap();
+            assert!(resolve_confined_sqlite_import_path(
+                "linked_outside/external.db",
+                &import_root
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_import_bench_db_confinement_readonly_and_name_validation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path().join("data");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(&data_dir, &cfg);
+
+        // 1. Nonexistent path outside import root returns 400 and MUST NOT create the file
+        let canary_created = outside_dir.join("canary_created.db");
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                &canary_created.to_string_lossy(),
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(
+            !canary_created.exists(),
+            "nonexistent outside path must not be created"
+        );
+
+        // 2. Existing SQLite DB outside import root returns 400 and MUST NOT import rows
+        let canary_external = outside_dir.join("canary_external.db");
+        create_sample_bench_sqlite(
+            &canary_external,
+            &[("ext-drive", "ExternalDrive", "tok-ext")],
+            &[("n-ext", "ext-drive", "ext-drive", "secret.mkv", 0, 1024)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                &canary_external.to_string_lossy(),
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(
+            state.coord.db.list_drives().unwrap().is_empty(),
+            "external DB rows must not be imported"
+        );
+
+        // 3. Symlink escape inside import root returns 400 and MUST NOT import rows
+        #[cfg(unix)]
+        {
+            let symlink_escape = data_dir.join("escape.db");
+            std::os::unix::fs::symlink(&canary_external, &symlink_escape).unwrap();
+            assert_eq!(
+                send_import_bench_db_request(state.clone(), &api_token, "escape.db", "verify-acct")
+                    .await,
+                StatusCode::BAD_REQUEST
+            );
+            assert!(
+                state.coord.db.list_drives().unwrap().is_empty(),
+                "symlink escape must not import rows"
+            );
+        }
+
+        // 4. Non-SQLite extension inside import root returns 400
+        let wrong_ext = data_dir.join("not_a_db.txt");
+        create_sample_bench_sqlite(
+            &wrong_ext,
+            &[("txt-drive", "TxtDrive", "tok-txt")],
+            &[("n-txt", "txt-drive", "txt-drive", "movie.mkv", 0, 100)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(state.clone(), &api_token, "not_a_db.txt", "verify-acct")
+                .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(state.coord.db.list_drives().unwrap().is_empty());
+
+        // 5. Malformed drive_name or node name (empty, '.', '..', NUL/control chars) returns 400 and persists nothing
+        let bad_drive_db = data_dir.join("bad_drive.sqlite");
+        create_sample_bench_sqlite(
+            &bad_drive_db,
+            &[("bad-d", "..", "tok-bad")],
+            &[("n1", "bad-d", "bad-d", "ok.mkv", 0, 100)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "bad_drive.sqlite",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(state.coord.db.list_drives().unwrap().is_empty());
+
+        let bad_node_db = data_dir.join("bad_node.sqlite3");
+        create_sample_bench_sqlite(
+            &bad_node_db,
+            &[("good-d", "GoodDrive", "tok-good")],
+            &[
+                ("n1", "good-d", "good-d", "valid.mkv", 0, 100),
+                ("n2", "good-d", "good-d", "bad\0node.mkv", 0, 100),
+            ],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "bad_node.sqlite3",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(
+            state.coord.db.list_drives().unwrap().is_empty(),
+            "malformed node name must abort import without partial drive persistence"
+        );
+
+        let bad_ctrl_node_db = data_dir.join("bad_ctrl_node.sqlite3");
+        create_sample_bench_sqlite(
+            &bad_ctrl_node_db,
+            &[("good-d2", "GoodDrive2", "tok-good2")],
+            &[("n1", "good-d2", "good-d2", "line1\nline2.mkv", 0, 100)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "bad_ctrl_node.sqlite3",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(state.coord.db.list_drives().unwrap().is_empty());
+
+        // 6. Valid read-only import inside import root succeeds without creating WAL/SHM sidecars,
+        //    preserving exact Drive names (including leading/trailing spaces and literal '/' such as Fate/Zero, AC/DC)
+        let valid_db = data_dir.join("valid_snapshot.db");
+        create_sample_bench_sqlite(
+            &valid_db,
+            &[("valid-d", "  MyMediaDrive  ", "tok-123")],
+            &[
+                ("f1", "valid-d", "valid-d", "Fate/Zero", 1, 0),
+                ("n1", "valid-d", "f1", "AC/DC - Live.mkv", 0, 2048),
+            ],
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&valid_db).unwrap().permissions();
+            perms.set_mode(0o444);
+            std::fs::set_permissions(&valid_db, perms).unwrap();
+        }
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "valid_snapshot.db",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        let drives = state.coord.db.list_drives().unwrap();
+        assert_eq!(drives.len(), 1);
+        assert_eq!(drives[0].drive_id, "valid-d");
+        assert_eq!(drives[0].drive_name, "  MyMediaDrive  ");
+        assert_eq!(drives[0].total_nodes, 2);
+        assert_eq!(
+            state.coord.db.resolve_node_path("n1").unwrap().as_deref(),
+            Some("/  MyMediaDrive  /Fate\u{FF0F}Zero/AC\u{FF0F}DC - Live.mkv")
+        );
+        assert!(
+            !data_dir.join("valid_snapshot.db-wal").exists(),
+            "read-only import must not create WAL sidecar"
+        );
+        assert!(
+            !data_dir.join("valid_snapshot.db-shm").exists(),
+            "read-only import must not create SHM sidecar"
         );
     }
 }
