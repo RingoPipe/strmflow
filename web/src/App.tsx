@@ -35,14 +35,14 @@ import type {
   ModuleTabKey,
   OverviewResp,
   PendingApprovalBatch,
-  RealtimeLogEvent,
   SyncTask,
 } from './types';
-import { api, getStoredToken, setStoredToken } from './api';
+import { api, setStoredToken } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
+import { seedSseLogs, syncSseConnection } from './stores/sseLogStore';
+import { SseStatusBadge } from './components/SseStatusBadge';
 import {
   Modal,
-  StatusDot,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -130,8 +130,6 @@ export function App() {
   const [drives, setDrives] = useState<DriveRecord[]>([]);
   const [tasks, setTasks] = useState<SyncTask[]>([]);
   const [approvals, setApprovals] = useState<PendingApprovalBatch[]>([]);
-  const [logs, setLogs] = useState<RealtimeLogEvent[]>([]);
-  const [sseConnected, setSseConnected] = useState(false);
   const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
   const [jobsFetchedAt, setJobsFetchedAt] = useState<number>(() => Date.now());
   const jobReqSeqRef = useRef(0);
@@ -185,7 +183,7 @@ export function App() {
       setDrives(drvs);
       setTasks(tsks);
       setApprovals(apps);
-      setLogs((prev) => (prev.length === 0 ? initLogs : prev));
+      seedSseLogs(initLogs);
     } catch (e: any) {
       if (e.message === 'UNAUTHORIZED') {
         setAuthRequired(true);
@@ -271,21 +269,10 @@ export function App() {
   }, [triggerJobPoll]);
 
   useEffect(() => {
-    if (authRequired) return;
-    const token = getStoredToken();
-    const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
-    const es = new EventSource(url);
-    es.onopen = () => setSseConnected(true);
-    es.onerror = () => setSseConnected(false);
-    es.onmessage = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.data) as RealtimeLogEvent;
-        setLogs((prev) => [...prev.slice(-499), parsed]);
-      } catch {
-        // heartbeat
-      }
+    syncSseConnection(!authRequired);
+    return () => {
+      syncSseConnection(false);
     };
-    return () => es.close();
   }, [authRequired]);
 
   const handleJobControl = useCallback(
@@ -515,7 +502,7 @@ export function App() {
 
         <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 space-y-2 text-xs">
           <div className="flex items-center justify-between">
-            <StatusDot on={sseConnected} label={sseConnected ? 'SSE 实时流在线' : '连接中'} />
+            <SseStatusBadge />
             <span className="font-mono text-[11px] text-slate-400">SQLite</span>
           </div>
           <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono">
@@ -671,7 +658,6 @@ export function App() {
                   config={config}
                   drives={drives}
                   tasks={tasks}
-                  logs={logs}
                   approvals={approvals}
                   onNavigate={setActiveTab}
                   onRefreshAll={refreshAll}
@@ -749,9 +735,7 @@ export function App() {
               {activeTab === 'records' && (
                 <LogsCenterPanel
                   mode="records"
-                  logs={logs}
                   approvals={approvals}
-                  onClearLocalLogs={() => setLogs([])}
                   onRefreshAll={refreshAll}
                   notify={notify}
                 />
@@ -788,9 +772,7 @@ export function App() {
               {activeTab === 'logs' && (
                 <LogsCenterPanel
                   mode="logs"
-                  logs={logs}
                   approvals={approvals}
-                  onClearLocalLogs={() => setLogs([])}
                   onRefreshAll={refreshAll}
                   notify={notify}
                 />
