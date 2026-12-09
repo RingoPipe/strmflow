@@ -70,19 +70,15 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
   if (!showDedupeModal) return null;
 
   const dupDrv = drives.find((d) => d.drive_id === dupDriveId);
-  const {
-    effectiveWritableCount,
-    writeSourceDesc,
-    dedupeWriteBlocked,
-    summarizePool,
-  } = resolveDedupeWriteAccess({
-    dupDriveId,
-    dupDrv,
-    writePoolId: dedupeOpts.write_pool_id,
-    accounts,
-    pools,
-    accountDriveRoles,
-  });
+  const { effectiveWritableCount, writeSourceDesc, dedupeWriteBlocked, summarizePool } =
+    resolveDedupeWriteAccess({
+      dupDriveId,
+      dupDrv,
+      writePoolId: dedupeOpts.write_pool_id,
+      accounts,
+      pools,
+      accountDriveRoles,
+    });
 
   const activeDedupeJob = activeJobs.find(
     (j) => j.kind === 'drive_dedupe' && j.target_id === dupDriveId
@@ -103,7 +99,8 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
             {activeDedupeJob ? (
               <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
                 <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                后台整合执行中{dedupeJobPct !== null ? `（${dedupeJobPct}%）` : ''}，可随时关闭本弹窗
+                后台整合执行中{dedupeJobPct !== null ? `（${dedupeJobPct}%）` : ''}
+                ，可随时关闭本弹窗
               </span>
             ) : dedupeWriteBlocked ? (
               <>
@@ -163,20 +160,16 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                 activeDedupeJob
                   ? '当前网盘已有正在运行的一键整合任务，请在顶部进度条查看或停止'
                   : dedupeWriteBlocked
-                  ? writeSourceDesc
-                  : !dedupeReport || !dedupeReport.dry_run
-                  ? '请先点击「生成预览 (Dry-Run)」确认方案后再执行'
-                  : '在后台异步执行真实云端整合'
+                    ? writeSourceDesc
+                    : !dedupeReport || !dedupeReport.dry_run
+                      ? '请先点击「生成预览 (Dry-Run)」确认方案后再执行'
+                      : '在后台异步执行真实云端整合'
               }
               onClick={() => runDedupeAction(false)}
               className={btnPrimaryCls}
             >
               <Play className="h-3.5 w-3.5" />
-              {activeDedupeJob
-                ? '后台执行中'
-                : runningDedupe
-                ? '启动中...'
-                : '确认执行整合'}
+              {activeDedupeJob ? '后台执行中' : runningDedupe ? '启动中...' : '确认执行整合'}
             </button>
           </div>
         </div>
@@ -211,10 +204,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
             )}
           </div>
         )}
-        <FormRow
-          label="限定目录前缀（可选）"
-          tip="留空整理整盘，或填写指定子目录路径"
-        >
+        <FormRow label="限定目录前缀（可选）" tip="留空整理整盘，或填写指定子目录路径">
           <FieldInput
             value={dedupeOpts.path_prefix}
             onChange={(e) => {
@@ -270,9 +260,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
                 清理 0 字节文件
               </div>
-              <div className="text-[11px] text-ink-muted">
-                自动跳过 Google Docs 和快捷方式
-              </div>
+              <div className="text-[11px] text-ink-muted">自动跳过 Google Docs 和快捷方式</div>
             </div>
             <Switch
               checked={dedupeOpts.clean_zero_byte_files}
@@ -355,9 +343,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               }}
               className={selectCls}
             >
-              <option value="">
-                自动选择（优先绑定池内可写内容管理员，否则主账号）
-              </option>
+              <option value="">自动选择（优先绑定池内可写内容管理员，否则主账号）</option>
               {pools.map((p) => {
                 const s = summarizePool(p);
                 return (

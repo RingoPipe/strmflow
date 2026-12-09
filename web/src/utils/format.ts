@@ -87,10 +87,10 @@ export function formatCompactTime(
       diff < 60
         ? '刚刚'
         : diff < 3600
-        ? `${Math.floor(diff / 60)} 分钟前`
-        : diff < 86400
-        ? `${Math.floor(diff / 3600)} 小时前`
-        : `${Math.floor(diff / 86400)} 天前`;
+          ? `${Math.floor(diff / 60)} 分钟前`
+          : diff < 86400
+            ? `${Math.floor(diff / 3600)} 小时前`
+            : `${Math.floor(diff / 86400)} 天前`;
     return { main, rel };
   } catch {
     return { main: ts, rel: '' };
@@ -114,8 +114,7 @@ export function computeJobElapsedSec(
   nowMs: number,
   fetchedAtMs: number
 ): number {
-  const delta =
-    job.state === 'paused' ? 0 : Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
+  const delta = job.state === 'paused' ? 0 : Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
   if (typeof job.elapsed_seconds === 'number') {
     return job.elapsed_seconds + delta;
   }

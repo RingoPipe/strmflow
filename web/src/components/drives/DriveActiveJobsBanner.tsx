@@ -29,10 +29,8 @@ export function DriveActiveJobsBanner({
           <span>
             网盘同步进行中（
             {
-              new Set([
-                ...driveActiveJobs.map((j) => j.target_id),
-                ...Object.keys(pendingJobs),
-              ]).size
+              new Set([...driveActiveJobs.map((j) => j.target_id), ...Object.keys(pendingJobs)])
+                .size
             }{' '}
             个活跃任务）
           </span>
@@ -95,9 +93,7 @@ export function DriveActiveJobsBanner({
                   {!isCancelling && job.can_pause && (
                     <button
                       type="button"
-                      onClick={() =>
-                        void controlDriveJob(job, isPaused ? 'resume' : 'pause')
-                      }
+                      onClick={() => void controlDriveJob(job, isPaused ? 'resume' : 'pause')}
                       className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400 hover:text-blue-600 transition-colors"
                     >
                       {isPaused ? (
@@ -123,9 +119,7 @@ export function DriveActiveJobsBanner({
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-zinc-300">
-                <span className="truncate">
-                  {isPaused ? `已暂停 · ${job.phase}` : job.phase}
-                </span>
+                <span className="truncate">{isPaused ? `已暂停 · ${job.phase}` : job.phase}</span>
                 {hasTotal && (
                   <span className="shrink-0 font-mono text-[10px] text-ink-muted">
                     {job.processed.toLocaleString()} / 预估 {(job.total as number).toLocaleString()}
@@ -134,26 +128,20 @@ export function DriveActiveJobsBanner({
               </div>
               <div
                 className={`h-1.5 w-full overflow-hidden rounded-full ${
-                  isPaused
-                    ? 'bg-amber-100 dark:bg-zinc-800'
-                    : 'bg-blue-100 dark:bg-zinc-800'
+                  isPaused ? 'bg-amber-100 dark:bg-zinc-800' : 'bg-blue-100 dark:bg-zinc-800'
                 }`}
               >
                 {pct !== null ? (
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${
-                      isPaused
-                        ? 'bg-amber-500 dark:bg-amber-400'
-                        : 'bg-blue-600 dark:bg-blue-500'
+                      isPaused ? 'bg-amber-500 dark:bg-amber-400' : 'bg-blue-600 dark:bg-blue-500'
                     }`}
                     style={{ width: `${Math.max(4, pct)}%` }}
                   />
                 ) : (
                   <div
                     className={`h-full w-2/5 rounded-full ${
-                      isPaused
-                        ? 'bg-amber-500/90'
-                        : 'bg-blue-500/90 animate-pulse'
+                      isPaused ? 'bg-amber-500/90' : 'bg-blue-500/90 animate-pulse'
                     }`}
                   />
                 )}

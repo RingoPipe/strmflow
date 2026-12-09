@@ -84,12 +84,7 @@ export const fileManagerApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  fmRename: (payload: {
-    medium: string;
-    drive_id?: string;
-    item_id: string;
-    new_name: string;
-  }) =>
+  fmRename: (payload: { medium: string; drive_id?: string; item_id: string; new_name: string }) =>
     req<{ ok: boolean }>('/api/fm/rename', {
       method: 'POST',
       body: JSON.stringify(payload),

@@ -32,11 +32,7 @@ export const accountsApi = {
       method: 'POST',
       body: JSON.stringify({ code_or_url, draft }),
     }),
-  importRcloneConf: (
-    rclone_conf: string,
-    read_only_lock = true,
-    auto_add_team_drives = true
-  ) =>
+  importRcloneConf: (rclone_conf: string, read_only_lock = true, auto_add_team_drives = true) =>
     req<{ accounts_added: number; drives_added: number }>('/api/accounts/import-rclone', {
       method: 'POST',
       body: JSON.stringify({ rclone_conf, read_only_lock, auto_add_team_drives }),
@@ -204,9 +200,10 @@ export const accountsApi = {
     const qs = new URLSearchParams();
     if (driveAdminAccountId) qs.set('drive_admin_account_id', driveAdminAccountId);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return req<
-      { email: string; drive_names: string[]; source: string; manage_url: string }[]
-    >(`/api/sa-provision/free-groups${suffix}`, { signal: opts?.signal });
+    return req<{ email: string; drive_names: string[]; source: string; manage_url: string }[]>(
+      `/api/sa-provision/free-groups${suffix}`,
+      { signal: opts?.signal }
+    );
   },
   cleanupSaProvision: (payload: SaCleanupReq) =>
     req<SaCleanupReport>('/api/sa-provision/cleanup', {

@@ -1,9 +1,5 @@
 import { useEffect, useMemo, useReducer } from 'react';
-import type {
-  FmBatchRenamePreviewRow,
-  FmBatchRenameRule,
-  FmEntry,
-} from '../../../types';
+import type { FmBatchRenamePreviewRow, FmBatchRenameRule, FmEntry } from '../../../types';
 import { api } from '../../../api';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -195,7 +191,10 @@ export function useBatchRename({
         items: rows,
       });
       if (res.failed > 0) {
-        notify('error', `重命名完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`);
+        notify(
+          'error',
+          `重命名完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`
+        );
       } else {
         notify('success', `已批量重命名 ${res.succeeded} 个项目`);
       }
