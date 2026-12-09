@@ -6621,7 +6621,6 @@ impl SyncCoordinator {
                                 break;
                             }
                             let hub = self.gdrive.clone();
-                            let db = self.db.clone();
                             let accts = w_accts.clone();
                             let pkey = w_pkey.clone();
                             handles.push(tokio::spawn(async move {
@@ -6650,16 +6649,7 @@ impl SyncCoordinator {
                                     )
                                     .await
                                 {
-                                    Ok(up_node) => {
-                                        let id_for_rec = up_node.id.clone();
-                                        let md5_for_rec = up_node.md5_checksum.clone();
-                                        let _ = db
-                                            .run_blocking_write(move |db| {
-                                                db.record_self_upload(&id_for_rec, &md5_for_rec)
-                                            })
-                                            .await;
-                                        Ok(up_node)
-                                    }
+                                    Ok(up_node) => Ok(up_node),
                                     Err(e) => Err(e.to_string()),
                                 }
                             }));
@@ -6686,10 +6676,7 @@ impl SyncCoordinator {
                             let _ = self
                                 .db
                                 .run_blocking_write(move |db| {
-                                    for n in &uploaded_nodes {
-                                        let _ = db.upsert_node(n);
-                                    }
-                                    Ok(())
+                                    db.record_self_uploads_and_upsert_nodes(&uploaded_nodes)
                                 })
                                 .await;
                         }
@@ -7000,7 +6987,6 @@ impl SyncCoordinator {
                             break;
                         }
                         let hub = self.gdrive.clone();
-                        let db = self.db.clone();
                         let accts = w_accts.clone();
                         let pkey = w_pkey.clone();
                         let did = drive.drive_id.clone();
@@ -7032,16 +7018,7 @@ impl SyncCoordinator {
                                 )
                                 .await
                             {
-                                Ok(uploaded_node) => {
-                                    let id_for_rec = uploaded_node.id.clone();
-                                    let md5_for_rec = uploaded_node.md5_checksum.clone();
-                                    let _ = db
-                                        .run_blocking_write(move |db| {
-                                            db.record_self_upload(&id_for_rec, &md5_for_rec)
-                                        })
-                                        .await;
-                                    (item.rel_s, Ok(uploaded_node))
-                                }
+                                Ok(uploaded_node) => (item.rel_s, Ok(uploaded_node)),
                                 Err(e) => (item.rel_s, Err(e.to_string())),
                             }
                         }));
@@ -7071,10 +7048,7 @@ impl SyncCoordinator {
                         let _ = self
                             .db
                             .run_blocking_write(move |db| {
-                                for n in &uploaded_nodes {
-                                    let _ = db.upsert_node(n);
-                                }
-                                Ok(())
+                                db.record_self_uploads_and_upsert_nodes(&uploaded_nodes)
                             })
                             .await;
                     }

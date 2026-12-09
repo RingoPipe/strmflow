@@ -2699,100 +2699,79 @@ async fn import_service_accounts(
         crate::models::validate_google_token_uri(&item.token_uri)
             .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     }
-    let existing_accounts = st.coord.db.list_accounts().await.map_err(internal_err)?;
-    let prefix = req.name_prefix.trim();
+    let prefix = req.name_prefix.trim().to_string();
+    let qps_limit = req.qps_limit.filter(|q| *q > 0.0);
+    let read_only_lock = req.read_only_lock;
 
-    let mut added_ids = Vec::new();
-    let mut updated_count = 0usize;
-    let mut created_count = 0usize;
+    let items: Vec<crate::db::ServiceAccountImportItem> = parsed
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let email = item.client_email.trim().to_string();
+            let default_label = if !prefix.is_empty() {
+                format!("{} #{}", prefix, idx + 1)
+            } else if !item.project_id.trim().is_empty() {
+                let short = email.split('@').next().unwrap_or("sa");
+                format!("SA · {} ({})", short, item.project_id.trim())
+            } else {
+                format!("SA · {}", email.split('@').next().unwrap_or("account"))
+            };
+            crate::db::ServiceAccountImportItem {
+                email,
+                default_label,
+                client_id: item.client_id.trim().to_string(),
+                sa_private_key: item.private_key.trim().to_string(),
+                sa_project_id: item.project_id.trim().to_string(),
+                sa_token_uri: item.token_uri.trim().to_string(),
+                qps_limit,
+                read_only_lock,
+            }
+        })
+        .collect();
 
-    for (idx, item) in parsed.iter().enumerate() {
-        // Validate PKCS#8 private key immediately before storing
-        let email = item.client_email.trim().to_string();
-        let existing = existing_accounts
-            .iter()
-            .find(|a| a.is_service_account() && a.email.eq_ignore_ascii_case(&email));
-
-        let default_label = if !prefix.is_empty() {
-            format!("{} #{}", prefix, idx + 1)
-        } else if !item.project_id.trim().is_empty() {
-            let short = email.split('@').next().unwrap_or("sa");
-            format!("SA · {} ({})", short, item.project_id.trim())
-        } else {
-            format!("SA · {}", email.split('@').next().unwrap_or("account"))
-        };
-
-        let acc = GoogleAccount {
-            id: existing
-                .map(|e| e.id.clone())
-                .unwrap_or_else(|| format!("sa-{}", Uuid::new_v4().simple())),
-            name: existing
-                .map(|e| e.name.clone())
-                .unwrap_or(default_label),
-            email,
-            auth_type: GoogleAuthType::ServiceAccount,
-            client_id: item.client_id.trim().to_string(),
-            client_secret: String::new(),
-            refresh_token: String::new(),
-            sa_private_key: item.private_key.trim().to_string(),
-            sa_project_id: item.project_id.trim().to_string(),
-            sa_token_uri: item.token_uri.trim().to_string(),
-            oauth_scopes: String::new(),
-            qps_limit: req.qps_limit.filter(|q| *q > 0.0),
-            enabled: true,
-            read_only_lock: req.read_only_lock,
-            created_at: existing.map(|e| e.created_at).unwrap_or_else(Utc::now),
-        };
-        // Verify private key parses cleanly via JWT dry-sign
-        GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp())
-            .map_err(internal_err)?;
-
-        st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
-        st.coord.gdrive.invalidate_account_cache(&acc.id);
-        added_ids.push(acc.id.clone());
-        if existing.is_some() {
-            updated_count += 1;
-        } else {
-            created_count += 1;
+    // Validate every PKCS#8 private key on the blocking pool before writing anything to SQLite.
+    let items_to_validate = items.clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let now_ts = Utc::now().timestamp();
+        for item in &items_to_validate {
+            let dry_acc = GoogleAccount {
+                id: String::new(),
+                name: String::new(),
+                email: item.email.clone(),
+                auth_type: GoogleAuthType::ServiceAccount,
+                client_id: item.client_id.clone(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: item.sa_private_key.clone(),
+                sa_project_id: item.sa_project_id.clone(),
+                sa_token_uri: item.sa_token_uri.clone(),
+                oauth_scopes: String::new(),
+                qps_limit: item.qps_limit,
+                enabled: true,
+                read_only_lock: item.read_only_lock,
+                created_at: Utc::now(),
+            };
+            GoogleDriveHub::sign_service_account_jwt(&dry_acc, now_ts)?;
         }
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("Service Account key validation task failed: {}", e)))?
+    .map_err(internal_err)?;
 
-    // Optionally attach imported SAs to an existing or newly created pool
-    let mut attached_pool_id: Option<String> = None;
-    if !req.pool_id.trim().is_empty() {
-        let pool_id = req.pool_id.trim().to_string();
-        let added_for_pool = added_ids.clone();
-        attached_pool_id = st
-            .coord
-            .db
-            .run_blocking_write(move |db| {
-                if let Some(mut pool) = db.get_pool(&pool_id)? {
-                    for aid in &added_for_pool {
-                        if !pool.account_ids.contains(aid) {
-                            pool.account_ids.push(aid.clone());
-                        }
-                    }
-                    db.upsert_pool(&pool)?;
-                    Ok(Some(pool.id))
-                } else {
-                    Ok(None)
-                }
-            })
-            .await
-            .map_err(internal_err)?;
-    } else if !req.new_pool_name.trim().is_empty() && !added_ids.is_empty() {
-        let pool = AccountPool {
-            id: format!("pool-{}", Uuid::new_v4().simple()),
-            name: req.new_pool_name.trim().to_string(),
-            description: format!("由 {} 个 Service Account 自动创建", added_ids.len()),
-            account_ids: added_ids.clone(),
-            strategy: PoolScheduleStrategy::LeastInflight,
-            max_concurrency: 0,
-            cooldown_base_secs: 15,
-            created_at: Utc::now(),
-        };
-        st.coord.db.upsert_pool(&pool).await.map_err(internal_err)?;
-        attached_pool_id = Some(pool.id);
+    let pool_id = req.pool_id.trim().to_string();
+    let new_pool_name = req.new_pool_name.trim().to_string();
+    let (created_count, updated_count, added_ids, attached_pool_id) = st
+        .coord
+        .db
+        .run_blocking_write(move |db| {
+            db.import_service_accounts_tx(&items, &pool_id, &new_pool_name)
+        })
+        .await
+        .map_err(internal_err)?;
+
+    for aid in &added_ids {
+        st.coord.gdrive.invalidate_account_cache(aid);
     }
 
     st.coord.emit_log(
@@ -3465,27 +3444,7 @@ async fn cleanup_invalid_accounts(
             .coord
             .db
             .run_blocking_write(move |db| {
-                let Some(mut pool) = db.get_pool(&pid)? else {
-                    return Ok(None);
-                };
-                let existing_ids: std::collections::HashSet<String> =
-                    db.list_accounts()?.into_iter().map(|a| a.id).collect();
-
-                let mut removed = 0usize;
-                let mut pruned = 0usize;
-                let mut next_ids = Vec::with_capacity(pool.account_ids.len());
-                for aid in &pool.account_ids {
-                    if targets_for_db.contains(aid) {
-                        removed += 1;
-                    } else if prune_dangling && !existing_ids.contains(aid) {
-                        pruned += 1;
-                    } else {
-                        next_ids.push(aid.clone());
-                    }
-                }
-                pool.account_ids = next_ids;
-                db.upsert_pool(&pool)?;
-                Ok(Some((removed, pruned)))
+                db.cleanup_remove_from_pool_tx(&pid, &targets_for_db, prune_dangling)
             })
             .await
             .map_err(internal_err)?;
@@ -3502,61 +3461,7 @@ async fn cleanup_invalid_accounts(
             .coord
             .db
             .run_blocking_write(move |db| {
-                let drives = db.list_drives()?;
-                let mut primary_drive_names: HashMap<String, Vec<String>> = HashMap::new();
-                for d in &drives {
-                    if !d.account_id.trim().is_empty() {
-                        primary_drive_names
-                            .entry(d.account_id.clone())
-                            .or_default()
-                            .push(d.drive_name.clone());
-                    }
-                }
-
-                let mut deleted_acc: Vec<String> = Vec::new();
-                let mut skipped: Vec<serde_json::Value> = Vec::new();
-                for aid in &targets_for_db {
-                    if !allow_bound {
-                        if let Some(dnames) = primary_drive_names.get(aid) {
-                            let name = db
-                                .get_account(aid)
-                                .ok()
-                                .flatten()
-                                .map(|a| a.name)
-                                .unwrap_or_else(|| aid.clone());
-                            skipped.push(json!({
-                                "account_id": aid,
-                                "name": name,
-                                "drives": dnames,
-                            }));
-                            continue;
-                        }
-                    }
-                    if db.get_account(aid)?.is_some() {
-                        db.delete_account(aid)?;
-                        deleted_acc.push(aid.clone());
-                    }
-                }
-
-                let mut pruned = 0usize;
-                if prune_dangling {
-                    let existing_ids: std::collections::HashSet<String> =
-                        db.list_accounts()?.into_iter().map(|a| a.id).collect();
-                    let pools = db.list_pools()?;
-                    for mut pool in pools {
-                        if !target_pid.is_empty() && pool.id != target_pid {
-                            continue;
-                        }
-                        let before = pool.account_ids.len();
-                        pool.account_ids.retain(|id| existing_ids.contains(id));
-                        let diff = before - pool.account_ids.len();
-                        if diff > 0 {
-                            pruned += diff;
-                            db.upsert_pool(&pool)?;
-                        }
-                    }
-                }
-                Ok((deleted_acc, pruned, skipped))
+                db.cleanup_delete_accounts_tx(&targets_for_db, allow_bound, prune_dangling, &target_pid)
             })
             .await
             .map_err(internal_err)?;
@@ -15673,5 +15578,481 @@ mod tests {
         retry_req.extensions_mut().insert(ConnectInfo(peer));
         let retry_resp = app.oneshot(retry_req).await.unwrap();
         assert_eq!(retry_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_import_service_accounts_atomic_rollback_and_cache_invalidation() {
+        use rsa::pkcs8::EncodePrivateKey;
+        use rsa::RsaPrivateKey;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let tmp = TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "sa-import-test-token".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let valid_pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .expect("encode PKCS#8 PEM")
+            .to_string();
+
+        // Seed an existing SA and prime its in-memory gdrive token cache.
+        let existing_sa = GoogleAccount {
+            id: "sa-existing-1".to_string(),
+            name: "Existing SA".to_string(),
+            email: "existing@demo.iam.gserviceaccount.com".to_string(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: "cid-old".to_string(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: valid_pem.clone(),
+            sa_project_id: "proj-1".to_string(),
+            sa_token_uri: "https://oauth2.googleapis.com/token".to_string(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_account(&existing_sa).await.unwrap();
+        state
+            .coord
+            .gdrive
+            .seed_test_access_token(&existing_sa.id, "tok-before-import");
+        assert!(state.coord.gdrive.has_cached_access_token(&existing_sa.id));
+
+        let app = build_router(state.clone());
+
+        // 1. Validation failure on the 2nd item must NOT persist item #1 or invalidate cache.
+        let bad_batch = serde_json::json!([
+            {
+                "client_email": "existing@demo.iam.gserviceaccount.com",
+                "private_key": valid_pem,
+                "project_id": "proj-1",
+                "client_id": "cid-updated",
+                "token_uri": "https://oauth2.googleapis.com/token"
+            },
+            {
+                "client_email": "broken@demo.iam.gserviceaccount.com",
+                "private_key": "-----BEGIN PRIVATE KEY-----\nNOT_VALID\n-----END PRIVATE KEY-----",
+                "project_id": "proj-1",
+                "client_id": "cid-broken",
+                "token_uri": "https://oauth2.googleapis.com/token"
+            }
+        ]);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/accounts/import-sa")
+            .header(header::AUTHORIZATION, "Bearer sa-import-test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "sa_json_text": bad_batch.to_string(),
+                    "new_pool_name": "ShouldNotExist"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            state.coord.gdrive.has_cached_access_token(&existing_sa.id),
+            "cache must not be invalidated when validation fails"
+        );
+        let accts_after_val_fail = state.coord.db.list_accounts().await.unwrap();
+        assert_eq!(accts_after_val_fail.len(), 1);
+        assert_eq!(accts_after_val_fail[0].client_id, "cid-old");
+        assert!(state.coord.db.list_pools().await.unwrap().is_empty());
+
+        // 2. Write failure during pool creation must roll back ALL account writes atomically.
+        {
+            let conn = state.coord.db.lock_writer_raw();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_pool_insert BEFORE INSERT ON gd_account_pools
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected_pool_insert_fail');
+                 END;",
+            )
+            .unwrap();
+        }
+        let good_batch = serde_json::json!([
+            {
+                "client_email": "existing@demo.iam.gserviceaccount.com",
+                "private_key": valid_pem,
+                "project_id": "proj-1",
+                "client_id": "cid-updated",
+                "token_uri": "https://oauth2.googleapis.com/token"
+            },
+            {
+                "client_email": "new-sa@demo.iam.gserviceaccount.com",
+                "private_key": valid_pem,
+                "project_id": "proj-1",
+                "client_id": "cid-new",
+                "token_uri": "https://oauth2.googleapis.com/token"
+            }
+        ]);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/accounts/import-sa")
+            .header(header::AUTHORIZATION, "Bearer sa-import-test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "sa_json_text": good_batch.to_string(),
+                    "new_pool_name": "RollbackPool"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            state.coord.gdrive.has_cached_access_token(&existing_sa.id),
+            "cache must not be invalidated when DB transaction rolls back"
+        );
+        let accts_after_tx_fail = state.coord.db.list_accounts().await.unwrap();
+        assert_eq!(accts_after_tx_fail.len(), 1);
+        assert_eq!(accts_after_tx_fail[0].client_id, "cid-old");
+
+        // Drop trigger and verify successful atomic commit + cache invalidation.
+        {
+            let conn = state.coord.db.lock_writer_raw();
+            conn.execute_batch("DROP TRIGGER fail_pool_insert;").unwrap();
+        }
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/accounts/import-sa")
+            .header(header::AUTHORIZATION, "Bearer sa-import-test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "sa_json_text": good_batch.to_string(),
+                    "new_pool_name": "CommittedPool"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["created"], 1);
+        assert_eq!(body["updated"], 1);
+        assert_eq!(body["account_ids"].as_array().unwrap().len(), 2);
+        assert!(body["pool_id"].as_str().unwrap().starts_with("pool-"));
+        assert!(
+            !state.coord.gdrive.has_cached_access_token(&existing_sa.id),
+            "existing SA cache must be invalidated after commit"
+        );
+        let accts_after_ok = state.coord.db.list_accounts().await.unwrap();
+        assert_eq!(accts_after_ok.len(), 2);
+        let pools_after_ok = state.coord.db.list_pools().await.unwrap();
+        assert_eq!(pools_after_ok.len(), 1);
+        assert_eq!(pools_after_ok[0].account_ids.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_invalid_accounts_atomic_rollback_and_cache_invalidation() {
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let tmp = TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "sa-cleanup-test-token".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let mk_sa = |id: &str, name: &str| GoogleAccount {
+            id: id.to_string(),
+            name: name.to_string(),
+            email: format!("{}@demo.iam.gserviceaccount.com", id),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: "proj-clean".to_string(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+
+        for (id, name) in [
+            ("sa-bound", "Bound SA"),
+            ("sa-del-1", "Delete SA 1"),
+            ("sa-del-2", "Delete SA 2"),
+        ] {
+            state.coord.db.upsert_account(&mk_sa(id, name)).await.unwrap();
+            state
+                .coord
+                .gdrive
+                .seed_test_access_token(id, &format!("tok-{}", id));
+        }
+
+        state
+            .coord
+            .db
+            .upsert_drive(&DriveRecord {
+                drive_id: "drv-bound-1".to_string(),
+                account_id: "sa-bound".to_string(),
+                drive_name: "BoundDrive".to_string(),
+                is_team_drive: true,
+                start_page_token: "1".to_string(),
+                watch_channel_id: String::new(),
+                watch_resource_id: String::new(),
+                watch_expiration: None,
+                total_nodes: 0,
+                last_full_sync_at: None,
+                last_inc_sync_at: None,
+                remark: String::new(),
+                pool_id: String::new(),
+                pull_concurrency_mode: "manual".to_string(),
+                pull_concurrency: 0,
+                pull_calibrated_at: None,
+                watch_account_id: "sa-del-1".to_string(),
+                pull_stream_cap: 0,
+            })
+            .await
+            .unwrap();
+
+        state
+            .coord
+            .db
+            .upsert_pool(&AccountPool {
+                id: "pool-clean-1".to_string(),
+                name: "CleanPool".to_string(),
+                description: String::new(),
+                account_ids: vec![
+                    "sa-bound".to_string(),
+                    "sa-del-1".to_string(),
+                    "sa-del-2".to_string(),
+                    "sa-dangling".to_string(),
+                ],
+                strategy: PoolScheduleStrategy::LeastInflight,
+                max_concurrency: 0,
+                cooldown_base_secs: 15,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+
+        let app = build_router(state.clone());
+
+        // 1. Inject failure on pool update -> all account deletions must roll back atomically.
+        {
+            let conn = state.coord.db.lock_writer_raw();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_pool_update BEFORE UPDATE ON gd_account_pools
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected_pool_update_fail');
+                 END;",
+            )
+            .unwrap();
+        }
+        let payload = serde_json::json!({
+            "mode": "delete_accounts",
+            "account_ids": ["sa-bound", "sa-del-1", "sa-del-2"],
+            "prune_dangling_refs": true,
+            "allow_bound_drives": false
+        })
+        .to_string();
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/accounts/cleanup-invalid")
+            .header(header::AUTHORIZATION, "Bearer sa-cleanup-test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.clone()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(state.coord.db.list_accounts().await.unwrap().len(), 3);
+        assert!(state.coord.gdrive.has_cached_access_token("sa-del-1"));
+        assert!(state.coord.gdrive.has_cached_access_token("sa-del-2"));
+        assert!(state.coord.gdrive.has_cached_access_token("sa-bound"));
+
+        // 2. Drop trigger and run cleanup -> commits atomically, preserves exact counts, invalidates deleted caches.
+        {
+            let conn = state.coord.db.lock_writer_raw();
+            conn.execute_batch("DROP TRIGGER fail_pool_update;").unwrap();
+        }
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/accounts/cleanup-invalid")
+            .header(header::AUTHORIZATION, "Bearer sa-cleanup-test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["deleted_count"], 2);
+        assert_eq!(body["dangling_pruned"], 1);
+        assert_eq!(body["skipped_bound"].as_array().unwrap().len(), 1);
+        assert_eq!(body["skipped_bound"][0]["account_id"], "sa-bound");
+
+        let remaining_accts = state.coord.db.list_accounts().await.unwrap();
+        assert_eq!(remaining_accts.len(), 1);
+        assert_eq!(remaining_accts[0].id, "sa-bound");
+        let pool = state.coord.db.get_pool("pool-clean-1").await.unwrap().unwrap();
+        assert_eq!(pool.account_ids, vec!["sa-bound".to_string()]);
+        let drv = state.coord.db.get_drive("drv-bound-1").await.unwrap().unwrap();
+        assert!(drv.watch_account_id.is_empty());
+
+        assert!(!state.coord.gdrive.has_cached_access_token("sa-del-1"));
+        assert!(!state.coord.gdrive.has_cached_access_token("sa-del-2"));
+        assert!(state.coord.gdrive.has_cached_access_token("sa-bound"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
+        use rsa::pkcs8::EncodePrivateKey;
+        use rsa::RsaPrivateKey;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let tmp = TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "readyz-load-token".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Seed two drives with 1,500 nodes each for delete_drive and list_all_drive_nodes.
+        for (did, name) in [("drv_heavy_del", "HeavyDel"), ("drv_heavy_scan", "HeavyScan")] {
+            let drv = DriveRecord {
+                drive_id: did.to_string(),
+                account_id: "acc-1".to_string(),
+                drive_name: name.to_string(),
+                is_team_drive: true,
+                start_page_token: "10".to_string(),
+                watch_channel_id: String::new(),
+                watch_resource_id: String::new(),
+                watch_expiration: None,
+                total_nodes: 0,
+                last_full_sync_at: None,
+                last_inc_sync_at: None,
+                remark: String::new(),
+                pool_id: String::new(),
+                pull_concurrency_mode: "manual".to_string(),
+                pull_concurrency: 0,
+                pull_calibrated_at: None,
+                watch_account_id: String::new(),
+                pull_stream_cap: 0,
+            };
+            let mut nodes = Vec::with_capacity(1500);
+            for i in 0..1500usize {
+                nodes.push(CloudNode {
+                    id: format!("{}_node_{}", did, i),
+                    drive_id: did.to_string(),
+                    parent_id: did.to_string(),
+                    name: format!("movie_{:04}.mkv", i),
+                    mime_type: "video/x-matroska".to_string(),
+                    is_dir: false,
+                    size: 1024,
+                    md5_checksum: format!("md5_{}", i),
+                    modified_time: 1_700_000_000,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+            }
+            state.coord.db.replace_drive_tree(&drv, &nodes).await.unwrap();
+        }
+
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let valid_pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .expect("encode PKCS#8 PEM")
+            .to_string();
+        let bulk_sas: Vec<serde_json::Value> = (0..8)
+            .map(|i| {
+                serde_json::json!({
+                    "client_email": format!("bulk-sa-{}@demo.iam.gserviceaccount.com", i),
+                    "private_key": valid_pem,
+                    "project_id": "proj-load",
+                    "client_id": format!("cid-{}", i),
+                    "token_uri": "https://oauth2.googleapis.com/token"
+                })
+            })
+            .collect();
+        let import_body = serde_json::json!({
+            "sa_json_text": serde_json::Value::Array(bulk_sas).to_string(),
+            "new_pool_name": "BulkLoadPool"
+        })
+        .to_string();
+
+        let app = build_router(state.clone());
+
+        // Launch delete_drive, repeated list_all_drive_nodes, and bulk import_service_accounts concurrently.
+        let app_del = app.clone();
+        let del_task = tokio::spawn(async move {
+            let req = Request::builder()
+                .method("DELETE")
+                .uri("/api/drives/drv_heavy_del")
+                .header(header::AUTHORIZATION, "Bearer readyz-load-token")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app_del.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        });
+
+        let db_scan = state.coord.db.clone();
+        let scan_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let nodes = db_scan.list_all_drive_nodes("drv_heavy_scan").await.unwrap();
+                assert_eq!(nodes.len(), 1501);
+            }
+        });
+
+        let app_imp = app.clone();
+        let imp_task = tokio::spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/accounts/import-sa")
+                .header(header::AUTHORIZATION, "Bearer readyz-load-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(import_body))
+                .unwrap();
+            let resp = app_imp.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        });
+
+        // Probe /readyz concurrently on the 2-worker Tokio runtime and verify no worker starvation.
+        let mut latencies_ms = Vec::with_capacity(16);
+        for _ in 0..16 {
+            let t0 = std::time::Instant::now();
+            let req = Request::builder()
+                .method("GET")
+                .uri("/readyz")
+                .body(Body::empty())
+                .unwrap();
+            let resp = tokio::time::timeout(Duration::from_secs(3), app.clone().oneshot(req))
+                .await
+                .expect("/readyz must not stall during heavy SQLite hot paths")
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            latencies_ms.push(t0.elapsed().as_millis());
+        }
+
+        del_task.await.unwrap();
+        scan_task.await.unwrap();
+        imp_task.await.unwrap();
+
+        latencies_ms.sort_unstable();
+        let p95 = latencies_ms[(latencies_ms.len() * 95 / 100).min(latencies_ms.len() - 1)];
+        assert!(
+            p95 < 1000,
+            "/readyz P95 latency should stay responsive under heavy SQLite load (got {}ms, all={:?})",
+            p95,
+            latencies_ms
+        );
     }
 }
