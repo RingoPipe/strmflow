@@ -443,9 +443,10 @@ async fn proxy_emby_poster(
         Ok((bytes, ctype)) => (
             [
                 (header::CONTENT_TYPE, ctype),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (
                     header::CACHE_CONTROL,
-                    "public, max-age=3600, stale-while-revalidate=600".to_string(),
+                    "private, max-age=3600, stale-while-revalidate=600",
                 ),
             ],
             bytes,
@@ -5425,5 +5426,169 @@ mod tests {
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
         );
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_poster_endpoint_hardening() {
+        use tower::ServiceExt;
+
+        async fn stub_poster(AxumPath(item_id): AxumPath<String>) -> Response {
+            match item_id.as_str() {
+                "jpeg" => (
+                    [(header::CONTENT_TYPE, "IMAGE/JPEG; charset=binary")],
+                    b"fake-jpeg".to_vec(),
+                )
+                    .into_response(),
+                "png" => ([(header::CONTENT_TYPE, "image/png")], b"fake-png".to_vec())
+                    .into_response(),
+                "webp" => ([(header::CONTENT_TYPE, "image/webp")], b"fake-webp".to_vec())
+                    .into_response(),
+                "gif" => ([(header::CONTENT_TYPE, "image/gif")], b"fake-gif".to_vec())
+                    .into_response(),
+                "canary123" => (
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    r#"<div data-marker="inert">canary</div>"#,
+                )
+                    .into_response(),
+                "svg123" => (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+                )
+                    .into_response(),
+                "noct" => Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(b"no-content-type".to_vec()))
+                    .unwrap(),
+                "oversized" => (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0x55u8; IntegrationDispatcher::MAX_EMBY_POSTER_BYTES + 1],
+                )
+                    .into_response(),
+                "oversized_chunked" => {
+                    let chunk_size = 64 * 1024;
+                    let total_chunks =
+                        (IntegrationDispatcher::MAX_EMBY_POSTER_BYTES / chunk_size) + 2;
+                    let chunks = (0..total_chunks)
+                        .map(move |_| Ok::<_, Infallible>(vec![0x66u8; chunk_size]));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/png")
+                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                        .unwrap()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let stub_app = Router::new().route("/emby/Items/:item_id/Images/Primary", get(stub_poster));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub_app).await;
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "poster-test-token".into();
+        cfg.emby_servers = vec![EmbyServerConfig {
+            id: "emby-test".into(),
+            name: "Stub Emby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "stub-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        }];
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        // Allowed raster image types succeed with canonical Content-Type and hardening headers
+        for (item_id, expected_ct, expected_body) in [
+            ("jpeg", "image/jpeg", b"fake-jpeg".as_slice()),
+            ("png", "image/png", b"fake-png".as_slice()),
+            ("webp", "image/webp", b"fake-webp".as_slice()),
+            ("gif", "image/gif", b"fake-gif".as_slice()),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/emby/poster/emby-test/{}", item_id))
+                        .header(header::AUTHORIZATION, "Bearer poster-test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "item {} should succeed", item_id);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_ct)
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("private, max-age=3600, stale-while-revalidate=600")
+            );
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), expected_body);
+        }
+
+        // Rejected active MIME types, missing Content-Type, and oversized bodies must not return 200
+        for rejected_id in ["canary123", "svg123", "noct", "oversized", "oversized_chunked"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/emby/poster/emby-test/{}", rejected_id))
+                        .header(header::AUTHORIZATION, "Bearer poster-test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(
+                resp.status(),
+                StatusCode::OK,
+                "rejected item {} must not return 200",
+                rejected_id
+            );
+            let ctype = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                !ctype.contains("text/html") && !ctype.contains("image/svg+xml"),
+                "rejected item {} leaked unsafe Content-Type: {}",
+                rejected_id,
+                ctype
+            );
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body_str = String::from_utf8_lossy(&body);
+            assert!(
+                !body_str.contains("canary") && !body_str.contains("<svg"),
+                "rejected item {} leaked upstream payload",
+                rejected_id
+            );
+        }
     }
 }

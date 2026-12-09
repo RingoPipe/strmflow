@@ -1327,11 +1327,32 @@ impl IntegrationDispatcher {
         (summaries, latest_items, title_poster_map)
     }
 
+    pub const MAX_EMBY_POSTER_BYTES: usize = 5 * 1024 * 1024;
+
+    pub fn validate_poster_content_type(raw: Option<&str>) -> Result<&'static str> {
+        let Some(value) = raw else {
+            bail!("Emby 海报缺少 Content-Type 响应头");
+        };
+        let media_type = value
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        match media_type.as_str() {
+            "image/jpeg" => Ok("image/jpeg"),
+            "image/png" => Ok("image/png"),
+            "image/webp" => Ok("image/webp"),
+            "image/gif" => Ok("image/gif"),
+            _ => bail!("不支持的 Emby 海报 Content-Type: {}", value),
+        }
+    }
+
     pub async fn proxy_emby_poster(
         &self,
         srv: &EmbyServerConfig,
         item_id: &str,
-    ) -> Result<(Vec<u8>, String)> {
+    ) -> Result<(Vec<u8>, &'static str)> {
         if item_id.is_empty()
             || !item_id
                 .chars()
@@ -1342,7 +1363,7 @@ impl IntegrationDispatcher {
         let base = srv.host.trim().trim_end_matches('/');
         let key = srv.api_key.trim();
         let url = format!("{}/emby/Items/{}/Images/Primary", base, item_id);
-        let resp = self
+        let mut resp = self
             .lan_client
             .get(&url)
             .query(&[
@@ -1356,13 +1377,40 @@ impl IntegrationDispatcher {
         if !resp.status().is_success() {
             bail!("Emby 海报拉取失败 HTTP {}", resp.status());
         }
-        let ctype = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("image/jpeg")
-            .to_string();
-        let bytes = resp.bytes().await?.to_vec();
+
+        let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
+        let first_ctype = ctype_headers.next();
+        if ctype_headers.next().is_some() {
+            bail!("Emby 海报返回多个 Content-Type 响应头");
+        }
+        let raw_ctype = first_ctype.and_then(|v| v.to_str().ok());
+        let ctype = Self::validate_poster_content_type(raw_ctype)?;
+
+        if let Some(content_len) = resp.content_length() {
+            if content_len > Self::MAX_EMBY_POSTER_BYTES as u64 {
+                bail!(
+                    "Emby 海报响应体过大 ({} bytes > {} bytes)",
+                    content_len,
+                    Self::MAX_EMBY_POSTER_BYTES
+                );
+            }
+        }
+
+        let initial_cap = resp
+            .content_length()
+            .map(|len| (len as usize).min(64 * 1024))
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = resp.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > Self::MAX_EMBY_POSTER_BYTES {
+                bail!(
+                    "Emby 海报响应体超过大小限制 ({} bytes)",
+                    Self::MAX_EMBY_POSTER_BYTES
+                );
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
         Ok((bytes, ctype))
     }
 
@@ -2130,5 +2178,181 @@ mod tests {
                 "/gd/Anime/Show (2026)".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn test_validate_poster_content_type_allowlist() {
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/jpeg")).unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/png")).unwrap(),
+            "image/png"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/webp")).unwrap(),
+            "image/webp"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("image/gif")).unwrap(),
+            "image/gif"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some(
+                "IMAGE/JPEG; charset=binary"
+            ))
+            .unwrap(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            IntegrationDispatcher::validate_poster_content_type(Some("  image/png ; foo=bar "))
+                .unwrap(),
+            "image/png"
+        );
+
+        for rejected in [
+            None,
+            Some(""),
+            Some("text/html"),
+            Some("text/html; charset=utf-8"),
+            Some("image/svg+xml"),
+            Some("image/svg+xml; charset=utf-8"),
+            Some("application/javascript"),
+            Some("application/octet-stream"),
+            Some("image/jpeg, text/html"),
+        ] {
+            assert!(
+                IntegrationDispatcher::validate_poster_content_type(rejected).is_err(),
+                "expected {:?} to be rejected",
+                rejected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_poster_mime_validation_and_size_caps() {
+        use axum::{
+            body::Body,
+            extract::Path as AxumPath,
+            http::{header, StatusCode},
+            response::{IntoResponse, Response},
+            routing::get,
+            Router,
+        };
+        use std::convert::Infallible;
+
+        async fn stub_poster(AxumPath(item_id): AxumPath<String>) -> Response {
+            match item_id.as_str() {
+                "jpeg" => (
+                    [(header::CONTENT_TYPE, "image/jpeg; charset=binary")],
+                    b"jpeg-bytes".to_vec(),
+                )
+                    .into_response(),
+                "png" => ([(header::CONTENT_TYPE, "image/png")], b"png-bytes".to_vec())
+                    .into_response(),
+                "webp" => (
+                    [(header::CONTENT_TYPE, "image/webp")],
+                    b"webp-bytes".to_vec(),
+                )
+                    .into_response(),
+                "gif" => ([(header::CONTENT_TYPE, "image/gif")], b"gif-bytes".to_vec())
+                    .into_response(),
+                "html" => (
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    r#"<div data-marker="inert">canary</div>"#,
+                )
+                    .into_response(),
+                "svg" => (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                )
+                    .into_response(),
+                "missing_ct" => Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(b"raw-bytes".to_vec()))
+                    .unwrap(),
+                "oversized_cl" => (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xABu8; IntegrationDispatcher::MAX_EMBY_POSTER_BYTES + 1],
+                )
+                    .into_response(),
+                "oversized_chunked" => {
+                    let chunk_size = 64 * 1024;
+                    let total_chunks =
+                        (IntegrationDispatcher::MAX_EMBY_POSTER_BYTES / chunk_size) + 2;
+                    let chunks = (0..total_chunks)
+                        .map(move |_| Ok::<_, Infallible>(vec![0xCDu8; chunk_size]));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/png")
+                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                        .unwrap()
+                }
+                "exact_cap" => {
+                    let chunk_size = 64 * 1024;
+                    let total_chunks = IntegrationDispatcher::MAX_EMBY_POSTER_BYTES / chunk_size;
+                    let chunks = (0..total_chunks)
+                        .map(move |_| Ok::<_, Infallible>(vec![0xEFu8; chunk_size]));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/jpeg")
+                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                        .unwrap()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let stub_app = Router::new().route("/emby/Items/:item_id/Images/Primary", get(stub_poster));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub_app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-test".into(),
+            name: "Stub Emby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "test-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        };
+
+        for (item_id, expected_ct, expected_body) in [
+            ("jpeg", "image/jpeg", b"jpeg-bytes".as_slice()),
+            ("png", "image/png", b"png-bytes".as_slice()),
+            ("webp", "image/webp", b"webp-bytes".as_slice()),
+            ("gif", "image/gif", b"gif-bytes".as_slice()),
+        ] {
+            let (body, ctype) = dispatcher
+                .proxy_emby_poster(&srv, item_id)
+                .await
+                .unwrap_or_else(|e| panic!("expected {} to succeed, got {:?}", item_id, e));
+            assert_eq!(ctype, expected_ct);
+            assert_eq!(body.as_slice(), expected_body);
+        }
+
+        let (exact_body, exact_ct) = dispatcher
+            .proxy_emby_poster(&srv, "exact_cap")
+            .await
+            .expect("exact cap should succeed");
+        assert_eq!(exact_ct, "image/jpeg");
+        assert_eq!(exact_body.len(), IntegrationDispatcher::MAX_EMBY_POSTER_BYTES);
+
+        for rejected_id in ["html", "svg", "missing_ct", "oversized_cl", "oversized_chunked"] {
+            assert!(
+                dispatcher.proxy_emby_poster(&srv, rejected_id).await.is_err(),
+                "expected {} to be rejected",
+                rejected_id
+            );
+        }
     }
 }
