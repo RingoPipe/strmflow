@@ -1,10 +1,5 @@
 import { FolderPlus, Plus, Trash2 } from 'lucide-react';
-import type {
-  AppConfig,
-  DriveRecord,
-  SyncTask,
-  TaskFolderMapping,
-} from '../../types';
+import type { AppConfig, DriveRecord, SyncTask, TaskFolderMapping } from '../../types';
 import {
   FieldInput,
   FieldSelect,
@@ -66,11 +61,7 @@ export function TaskDirsTab({
           ))}
         </FieldSelect>
       </FormRow>
-      <FormRow
-        label="STRM 输出根目录"
-        required
-        tip="本地存放生成的 .strm 与元数据的主目录"
-      >
+      <FormRow label="STRM 输出根目录" required tip="本地存放生成的 .strm 与元数据的主目录">
         <FieldInput
           value={editing.strm_output_dir}
           onChange={(e) => onChange({ ...editing, strm_output_dir: e.target.value })}
@@ -78,10 +69,7 @@ export function TaskDirsTab({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow
-        label="本地挂载根目录"
-        tip="本地路径模式或本地扫描时填写挂载根路径"
-      >
+      <FormRow label="本地挂载根目录" tip="本地路径模式或本地扫描时填写挂载根路径">
         <FieldInput
           value={editing.local_mount_root}
           onChange={(e) => onChange({ ...editing, local_mount_root: e.target.value })}
@@ -92,9 +80,7 @@ export function TaskDirsTab({
       <FormRow label="掉盘检测组">
         <FieldSelect
           value={editing.mount_check_group_id || ''}
-          onChange={(e) =>
-            onChange({ ...editing, mount_check_group_id: e.target.value })
-          }
+          onChange={(e) => onChange({ ...editing, mount_check_group_id: e.target.value })}
           className={selectCls}
         >
           <option value="">不启用</option>

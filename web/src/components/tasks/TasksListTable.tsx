@@ -1,12 +1,4 @@
-import {
-  ChevronDown,
-  Copy,
-  Edit3,
-  Loader2,
-  Plus,
-  Square,
-  Trash2,
-} from 'lucide-react';
+import { ChevronDown, Copy, Edit3, Loader2, Plus, Square, Trash2 } from 'lucide-react';
 import type {
   AccountPool,
   ActiveJob,
@@ -148,11 +140,7 @@ export function TasksListTable({
           </>
         }
         right={
-          <button
-            type="button"
-            onClick={onCreateNew}
-            className={btnPrimaryCls}
-          >
+          <button type="button" onClick={onCreateNew} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" /> 新建任务
           </button>
         }
@@ -207,9 +195,7 @@ export function TasksListTable({
                     : t.num_threads;
                   const mappings = getEffectiveMappings(t);
                   const shortStatus =
-                    !t.last_status || t.last_status.includes('可点击')
-                      ? '未运行'
-                      : t.last_status;
+                    !t.last_status || t.last_status.includes('可点击') ? '未运行' : t.last_status;
                   const activeJob = activeJobs.find(
                     (j) =>
                       (j.kind === 'task_sync' && j.target_id === t.id) ||
@@ -269,7 +255,8 @@ export function TasksListTable({
                                     : 'bg-slate-50 dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
                                 }`}
                               >
-                                下载 {isAutoConc ? `自动 ${effMetaConc}流` : `手动 ${effMetaConc}流`}
+                                下载{' '}
+                                {isAutoConc ? `自动 ${effMetaConc}流` : `手动 ${effMetaConc}流`}
                               </span>
                             ) : (
                               <span className="inline-flex items-center rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
@@ -420,7 +407,10 @@ export function TasksListTable({
                               const triggerEl = e.currentTarget;
                               const rect = triggerEl.getBoundingClientRect();
                               const menuW = 164;
-                              const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+                              const left = Math.max(
+                                8,
+                                Math.min(window.innerWidth - menuW - 8, rect.right - menuW)
+                              );
                               const top = Math.min(window.innerHeight - 130, rect.bottom + 4);
                               onToggleDryRunMenu({ task: t, top, left, triggerEl });
                             }}

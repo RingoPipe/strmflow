@@ -1,0 +1,24 @@
+#!/bin/sh
+# Git commit-msg hook enforcing Conventional Commits 1.0.0 via scripts/check-conventional-commit.sh.
+# Enable locally with: git config core.hooksPath .githooks
+
+set -eu
+
+if [ $# -lt 1 ]; then
+  printf '[FAIL] commit-msg hook requires a commit message file path.\n' >&2
+  exit 1
+fi
+
+HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH= cd -- "$HOOK_DIR/.." && pwd)"
+VALIDATOR="$ROOT_DIR/scripts/check-conventional-commit.sh"
+
+if [ ! -f "$VALIDATOR" ]; then
+  printf '[FAIL] Validator script not found: %s\n' "$VALIDATOR" >&2
+  exit 1
+fi
+
+if ! sh "$VALIDATOR" --file "$1"; then
+  printf '\nHint: Update your commit message to match Conventional Commits (see CONTRIBUTING.md) and retry.\n' >&2
+  exit 1
+fi

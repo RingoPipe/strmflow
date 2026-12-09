@@ -60,16 +60,44 @@ export function CanvasEdgesLayer({
     <>
       <svg className="overflow-visible absolute inset-0 pointer-events-none" width="1" height="1">
         <defs>
-          <marker id="wf-arrow-slate" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <marker
+            id="wf-arrow-slate"
+            markerWidth="8"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
             <path d="M0,1 L7,4 L0,7 Z" fill="#94a3b8" />
           </marker>
-          <marker id="wf-arrow-blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <marker
+            id="wf-arrow-blue"
+            markerWidth="8"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
             <path d="M0,1 L7,4 L0,7 Z" fill="#2563eb" />
           </marker>
-          <marker id="wf-arrow-green" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <marker
+            id="wf-arrow-green"
+            markerWidth="8"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
             <path d="M0,1 L7,4 L0,7 Z" fill="#10b981" />
           </marker>
-          <marker id="wf-arrow-amber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <marker
+            id="wf-arrow-amber"
+            markerWidth="8"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
             <path d="M0,1 L7,4 L0,7 Z" fill="#f59e0b" />
           </marker>
         </defs>
@@ -90,23 +118,23 @@ export function CanvasEdgesLayer({
           const stroke = highlighted
             ? '#2563eb'
             : e.source_port === 'true'
-            ? '#10b981'
-            : e.source_port === 'false'
-            ? '#f59e0b'
-            : '#94a3b8';
+              ? '#10b981'
+              : e.source_port === 'false'
+                ? '#f59e0b'
+                : '#94a3b8';
           const marker = highlighted
             ? 'url(#wf-arrow-blue)'
             : e.source_port === 'true'
-            ? 'url(#wf-arrow-green)'
-            : e.source_port === 'false'
-            ? 'url(#wf-arrow-amber)'
-            : 'url(#wf-arrow-slate)';
+              ? 'url(#wf-arrow-green)'
+              : e.source_port === 'false'
+                ? 'url(#wf-arrow-amber)'
+                : 'url(#wf-arrow-slate)';
           const branchSuffix =
             e.source_port === 'true'
               ? ' (True 分支)'
               : e.source_port === 'false'
-              ? ' (False 分支)'
-              : '';
+                ? ' (False 分支)'
+                : '';
           return (
             <g
               key={e.id}
@@ -181,8 +209,8 @@ export function CanvasEdgesLayer({
               wiring.sourcePort === 'true'
                 ? '#10b981'
                 : wiring.sourcePort === 'false'
-                ? '#f59e0b'
-                : '#2563eb'
+                  ? '#f59e0b'
+                  : '#2563eb'
             }
             strokeWidth={2}
             strokeDasharray="6 4"

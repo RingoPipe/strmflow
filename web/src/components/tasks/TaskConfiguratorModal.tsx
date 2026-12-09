@@ -6,12 +6,7 @@ import type {
   SyncTask,
   TaskFolderMapping,
 } from '../../types';
-import {
-  Modal,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from '../UiPrimitives';
+import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 import { TaskCleanTab } from './TaskCleanTab';
 import { TaskDirsTab } from './TaskDirsTab';
 import { TaskFilterTab } from './TaskFilterTab';
@@ -54,11 +49,7 @@ export function TaskConfiguratorModal({
       onClose={onClose}
       footer={
         <>
-          <button
-            type="button"
-            onClick={onClose}
-            className={btnSecondaryCls}
-          >
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             取消
           </button>
           <button type="button" onClick={onSave} className={btnPrimaryCls}>
@@ -102,12 +93,8 @@ export function TaskConfiguratorModal({
             onChange={onChange}
           />
         )}
-        {editTab === 'strm' && (
-          <TaskStrmTab editing={editing} onChange={onChange} />
-        )}
-        {editTab === 'filter' && (
-          <TaskFilterTab editing={editing} onChange={onChange} />
-        )}
+        {editTab === 'strm' && <TaskStrmTab editing={editing} onChange={onChange} />}
+        {editTab === 'filter' && <TaskFilterTab editing={editing} onChange={onChange} />}
         {editTab === 'meta' && (
           <TaskMetaTab
             editing={editing}
@@ -117,9 +104,7 @@ export function TaskConfiguratorModal({
             onChange={onChange}
           />
         )}
-        {editTab === 'clean' && (
-          <TaskCleanTab editing={editing} onChange={onChange} />
-        )}
+        {editTab === 'clean' && <TaskCleanTab editing={editing} onChange={onChange} />}
       </div>
     </Modal>
   );

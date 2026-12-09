@@ -1,13 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Check,
-  ExternalLink,
-  Loader2,
-  RefreshCw,
-  ShieldCheck,
-  Users,
-  X,
-} from 'lucide-react';
+import { Check, ExternalLink, Loader2, RefreshCw, ShieldCheck, Users, X } from 'lucide-react';
 import { api } from '../../api';
 import type {
   DriveAdminCheckItem,
@@ -174,8 +166,7 @@ export function SaAuthModeConfigurator({
   }, [driveChecks]);
 
   const geTrim = groupEmail.trim();
-  const isFreeEmail =
-    geTrim.toLowerCase().endsWith('@googlegroups.com') && geTrim.indexOf('@') > 0;
+  const isFreeEmail = geTrim.toLowerCase().endsWith('@googlegroups.com') && geTrim.indexOf('@') > 0;
   const freeGroupSlug = isFreeEmail ? geTrim.slice(0, geTrim.indexOf('@')) : '';
   const scanAdminId = driveAdminAccountId || fallbackFreeGroupScanAccountId;
 
@@ -327,9 +318,7 @@ export function SaAuthModeConfigurator({
                 className={selectCls}
               >
                 <option value="reader">查看者 (Viewer · 只读拉树与拉元数据)</option>
-                <option value="fileOrganizer">
-                  内容管理员 (Content Manager · 可去重与回传)
-                </option>
+                <option value="fileOrganizer">内容管理员 (Content Manager · 可去重与回传)</option>
                 <option value="contributor">贡献者 (Contributor · 仅可读/上传)</option>
               </FieldSelect>
             </FormRow>
@@ -361,7 +350,11 @@ export function SaAuthModeConfigurator({
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-4" role="radiogroup" aria-label="共享盘授权方式">
+      <div
+        className="flex flex-wrap items-center gap-4"
+        role="radiogroup"
+        aria-label="共享盘授权方式"
+      >
         {(
           [
             {
@@ -515,9 +508,7 @@ export function SaAuthModeConfigurator({
 
               {freeGroups.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <span className="text-[11px] text-ink-muted">
-                    点击选用已有免费群：
-                  </span>
+                  <span className="text-[11px] text-ink-muted">点击选用已有免费群：</span>
                   {freeGroups.map((fg) => {
                     const active = geTrim.toLowerCase() === fg.email.toLowerCase();
                     const drvLabel =
@@ -536,9 +527,7 @@ export function SaAuthModeConfigurator({
                         }`}
                       >
                         <span className="font-mono">{fg.email}</span>
-                        <span className="text-[10px] text-ink-muted">
-                          · {drvLabel}
-                        </span>
+                        <span className="text-[10px] text-ink-muted">· {drvLabel}</span>
                       </button>
                     );
                   })}
@@ -552,9 +541,7 @@ export function SaAuthModeConfigurator({
       {authMode !== 'generate_only' && (
         <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-white dark:bg-zinc-900/30">
           <FormRow
-            label={
-              authMode === 'direct_sa' ? '共享盘管理员账号 (B)' : '共享盘管理员 (B · 选填)'
-            }
+            label={authMode === 'direct_sa' ? '共享盘管理员账号 (B)' : '共享盘管理员 (B · 选填)'}
             required={authMode === 'direct_sa'}
             tip={
               authMode === 'direct_sa'
@@ -713,7 +700,8 @@ export function SaAuthModeConfigurator({
           {!driveAdminAccountId && authMode !== 'direct_sa' && (
             <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2 text-xs text-slate-600 dark:text-zinc-400 flex items-center gap-2">
               <Users className="h-4 w-4 text-indigo-500 shrink-0" />
-              当前未填写共享盘管理员账号：StrmFlow 将跳过自动操作共享盘权限，执行完成后你只需把群组邮箱手动添加到目标共享盘即可。
+              当前未填写共享盘管理员账号：StrmFlow
+              将跳过自动操作共享盘权限，执行完成后你只需把群组邮箱手动添加到目标共享盘即可。
             </div>
           )}
         </div>

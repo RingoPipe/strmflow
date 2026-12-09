@@ -1,10 +1,5 @@
 import { Suspense, lazy } from 'react';
-import {
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Plus,
-  RefreshCw,
-} from 'lucide-react';
+import { ChevronsDownUp, ChevronsUpDown, Plus, RefreshCw } from 'lucide-react';
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
@@ -17,10 +12,7 @@ import { Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
-import {
-  PoolCopySaEmailsModal,
-  PoolEditorModal,
-} from './accounts/modals/PoolEditorModal';
+import { PoolCopySaEmailsModal, PoolEditorModal } from './accounts/modals/PoolEditorModal';
 
 const PoolAuthAndCleanupModal = lazy(() =>
   import('./accounts/modals/PoolAuthAndCleanupModal').then((m) => ({
@@ -104,11 +96,7 @@ export function AccountPoolTab({
                 )}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => void onRefreshAll()}
-              className={btnSecondaryCls}
-            >
+            <button type="button" onClick={() => void onRefreshAll()} className={btnSecondaryCls}>
               <RefreshCw className="h-3.5 w-3.5" /> 刷新状态
             </button>
             <button type="button" onClick={ctrl.openNewPool} className={btnPrimaryCls}>

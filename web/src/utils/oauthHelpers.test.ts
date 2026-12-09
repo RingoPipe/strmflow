@@ -38,13 +38,13 @@ describe('parseAccountOAuthPerms', () => {
   });
 
   it('infers Drive scope from read_only_lock for legacy accounts with empty oauth_scopes', () => {
-    expect(
-      parseAccountOAuthPerms(makeAccount({ oauth_scopes: '', read_only_lock: true }))
-    ).toEqual({
-      driveScope: 'readonly',
-      gcpSaBuilder: false,
-      orgGroupAdmin: false,
-    });
+    expect(parseAccountOAuthPerms(makeAccount({ oauth_scopes: '', read_only_lock: true }))).toEqual(
+      {
+        driveScope: 'readonly',
+        gcpSaBuilder: false,
+        orgGroupAdmin: false,
+      }
+    );
 
     expect(
       parseAccountOAuthPerms(makeAccount({ oauth_scopes: '   ', read_only_lock: false }))

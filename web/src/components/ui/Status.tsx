@@ -22,20 +22,11 @@ export function StatusDot({
           }`}
         />
       </span>
-      {label && (
-        <span className={on ? 'text-ink-secondary' : 'text-ink-muted'}>
-          {label}
-        </span>
-      )}
+      {label && <span className={on ? 'text-ink-secondary' : 'text-ink-muted'}>{label}</span>}
     </span>
   );
 }
 
 export function Skeleton({ className = '' }: { className?: string }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={`skeleton-shimmer rounded-md ${className}`}
-    />
-  );
+  return <div aria-hidden="true" className={`skeleton-shimmer rounded-md ${className}`} />;
 }

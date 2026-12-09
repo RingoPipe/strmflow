@@ -7,6 +7,7 @@ import type { ActiveJob } from './types';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,
+  type MockRouteHandler,
   jsonResponse,
   makeAccount,
   makeApproval,
@@ -17,7 +18,7 @@ import {
   makeWorkflow,
 } from './test/fixtures';
 
-function buildBootstrapRoutes(overrides: Record<string, any> = {}) {
+function buildBootstrapRoutes(overrides: Record<string, MockRouteHandler> = {}) {
   return {
     'GET /api/overview': () => makeOverview(),
     'GET /api/config': () =>
@@ -145,7 +146,9 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     expect(loadingStatus).toHaveAttribute('aria-busy', 'true');
     expect(loadingStatus).toHaveAttribute('aria-label', '加载中');
 
-    resolveConfig(makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } }));
+    resolveConfig(
+      makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } })
+    );
     expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
   });
 
@@ -202,9 +205,9 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     // Reject remaining batch
     await user.click(screen.getByRole('button', { name: '忽略' }));
     await waitFor(() => {
-      expect(
-        calls.some((c) => c.method === 'DELETE' && c.url === '/api/approvals/batch-2')
-      ).toBe(true);
+      expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/approvals/batch-2')).toBe(
+        true
+      );
     });
     expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
   });

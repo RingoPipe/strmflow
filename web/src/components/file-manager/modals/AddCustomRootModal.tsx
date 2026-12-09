@@ -1,12 +1,7 @@
 import React, { useState } from 'react';
 import { FolderPlus, Loader2 } from 'lucide-react';
 import { api } from '../../../api';
-import {
-  Modal,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({
@@ -54,7 +49,11 @@ export function AddCustomRootModal({
             onClick={(e) => void handleAdd(e)}
             className={btnPrimaryCls}
           >
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderPlus className="h-3.5 w-3.5" />}
+            {saving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FolderPlus className="h-3.5 w-3.5" />
+            )}
             添加
           </button>
         </>
@@ -62,7 +61,9 @@ export function AddCustomRootModal({
     >
       <form onSubmit={(e) => void handleAdd(e)} className="space-y-3.5">
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">显示名称（选填）</label>
+          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+            显示名称（选填）
+          </label>
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -71,7 +72,9 @@ export function AddCustomRootModal({
           />
         </div>
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">容器内绝对路径</label>
+          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+            容器内绝对路径
+          </label>
           <input
             value={path}
             onChange={(e) => setPath(e.target.value)}

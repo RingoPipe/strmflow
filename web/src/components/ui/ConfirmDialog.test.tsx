@@ -5,11 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
 import { useConfirm } from '../../hooks/useConfirm';
 
-function ConfirmHarness({
-  options,
-}: {
-  options: Parameters<ReturnType<typeof useConfirm>>[0];
-}) {
+function ConfirmHarness({ options }: { options: Parameters<ReturnType<typeof useConfirm>>[0] }) {
   const confirm = useConfirm();
   const [result, setResult] = useState<string>('idle');
 

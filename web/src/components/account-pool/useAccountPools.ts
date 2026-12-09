@@ -64,7 +64,9 @@ export function useAccountPools({
     }
   });
 
-  const updateCollapsedPools = (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
+  const updateCollapsedPools = (
+    updater: (prev: Record<string, boolean>) => Record<string, boolean>
+  ) => {
     setCollapsedPools((prev) => {
       const next = updater(prev);
       try {
@@ -232,10 +234,7 @@ export function useAccountPools({
             firstSum.no_access > 0 ? ` · 无权限 ${firstSum.no_access}` : ''
           }`
         : `已检测 ${res.drives_probed} 个网盘`;
-      notify(
-        'success',
-        `权限检测完成（${res.drives_probed} 盘）：${desc}`
-      );
+      notify('success', `权限检测完成（${res.drives_probed} 盘）：${desc}`);
       await onRefreshAll();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '检测网盘权限失败'));

@@ -45,12 +45,7 @@ export function PoolEditorModal({
       onClose={() => !saving && onClose()}
       footer={
         <>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            className={btnSecondaryCls}
-          >
+          <button type="button" disabled={saving} onClick={onClose} className={btnSecondaryCls}>
             取消
           </button>
           <button

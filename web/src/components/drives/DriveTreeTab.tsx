@@ -1,8 +1,4 @@
-import {
-  File,
-  Folder,
-  FolderPlus,
-} from 'lucide-react';
+import { File, Folder, FolderPlus } from 'lucide-react';
 import {
   Panel,
   Toolbar,
@@ -98,13 +94,9 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
           }
           renderRow={(item) => {
             const checked = Boolean(selectedMap[item.id]);
-            const fullPath =
-              currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
+            const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
             return (
-              <tr
-                key={item.id}
-                className="group/row hover:bg-slate-50 dark:hover:bg-zinc-800/60"
-              >
+              <tr key={item.id} className="group/row hover:bg-slate-50 dark:hover:bg-zinc-800/60">
                 <td className={tableTdCls}>
                   {item.is_dir && (
                     <input
@@ -136,9 +128,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                 <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                   {item.is_dir ? '-' : formatBytes(item.size)}
                 </td>
-                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
-                  {item.id}
-                </td>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{item.id}</td>
                 <td className={stickyActionTdCls}>
                   {item.is_dir && (
                     <button

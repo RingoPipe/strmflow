@@ -13,12 +13,7 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import {
-  FilterSelect,
-  SearchField,
-  btnGhostCls,
-  selectInlineCls,
-} from '../UiPrimitives';
+import { FilterSelect, SearchField, btnGhostCls, selectInlineCls } from '../UiPrimitives';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
@@ -189,9 +184,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             className="inline-flex items-center gap-1 text-slate-700 dark:text-zinc-200 font-medium"
           >
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                readOnly ? 'bg-amber-500' : 'bg-emerald-500'
-              }`}
+              className={`h-1.5 w-1.5 rounded-full ${readOnly ? 'bg-amber-500' : 'bg-emerald-500'}`}
             />
             主账号：{listing?.account_name || activeMedium.account_name || '未绑定'}
           </span>
@@ -206,7 +199,9 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
             }`}
           >
-            {listing?.write_stream_summary || activeMedium.write_stream_summary || (readOnly ? '只读锁定' : '可写')}
+            {listing?.write_stream_summary ||
+              activeMedium.write_stream_summary ||
+              (readOnly ? '只读锁定' : '可写')}
           </span>
         </div>
       )}
@@ -311,7 +306,10 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
 
       {/* Search + Utility Action Row */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-slate-50/40 dark:bg-zinc-950/30">
-        <form onSubmit={(e) => void handleGlobalSearch(e)} className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
+        <form
+          onSubmit={(e) => void handleGlobalSearch(e)}
+          className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0"
+        >
           <div className="inline-flex rounded-md border border-slate-200 dark:border-zinc-700 overflow-hidden shrink-0">
             <button
               type="button"
@@ -419,8 +417,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 onClick={() => void handleNotifyRefresh(true, false)}
                 className={btnGhostCls}
               >
-                <RefreshCw className="h-3 w-3" />
-                刷 Rclone
+                <RefreshCw className="h-3 w-3" />刷 Rclone
               </button>
             </>
           ) : (
@@ -440,8 +437,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 onClick={() => void handleNotifyRefresh(false, true)}
                 className={btnGhostCls}
               >
-                <RefreshCw className="h-3 w-3" />
-                刷 Emby
+                <RefreshCw className="h-3 w-3" />刷 Emby
               </button>
             </>
           )}
@@ -475,7 +471,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
           {error}
         </div>
       )}
-
     </>
   );
 }

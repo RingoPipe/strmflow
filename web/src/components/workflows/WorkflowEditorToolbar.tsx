@@ -81,21 +81,11 @@ export function WorkflowEditorToolbar({
 
         <AddNodePopover onAddNode={onAddNode} />
 
-        <button
-          type="button"
-          disabled={saving}
-          onClick={onSave}
-          className={btnSecondaryCls}
-        >
+        <button type="button" disabled={saving} onClick={onSave} className={btnSecondaryCls}>
           <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存'}
         </button>
 
-        <button
-          type="button"
-          disabled={running}
-          onClick={onRun}
-          className={btnPrimaryCls}
-        >
+        <button type="button" disabled={running} onClick={onRun} className={btnPrimaryCls}>
           <Play className="h-3.5 w-3.5" /> {running ? '运行中...' : '立即运行'}
         </button>
 

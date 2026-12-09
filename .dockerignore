@@ -3,7 +3,8 @@
 target
 web/node_modules
 web/dist
-web/tsconfig.tsbuildinfo
+*.tsbuildinfo
+**/*.tsbuildinfo
 vendor/sqlite3_win64
 data
 *.db

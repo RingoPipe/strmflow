@@ -2,11 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../types';
 import { fetchMock } from '../test/setup';
 import { jsonResponse } from '../test/fixtures';
-import {
-  getHasActiveJobs,
-  pollActiveJobs,
-  resetActiveJobsStore,
-} from './activeJobsStore';
+import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './activeJobsStore';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {
   return {

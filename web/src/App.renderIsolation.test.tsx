@@ -57,8 +57,7 @@ vi.mock('./components/file-manager/FilePaneView', async (importOriginal) => {
         <Profiler
           id={`file-pane-${props.paneId}`}
           onRender={() => {
-            renderCounts.filePanes[props.paneId] =
-              (renderCounts.filePanes[props.paneId] ?? 0) + 1;
+            renderCounts.filePanes[props.paneId] = (renderCounts.filePanes[props.paneId] ?? 0) + 1;
           }}
         >
           <RealFilePaneView {...props} />

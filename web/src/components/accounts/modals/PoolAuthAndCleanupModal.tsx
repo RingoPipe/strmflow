@@ -11,10 +11,7 @@ import type {
 } from '../../../types';
 import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
-import {
-  SaAuthModeConfigurator,
-  type SaDriveRoleOption,
-} from '../SaAuthModeConfigurator';
+import { SaAuthModeConfigurator, type SaDriveRoleOption } from '../SaAuthModeConfigurator';
 import { SaCleanupFlow } from '../SaCleanupFlow';
 import {
   filterOAuthAccounts,
@@ -46,10 +43,7 @@ export function PoolAuthAndCleanupModal({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
-  const defaultOrgAccId = useMemo(
-    () => filterOrgGroupAccounts(accounts)[0]?.id || '',
-    [accounts]
-  );
+  const defaultOrgAccId = useMemo(() => filterOrgGroupAccounts(accounts)[0]?.id || '', [accounts]);
   const defaultDriveAdminId = useMemo(
     () => findDefaultDriveAdminAccount(accounts)?.id || '',
     [accounts]
@@ -126,12 +120,7 @@ export function PoolAuthAndCleanupModal({
       widthCls="max-w-5xl"
       onClose={() => !busy && onClose()}
       footer={
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onClose}
-          className={btnSecondaryCls}
-        >
+        <button type="button" disabled={busy} onClick={onClose} className={btnSecondaryCls}>
           关闭
         </button>
       }
@@ -189,8 +178,8 @@ export function PoolAuthAndCleanupModal({
               <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50/50 dark:bg-zinc-900/40 text-xs">
                 <div className="font-medium text-slate-800 dark:text-zinc-200">
                   执行结果：群组 +{authRunReport.group_members_added} · 网盘权限 +
-                  {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated}{' '}
-                  / 跳过 {authRunReport.drive_perms_skipped} · 错误 {authRunReport.errors.length}
+                  {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated} /
+                  跳过 {authRunReport.drive_perms_skipped} · 错误 {authRunReport.errors.length}
                 </div>
                 {authRunReport.target_sa_emails.length > 0 && authMode === 'free_group' && (
                   <CopySaEmailsBox

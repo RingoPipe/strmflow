@@ -160,10 +160,7 @@ export function useTaskEditor({
       (m) => m.cloud_path && m.cloud_path !== '/'
     );
     const existingPaths = new Set(current.map((m) => m.cloud_path));
-    const merged = [
-      ...current,
-      ...picked.filter((p) => !existingPaths.has(p.cloud_path)),
-    ];
+    const merged = [...current, ...picked.filter((p) => !existingPaths.has(p.cloud_path))];
     setMappingsOnEditing(merged);
   };
 
@@ -184,9 +181,7 @@ export function useTaskEditor({
   const taskForReport = report
     ? reportCtx?.task || tasks.find((x) => x.id === report.task_id) || null
     : null;
-  const pickerDrive = pickerDriveId
-    ? drives.find((d) => d.drive_id === pickerDriveId)
-    : undefined;
+  const pickerDrive = pickerDriveId ? drives.find((d) => d.drive_id === pickerDriveId) : undefined;
 
   return {
     kw,

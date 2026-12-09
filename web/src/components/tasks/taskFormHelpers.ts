@@ -1,9 +1,6 @@
 import type { SyncTask, TaskFolderMapping } from '../../types';
 
-export {
-  countWritableAccountsForDrive,
-  previewStrmLine,
-} from '../../utils/taskHelpers';
+export { countWritableAccountsForDrive, previewStrmLine } from '../../utils/taskHelpers';
 
 export type TaskEditTab = 'dirs' | 'schedule' | 'strm' | 'filter' | 'meta' | 'clean';
 

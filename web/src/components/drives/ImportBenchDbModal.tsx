@@ -34,10 +34,7 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
           type="button"
           onClick={async () => {
             try {
-              const res = await api.importBenchDb(
-                importForm.sqlite_path,
-                importForm.account_id
-              );
+              const res = await api.importBenchDb(importForm.sqlite_path, importForm.account_id);
               setShowImportModal(false);
               notify('success', `导入 ${res.drives_imported} 个盘，${res.nodes_imported} 节点`);
               await onRefreshAll();

@@ -53,10 +53,10 @@ export function AddAccountModal({
       ? initialScopeMode === 'gcp_sa_builder'
         ? 'GCP SA 建号账号'
         : initialScopeMode === 'org_group_admin'
-        ? '域名群组管理员'
-        : initialScopeMode === 'readwrite'
-        ? '共享盘管理员账号'
-        : 'Google 账号'
+          ? '域名群组管理员'
+          : initialScopeMode === 'readwrite'
+            ? '共享盘管理员账号'
+            : 'Google 账号'
       : config.oauth_draft?.account_remark || 'Google 账号';
     const reuseAccountId = initialScopeMode
       ? config.oauth_draft?.reuse_account_id || oauthAccounts[0]?.id || ''
@@ -234,9 +234,7 @@ export function AddAccountModal({
               value={draft.client_secret}
               onChange={(v) => setDraft({ ...draft, client_secret: v })}
               placeholder={
-                draft.reuse_account_id
-                  ? '留空将自动复用上方所选账号的 Client Secret'
-                  : 'GOCSPX-...'
+                draft.reuse_account_id ? '留空将自动复用上方所选账号的 Client Secret' : 'GOCSPX-...'
               }
             />
           </FormRow>

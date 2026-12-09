@@ -29,8 +29,7 @@ export function parseAccountOAuthPerms(acc: GoogleAccount): OAuthPermSelection {
   return {
     driveScope,
     gcpSaBuilder: low.includes('cloud-platform'),
-    orgGroupAdmin:
-      low.includes('admin.directory.group') || low.includes('cloud-identity.groups'),
+    orgGroupAdmin: low.includes('admin.directory.group') || low.includes('cloud-identity.groups'),
   };
 }
 

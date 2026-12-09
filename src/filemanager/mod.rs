@@ -16,10 +16,13 @@ pub use rename::{
 pub use security::{
     canonicalize_clean, collect_allowed_local_roots, has_operator_allowed_local_roots,
     init_local_root, is_access_denied_error, is_direct_symlink, is_in_data_dir,
-    is_protected_system_path, path_to_display_slash, resolve_allowed_existing_path,
-    resolve_allowed_target_path, resolve_operator_allowed_local_bases, strip_trailing_separators,
-    strip_windows_verbatim_prefix, strip_windows_verbatim_prefix_str,
-    validate_configured_local_root, validate_log_dir, validate_single_name, ACCESS_DENIED_PREFIX,
+    is_protected_system_path, is_protected_system_path_lexical, path_to_display_slash,
+    resolve_allowed_existing_path, resolve_allowed_target_path,
+    resolve_operator_allowed_local_bases, strip_trailing_separators, strip_windows_verbatim_prefix,
+    strip_windows_verbatim_prefix_str, validate_configured_local_root, validate_log_dir,
+    validate_mount_sign_file, validate_mount_sign_file_lexical,
+    validate_mount_sign_file_with_policy, validate_single_name, MountSignFilePolicy,
+    ACCESS_DENIED_PREFIX,
 };
 pub use sync::{
     compare_cloud_vs_local_strm, notify_refresh_paths, organize_local_dir, sync_selected_from_cloud,
