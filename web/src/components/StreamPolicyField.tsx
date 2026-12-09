@@ -236,7 +236,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 max={effCap}
                 value={manualVal}
                 onChange={(e) => onConcurrencyChange(Math.max(1, Number(e.target.value) || 1))}
-                className={`${inputCls} w-24 h-8 font-mono text-xs`}
+                className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
               />
               <span className="text-xs text-slate-500 dark:text-zinc-400">
                 流 · 均摊{' '}
@@ -270,7 +270,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                     onChange={(e) =>
                       onStreamCapChange(Math.max(1, Math.min(hardCap, Number(e.target.value) || 1)))
                     }
-                    className={`${inputCls} w-20 h-7 font-mono text-xs`}
+                    className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
                   />
                   <span className="text-slate-400">流（硬上限 {hardCap}）</span>
                 </div>
@@ -375,7 +375,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 max={effCap}
                 value={streams}
                 onChange={(e) => onStreamsChange(Math.max(1, Number(e.target.value) || 1))}
-                className={`${inputCls} w-24 h-8 font-mono text-xs`}
+                className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
               />
               <span className="text-xs text-slate-500 dark:text-zinc-400">
                 流
@@ -415,7 +415,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                     onChange={(e) =>
                       onStreamCapChange(Math.max(1, Math.min(hardCap, Number(e.target.value) || 1)))
                     }
-                    className={`${inputCls} w-20 h-7 font-mono text-xs`}
+                    className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
                   />
                   <span className="text-slate-400">流（硬上限 {hardCap}）</span>
                 </div>
@@ -510,7 +510,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 max={effCap}
                 value={streams}
                 onChange={(e) => onStreamsChange(Math.max(1, Number(e.target.value) || 1))}
-                className={`${inputCls} w-24 h-8 font-mono text-xs`}
+                className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
               />
               <span className="text-xs text-slate-500 dark:text-zinc-400">
                 流 · 均摊{' '}
@@ -544,7 +544,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                     onChange={(e) =>
                       onStreamCapChange(Math.max(1, Math.min(hardCap, Number(e.target.value) || 1)))
                     }
-                    className={`${inputCls} w-20 h-7 font-mono text-xs`}
+                    className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
                   />
                   <span className="text-slate-400">流（硬上限 {hardCap}）</span>
                 </div>
@@ -644,7 +644,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
               max={effWriteCap}
               value={concurrency}
               onChange={(e) => onConcurrencyChange(Math.max(1, Number(e.target.value) || 1))}
-              className={`${inputCls} w-24 h-8 font-mono text-xs`}
+              className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
             />
             <span className="text-xs text-slate-500 dark:text-zinc-400">
               流 · 均摊{' '}
