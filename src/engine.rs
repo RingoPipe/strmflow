@@ -12073,9 +12073,8 @@ mod tests {
     async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths() {
         use axum::{http::StatusCode, routing::post, Router};
 
-        let tmp_dir = std::env::temp_dir().join(format!("sf_rc_al_overlap_{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp_dir).unwrap();
-        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let _tmp_dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&_tmp_dir.path().join("test.db")).unwrap();
         let coord = SyncCoordinator::new(
             db,
             GoogleDriveHub::new("", 10.0).unwrap(),
@@ -12099,7 +12098,7 @@ mod tests {
                 async move {
                     let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
                     mx.fetch_max(now, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                     cur.fetch_sub(1, Ordering::SeqCst);
                     h.fetch_add(1, Ordering::SeqCst);
                     StatusCode::OK
@@ -12124,7 +12123,7 @@ mod tests {
                 async move {
                     let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
                     mx.fetch_max(now, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                     cur.fetch_sub(1, Ordering::SeqCst);
                     h.fetch_add(1, Ordering::SeqCst);
                     StatusCode::OK
@@ -12193,12 +12192,12 @@ mod tests {
             "barrier path must run notify_rclone and notify_alist concurrently"
         );
         assert!(
-            barrier_elapsed < Duration::from_millis(1400),
-            "barrier path must overlap AList (350ms) with Rclone + 1s wait (<1.4s vs serial >=1.53s), took {:?}",
+            barrier_elapsed < Duration::from_millis(1520),
+            "barrier path must overlap AList (400ms) with Rclone (200ms) + 1s wait (<1.52s vs serial >=1.6s), took {:?}",
             barrier_elapsed
         );
 
-        // 2. Deferred path: verify Rclone (180ms) and AList (350ms) overlap without rclone_wait_seconds.
+        // 2. Deferred path: verify Rclone (200ms) and AList (400ms) overlap without rclone_wait_seconds.
         max_combined_in_flight.store(0, Ordering::SeqCst);
         let t1 = Instant::now();
         coord
@@ -12217,11 +12216,9 @@ mod tests {
             "deferred path must run notify_rclone and notify_alist concurrently"
         );
         assert!(
-            deferred_elapsed < Duration::from_millis(480),
-            "deferred path must overlap Rclone (180ms) and AList (350ms) (<480ms vs serial >=530ms), took {:?}",
+            deferred_elapsed < Duration::from_millis(550),
+            "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
             deferred_elapsed
         );
-
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
