@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, Semaphore};
+use tokio::sync::{broadcast, mpsc, oneshot, Semaphore};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -119,6 +119,20 @@ struct LogWriteEntry {
     line: String,
 }
 
+enum LogWriterCommand {
+    Write(LogWriteEntry),
+    FlushAndClose(oneshot::Sender<()>),
+    Shutdown(oneshot::Sender<()>),
+}
+
+fn flush_and_drop_log_writer(
+    state: &mut Option<(PathBuf, String, BufWriter<std::fs::File>)>,
+) {
+    if let Some((_, _, mut writer)) = state.take() {
+        let _ = writer.flush();
+    }
+}
+
 fn write_log_entry_buffered(
     state: &mut Option<(PathBuf, String, BufWriter<std::fs::File>)>,
     entry: &LogWriteEntry,
@@ -128,9 +142,7 @@ fn write_log_entry_buffered(
         None => true,
     };
     if needs_open {
-        if let Some((_, _, mut prev_writer)) = state.take() {
-            let _ = prev_writer.flush();
-        }
+        flush_and_drop_log_writer(state);
         if std::fs::create_dir_all(&entry.log_dir).is_ok() {
             let fname = format!("strmflow-{}.log", entry.date);
             if let Ok(file) = std::fs::OpenOptions::new()
@@ -147,27 +159,53 @@ fn write_log_entry_buffered(
     }
 }
 
-fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriteEntry>) {
+fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
     let mut state: Option<(PathBuf, String, BufWriter<std::fs::File>)> = None;
     while let Some(first) = rx.blocking_recv() {
-        write_log_entry_buffered(&mut state, &first);
-        let mut drained = 0usize;
-        while drained < 256 {
-            match rx.try_recv() {
-                Ok(next) => {
-                    write_log_entry_buffered(&mut state, &next);
-                    drained += 1;
+        match first {
+            LogWriterCommand::Write(entry) => {
+                write_log_entry_buffered(&mut state, &entry);
+                let mut drained = 0usize;
+                let mut should_shutdown = false;
+                while drained < 256 {
+                    match rx.try_recv() {
+                        Ok(LogWriterCommand::Write(next)) => {
+                            write_log_entry_buffered(&mut state, &next);
+                            drained += 1;
+                        }
+                        Ok(LogWriterCommand::FlushAndClose(ack)) => {
+                            flush_and_drop_log_writer(&mut state);
+                            let _ = ack.send(());
+                            break;
+                        }
+                        Ok(LogWriterCommand::Shutdown(ack)) => {
+                            flush_and_drop_log_writer(&mut state);
+                            let _ = ack.send(());
+                            should_shutdown = true;
+                            break;
+                        }
+                        Err(_) => break,
+                    }
                 }
-                Err(_) => break,
+                if should_shutdown {
+                    return;
+                }
+                if let Some((_, _, writer)) = state.as_mut() {
+                    let _ = writer.flush();
+                }
+            }
+            LogWriterCommand::FlushAndClose(ack) => {
+                flush_and_drop_log_writer(&mut state);
+                let _ = ack.send(());
+            }
+            LogWriterCommand::Shutdown(ack) => {
+                flush_and_drop_log_writer(&mut state);
+                let _ = ack.send(());
+                return;
             }
         }
-        if let Some((_, _, writer)) = state.as_mut() {
-            let _ = writer.flush();
-        }
     }
-    if let Some((_, _, mut writer)) = state.take() {
-        let _ = writer.flush();
-    }
+    flush_and_drop_log_writer(&mut state);
 }
 
 #[derive(Clone)]
@@ -178,7 +216,8 @@ pub struct SyncCoordinator {
     pub log_tx: broadcast::Sender<RealtimeLogEvent>,
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
-    log_writer_tx: mpsc::Sender<LogWriteEntry>,
+    log_writer_tx: mpsc::Sender<LogWriterCommand>,
+    log_writer_handle: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
@@ -465,13 +504,10 @@ impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
         let (log_writer_tx, log_writer_rx) = mpsc::channel(2048);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(move || run_log_writer_loop(log_writer_rx));
-        } else {
-            let _ = std::thread::Builder::new()
-                .name("strmflow-log-writer".into())
-                .spawn(move || run_log_writer_loop(log_writer_rx));
-        }
+        let log_writer_handle = std::thread::Builder::new()
+            .name("strmflow-log-writer".into())
+            .spawn(move || run_log_writer_loop(log_writer_rx))
+            .ok();
         Self {
             db,
             gdrive,
@@ -480,6 +516,7 @@ impl SyncCoordinator {
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
             log_writer_tx,
+            log_writer_handle: Arc::new(Mutex::new(log_writer_handle)),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(Vec::new())),
@@ -708,7 +745,39 @@ impl SyncCoordinator {
                     msg
                 ),
             };
-            let _ = self.log_writer_tx.try_send(entry);
+            let _ = self.log_writer_tx.try_send(LogWriterCommand::Write(entry));
+        }
+    }
+
+    pub async fn flush_and_close_log_writer(&self) {
+        let (tx, rx) = oneshot::channel();
+        if tokio::time::timeout(
+            Duration::from_secs(5),
+            self.log_writer_tx.send(LogWriterCommand::FlushAndClose(tx)),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok())
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+        }
+    }
+
+    pub async fn shutdown_log_writer(&self) {
+        let (tx, rx) = oneshot::channel();
+        if tokio::time::timeout(
+            Duration::from_secs(5),
+            self.log_writer_tx.send(LogWriterCommand::Shutdown(tx)),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok())
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+        }
+        if let Some(handle) = self.log_writer_handle.lock().take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
         }
     }
 
@@ -11252,6 +11321,41 @@ mod tests {
         assert!(std::fs::read_to_string(rot_dir.join("strmflow-2026-01-02.log"))
             .unwrap()
             .contains("day2-msg"));
+
+        // Verify FlushAndClose drops the open file handle so deleting today's log file
+        // allows subsequent logs to recreate and write to today's file cleanly.
+        coord.flush_and_close_log_writer().await;
+        std::fs::remove_file(&today_file).unwrap();
+        assert!(!today_file.exists());
+
+        coord.emit_log("INFO", "BufferedTest", "after-clear-line");
+        let mut after_clear = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("after-clear-line") {
+                    after_clear = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            after_clear.contains("after-clear-line"),
+            "expected recreated log file to contain after-clear-line, got: {}",
+            after_clear
+        );
+
+        // Verify explicit shutdown flushes pending logs and exits even while another clone exists
+        let _detached_clone = coord.clone();
+        coord.emit_log("INFO", "BufferedTest", "before-shutdown-line");
+        coord.shutdown_log_writer().await;
+        let final_content = std::fs::read_to_string(&today_file).unwrap();
+        assert!(
+            final_content.contains("before-shutdown-line"),
+            "expected shutdown flush to persist before-shutdown-line, got: {}",
+            final_content
+        );
+        assert!(coord.log_writer_handle.lock().is_none());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

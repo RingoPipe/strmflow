@@ -3969,16 +3969,24 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
     let dir = PathBuf::from(&cfg.logging.log_dir);
-    let mut removed = 0usize;
-    if dir.exists() {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
-                    removed += 1;
+    st.coord.flush_and_close_log_writer().await;
+    let removed = tokio::task::spawn_blocking(move || {
+        let mut removed = 0usize;
+        if dir.exists() {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
+                        removed += 1;
+                    }
                 }
             }
         }
-    }
+        removed
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("log cleanup task failed: {}", e)))?;
+    // Close any handle that a concurrent emit_log may have reopened during remove_file
+    st.coord.flush_and_close_log_writer().await;
     st.coord.emit_log(
         "INFO",
         "LogCleanup",
@@ -5905,5 +5913,70 @@ mod tests {
             !data_dir.join("valid_snapshot.db-shm").exists(),
             "read-only import must not create SHM sidecar"
         );
+    }
+
+    #[tokio::test]
+    async fn test_clear_file_logs_flushes_and_recreates_today_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        let db = crate::db::Database::open(&tmp.path().join("clear_logs.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = true;
+        cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let state = ApiState {
+            coord: coord.clone(),
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            import_root: tmp.path().to_path_buf(),
+        };
+
+        coord.emit_log("INFO", "ClearLogsTest", "before-clear-entry");
+        let today_file =
+            log_dir.join(format!("strmflow-{}.log", chrono::Utc::now().format("%Y-%m-%d")));
+        let mut initial = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("before-clear-entry") {
+                    initial = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(initial.contains("before-clear-entry"));
+
+        let Json(resp) = clear_file_logs(State(state)).await.unwrap();
+        assert_eq!(resp["removed_files"].as_u64(), Some(1));
+
+        coord.emit_log("INFO", "ClearLogsTest", "after-clear-entry");
+        let mut after = String::new();
+        for _ in 0..40 {
+            if let Ok(s) = std::fs::read_to_string(&today_file) {
+                if s.contains("after-clear-entry") {
+                    after = s;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            after.contains("after-clear-entry"),
+            "expected recreated today log file to contain after-clear-entry, got: {}",
+            after
+        );
+        assert!(
+            !after.contains("before-clear-entry"),
+            "expected old log content to be cleared, got: {}",
+            after
+        );
+
+        coord.shutdown_log_writer().await;
     }
 }

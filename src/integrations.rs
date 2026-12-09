@@ -2,6 +2,7 @@ use crate::models::*;
 use anyhow::{anyhow, bail, Result};
 use futures::stream::{self, StreamExt};
 use hmac::{Hmac, Mac};
+use parking_lot::Mutex;
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,9 @@ use serde_json::json;
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -286,9 +289,37 @@ pub fn optimize_deep_refresh_paths(
     kept
 }
 
+type LocalProbeResult = std::result::Result<bool, String>;
+type InFlightLocalProbes = Arc<Mutex<HashMap<String, watch::Receiver<Option<LocalProbeResult>>>>>;
+
+struct InFlightLocalProbeGuard {
+    map: InFlightLocalProbes,
+    key: String,
+    tx: Option<watch::Sender<Option<LocalProbeResult>>>,
+}
+
+impl InFlightLocalProbeGuard {
+    fn finish(mut self, res: LocalProbeResult) {
+        self.map.lock().remove(&self.key);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(res));
+        }
+    }
+}
+
+impl Drop for InFlightLocalProbeGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            self.map.lock().remove(&self.key);
+            let _ = tx.send(Some(Err("blocking probe task panicked".to_string())));
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct IntegrationDispatcher {
     pub lan_client: Client,
+    in_flight_local_probes: InFlightLocalProbes,
 }
 
 impl IntegrationDispatcher {
@@ -298,7 +329,10 @@ impl IntegrationDispatcher {
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
-        Ok(Self { lan_client })
+        Ok(Self {
+            lan_client,
+            in_flight_local_probes: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     pub fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
@@ -354,6 +388,7 @@ impl IntegrationDispatcher {
 
     // ---------------- Cloud Mount Health Probe (`掉盘检测`) ----------------
     async fn probe_local_with_timeout<F>(
+        &self,
         sign_file: &str,
         timeout: Duration,
         probe_fn: F,
@@ -361,25 +396,52 @@ impl IntegrationDispatcher {
     where
         F: FnOnce() -> bool + Send + 'static,
     {
-        let probe = tokio::task::spawn_blocking(probe_fn);
-        match tokio::time::timeout(timeout, probe).await {
-            Ok(Ok(true)) => Ok(format!("本地标志文件正常 ({})", sign_file)),
-            Ok(Ok(false)) => bail!("本地标志文件不存在（疑似掉盘）: {}", sign_file),
+        let key = sign_file.to_string();
+        let mut rx = {
+            let mut map = self.in_flight_local_probes.lock();
+            if let Some(existing) = map.get(&key) {
+                existing.clone()
+            } else {
+                let (tx, rx) = watch::channel(None);
+                map.insert(key.clone(), rx.clone());
+                let guard = InFlightLocalProbeGuard {
+                    map: Arc::clone(&self.in_flight_local_probes),
+                    key,
+                    tx: Some(tx),
+                };
+                tokio::task::spawn_blocking(move || {
+                    let exists = probe_fn();
+                    guard.finish(Ok(exists));
+                });
+                rx
+            }
+        };
+
+        let result = match tokio::time::timeout(timeout, rx.wait_for(|v| v.is_some())).await {
+            Ok(Ok(val)) => match val.as_ref() {
+                Some(Ok(true)) => Ok(format!("本地标志文件正常 ({})", sign_file)),
+                Some(Ok(false)) => bail!("本地标志文件不存在（疑似掉盘）: {}", sign_file),
+                Some(Err(e)) => bail!("本地标志文件检测任务异常 ({}): {}", sign_file, e),
+                None => bail!("本地标志文件检测任务异常 ({}): empty result", sign_file),
+            },
             Ok(Err(e)) => bail!("本地标志文件检测任务异常 ({}): {}", sign_file, e),
             Err(_) => bail!(
                 "本地标志文件检测超时（{}s，疑似挂载卡死）: {}",
                 timeout.as_secs(),
                 sign_file
             ),
-        }
+        };
+        result
     }
 
     async fn check_local_sign_file_with_timeout(
+        &self,
         sign_file: &str,
         timeout: Duration,
     ) -> Result<String> {
         let sign_path = std::path::PathBuf::from(sign_file);
-        Self::probe_local_with_timeout(sign_file, timeout, move || sign_path.exists()).await
+        self.probe_local_with_timeout(sign_file, timeout, move || sign_path.exists())
+            .await
     }
 
     pub async fn check_mount_rule(&self, rule: &CloudStatusRule) -> Result<String> {
@@ -394,9 +456,9 @@ impl IntegrationDispatcher {
     ) -> Result<String> {
         let mut checks = Vec::new();
         if !rule.sign_file.trim().is_empty() {
-            let msg =
-                Self::check_local_sign_file_with_timeout(rule.sign_file.trim(), local_timeout)
-                    .await?;
+            let msg = self
+                .check_local_sign_file_with_timeout(rule.sign_file.trim(), local_timeout)
+                .await?;
             checks.push(msg);
         }
         if !rule.sign_file_url.trim().is_empty() {
@@ -2207,21 +2269,90 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        let timeout_err = IntegrationDispatcher::probe_local_with_timeout(
-            "/mnt/stalled_fuse/.sign",
-            Duration::from_millis(80),
-            || {
+        let timeout_err = dispatcher
+            .probe_local_with_timeout("/mnt/stalled_fuse/.sign", Duration::from_millis(80), || {
                 std::thread::sleep(Duration::from_millis(300));
                 true
-            },
-        )
-        .await
-        .unwrap_err();
+            })
+            .await
+            .unwrap_err();
         let elapsed = started.elapsed();
         ticker.await.unwrap();
 
         assert!(timeout_err.to_string().contains("超时"));
         assert!(elapsed < Duration::from_millis(250));
         assert!(concurrent_ticks.load(std::sync::atomic::Ordering::Relaxed) >= 3);
+    }
+
+    #[tokio::test]
+    async fn test_probe_local_with_timeout_deduplicates_in_flight_per_sign_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let sign_file = "/mnt/fuse_dedupe/.sign";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+
+        let c1 = Arc::clone(&calls);
+        let r1 = Arc::clone(&release_rx);
+        let d1 = dispatcher.clone();
+        let first = tokio::spawn(async move {
+            d1.probe_local_with_timeout(sign_file, Duration::from_millis(60), move || {
+                c1.fetch_add(1, Ordering::SeqCst);
+                let _ = r1.lock().unwrap().recv_timeout(Duration::from_secs(2));
+                true
+            })
+            .await
+        });
+
+        // Give the first probe a moment to register in-flight
+        tokio::time::sleep(Duration::from_millis(15)).await;
+
+        // Second probe while first is still in flight must coalesce (no extra spawn_blocking)
+        let c2 = Arc::clone(&calls);
+        let second_err = dispatcher
+            .probe_local_with_timeout(sign_file, Duration::from_millis(60), move || {
+                c2.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+            .await
+            .unwrap_err();
+        assert!(second_err.to_string().contains("超时"));
+
+        let first_err = first.await.unwrap().unwrap_err();
+        assert!(first_err.to_string().contains("超时"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Even after both timed out, a third probe while the blocking call is still stuck must still coalesce
+        let c3 = Arc::clone(&calls);
+        let d3 = dispatcher.clone();
+        let third = tokio::spawn(async move {
+            d3.probe_local_with_timeout(sign_file, Duration::from_secs(2), move || {
+                c3.fetch_add(1, Ordering::SeqCst);
+                false
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Unblock the single in-flight probe; the waiting third caller should receive its result
+        let _ = release_tx.send(());
+        let third_res = third.await.unwrap().unwrap();
+        assert!(third_res.contains("本地标志文件正常"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Once finished, a new probe for the same sign_file executes freshly
+        let c4 = Arc::clone(&calls);
+        let fourth_res = dispatcher
+            .probe_local_with_timeout(sign_file, Duration::from_secs(1), move || {
+                c4.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+            .await
+            .unwrap();
+        assert!(fourth_res.contains("本地标志文件正常"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
