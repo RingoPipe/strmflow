@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { btnSecondaryCls } from '../UiPrimitives';
+import { copyToClipboard } from '../../utils/clipboard';
 
 /**
  * Reusable 10-per-batch SA email copy panel (comma-separated for instant paste into groups.google.com).
@@ -15,6 +16,19 @@ export function CopySaEmailsBox({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [copiedKey, setCopiedKey] = useState('');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
 
   const chunks = useMemo(() => {
     const out: string[][] = [];
@@ -25,12 +39,21 @@ export function CopySaEmailsBox({
   }, [emails]);
 
   const copyText = async (key: string, text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (!mountedRef.current) return;
+    if (ok) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
       setCopiedKey(key);
       notify('success', `已复制 ${label}`);
-      setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1800);
-    } catch {
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedKey((cur) => (cur === key ? '' : cur));
+        }
+      }, 1800);
+    } else {
       notify('error', '浏览器剪贴板写入失败，请手动选中文本框复制');
     }
   };

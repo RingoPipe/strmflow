@@ -25,6 +25,7 @@ import type {
 } from '../types';
 import { api } from '../api';
 import { getErrorMessage } from '../utils/error';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   DEFAULT_VIRTUAL_INITIAL_RECT,
   measureVirtualElement,
@@ -311,11 +312,11 @@ function LiveLogsView({
       return;
     }
     const text = filteredLogs.map(formatPlainLogLine).join('\n');
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       notify('success', `已复制 ${filteredLogs.length} 条日志`);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '复制日志失败'));
+    } else {
+      notify('error', '复制日志失败');
     }
   };
 

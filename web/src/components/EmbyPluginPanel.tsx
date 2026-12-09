@@ -15,7 +15,6 @@ import {
   FormRow,
   Modal,
   Panel,
-  PathRulesEditor,
   SecretInput,
   Switch,
   UnderlineTabs,
@@ -29,6 +28,7 @@ import {
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { PathRulesEditor } from './editors/RuleEditors';
 import { getErrorMessage } from '../utils/error';
 
 function generateRandomSecretHex(bytes = 16): string {

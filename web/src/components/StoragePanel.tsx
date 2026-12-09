@@ -8,8 +8,6 @@ import {
   FormRow,
   Modal,
   Panel,
-  PathRulesEditor,
-  RegexRulesEditor,
   SecretInput,
   Switch,
   UnderlineTabs,
@@ -23,6 +21,7 @@ import {
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { PathRulesEditor, RegexRulesEditor } from './editors/RuleEditors';
 import { getErrorMessage } from '../utils/error';
 
 export function StoragePanel({
