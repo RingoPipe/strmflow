@@ -26,7 +26,6 @@ import type {
   ModuleTabKey,
   OverviewResp,
   PendingApprovalBatch,
-  RealtimeLogEvent,
   SyncTask,
 } from '../types';
 import { api, withAuthToken } from '../api';
@@ -206,7 +205,6 @@ export function DashboardPanel({
   config: AppConfig;
   drives: DriveRecord[];
   tasks: SyncTask[];
-  logs: RealtimeLogEvent[];
   approvals: PendingApprovalBatch[];
   onNavigate: (tab: ModuleTabKey) => void;
   onRefreshAll: () => Promise<void>;
