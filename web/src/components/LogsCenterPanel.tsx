@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   Clock,
@@ -28,6 +28,7 @@ import {
   Modal,
   Panel,
   SearchField,
+  TabPanel,
   Toolbar,
   UnderlineTabs,
   btnGhostCls,
@@ -229,7 +230,13 @@ function LiveLogsView() {
         }
       />
 
-      <div className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5">
+      <div
+        role="log"
+        aria-live={paused ? 'off' : 'polite'}
+        aria-relevant="additions"
+        aria-label="实时运行日志"
+        className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5"
+      >
         {filteredLogs.length === 0 ? (
           <div className="py-16 text-center text-zinc-400">暂无日志</div>
         ) : (
@@ -280,6 +287,9 @@ function ExecutionRecordsView({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [recordTab, setRecordTab] = useState<'batches' | 'media'>('batches');
+  const recordsTabPrefix = useId();
+  const batchesPanelId = `${recordsTabPrefix}-panel-batches`;
+  const mediaPanelId = `${recordsTabPrefix}-panel-media`;
   const [history, setHistory] = useState<[string, SyncExecutionStats][]>([]);
   const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(null);
   const [onlyEffective, setOnlyEffective] = useState(true);
@@ -418,11 +428,23 @@ function ExecutionRecordsView({
 
         {/* 标签页切换：执行批次 vs 媒体变更明细 */}
         <UnderlineTabs
+          ariaLabel="执行记录视图"
+          idPrefix={recordsTabPrefix}
           active={recordTab}
           onChange={setRecordTab}
           tabs={[
-            { key: 'batches', label: '执行批次记录', count: filteredHistory.length },
-            { key: 'media', label: '媒体增删明细', count: allMediaActivities.length },
+            {
+              key: 'batches',
+              label: '执行批次记录',
+              count: filteredHistory.length,
+              panelId: batchesPanelId,
+            },
+            {
+              key: 'media',
+              label: '媒体增删明细',
+              count: allMediaActivities.length,
+              panelId: mediaPanelId,
+            },
           ]}
           right={
             <button type="button" onClick={loadRecords} className={btnSecondaryCls}>
@@ -432,7 +454,11 @@ function ExecutionRecordsView({
         />
 
         {recordTab === 'batches' ? (
-          <div className="space-y-4">
+          <TabPanel
+            id={batchesPanelId}
+            labelledBy={`${recordsTabPrefix}-tab-batches`}
+            className="space-y-4 focus:outline-none"
+          >
             <Toolbar
               left={
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -524,9 +550,16 @@ function ExecutionRecordsView({
                             </td>
 
                             <td className={`${tableTdCls} whitespace-nowrap`}>
-                              <div className="font-semibold text-slate-900 dark:text-zinc-100">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDetail({ ts, st });
+                                }}
+                                className="font-semibold text-left text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                              >
                                 {st.task_name}
-                              </div>
+                              </button>
                               <div className="mt-1">{modeBadge(st.mode, st.dry_run)}</div>
                             </td>
 
@@ -608,6 +641,7 @@ function ExecutionRecordsView({
                             <td className={stickyActionTdCls}>
                               <button
                                 type="button"
+                                aria-label={`查看 ${st.task_name} (${t.main}) 执行明细`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setDetail({ ts, st });
@@ -625,10 +659,14 @@ function ExecutionRecordsView({
                 </table>
               </div>
             </Panel>
-          </div>
+          </TabPanel>
         ) : (
           /* Tab 2: 媒体增删明细 */
-          <div className="space-y-4">
+          <TabPanel
+            id={mediaPanelId}
+            labelledBy={`${recordsTabPrefix}-tab-media`}
+            className="space-y-4 focus:outline-none"
+          >
             <Toolbar
               left={
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -774,7 +812,7 @@ function ExecutionRecordsView({
                 )}
               </div>
             </Panel>
-          </div>
+          </TabPanel>
         )}
 
         {detail && (

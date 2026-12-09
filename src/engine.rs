@@ -3351,32 +3351,13 @@ impl SyncCoordinator {
                 if need_sync_rclone {
                     // Run Rclone barrier wait + Alist refresh OUTSIDE `drive_locks` while ensuring
                     // Rclone barrier completes BEFORE local-mount tasks read from mount.
-                    let rc_logs = self
-                        .dispatcher
-                        .notify_rclone(
-                            &cfg.rclone_shared_mappings,
-                            &cfg.rclone_targets,
-                            &rclone_hints,
-                            true,
-                        )
-                        .await;
-                    let did_rclone = !rc_logs.is_empty();
-                    for msg in rc_logs {
-                        self.emit_log("INFO", "Rclone", msg);
-                    }
-                    if did_rclone && cfg.server.rclone_wait_seconds > 0 {
-                        tokio::time::sleep(Duration::from_secs(
-                            cfg.server.rclone_wait_seconds.min(120),
-                        ))
-                        .await;
-                    }
-                    for msg in self
-                        .dispatcher
-                        .notify_alist(&cfg.alist_targets, &alist_refresh_paths)
-                        .await
-                    {
-                        self.emit_log("INFO", "Alist", msg);
-                    }
+                    self.dispatch_rclone_and_alist_refresh(
+                        &cfg,
+                        &rclone_hints,
+                        &alist_refresh_paths,
+                        true,
+                    )
+                    .await;
                     // Verify cursor was not advanced by another sync before running local task apply.
                     let cur_token = self
                         .db
@@ -3573,25 +3554,13 @@ impl SyncCoordinator {
             drop(inc_guard.take());
 
             if deferred_rclone_alist {
-                let rc_logs = self
-                    .dispatcher
-                    .notify_rclone(
-                        &cfg.rclone_shared_mappings,
-                        &cfg.rclone_targets,
-                        &rclone_hints,
-                        false,
-                    )
-                    .await;
-                for msg in rc_logs {
-                    self.emit_log("INFO", "Rclone", msg);
-                }
-                for msg in self
-                    .dispatcher
-                    .notify_alist(&cfg.alist_targets, &alist_refresh_paths)
-                    .await
-                {
-                    self.emit_log("INFO", "Alist", msg);
-                }
+                self.dispatch_rclone_and_alist_refresh(
+                    &cfg,
+                    &rclone_hints,
+                    &alist_refresh_paths,
+                    false,
+                )
+                .await;
             }
 
             if !pending_downstream.is_empty() {
@@ -3611,6 +3580,46 @@ impl SyncCoordinator {
             ),
         );
         Ok(Vec::new())
+    }
+
+    async fn dispatch_rclone_and_alist_refresh(
+        &self,
+        cfg: &AppConfig,
+        rclone_hints: &[RcloneRefreshHint],
+        alist_refresh_paths: &[(String, bool)],
+        sync_barrier: bool,
+    ) {
+        let rclone_fut = async {
+            let rc_logs = self
+                .dispatcher
+                .notify_rclone(
+                    &cfg.rclone_shared_mappings,
+                    &cfg.rclone_targets,
+                    rclone_hints,
+                    sync_barrier,
+                )
+                .await;
+            let did_rclone = !rc_logs.is_empty();
+            for msg in rc_logs {
+                self.emit_log("INFO", "Rclone", msg);
+            }
+            if sync_barrier && did_rclone && cfg.server.rclone_wait_seconds > 0 {
+                tokio::time::sleep(Duration::from_secs(
+                    cfg.server.rclone_wait_seconds.min(120),
+                ))
+                .await;
+            }
+        };
+        let alist_fut = async {
+            for msg in self
+                .dispatcher
+                .notify_alist(&cfg.alist_targets, alist_refresh_paths)
+                .await
+            {
+                self.emit_log("INFO", "Alist", msg);
+            }
+        };
+        tokio::join!(rclone_fut, alist_fut);
     }
 
     #[cfg(test)]
@@ -13982,7 +13991,7 @@ mod tests {
         cfg.emby_webhook.sync_delete_enabled = true;
         db.save_config(&cfg).unwrap();
 
-        let acc = make_test_sa_account_with_token_uri("sa_full_conc", format!("{}/token", base_url));
+        let acc = make_test_sa_account_with_token_uri("sa_full_conc", String::new());
         db.upsert_account(&acc).unwrap();
 
         let drive = DriveRecord {
@@ -14089,6 +14098,9 @@ mod tests {
             GoogleDriveHub::new("", 20.0).unwrap(),
             IntegrationDispatcher::new().unwrap(),
         );
+        coord
+            .gdrive
+            .set_test_token_uri_override(format!("{}/token", base_url));
 
         let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let api_state = crate::api::ApiState {
@@ -14200,7 +14212,7 @@ mod tests {
         let (base_url, entered, release) = spawn_barrier_http_server().await;
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
-        let acc = make_test_sa_account_with_token_uri("sa_inc_narrow", format!("{}/token", base_url));
+        let acc = make_test_sa_account_with_token_uri("sa_inc_narrow", String::new());
         db.upsert_account(&acc).unwrap();
         let drive = DriveRecord {
             drive_id: "drv_inc_narrow".into(),
@@ -14229,6 +14241,9 @@ mod tests {
             GoogleDriveHub::new("", 20.0).unwrap(),
             IntegrationDispatcher::new().unwrap(),
         );
+        coord
+            .gdrive
+            .set_test_token_uri_override(format!("{}/token", base_url));
 
         let entered_wait = entered.notified();
         let coord_bg = coord.clone();
@@ -14840,5 +14855,158 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths() {
+        use axum::{http::StatusCode, routing::post, Router};
+
+        let _tmp_dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&_tmp_dir.path().join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let rclone_hits = Arc::new(AtomicUsize::new(0));
+        let alist_hits = Arc::new(AtomicUsize::new(0));
+        let both_in_flight = Arc::new(AtomicUsize::new(0));
+        let max_combined_in_flight = Arc::new(AtomicUsize::new(0));
+
+        let rc_hits_c = rclone_hits.clone();
+        let rc_cur = both_in_flight.clone();
+        let rc_max = max_combined_in_flight.clone();
+        let rc_app = Router::new().route(
+            "/vfs/refresh",
+            post(move || {
+                let h = rc_hits_c.clone();
+                let cur = rc_cur.clone();
+                let mx = rc_max.clone();
+                async move {
+                    let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let rc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rc_addr = rc_listener.local_addr().unwrap();
+        let rc_handle = tokio::spawn(async move {
+            let _ = axum::serve(rc_listener, rc_app).await;
+        });
+
+        let al_hits_c = alist_hits.clone();
+        let al_cur = both_in_flight.clone();
+        let al_max = max_combined_in_flight.clone();
+        let al_app = Router::new().route(
+            "/api/fs/list",
+            post(move || {
+                let h = al_hits_c.clone();
+                let cur = al_cur.clone();
+                let mx = al_max.clone();
+                async move {
+                    let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let al_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let al_addr = al_listener.local_addr().unwrap();
+        let al_handle = tokio::spawn(async move {
+            let _ = axum::serve(al_listener, al_app).await;
+        });
+
+        let mut cfg = AppConfig::default();
+        cfg.server.rclone_wait_seconds = 1;
+        cfg.rclone_targets.push(RcloneTarget {
+            id: "rc1".into(),
+            name: "RC-Barrier".into(),
+            enabled: true,
+            host: format!("http://{}", rc_addr),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 15,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+        cfg.alist_targets.push(AlistTarget {
+            id: "al1".into(),
+            name: "AL-Barrier".into(),
+            enabled: true,
+            host: format!("http://{}", al_addr),
+            token: String::new(),
+            timeout_seconds: 15,
+            regex_mappings: vec![],
+            mappings: vec![],
+        });
+
+        let hints = vec![RcloneRefreshHint {
+            path: "/Movies/Overlap (2026)/Overlap.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        }];
+        let alist_paths = vec![("/Movies/Overlap (2026)/Overlap.mkv".to_string(), false)];
+
+        // 1. Barrier path: hold drive_incremental_locks while drive_locks remains free,
+        //    and verify Rclone (180ms + 1000ms wait) overlaps with AList (350ms).
+        let inc_lock = coord.incremental_lock_for_drive("drv_overlap");
+        let inc_guard = inc_lock.lock().await;
+        assert!(coord.incremental_lock_for_drive("drv_overlap").try_lock().is_err());
+        assert!(coord.lock_for_drive("drv_overlap").try_lock().is_ok());
+
+        let t0 = Instant::now();
+        coord
+            .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, true)
+            .await;
+        let barrier_elapsed = t0.elapsed();
+        drop(inc_guard);
+
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(alist_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            max_combined_in_flight.load(Ordering::SeqCst),
+            2,
+            "barrier path must run notify_rclone and notify_alist concurrently"
+        );
+        assert!(
+            barrier_elapsed < Duration::from_millis(1520),
+            "barrier path must overlap AList (400ms) with Rclone (200ms) + 1s wait (<1.52s vs serial >=1.6s), took {:?}",
+            barrier_elapsed
+        );
+
+        // 2. Deferred path: verify Rclone (200ms) and AList (400ms) overlap without rclone_wait_seconds.
+        max_combined_in_flight.store(0, Ordering::SeqCst);
+        let t1 = Instant::now();
+        coord
+            .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, false)
+            .await;
+        let deferred_elapsed = t1.elapsed();
+
+        rc_handle.abort();
+        al_handle.abort();
+
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(alist_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            max_combined_in_flight.load(Ordering::SeqCst),
+            2,
+            "deferred path must run notify_rclone and notify_alist concurrently"
+        );
+        assert!(
+            deferred_elapsed < Duration::from_millis(550),
+            "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
+            deferred_elapsed
+        );
     }
 }

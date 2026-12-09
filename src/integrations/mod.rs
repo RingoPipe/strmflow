@@ -46,7 +46,11 @@ impl IntegrationDispatcher {
     #[allow(dead_code)]
     pub const MAX_RCLONE_REFRESH_DIRS: usize = rclone::MAX_RCLONE_REFRESH_DIRS;
     #[allow(dead_code)]
+    pub const MAX_CONCURRENT_RCLONE_TARGETS: usize = rclone::MAX_CONCURRENT_RCLONE_TARGETS;
+    #[allow(dead_code)]
     pub const MAX_ALIST_REFRESH_DIRS: usize = alist::MAX_ALIST_REFRESH_DIRS;
+    #[allow(dead_code)]
+    pub const MAX_CONCURRENT_ALIST_TARGETS: usize = alist::MAX_CONCURRENT_ALIST_TARGETS;
     #[allow(dead_code)]
     pub const CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE: usize = webhooks::CLOUDDRIVE2_WEBHOOK_CHUNK_SIZE;
     #[allow(dead_code)]
@@ -154,6 +158,10 @@ impl IntegrationDispatcher {
         full_refresh: bool,
     ) -> Result<String> {
         rclone::test_or_full_refresh_rclone(self, target, full_refresh).await
+    }
+
+    pub async fn full_refresh_rclone_targets(&self, targets: &[RcloneTarget]) -> Vec<String> {
+        rclone::full_refresh_rclone_targets(self, targets).await
     }
 
     #[allow(dead_code)]

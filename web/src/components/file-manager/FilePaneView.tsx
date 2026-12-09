@@ -11,6 +11,7 @@ export function FilePaneView(props: FilePaneProps) {
   return (
     <div
       onMouseDown={ctrl.onActivatePane}
+      onFocus={ctrl.onActivatePane}
       className={`relative flex flex-col rounded-xl border surface-card overflow-hidden min-w-0 transition-all duration-200 ${
         ctrl.dropHighlight?.targetKey === '__pane__'
           ? ctrl.dropHighlight.forbidden
@@ -33,7 +34,7 @@ export function FilePaneView(props: FilePaneProps) {
         isGdrive={ctrl.isGdrive}
         canTransferToPeer={ctrl.canTransferToPeer}
         peerLocation={ctrl.peerLocation}
-        onClose={() => ctrl.setCtxMenu(null)}
+        onClose={ctrl.closeContextMenu}
         onOpenEntry={ctrl.handleOpenEntry}
         onOpenSyncModal={() => ctrl.setShowSyncModal(true)}
         onOpenTransferPicker={(action) => ctrl.setTransferAction(action)}

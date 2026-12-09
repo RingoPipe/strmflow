@@ -1335,29 +1335,19 @@ fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_proxy_url_optional(field: &str, raw: &str) -> Result<(), String> {
+fn validate_proxy_url_optional(
+    field: &str,
+    raw: &str,
+    policy: &crate::outbound::OutboundPolicy,
+) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(());
     }
-    if trimmed.chars().any(|c| c.is_control()) {
-        return Err(format!("{} contains invalid control characters", field));
-    }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|_| format!("{} must be a valid proxy URL", field))?;
-    match parsed.scheme() {
-        "http" | "https" | "socks5" | "socks5h" => {}
-        scheme => {
-            return Err(format!(
-                "{} has unsupported proxy scheme '{}' (only http, https, socks5, socks5h are permitted)",
-                field, scheme
-            ));
-        }
-    }
-    if parsed.host_str().map(|h| h.trim().is_empty()).unwrap_or(true) {
-        return Err(format!("{} must include a valid host", field));
-    }
-    Ok(())
+    policy
+        .validate_proxy_url(trimmed)
+        .map(|_| ())
+        .map_err(|e| format!("{}: {}", field, e))
 }
 
 fn validate_safe_path_no_traversal(
@@ -1438,8 +1428,12 @@ fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
         return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
     }
 
+    let outbound_policy = crate::outbound::OutboundPolicy::from_config_and_env(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    );
     validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
-    validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url)?;
+    validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url, &outbound_policy)?;
     validate_strm_base_url_optional(
         "strm_defaults.default_cloud_base_url",
         &cfg.strm_defaults.default_cloud_base_url,
@@ -1590,7 +1584,12 @@ async fn put_config(
 
     st.coord
         .gdrive
-        .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
+        .reconfigure(
+            &cfg.google.proxy_url,
+            cfg.google.qps_limit,
+            cfg.server.block_private_outbound,
+            &cfg.server.outbound_allowlist,
+        )
         .map_err(internal_err)?;
     st.coord.dispatcher.update_outbound_policy(
         cfg.server.block_private_outbound,
@@ -2257,6 +2256,10 @@ async fn import_service_accounts(
 ) -> ApiResult<serde_json::Value> {
     let parsed = GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text)
         .map_err(internal_err)?;
+    for item in &parsed {
+        crate::models::validate_google_token_uri(&item.token_uri)
+            .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
+    }
     let existing_accounts = st.coord.db.list_accounts().map_err(internal_err)?;
     let prefix = req.name_prefix.trim();
 
@@ -4942,18 +4945,11 @@ async fn test_rclone_target(
 
 async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let mut results = Vec::new();
-    for rc in cfg.rclone_targets.iter().filter(|r| r.enabled) {
-        match st
-            .coord
-            .dispatcher
-            .test_or_full_refresh_rclone(rc, true)
-            .await
-        {
-            Ok(m) => results.push(m),
-            Err(e) => results.push(format!("Rclone [{}] 失败: {}", rc.name, e)),
-        }
-    }
+    let results = st
+        .coord
+        .dispatcher
+        .full_refresh_rclone_targets(&cfg.rclone_targets)
+        .await;
     if results.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "未配置任何已启用的 Rclone 实例"));
     }
@@ -7953,7 +7949,13 @@ mod tests {
     fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
         db.save_config(cfg).expect("save test config");
-        let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, 10.0).expect("init gdrive hub");
+        let gdrive = GoogleDriveHub::new_with_policy(
+            &cfg.google.proxy_url,
+            10.0,
+            cfg.server.block_private_outbound,
+            &cfg.server.outbound_allowlist,
+        )
+        .expect("init gdrive hub");
         let dispatcher = IntegrationDispatcher::new_with_policy(
             cfg.server.block_private_outbound,
             &cfg.server.outbound_allowlist,
@@ -11814,6 +11816,11 @@ mod tests {
             .expect("encode PKCS#8 PEM")
             .to_string();
 
+        state
+            .coord
+            .gdrive
+            .set_test_token_uri_override(format!("http://{}/token", addr));
+
         let account_count = POOL_ACCOUNT_TEST_CONCURRENCY + 8;
         let mut account_ids = Vec::with_capacity(account_count);
         for i in 0..account_count {
@@ -11828,7 +11835,7 @@ mod tests {
                 refresh_token: String::new(),
                 sa_private_key: pem.clone(),
                 sa_project_id: "proj-test".to_string(),
-                sa_token_uri: format!("http://{}/token", addr),
+                sa_token_uri: String::new(),
                 qps_limit: None,
                 enabled: true,
                 read_only_lock: true,
@@ -12923,5 +12930,368 @@ mod tests {
             .expect("import_existing_sqlite_tree must complete once permit is released")
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_action_rclone_full_refresh_runs_targets_in_parallel_and_preserves_order() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        let mut handles = Vec::new();
+        let delays_ms = [180u64, 30, 180];
+
+        for (idx, delay) in delays_ms.iter().copied().enumerate() {
+            let app = Router::new().route(
+                "/vfs/refresh",
+                post(move || async move {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    StatusCode::OK
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            handles.push(tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            }));
+            cfg.rclone_targets.push(RcloneTarget {
+                id: format!("api-rc-{}", idx),
+                name: format!("ApiRC-{}", idx),
+                enabled: true,
+                host: format!("http://{}", addr),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                clear_password: false,
+                timeout_seconds: 15,
+                wait_sync: true,
+                regex_mappings: vec![],
+                mappings: vec![],
+            });
+        }
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let t0 = std::time::Instant::now();
+        let Json(body) = action_rclone_full_refresh(State(state)).await.unwrap();
+        let elapsed = t0.elapsed();
+
+        for h in handles {
+            h.abort();
+        }
+
+        assert!(
+            elapsed < Duration::from_millis(320),
+            "action_rclone_full_refresh must run targets concurrently (<320ms vs serial >=390ms), took {:?}",
+            elapsed
+        );
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        for (idx, item) in results.iter().enumerate() {
+            let s = item.as_str().unwrap();
+            assert!(
+                s.contains(&format!("Rclone [ApiRC-{}]", idx)),
+                "expected ordered result at idx {}, got: {}",
+                idx,
+                s
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_import_sa_rejects_untrusted_token_uri_and_accepts_trusted() {
+        use rsa::pkcs8::EncodePrivateKey;
+        use rsa::RsaPrivateKey;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "sa-import-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state.clone());
+
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .expect("encode PKCS#8 PEM")
+            .to_string();
+
+        // 1. Disallowed token_uri values (loopback, private IP, cloud metadata, non-Google) must return 400
+        for bad_uri in [
+            "http://127.0.0.1:8080/token",
+            "https://127.0.0.1/token",
+            "http://10.0.0.1/token",
+            "http://192.168.1.50/token",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://evil.example.com/token",
+        ] {
+            let sa_json = json!({
+                "client_email": "bad-sa@demo.iam.gserviceaccount.com",
+                "private_key": pem,
+                "project_id": "proj-bad",
+                "token_uri": bad_uri,
+            })
+            .to_string();
+            let payload = json!({ "sa_json_text": sa_json });
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/accounts/import-sa")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, "Bearer sa-import-admin-token")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "POST /api/accounts/import-sa must reject token_uri '{}'",
+                bad_uri
+            );
+        }
+        assert!(
+            state.coord.db.list_accounts().unwrap().is_empty(),
+            "rejected SA imports must not persist any accounts"
+        );
+
+        // 2. Empty and trusted Google OAuth token_uri values must succeed
+        let trusted_batch = json!([
+            {
+                "client_email": "sa-empty@demo.iam.gserviceaccount.com",
+                "private_key": pem,
+                "project_id": "proj-ok",
+                "token_uri": ""
+            },
+            {
+                "client_email": "sa-oauth2@demo.iam.gserviceaccount.com",
+                "private_key": pem,
+                "project_id": "proj-ok",
+                "token_uri": "https://oauth2.googleapis.com/token"
+            },
+            {
+                "client_email": "sa-legacy@demo.iam.gserviceaccount.com",
+                "private_key": pem,
+                "project_id": "proj-ok",
+                "token_uri": "https://accounts.google.com/o/oauth2/token"
+            }
+        ])
+        .to_string();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/accounts/import-sa")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer sa-import-admin-token")
+                    .body(Body::from(json!({ "sa_json_text": trusted_batch }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        assert_eq!(body["created"], 3);
+        assert_eq!(state.coord.db.list_accounts().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_put_config_enforces_outbound_policy_on_google_proxy_url() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut base_cfg = AppConfig::default();
+        base_cfg.auth.enabled = true;
+        base_cfg.auth.api_token = "proxy-policy-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &base_cfg);
+        let app = build_router(state.clone());
+
+        // 1. Cloud metadata proxy URLs are rejected unconditionally even when block_private_outbound is false
+        for bad_proxy in [
+            "http://169.254.169.254:80",
+            "socks5://169.254.169.254:1080",
+            "http://[fd00:ec2::254]:80",
+            "http://metadata.google.internal:80",
+        ] {
+            let mut cfg = base_cfg.clone();
+            cfg.server.block_private_outbound = false;
+            cfg.google.proxy_url = bad_proxy.to_string();
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/config")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, "Bearer proxy-policy-admin-token")
+                        .body(Body::from(serde_json::to_vec(&cfg).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "PUT /api/config must unconditionally reject metadata proxy '{}'",
+                bad_proxy
+            );
+        }
+
+        // 2. Strict mode rejects loopback and private-IP proxy URLs unless allowlisted
+        for strict_bad_proxy in [
+            "http://127.0.0.1:7890",
+            "http://localhost:7890",
+            "http://10.0.0.1:7890",
+            "socks5h://192.168.1.10:1080",
+        ] {
+            let mut cfg = base_cfg.clone();
+            cfg.server.block_private_outbound = true;
+            cfg.server.outbound_allowlist.clear();
+            cfg.google.proxy_url = strict_bad_proxy.to_string();
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/config")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, "Bearer proxy-policy-admin-token")
+                        .body(Body::from(serde_json::to_vec(&cfg).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "PUT /api/config in strict mode must reject proxy '{}'",
+                strict_bad_proxy
+            );
+        }
+
+        // 3. Strict mode accepts explicitly allowlisted private proxy URL
+        let mut allowed_cfg = base_cfg.clone();
+        allowed_cfg.server.block_private_outbound = true;
+        allowed_cfg.server.outbound_allowlist = vec!["192.168.1.10".to_string()];
+        allowed_cfg.google.proxy_url = "socks5h://192.168.1.10:1080".to_string();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer proxy-policy-admin-token")
+                    .body(Body::from(serde_json::to_vec(&allowed_cfg).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_pool_probe_api_omits_upstream_token_error_body() {
+        use axum::routing::post;
+        use rsa::pkcs8::EncodePrivateKey;
+        use rsa::RsaPrivateKey;
+        use tower::ServiceExt;
+
+        let mock_router = Router::new().route(
+            "/token",
+            post(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"error":"invalid_grant","secret_leak":"UPSTREAM_SENSITIVE_BODY_MARKER"}"#,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock token server");
+        let addr = listener.local_addr().expect("mock token server addr");
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "redact-probe-token".into();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        state
+            .coord
+            .gdrive
+            .set_test_token_uri_override(format!("http://{}/token", addr));
+
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .expect("encode PKCS#8 PEM")
+            .to_string();
+
+        let acc = GoogleAccount {
+            id: "sa-redact-api".to_string(),
+            name: "SA Redact API".to_string(),
+            email: "sa-redact@demo.iam.gserviceaccount.com".to_string(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: pem,
+            sa_project_id: "proj-redact".to_string(),
+            sa_token_uri: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            oauth_scopes: String::new(),
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_account(&acc).unwrap();
+        let pool = AccountPool {
+            id: "pool-redact-api".to_string(),
+            name: "Redact Pool".to_string(),
+            description: String::new(),
+            account_ids: vec![acc.id.clone()],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 30,
+            created_at: Utc::now(),
+        };
+        state.coord.db.upsert_pool(&pool).unwrap();
+
+        let app = build_router(state.clone());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pools/pool-redact-api/test")
+                    .header(header::AUTHORIZATION, "Bearer redact-probe-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_json_body(resp).await;
+        let body_str = body.to_string();
+        assert_eq!(body["ok_count"], 0);
+        assert!(
+            body_str.contains("401"),
+            "pool probe error should preserve HTTP 401 status: {}",
+            body_str
+        );
+        assert!(
+            !body_str.contains("UPSTREAM_SENSITIVE_BODY_MARKER"),
+            "API response must not leak raw upstream token response body: {}",
+            body_str
+        );
+
+        server_handle.abort();
     }
 }

@@ -153,7 +153,7 @@ describe('TasksPanel interactive flows', () => {
 
     // Open Dry-Run dropdown menu and trigger dry-run incremental sync
     await user.click(screen.getByRole('button', { name: /演练/ }));
-    await user.click(screen.getByRole('button', { name: /演练 · 增量变更/ }));
+    await user.click(screen.getByRole('menuitem', { name: /演练 · 增量变更/ }));
 
     expect(await screen.findByText('运行结果 - 4K Movies (演练)')).toBeInTheDocument();
     expect(calls[1].body).toEqual({
