@@ -292,17 +292,36 @@ pub fn optimize_deep_refresh_paths(
     kept
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct WeChatTokenKey {
     proxy: String,
     corpid: String,
     appsecret: String,
 }
 
-#[derive(Clone, Debug)]
+impl std::fmt::Debug for WeChatTokenKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeChatTokenKey")
+            .field("proxy", &self.proxy)
+            .field("corpid", &self.corpid)
+            .field("appsecret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 struct CachedWeChatToken {
     access_token: String,
     expires_at: Instant,
+}
+
+impl std::fmt::Debug for CachedWeChatToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedWeChatToken")
+            .field("access_token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 type LocalProbeResult = std::result::Result<bool, String>;
@@ -338,6 +357,7 @@ pub struct IntegrationDispatcher {
     in_flight_local_probes: InFlightLocalProbes,
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     wechat_token_cache: Arc<RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
+    wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
     #[cfg(test)]
     telegram_api_base: Option<String>,
 }
@@ -350,6 +370,7 @@ impl IntegrationDispatcher {
     const MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET: usize = 4;
     const WECHAT_TOKEN_REFRESH_MARGIN_SECS: u64 = 300;
     const WECHAT_TOKEN_DEFAULT_EXPIRES_IN_SECS: u64 = 7200;
+    const WECHAT_TOKEN_CACHE_MAX_ENTRIES: usize = 64;
 
     #[allow(dead_code)]
     pub fn new() -> Result<Self> {
@@ -375,6 +396,7 @@ impl IntegrationDispatcher {
             in_flight_local_probes: Arc::new(Mutex::new(HashMap::new())),
             outbound_policy,
             wechat_token_cache: Arc::new(RwLock::new(HashMap::new())),
+            wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             telegram_api_base: None,
         })
@@ -1103,67 +1125,75 @@ impl IntegrationDispatcher {
         }
 
         let raw_event_count = events.len();
-        let per_server_logs: Vec<Vec<String>> = stream::iter(server_jobs)
-            .map(|(srv, updates, optimized_deep)| async move {
-                let mut srv_logs = Vec::new();
+        let mut per_server_logs: Vec<(usize, Vec<String>)> =
+            stream::iter(server_jobs.into_iter().enumerate())
+                .map(|(srv_idx, (srv, updates, optimized_deep))| async move {
+                    let mut srv_logs = Vec::new();
 
-                // Honor Symedia's `time_delay` (通知延迟秒数) concurrently per server
-                if srv.time_delay > 0 {
-                    tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
-                }
-
-                if !updates.is_empty() {
-                    let url = format!(
-                        "{}/emby/Library/Media/Updated?api_key={}",
-                        srv.host.trim_end_matches('/'),
-                        srv.api_key.trim()
-                    );
-                    if let Err(e) = self.validate_outbound_url(&url) {
-                        srv_logs.push(format!("Emby [{}] URL 校验失败: {}", srv.name, e));
-                        return srv_logs;
+                    // Honor Symedia's `time_delay` (通知延迟秒数) concurrently per server
+                    if srv.time_delay > 0 {
+                        tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
                     }
-                    match self
-                        .lan_client
-                        .post(&url)
-                        .json(&json!({ "Updates": updates }))
-                        .send()
-                        .await
-                    {
-                        Ok(r) if r.status().is_success() => {
-                            srv_logs.push(format!(
-                                "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
-                                srv.name,
-                                updates.len(),
-                                raw_event_count,
-                                srv.time_delay
-                            ));
+
+                    if !updates.is_empty() {
+                        let url = format!(
+                            "{}/emby/Library/Media/Updated?api_key={}",
+                            srv.host.trim_end_matches('/'),
+                            srv.api_key.trim()
+                        );
+                        if let Err(e) = self.validate_outbound_url(&url) {
+                            srv_logs.push(format!("Emby [{}] URL 校验失败: {}", srv.name, e));
+                            return (srv_idx, srv_logs);
                         }
-                        Ok(r) => srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
-                        Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
+                        match self
+                            .lan_client
+                            .post(&url)
+                            .json(&json!({ "Updates": updates }))
+                            .send()
+                            .await
+                        {
+                            Ok(r) if r.status().is_success() => {
+                                srv_logs.push(format!(
+                                    "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                                    srv.name,
+                                    updates.len(),
+                                    raw_event_count,
+                                    srv.time_delay
+                                ));
+                            }
+                            Ok(r) => {
+                                srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status()))
+                            }
+                            Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
+                        }
                     }
-                }
 
-                if !optimized_deep.is_empty() {
-                    let srv_ref = &srv;
-                    let deep_logs: Vec<Option<String>> = stream::iter(optimized_deep)
-                        .map(|p| async move {
-                            self.force_refresh_single_server(srv_ref, &p, true, false)
-                                .await
-                                .ok()
-                        })
-                        .buffered(Self::MAX_CONCURRENT_EMBY_DEEP_REFRESHES)
-                        .collect()
-                        .await;
-                    srv_logs.extend(deep_logs.into_iter().flatten());
-                }
+                    if !optimized_deep.is_empty() {
+                        let srv_ref = &srv;
+                        let mut deep_logs: Vec<(usize, Option<String>)> =
+                            stream::iter(optimized_deep.into_iter().enumerate())
+                                .map(|(deep_idx, p)| async move {
+                                    let res = self
+                                        .force_refresh_single_server(srv_ref, &p, true, false)
+                                        .await
+                                        .ok();
+                                    (deep_idx, res)
+                                })
+                                .buffer_unordered(Self::MAX_CONCURRENT_EMBY_DEEP_REFRESHES)
+                                .collect()
+                                .await;
+                        deep_logs.sort_by_key(|(idx, _)| *idx);
+                        srv_logs.extend(deep_logs.into_iter().filter_map(|(_, msg)| msg));
+                    }
 
-                srv_logs
-            })
-            .buffered(Self::MAX_CONCURRENT_EMBY_SERVERS)
-            .collect()
-            .await;
+                    (srv_idx, srv_logs)
+                })
+                .buffer_unordered(Self::MAX_CONCURRENT_EMBY_SERVERS)
+                .collect()
+                .await;
 
-        for srv_logs in per_server_logs {
+        per_server_logs.sort_by_key(|(idx, _)| *idx);
+        for (_, srv_logs) in per_server_logs {
             logs.extend(srv_logs);
         }
         logs
@@ -1862,70 +1892,85 @@ impl IntegrationDispatcher {
             hook_jobs.push((hook.clone(), payloads));
         }
 
-        let per_hook_logs: Vec<Vec<String>> = stream::iter(hook_jobs)
-            .map(|(hook, payloads)| async move {
-                let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
-                let total_batches = payloads.len();
-                let hook_ref = &hook;
-                stream::iter(payloads.into_iter().enumerate())
-                    .map(|(batch_idx, body_bytes)| async move {
-                        let mut req = self
-                            .lan_client
-                            .post(hook_ref.url.trim())
-                            .timeout(timeout)
-                            .header("Content-Type", "application/json")
-                            .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
+        let mut per_hook_logs: Vec<(usize, Vec<String>)> =
+            stream::iter(hook_jobs.into_iter().enumerate())
+                .map(|(hook_idx, (hook, payloads))| async move {
+                    let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
+                    let total_batches = payloads.len();
+                    let hook_ref = &hook;
+                    let mut batch_logs: Vec<(usize, String)> =
+                        stream::iter(payloads.into_iter().enumerate())
+                            .map(|(batch_idx, body_bytes)| async move {
+                                let mut req = self
+                                    .lan_client
+                                    .post(hook_ref.url.trim())
+                                    .timeout(timeout)
+                                    .header("Content-Type", "application/json")
+                                    .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
 
-                        for (hk, hv) in &hook_ref.headers {
-                            if !hk.trim().is_empty() {
-                                req = req.header(hk.trim(), hv.trim());
-                            }
-                        }
-                        if !hook_ref.secret.trim().is_empty() {
-                            if let Ok(mut mac) =
-                                HmacSha256::new_from_slice(hook_ref.secret.as_bytes())
-                            {
-                                mac.update(&body_bytes);
-                                let sig = mac
-                                    .finalize()
-                                    .into_bytes()
-                                    .iter()
-                                    .map(|b| format!("{:02x}", b))
-                                    .collect::<String>();
-                                req = req.header("X-StrmFlow-Signature", format!("sha256={}", sig));
-                            }
-                        }
+                                for (hk, hv) in &hook_ref.headers {
+                                    if !hk.trim().is_empty() {
+                                        req = req.header(hk.trim(), hv.trim());
+                                    }
+                                }
+                                if !hook_ref.secret.trim().is_empty() {
+                                    if let Ok(mut mac) =
+                                        HmacSha256::new_from_slice(hook_ref.secret.as_bytes())
+                                    {
+                                        mac.update(&body_bytes);
+                                        let sig = mac
+                                            .finalize()
+                                            .into_bytes()
+                                            .iter()
+                                            .map(|b| format!("{:02x}", b))
+                                            .collect::<String>();
+                                        req = req.header(
+                                            "X-StrmFlow-Signature",
+                                            format!("sha256={}", sig),
+                                        );
+                                    }
+                                }
 
-                        let batch_suffix = if total_batches > 1 {
-                            format!(" (批次 {}/{})", batch_idx + 1, total_batches)
-                        } else {
-                            String::new()
-                        };
-                        match req.body(body_bytes).send().await {
-                            Ok(r) if r.status().is_success() => {
-                                format!("下游管道 [{}] 投递成功{}", hook_ref.name, batch_suffix)
-                            }
-                            Ok(r) => format!(
-                                "下游管道 [{}] HTTP {}{}",
-                                hook_ref.name,
-                                r.status(),
-                                batch_suffix
-                            ),
-                            Err(e) => format!(
-                                "下游管道 [{}] 异常{}: {}",
-                                hook_ref.name, batch_suffix, e
-                            ),
-                        }
-                    })
-                    .buffered(Self::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET)
-                    .collect::<Vec<String>>()
-                    .await
-            })
-            .buffered(Self::MAX_CONCURRENT_WEBHOOK_TARGETS)
-            .collect()
-            .await;
+                                let batch_suffix = if total_batches > 1 {
+                                    format!(" (批次 {}/{})", batch_idx + 1, total_batches)
+                                } else {
+                                    String::new()
+                                };
+                                let msg = match req.body(body_bytes).send().await {
+                                    Ok(r) if r.status().is_success() => {
+                                        format!(
+                                            "下游管道 [{}] 投递成功{}",
+                                            hook_ref.name, batch_suffix
+                                        )
+                                    }
+                                    Ok(r) => format!(
+                                        "下游管道 [{}] HTTP {}{}",
+                                        hook_ref.name,
+                                        r.status(),
+                                        batch_suffix
+                                    ),
+                                    Err(e) => format!(
+                                        "下游管道 [{}] 异常{}: {}",
+                                        hook_ref.name, batch_suffix, e
+                                    ),
+                                };
+                                (batch_idx, msg)
+                            })
+                            .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_BATCHES_PER_TARGET)
+                            .collect()
+                            .await;
+                    batch_logs.sort_by_key(|(idx, _)| *idx);
+                    (
+                        hook_idx,
+                        batch_logs.into_iter().map(|(_, msg)| msg).collect(),
+                    )
+                })
+                .buffer_unordered(Self::MAX_CONCURRENT_WEBHOOK_TARGETS)
+                .collect()
+                .await;
 
-        for hook_logs in per_hook_logs {
+        per_hook_logs.sort_by_key(|(idx, _)| *idx);
+        for (_, hook_logs) in per_hook_logs {
             logs.extend(hook_logs);
         }
         logs
@@ -2125,7 +2170,8 @@ impl IntegrationDispatcher {
                 "disable_web_page_preview": true
             }))
             .send()
-            .await?;
+            .await
+            .map_err(|e| anyhow!("Telegram 请求失败: {}", e.without_url()))?;
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -2139,13 +2185,55 @@ impl IntegrationDispatcher {
         Ok("Telegram 消息推送成功".to_string())
     }
 
-    fn invalidate_wechat_token(&self, proxy: &str, corpid: &str, appsecret: &str) {
+    fn get_wechat_token_lock(&self, key: &WeChatTokenKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.wechat_token_locks.lock();
+        if locks.len() >= Self::WECHAT_TOKEN_CACHE_MAX_ENTRIES {
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        Arc::clone(
+            locks
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    fn read_cached_wechat_token(
+        &self,
+        key: &WeChatTokenKey,
+        failed_token: Option<&str>,
+    ) -> Option<String> {
+        let now = Instant::now();
+        let guard = self.wechat_token_cache.read();
+        guard.get(key).and_then(|entry| {
+            if now < entry.expires_at
+                && failed_token.map_or(true, |failed| entry.access_token != failed)
+            {
+                Some(entry.access_token.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn invalidate_wechat_token(
+        &self,
+        proxy: &str,
+        corpid: &str,
+        appsecret: &str,
+        failed_token: &str,
+    ) {
         let key = WeChatTokenKey {
             proxy: proxy.to_string(),
             corpid: corpid.to_string(),
             appsecret: appsecret.to_string(),
         };
-        self.wechat_token_cache.write().remove(&key);
+        let mut guard = self.wechat_token_cache.write();
+        if guard
+            .get(&key)
+            .is_some_and(|entry| entry.access_token == failed_token)
+        {
+            guard.remove(&key);
+        }
     }
 
     async fn get_wechat_access_token(
@@ -2153,7 +2241,7 @@ impl IntegrationDispatcher {
         proxy: &str,
         corpid: &str,
         appsecret: &str,
-        force_refresh: bool,
+        failed_token: Option<&str>,
     ) -> Result<String> {
         let key = WeChatTokenKey {
             proxy: proxy.to_string(),
@@ -2164,20 +2252,15 @@ impl IntegrationDispatcher {
         let tok_url = format!("{}/cgi-bin/gettoken", proxy);
         self.validate_outbound_url(&tok_url)?;
 
-        if !force_refresh {
-            let cached = {
-                let guard = self.wechat_token_cache.read();
-                guard.get(&key).and_then(|entry| {
-                    if Instant::now() < entry.expires_at {
-                        Some(entry.access_token.clone())
-                    } else {
-                        None
-                    }
-                })
-            };
-            if let Some(token) = cached {
-                return Ok(token);
-            }
+        if let Some(token) = self.read_cached_wechat_token(&key, failed_token) {
+            return Ok(token);
+        }
+
+        let key_lock = self.get_wechat_token_lock(&key);
+        let _flight_guard = key_lock.lock().await;
+
+        if let Some(token) = self.read_cached_wechat_token(&key, failed_token) {
+            return Ok(token);
         }
 
         let tok_resp = self
@@ -2185,7 +2268,8 @@ impl IntegrationDispatcher {
             .get(&tok_url)
             .query(&[("corpid", corpid), ("corpsecret", appsecret)])
             .send()
-            .await?;
+            .await
+            .map_err(|e| anyhow!("获取企微 access_token 请求失败: {}", e.without_url()))?;
         let tok_status = tok_resp.status();
         let tok_body = tok_resp.text().await.unwrap_or_default();
         if !tok_status.is_success() {
@@ -2233,8 +2317,21 @@ impl IntegrationDispatcher {
             .unwrap_or(Self::WECHAT_TOKEN_DEFAULT_EXPIRES_IN_SECS);
         let effective_ttl = expires_in_secs.saturating_sub(Self::WECHAT_TOKEN_REFRESH_MARGIN_SECS);
         if effective_ttl > 0 {
-            let expires_at = Instant::now() + Duration::from_secs(effective_ttl);
+            let now = Instant::now();
+            let expires_at = now + Duration::from_secs(effective_ttl);
             let mut guard = self.wechat_token_cache.write();
+            guard.retain(|_, entry| now < entry.expires_at);
+            while !guard.contains_key(&key) && guard.len() >= Self::WECHAT_TOKEN_CACHE_MAX_ENTRIES {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.expires_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                } else {
+                    break;
+                }
+            }
             guard.insert(
                 key,
                 CachedWeChatToken {
@@ -2257,21 +2354,19 @@ impl IntegrationDispatcher {
             if wc.bot_webhook_key.trim().is_empty() {
                 bail!("未填写企业微信群机器人 Webhook Key");
             }
-            let url = format!(
-                "{}/cgi-bin/webhook/send?key={}",
-                proxy,
-                wc.bot_webhook_key.trim()
-            );
+            let url = format!("{}/cgi-bin/webhook/send", proxy);
             self.validate_outbound_url(&url)?;
             let r = self
                 .lan_client
                 .post(&url)
+                .query(&[("key", wc.bot_webhook_key.trim())])
                 .json(&json!({
                     "msgtype": "text",
                     "text": { "content": text }
                 }))
                 .send()
-                .await?;
+                .await
+                .map_err(|e| anyhow!("企微机器人请求失败: {}", e.without_url()))?;
             let status = r.status();
             let body = r.text().await.unwrap_or_default();
             if !status.is_success() {
@@ -2318,7 +2413,7 @@ impl IntegrationDispatcher {
         self.validate_outbound_url(&send_url)?;
 
         let mut access_token = self
-            .get_wechat_access_token(proxy, corpid, appsecret, false)
+            .get_wechat_access_token(proxy, corpid, appsecret, None)
             .await?;
 
         for attempt in 0..2 {
@@ -2333,7 +2428,8 @@ impl IntegrationDispatcher {
                     "text": { "content": text }
                 }))
                 .send()
-                .await?;
+                .await
+                .map_err(|e| anyhow!("企微消息请求失败: {}", e.without_url()))?;
             let send_status = send_resp.status();
             let send_body = send_resp.text().await.unwrap_or_default();
             if !send_status.is_success() {
@@ -2359,11 +2455,11 @@ impl IntegrationDispatcher {
             if errcode == 0 {
                 return Ok("企业微信应用消息推送成功".to_string());
             }
-            if matches!(errcode, 40014 | 42001) {
-                self.invalidate_wechat_token(proxy, corpid, appsecret);
+            if matches!(errcode, 40001 | 40014 | 42001) {
+                self.invalidate_wechat_token(proxy, corpid, appsecret, &access_token);
                 if attempt == 0 {
                     access_token = self
-                        .get_wechat_access_token(proxy, corpid, appsecret, true)
+                        .get_wechat_access_token(proxy, corpid, appsecret, Some(&access_token))
                         .await?;
                     continue;
                 }
@@ -4290,6 +4386,292 @@ mod tests {
             hits_after_first + 1,
             "token with expires_in <= 300s must not be reused from cache"
         );
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_wechat_security_no_secret_leak_in_errors_or_debug() {
+        // 1. Redacted Debug on cache key and cached token
+        let key = WeChatTokenKey {
+            proxy: "https://qyapi.weixin.qq.com".into(),
+            corpid: "corp-debug".into(),
+            appsecret: "SUPER_SECRET_APPSECRET_999".into(),
+        };
+        let key_dbg = format!("{:?}", key);
+        assert!(
+            !key_dbg.contains("SUPER_SECRET_APPSECRET_999"),
+            "WeChatTokenKey Debug must not leak appsecret: {}",
+            key_dbg
+        );
+        assert!(key_dbg.contains("[REDACTED]"));
+
+        let cached = CachedWeChatToken {
+            access_token: "SUPER_SECRET_ACCESS_TOKEN_888".into(),
+            expires_at: Instant::now() + Duration::from_secs(600),
+        };
+        let cached_dbg = format!("{:?}", cached);
+        assert!(
+            !cached_dbg.contains("SUPER_SECRET_ACCESS_TOKEN_888"),
+            "CachedWeChatToken Debug must not leak access_token: {}",
+            cached_dbg
+        );
+        assert!(cached_dbg.contains("[REDACTED]"));
+
+        // Bind and immediately drop a TCP listener to get a guaranteed-refused local port
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let dead_base = format!("http://{}", closed_addr);
+
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_telegram_api_base(dead_base.clone());
+
+        // 2. get_wechat_access_token transport error must not leak corpsecret
+        let mut wc = WeChatChannelConfig::default();
+        wc.enabled = true;
+        wc.mode = "app".into();
+        wc.corpid = "corp-leak".into();
+        wc.appsecret = "SECRET_CORPSECRET_XYZ".into();
+        wc.proxy_url = dead_base.clone();
+
+        let err = dispatcher
+            .send_wechat(&wc, "hello")
+            .await
+            .expect_err("dead port must fail");
+        let err_str = err.to_string();
+        assert!(
+            !err_str.contains("SECRET_CORPSECRET_XYZ"),
+            "gettoken transport error leaked corpsecret: {}",
+            err_str
+        );
+
+        // 3. send_wechat message/send transport error must not leak access_token
+        dispatcher.wechat_token_cache.write().insert(
+            WeChatTokenKey {
+                proxy: dead_base.clone(),
+                corpid: "corp-leak".into(),
+                appsecret: "SECRET_CORPSECRET_XYZ".into(),
+            },
+            CachedWeChatToken {
+                access_token: "SECRET_ACCESS_TOKEN_ABC".into(),
+                expires_at: Instant::now() + Duration::from_secs(600),
+            },
+        );
+        let send_err = dispatcher
+            .send_wechat(&wc, "hello")
+            .await
+            .expect_err("dead port must fail");
+        let send_err_str = send_err.to_string();
+        assert!(
+            !send_err_str.contains("SECRET_ACCESS_TOKEN_ABC"),
+            "message/send transport error leaked access_token: {}",
+            send_err_str
+        );
+
+        // 4. webhook_bot transport error must not leak bot_webhook_key
+        let mut bot_wc = WeChatChannelConfig::default();
+        bot_wc.enabled = true;
+        bot_wc.mode = "webhook_bot".into();
+        bot_wc.bot_webhook_key = "SECRET_WEBHOOK_BOT_KEY_777".into();
+        bot_wc.proxy_url = dead_base.clone();
+        let bot_err = dispatcher
+            .send_wechat(&bot_wc, "hello")
+            .await
+            .expect_err("dead port must fail");
+        let bot_err_str = bot_err.to_string();
+        assert!(
+            !bot_err_str.contains("SECRET_WEBHOOK_BOT_KEY_777"),
+            "webhook_bot transport error leaked key: {}",
+            bot_err_str
+        );
+
+        // 5. Telegram transport error must not leak bot_token
+        let mut tg = TelegramChannelConfig::default();
+        tg.enabled = true;
+        tg.bot_token = "SECRET_TELEGRAM_BOT_TOKEN_555".into();
+        tg.chat_id = "12345".into();
+        let tg_err = dispatcher
+            .send_telegram(&dispatcher.lan_client, &tg, "hello")
+            .await
+            .expect_err("dead port must fail");
+        let tg_err_str = tg_err.to_string();
+        assert!(
+            !tg_err_str.contains("SECRET_TELEGRAM_BOT_TOKEN_555"),
+            "Telegram transport error leaked bot_token: {}",
+            tg_err_str
+        );
+    }
+
+    #[tokio::test]
+    async fn test_wechat_token_cache_single_flight_compare_and_evict_40001_and_bounding() {
+        use axum::{
+            extract::Query,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let send_hits = Arc::new(AtomicUsize::new(0));
+        let min_valid_token_gen = Arc::new(AtomicUsize::new(1));
+
+        let app = Router::new()
+            .route(
+                "/cgi-bin/gettoken",
+                get({
+                    let h = token_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        let n = h.fetch_add(1, Ordering::SeqCst) + 1;
+                        Json(json!({
+                            "errcode": 0,
+                            "errmsg": "ok",
+                            "access_token": format!("tok-gen-{}", n),
+                            "expires_in": 7200
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/cgi-bin/message/send",
+                post({
+                    let h = send_hits.clone();
+                    let min_gen = min_valid_token_gen.clone();
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        let tok = q.get("access_token").cloned().unwrap_or_default();
+                        let gen = tok
+                            .strip_prefix("tok-gen-")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if gen < min_gen.load(Ordering::SeqCst) {
+                            Json(json!({ "errcode": 40001, "errmsg": "invalid credential" }))
+                        } else {
+                            Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{}", addr);
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let mut wc = WeChatChannelConfig::default();
+        wc.enabled = true;
+        wc.mode = "app".into();
+        wc.corpid = "corp-sf".into();
+        wc.appsecret = "sec-sf".into();
+        wc.agentid = "1000002".into();
+        wc.proxy_url = base_url.clone();
+
+        // 1. Cold-cache single-flight: 6 concurrent sends must trigger only 1 /cgi-bin/gettoken call
+        let mut futs = Vec::new();
+        for i in 0..6 {
+            let d = dispatcher.clone();
+            let w = wc.clone();
+            futs.push(tokio::spawn(async move {
+                d.send_wechat(&w, &format!("msg-{}", i)).await
+            }));
+        }
+        for f in futs {
+            assert_eq!(f.await.unwrap().unwrap(), "企业微信应用消息推送成功");
+        }
+        assert_eq!(
+            token_hits.load(Ordering::SeqCst),
+            1,
+            "6 concurrent cold sends must single-flight to exactly 1 gettoken call"
+        );
+        assert_eq!(send_hits.load(Ordering::SeqCst), 6);
+
+        // 2. Compare-and-evict: stale token must NOT evict newer cached token
+        dispatcher.invalidate_wechat_token(&base_url, "corp-sf", "sec-sf", "tok-gen-0");
+        assert!(
+            dispatcher
+                .wechat_token_cache
+                .read()
+                .contains_key(&WeChatTokenKey {
+                    proxy: base_url.clone(),
+                    corpid: "corp-sf".into(),
+                    appsecret: "sec-sf".into(),
+                }),
+            "invalidate_wechat_token must not evict a newer token"
+        );
+
+        // 3. Concurrent errcode 40001 (superseded token): 4 concurrent sends fail with 40001
+        //    and single-flight refresh to tok-gen-2 with exactly 1 additional gettoken call.
+        min_valid_token_gen.store(2, Ordering::SeqCst);
+        let mut retry_futs = Vec::new();
+        for i in 0..4 {
+            let d = dispatcher.clone();
+            let w = wc.clone();
+            retry_futs.push(tokio::spawn(async move {
+                d.send_wechat(&w, &format!("retry-40001-{}", i)).await
+            }));
+        }
+        for f in retry_futs {
+            assert_eq!(f.await.unwrap().unwrap(), "企业微信应用消息推送成功");
+        }
+        assert_eq!(
+            token_hits.load(Ordering::SeqCst),
+            2,
+            "4 concurrent 40001 retries must single-flight to exactly 1 additional gettoken call"
+        );
+
+        // 4. Cache pruning & bounding: expired entries are pruned and live entries stay <= MAX
+        {
+            let mut guard = dispatcher.wechat_token_cache.write();
+            guard.insert(
+                WeChatTokenKey {
+                    proxy: base_url.clone(),
+                    corpid: "expired-corp".into(),
+                    appsecret: "expired-sec".into(),
+                },
+                CachedWeChatToken {
+                    access_token: "tok-expired".into(),
+                    expires_at: Instant::now() - Duration::from_secs(10),
+                },
+            );
+            for i in 0..IntegrationDispatcher::WECHAT_TOKEN_CACHE_MAX_ENTRIES {
+                guard.insert(
+                    WeChatTokenKey {
+                        proxy: base_url.clone(),
+                        corpid: format!("corp-pad-{}", i),
+                        appsecret: "pad-sec".into(),
+                    },
+                    CachedWeChatToken {
+                        access_token: format!("tok-pad-{}", i),
+                        expires_at: Instant::now() + Duration::from_secs(100 + i as u64),
+                    },
+                );
+            }
+        }
+        let mut new_wc = wc.clone();
+        new_wc.corpid = "corp-new-bounded".into();
+        dispatcher.send_wechat(&new_wc, "bound check").await.unwrap();
+        {
+            let guard = dispatcher.wechat_token_cache.read();
+            assert!(
+                guard.len() <= IntegrationDispatcher::WECHAT_TOKEN_CACHE_MAX_ENTRIES,
+                "cache size {} exceeded max {}",
+                guard.len(),
+                IntegrationDispatcher::WECHAT_TOKEN_CACHE_MAX_ENTRIES
+            );
+            assert!(
+                !guard.contains_key(&WeChatTokenKey {
+                    proxy: base_url.clone(),
+                    corpid: "expired-corp".into(),
+                    appsecret: "expired-sec".into(),
+                }),
+                "expired cache entry must be pruned on insert"
+            );
+        }
 
         server_handle.abort();
     }
