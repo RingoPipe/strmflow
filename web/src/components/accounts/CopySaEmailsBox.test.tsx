@@ -1,0 +1,100 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clipboardWriteTextMock } from '../../test/setup';
+import { CopySaEmailsBox } from './CopySaEmailsBox';
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('CopySaEmailsBox', () => {
+  it('renders empty state when no emails are provided', () => {
+    render(<CopySaEmailsBox emails={[]} notify={vi.fn()} />);
+    expect(screen.getByText('暂无可复制的 Service Account 邮箱。')).toBeInTheDocument();
+  });
+
+  it('splits emails into batches of 10, renders optional group email, and resets copy state after timeout', async () => {
+    vi.useFakeTimers();
+    const notify = vi.fn();
+    const emails = Array.from({ length: 12 }, (_, i) => `sa-${i + 1}@proj.iam.gserviceaccount.com`);
+
+    const { unmount } = render(
+      <CopySaEmailsBox emails={emails} groupEmail="sa-group@googlegroups.com" notify={notify} />
+    );
+
+    expect(screen.getByText('第 1 批（#1～#10，共 10 个）')).toBeInTheDocument();
+    expect(screen.getByText('第 2 批（#11～#12，共 2 个）')).toBeInTheDocument();
+    expect(screen.getByText('sa-group@googlegroups.com')).toBeInTheDocument();
+
+    const groupsLink = screen.getByRole('link', { name: /打开 Google Groups/ });
+    expect(groupsLink).toHaveAttribute('href', 'https://groups.google.com');
+
+    // Copy all emails
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /复制全部 \(12\)/ }));
+      await Promise.resolve();
+    });
+    expect(clipboardWriteTextMock).toHaveBeenCalledWith(emails.join(', '));
+    expect(notify).toHaveBeenCalledWith('success', '已复制 全部 12 个邮箱');
+
+    // Copy group email
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /复制群组邮箱/ }));
+      await Promise.resolve();
+    });
+    expect(clipboardWriteTextMock).toHaveBeenCalledWith('sa-group@googlegroups.com');
+    expect(notify).toHaveBeenCalledWith('success', '已复制 群组邮箱');
+
+    // Copy first batch and verify copied label resets after 1800ms
+    const batchButtons = screen.getAllByRole('button', { name: /一键复制本批/ });
+    await act(async () => {
+      fireEvent.click(batchButtons[0]);
+      await Promise.resolve();
+    });
+    expect(clipboardWriteTextMock).toHaveBeenCalledWith(emails.slice(0, 10).join(', '));
+    expect(notify).toHaveBeenCalledWith('success', '已复制 第 1 批 (10 个)');
+    expect(screen.getByRole('button', { name: /已复制/ })).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(1800);
+    });
+    expect(screen.queryByRole('button', { name: /已复制/ })).not.toBeInTheDocument();
+
+    // Selecting textarea on focus
+    const textareas = screen.getAllByRole('textbox') as HTMLTextAreaElement[];
+    const selectSpy = vi.spyOn(textareas[0], 'select');
+    fireEvent.focus(textareas[0]);
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+
+    // Unmount while timer active does not throw
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /一键复制本批/ })[1]);
+      await Promise.resolve();
+    });
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+  });
+
+  it('notifies error when both async clipboard and execCommand fallback fail', async () => {
+    const notify = vi.fn();
+    clipboardWriteTextMock.mockRejectedValueOnce(new Error('Permission denied'));
+    const origExecCommand = document.execCommand;
+    document.execCommand = vi.fn(() => false);
+
+    try {
+      render(<CopySaEmailsBox emails={['sa-1@proj.iam.gserviceaccount.com']} notify={notify} />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /复制全部 \(1\)/ }));
+        await Promise.resolve();
+      });
+
+      expect(notify).toHaveBeenCalledWith('error', '浏览器剪贴板写入失败，请手动选中文本框复制');
+    } finally {
+      document.execCommand = origExecCommand;
+    }
+  });
+});
