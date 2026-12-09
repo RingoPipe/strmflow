@@ -3,10 +3,10 @@ import { FilePaneModals } from './FilePaneModals';
 import { FilePaneTable } from './FilePaneTable';
 import { FilePaneToolbar } from './FilePaneToolbar';
 import type { FilePaneProps } from './fileManagerTypes';
-import { useFilePane } from './useFilePane';
+import { useFilePaneState } from './hooks/useFilePaneState';
 
 export function FilePaneView(props: FilePaneProps) {
-  const ctrl = useFilePane(props);
+  const ctrl = useFilePaneState(props);
 
   return (
     <div

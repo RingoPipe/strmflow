@@ -8,7 +8,7 @@ import {
 } from '../FileManagerModals';
 import { MkdirModal } from './modals/MkdirModal';
 import { SingleRenameModal } from './modals/SingleRenameModal';
-import type { FilePaneController } from './useFilePane';
+import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
   const {
