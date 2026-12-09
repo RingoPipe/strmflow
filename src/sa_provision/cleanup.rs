@@ -60,7 +60,7 @@ impl SyncCoordinator {
         let is_free_group =
             !ge_trimmed.is_empty() && GoogleDriveHub::is_free_google_group_email(&ge_trimmed);
         if is_free_group {
-            let _ = self.record_free_group_history(&ge_trimmed);
+            let _ = self.record_free_group_history(&ge_trimmed).await;
         }
 
         let mut report = SaCleanupReport {
@@ -77,7 +77,7 @@ impl SyncCoordinator {
 
         let is_individual_sa_mode = req.pool_id.trim().is_empty() && !req.account_ids.is_empty();
         let (pool_opt, target_sa_accounts, target_sa_emails_lower) =
-            self.resolve_cleanup_targets(req)?;
+            self.resolve_cleanup_targets(req).await?;
 
         let job_guard = if !req.dry_run {
             let target_label = pool_opt
@@ -153,7 +153,8 @@ impl SyncCoordinator {
                 is_individual_sa_mode,
                 &target_sa_accounts,
                 &mut report,
-            )?;
+            )
+            .await?;
         }
 
         report.total_matched = report.drive_matched
@@ -199,35 +200,41 @@ impl SyncCoordinator {
         Ok(report)
     }
 
-    fn resolve_cleanup_targets(
+    async fn resolve_cleanup_targets(
         &self,
         req: &SaCleanupReq,
     ) -> Result<(Option<AccountPool>, Vec<GoogleAccount>, HashSet<String>)> {
-        let pool_opt = if !req.pool_id.trim().is_empty() {
-            self.db.get_pool(req.pool_id.trim())?
-        } else {
-            None
-        };
-        let mut acc_ids: Vec<String> = req.account_ids.clone();
-        if let Some(ref p) = pool_opt {
-            for aid in &p.account_ids {
-                if !acc_ids.contains(aid) {
-                    acc_ids.push(aid.clone());
+        let pool_id = req.pool_id.trim().to_string();
+        let initial_acc_ids = req.account_ids.clone();
+        self.db
+            .run_blocking(move |db| {
+                let pool_opt = if !pool_id.is_empty() {
+                    db.get_pool(&pool_id)?
+                } else {
+                    None
+                };
+                let mut acc_ids: Vec<String> = initial_acc_ids;
+                if let Some(ref p) = pool_opt {
+                    for aid in &p.account_ids {
+                        if !acc_ids.contains(aid) {
+                            acc_ids.push(aid.clone());
+                        }
+                    }
                 }
-            }
-        }
-        let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
-        let mut target_sa_emails_lower: HashSet<String> = HashSet::new();
-        for aid in &acc_ids {
-            let Some(acc) = self.db.get_account(aid.trim())? else {
-                continue;
-            };
-            if acc.is_service_account() && !acc.email.trim().is_empty() {
-                target_sa_emails_lower.insert(acc.email.trim().to_lowercase());
-                target_sa_accounts.push(acc);
-            }
-        }
-        Ok((pool_opt, target_sa_accounts, target_sa_emails_lower))
+                let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
+                let mut target_sa_emails_lower: HashSet<String> = HashSet::new();
+                for aid in &acc_ids {
+                    let Some(acc) = db.get_account(aid.trim())? else {
+                        continue;
+                    };
+                    if acc.is_service_account() && !acc.email.trim().is_empty() {
+                        target_sa_emails_lower.insert(acc.email.trim().to_lowercase());
+                        target_sa_accounts.push(acc);
+                    }
+                }
+                Ok((pool_opt, target_sa_accounts, target_sa_emails_lower))
+            })
+            .await
     }
 
     // ---------------- Stage 1: Shared Drive Permission Revoke ----------------
@@ -245,7 +252,8 @@ impl SyncCoordinator {
     ) -> Result<()> {
         let admin_acc = self
             .db
-            .get_account(req.drive_admin_account_id.trim())?
+            .get_account(req.drive_admin_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("阶段 1（共享盘收回）请选择共享盘管理员账号"))?;
         if req.drive_ids.is_empty() {
             bail!("阶段 1（共享盘收回）请至少勾选 1 个目标共享盘");
@@ -260,7 +268,7 @@ impl SyncCoordinator {
             bail!("未找到任何待从共享盘收回的 SA 邮箱或群组邮箱");
         }
 
-        let all_drives = self.db.list_drives()?;
+        let all_drives = self.db.list_drives().await?;
         let target_drives: Vec<DriveRecord> = req
             .drive_ids
             .iter()
@@ -461,7 +469,8 @@ impl SyncCoordinator {
 
         let org_acc = self
             .db
-            .get_account(req.org_group_account_id.trim())?
+            .get_account(req.org_group_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("阶段 2（域名群组清理）请选择域名群组管理员账号（角色 C）"))?;
 
         if req.remove_from_org_group && !target_sa_emails_lower.is_empty() {
@@ -649,7 +658,8 @@ impl SyncCoordinator {
     ) -> Result<()> {
         let gcp_acc = self
             .db
-            .get_account(req.gcp_account_id.trim())?
+            .get_account(req.gcp_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号（角色 A）"))?;
         if target_sa_accounts.is_empty() {
             bail!("阶段 3（GCP 云端 SA 清理）未找到任何目标 Service Account");
@@ -830,7 +840,7 @@ impl SyncCoordinator {
 
     // ---------------- Stage 4: Local StrmFlow Record Cleanup ----------------
 
-    fn cleanup_stage_4_local_records(
+    async fn cleanup_stage_4_local_records(
         &self,
         req: &SaCleanupReq,
         pool_opt: Option<&AccountPool>,
@@ -838,8 +848,10 @@ impl SyncCoordinator {
         target_sa_accounts: &[GoogleAccount],
         report: &mut SaCleanupReport,
     ) -> Result<()> {
-        let all_pools = self.db.list_pools()?;
-        let all_drives = self.db.list_drives()?;
+        let (all_pools, all_drives) = self
+            .db
+            .run_blocking(|db| Ok((db.list_pools()?, db.list_drives()?)))
+            .await?;
         let target_pid = req.pool_id.trim();
 
         if req.delete_pool && pool_opt.is_some() && !is_individual_sa_mode {
@@ -860,11 +872,12 @@ impl SyncCoordinator {
                 &all_pools,
                 &all_drives,
                 report,
-            );
+            )
+            .await;
         }
 
         if !req.dry_run && report.pool_will_delete {
-            match self.db.delete_pool(target_pid) {
+            match self.db.delete_pool(target_pid).await {
                 Ok(()) => report.pool_deleted = true,
                 Err(e) => report.errors.push(format!("删除本地号池失败: {}", e)),
             }
@@ -899,7 +912,7 @@ impl SyncCoordinator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn cleanup_local_sa_accounts(
+    async fn cleanup_local_sa_accounts(
         &self,
         target_pid: &str,
         dry_run: bool,
@@ -937,7 +950,7 @@ impl SyncCoordinator {
             }
             let mut deleted = false;
             if !dry_run && will_delete {
-                match self.db.delete_account(&acc.id) {
+                match self.db.delete_account(&acc.id).await {
                     Ok(()) => {
                         self.gdrive.invalidate_account_cache(&acc.id);
                         report.local_sas_deleted += 1;

@@ -15,6 +15,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   const [loginErr, setLoginErr] = useState('');
   const loginUserId = useId();
   const loginPassId = useId();
+  const loginErrId = useId();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,7 +30,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   };
 
   return (
-    <div className="h-dvh flex items-center justify-center surface-canvas p-4">
+    <main className="h-dvh flex items-center justify-center surface-canvas p-4">
       <form
         onSubmit={handleLogin}
         className="w-full max-w-sm rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter"
@@ -39,14 +40,18 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
             <Lock className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+            <h1 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
               StrmFlow 登录
-            </div>
+            </h1>
             <div className="text-[11px] text-ink-muted">请输入管理员凭据以继续</div>
           </div>
         </div>
         {loginErr && (
-          <div className="rounded-lg border border-red-200/80 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+          <div
+            id={loginErrId}
+            role="alert"
+            className="rounded-lg border border-red-200/80 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300"
+          >
             {loginErr}
           </div>
         )}
@@ -64,6 +69,8 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               onChange={(e) => setLoginUser(e.target.value)}
               placeholder="用户名"
               autoComplete="username"
+              aria-invalid={Boolean(loginErr)}
+              aria-describedby={loginErr ? loginErrId : undefined}
               className={inputCls}
             />
           </div>
@@ -81,6 +88,8 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               onChange={(e) => setLoginPass(e.target.value)}
               placeholder="密码"
               autoComplete="current-password"
+              aria-invalid={Boolean(loginErr)}
+              aria-describedby={loginErr ? loginErrId : undefined}
               className={inputCls}
             />
           </div>
@@ -89,6 +98,6 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
           登录
         </button>
       </form>
-    </div>
+    </main>
   );
 });

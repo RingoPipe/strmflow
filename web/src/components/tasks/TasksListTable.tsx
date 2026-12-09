@@ -339,7 +339,7 @@ export function TasksListTable({
                                   if (
                                     !(await confirmDialog({
                                       title: '停止同步任务',
-                                      message: `确认停止任务「${t.name}」吗？\n\n已生成的 STRM 会保留，并跳过孤儿清理。`,
+                                      message: `确认停止任务「${t.name}」？\n已生成的 STRM 会保留，并跳过孤儿清理。`,
                                       confirmLabel: '确认停止',
                                     }))
                                   ) {

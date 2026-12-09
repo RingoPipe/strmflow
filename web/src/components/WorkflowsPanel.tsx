@@ -590,6 +590,7 @@ export function WorkflowsPanel({
               onUpdateSelectedNode={updateSelectedNode}
               onUpdateSelectedNodeConfig={updateSelectedNodeConfig}
               onConnectNodes={connectNodes}
+              onDeleteNode={deleteNodeById}
               onDeleteEdge={deleteEdgeById}
             />
           </div>
