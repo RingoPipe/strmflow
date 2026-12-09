@@ -246,6 +246,12 @@ impl AdaptiveSlotLimiter {
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
 
+#[derive(Debug, Clone)]
+struct LoggingRuntimeState {
+    config: LoggingConfig,
+    validated_log_dir: Result<PathBuf, String>,
+}
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -255,7 +261,8 @@ pub struct SyncCoordinator {
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
     log_writer: AsyncLogWriter,
-    logging_config: Arc<RwLock<LoggingConfig>>,
+    logging_state: Arc<RwLock<LoggingRuntimeState>>,
+    log_dir_warning_emitted: Arc<AtomicBool>,
     log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -624,7 +631,7 @@ impl SyncCoordinator {
             .map(|c| c.logging)
             .unwrap_or_default();
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
-        Self {
+        let coord = Self {
             db,
             gdrive,
             dispatcher,
@@ -632,7 +639,11 @@ impl SyncCoordinator {
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
             log_writer,
-            logging_config: Arc::new(RwLock::new(initial_logging)),
+            logging_state: Arc::new(RwLock::new(LoggingRuntimeState {
+                config: initial_logging,
+                validated_log_dir: Err("uninitialized".to_string()),
+            })),
+            log_dir_warning_emitted: Arc::new(AtomicBool::new(false)),
             log_filter_reloader: Arc::new(Mutex::new(None)),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -643,12 +654,28 @@ impl SyncCoordinator {
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             allowed_local_roots: Vec::new(),
-        }
+        };
+        coord.refresh_validated_log_dir();
+        coord
     }
 
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_local_roots = roots;
+        self.refresh_validated_log_dir();
         self
+    }
+
+    pub fn refresh_validated_log_dir(&self) {
+        let raw_log_dir = self.logging_state.read().config.log_dir.clone();
+        let validated = crate::filemanager::validate_log_dir(self, &raw_log_dir)
+            .map_err(|e| e.to_string());
+        {
+            let mut guard = self.logging_state.write();
+            if guard.config.log_dir == raw_log_dir {
+                guard.validated_log_dir = validated;
+            }
+        }
+        self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
     }
 
     #[allow(dead_code)]
@@ -667,17 +694,21 @@ impl SyncCoordinator {
     }
 
     pub fn logging_config(&self) -> LoggingConfig {
-        self.logging_config.read().clone()
+        self.logging_state.read().config.clone()
     }
 
     pub fn update_logging_config(&self, logging: LoggingConfig) {
         let new_level = logging.log_level.clone();
+        let validated = crate::filemanager::validate_log_dir(self, &logging.log_dir)
+            .map_err(|e| e.to_string());
         let prev_level = {
-            let mut guard = self.logging_config.write();
-            let prev = guard.log_level.clone();
-            *guard = logging;
+            let mut guard = self.logging_state.write();
+            let prev = guard.config.log_level.clone();
+            guard.config = logging;
+            guard.validated_log_dir = validated;
             prev
         };
+        self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
         if new_level != prev_level {
             self.reload_log_level(&new_level);
         }
@@ -945,7 +976,10 @@ impl SyncCoordinator {
 
     pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
         let msg = message.into();
-        let logging_cfg = self.logging_config.read().clone();
+        let (logging_cfg, validated_log_dir) = {
+            let guard = self.logging_state.read();
+            (guard.config.clone(), guard.validated_log_dir.clone())
+        };
         let level_upper = level.to_ascii_uppercase();
         if logging_cfg.log_level.eq_ignore_ascii_case("quiet")
             && level_upper != "ERROR"
@@ -985,19 +1019,32 @@ impl SyncCoordinator {
         let _ = self.log_tx.send(ev.clone());
 
         if logging_cfg.log_save_enabled {
-            let entry = LogWriteEntry {
-                log_dir: PathBuf::from(&logging_cfg.log_dir),
-                date: ev.timestamp.format("%Y-%m-%d").to_string(),
-                line: format!(
-                    "{} [{}][{}] {}",
-                    ev.timestamp.to_rfc3339(),
-                    level,
-                    scope,
-                    msg
-                ),
-                max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
-            };
-            self.log_writer.try_write(entry);
+            match validated_log_dir {
+                Ok(validated_dir) => {
+                    let entry = LogWriteEntry {
+                        log_dir: validated_dir,
+                        date: ev.timestamp.format("%Y-%m-%d").to_string(),
+                        line: format!(
+                            "{} [{}][{}] {}",
+                            ev.timestamp.to_rfc3339(),
+                            level,
+                            scope,
+                            msg
+                        ),
+                        max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
+                    };
+                    self.log_writer.try_write(entry);
+                }
+                Err(err) => {
+                    if !self.log_dir_warning_emitted.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            log_dir = %logging_cfg.log_dir,
+                            error = %err,
+                            "Skipping disk log write because logging.log_dir failed confinement validation"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1007,13 +1054,37 @@ impl SyncCoordinator {
     }
 
     pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
-        self.log_writer.clear_files(log_dir).await
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => self.log_writer.clear_files(validated_dir).await,
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping clear_file_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
     }
 
     pub async fn cleanup_expired_logs(&self, log_dir: PathBuf, retention_days: u64) -> usize {
-        self.log_writer
-            .cleanup_expired(log_dir, retention_days)
-            .await
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => {
+                self.log_writer
+                    .cleanup_expired(validated_dir, retention_days)
+                    .await
+            }
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping cleanup_expired_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
     }
 
     pub async fn shutdown_log_writer(&self) {
@@ -10606,9 +10677,10 @@ mod tests {
     async fn test_emit_log_buffered_writer_persists_and_rotates() {
         let tmp_dir =
             std::env::temp_dir().join(format!("strmflow_log_writer_{}", Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
         let log_dir = tmp_dir.join("logs");
-        std::fs::create_dir_all(&tmp_dir).unwrap();
-        let db = Database::open(&tmp_dir.join("log.db")).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open(&data_dir.join("log.db")).unwrap();
         let mut cfg = AppConfig::default();
         cfg.logging.log_save_enabled = true;
         cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
@@ -10711,6 +10783,91 @@ mod tests {
         assert!(coord.log_writer.is_stopped());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_emit_log_warns_once_per_config_revision_on_invalid_log_dir() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let outside_a = tmp.path().join("outside_a");
+        let outside_b = tmp.path().join("outside_b");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_a).unwrap();
+        std::fs::create_dir_all(&outside_b).unwrap();
+
+        let db = Database::open(&data_dir.join("warn_once.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = true;
+        cfg.logging.log_dir = outside_a.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allowed_dir]);
+
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("info"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(buf.clone()),
+            );
+
+        tracing::subscriber::with_default(subscriber, || {
+            for i in 0..5 {
+                coord.emit_log("INFO", "WarnOnceTest", format!("msg-a-{}", i));
+            }
+            let first_output = String::from_utf8(buf.0.lock().clone()).unwrap();
+            let first_warn_count = first_output
+                .matches("Skipping disk log write because logging.log_dir failed confinement validation")
+                .count();
+            assert_eq!(
+                first_warn_count, 1,
+                "expected confinement warning to be logged exactly once for the first config revision"
+            );
+
+            let mut next_logging = coord.logging_config();
+            next_logging.log_dir = outside_b.to_string_lossy().to_string();
+            coord.update_logging_config(next_logging);
+
+            for i in 0..3 {
+                coord.emit_log("INFO", "WarnOnceTest", format!("msg-b-{}", i));
+            }
+            let second_output = String::from_utf8(buf.0.lock().clone()).unwrap();
+            let second_warn_count = second_output
+                .matches("Skipping disk log write because logging.log_dir failed confinement validation")
+                .count();
+            assert_eq!(
+                second_warn_count, 2,
+                "expected confinement warning to be logged once again after config update"
+            );
+        });
     }
 
     #[test]

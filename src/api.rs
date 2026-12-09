@@ -194,6 +194,7 @@ fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
 pub fn build_router(mut state: ApiState) -> Router {
     if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
         state.coord.allowed_local_roots = state.allowed_local_roots.clone();
+        state.coord.refresh_validated_log_dir();
     }
     let protected_api = Router::new()
         .route("/overview", get(get_overview))
@@ -1574,6 +1575,28 @@ async fn put_config(
                         "{}禁止将受保护的系统目录或数据目录 '{}' 设为默认 STRM 输出目录",
                         filemanager::ACCESS_DENIED_PREFIX,
                         new_default_strm
+                    ),
+                ));
+            }
+        }
+    }
+    let new_log_dir = cfg.logging.log_dir.trim();
+    if !new_log_dir.is_empty() {
+        let unchanged_log_dir = new_log_dir == existing.logging.log_dir.trim();
+        if !unchanged_log_dir {
+            filemanager::validate_log_dir(&st.coord, new_log_dir).map_err(fm_err)?;
+        } else {
+            let p = std::path::Path::new(new_log_dir);
+            if filemanager::is_direct_symlink(p)
+                || filemanager::is_protected_system_path(p)
+                || filemanager::is_in_data_dir(&st.coord, p)
+            {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{}禁止将受保护的系统目录、数据目录或符号链接 '{}' 设为日志目录",
+                        filemanager::ACCESS_DENIED_PREFIX,
+                        new_log_dir
                     ),
                 ));
             }
@@ -5146,8 +5169,10 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 }
 
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
-    let dir = PathBuf::from(st.coord.logging_config().log_dir);
-    let removed = st.coord.clear_file_logs(dir).await;
+    let raw_log_dir = st.coord.logging_config().log_dir;
+    let validated_dir =
+        filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(fm_err)?;
+    let removed = st.coord.clear_file_logs(validated_dir).await;
     st.coord.emit_log(
         "INFO",
         "LogCleanup",
@@ -10254,8 +10279,10 @@ mod tests {
     #[tokio::test]
     async fn test_clear_file_logs_flushes_and_recreates_today_log() {
         let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
         let log_dir = tmp.path().join("logs");
-        let db = crate::db::Database::open(&tmp.path().join("clear_logs.db")).unwrap();
+        let db = crate::db::Database::open(&data_dir.join("clear_logs.db")).unwrap();
         let mut cfg = AppConfig::default();
         cfg.logging.log_save_enabled = true;
         cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
@@ -10326,6 +10353,354 @@ mod tests {
             "expected old log content to be cleared, got: {}",
             after
         );
+
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("allowed");
+        let outside_dir = tmp.path().join("outside");
+        let real_inside = allow_base.join("real_logs");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allow_base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::create_dir_all(&real_inside).unwrap();
+
+        let canary = outside_dir.join("canary.txt");
+        std::fs::write(&canary, "do-not-touch").unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.logging.log_save_enabled = true;
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allow_base.clone()]);
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = ApiState {
+            coord: coord.clone(),
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root: data_dir.clone(),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            allowed_local_roots: vec![allow_base.clone()],
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx,
+        };
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        // 1. Reject logging.log_dir outside --allowed-local-roots
+        let mut outside_cfg = db.load_config().unwrap();
+        outside_cfg.logging.log_dir = outside_dir.to_string_lossy().to_string();
+        let resp = client
+            .put(format!("{}/api/config", base))
+            .json(&outside_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(canary.exists());
+
+        // 2. Reject logging.log_dir inside --data-dir
+        for data_target in [data_dir.clone(), data_dir.join("logs")] {
+            let mut data_cfg = db.load_config().unwrap();
+            data_cfg.logging.log_dir = data_target.to_string_lossy().to_string();
+            let resp = client
+                .put(format!("{}/api/config", base))
+                .json(&data_cfg)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        // 3. Reject protected system path
+        #[cfg(unix)]
+        {
+            let mut sys_cfg = db.load_config().unwrap();
+            sys_cfg.logging.log_dir = "/etc".to_string();
+            let resp = client
+                .put(format!("{}/api/config", base))
+                .json(&sys_cfg)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        // 4. Reject symlinks (both pointing outside and pointing inside allowed root)
+        #[cfg(unix)]
+        {
+            let link_out = allow_base.join("link_out");
+            let link_in = allow_base.join("link_in");
+            std::os::unix::fs::symlink(&outside_dir, &link_out).unwrap();
+            std::os::unix::fs::symlink(&real_inside, &link_in).unwrap();
+
+            for link in [&link_out, &link_in] {
+                let raw = link.to_string_lossy().to_string();
+                for candidate in [
+                    raw.clone(),
+                    format!("{}/", raw),
+                    format!("{}///", raw),
+                    format!("{}/.", raw),
+                ] {
+                    let mut sym_cfg = db.load_config().unwrap();
+                    sym_cfg.logging.log_dir = candidate.clone();
+                    let resp = client
+                        .put(format!("{}/api/config", base))
+                        .json(&sym_cfg)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        resp.status(),
+                        reqwest::StatusCode::FORBIDDEN,
+                        "expected symlink log_dir {} to be rejected with 403",
+                        candidate
+                    );
+                }
+            }
+
+            // Unchanged trailing-slash symlink persisted in DB must still be rejected on PUT /api/config
+            let saved_before = db.load_config().unwrap();
+            let mut tampered = saved_before.clone();
+            tampered.logging.log_dir = format!("{}/", link_in.to_string_lossy());
+            db.save_config(&tampered).unwrap();
+            let resp = client
+                .put(format!("{}/api/config", base))
+                .json(&tampered)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "expected unchanged trailing-slash symlink log_dir to be rejected with 403"
+            );
+            db.save_config(&saved_before).unwrap();
+        }
+
+        // 5. Accept valid non-existent subdir inside --allowed-local-roots
+        let valid_log_dir = allow_base.join("app_logs");
+        let mut ok_cfg = db.load_config().unwrap();
+        ok_cfg.logging.log_dir = valid_log_dir.to_string_lossy().to_string();
+        let resp = client
+            .put(format!("{}/api/config", base))
+            .json(&ok_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        // 5b. Default `./logs` remains permitted even when --allowed-local-roots is configured
+        let mut default_with_allowlist_cfg = db.load_config().unwrap();
+        default_with_allowlist_cfg.logging.log_save_enabled = false;
+        default_with_allowlist_cfg.logging.log_dir = "./logs".to_string();
+        let resp = client
+            .put(format!("{}/api/config", base))
+            .json(&default_with_allowlist_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::OK,
+            "expected default ./logs to remain permitted when --allowed-local-roots is configured"
+        );
+
+        // Verify no strmflow-*.log was created in outside_dir and canary remains intact
+        let outside_entries: Vec<String> = std::fs::read_dir(&outside_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(outside_entries, vec!["canary.txt".to_string()]);
+
+        // 6. Verify default relative `./logs` is accepted when --allowed-local-roots is unset
+        let tmp_rel = tempfile::tempdir().unwrap();
+        let rel_data_dir = tmp_rel.path().join("data");
+        std::fs::create_dir_all(&rel_data_dir).unwrap();
+        let db_rel = crate::db::Database::open(&rel_data_dir.join("strmflow.db")).unwrap();
+        let mut rel_cfg = db_rel.load_config().unwrap();
+        rel_cfg.auth.enabled = false;
+        rel_cfg.logging.log_save_enabled = false;
+        rel_cfg.logging.log_dir = tmp_rel.path().join("custom").to_string_lossy().to_string();
+        db_rel.save_config(&rel_cfg).unwrap();
+
+        let coord_rel = SyncCoordinator::new(
+            db_rel.clone(),
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let (_rel_tx, rel_rx) = tokio::sync::watch::channel(false);
+        let state_rel = ApiState {
+            coord: coord_rel.clone(),
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root: rel_data_dir,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            allowed_local_roots: Vec::new(),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx: rel_rx,
+        };
+        let mut back_to_default = db_rel.load_config().unwrap();
+        back_to_default.logging.log_dir = "./logs".to_string();
+        let res_rel = put_config(State(state_rel), Json(back_to_default)).await;
+        assert!(
+            res_rel.is_ok(),
+            "expected default relative ./logs to be accepted when allowlist is unset: {:?}",
+            res_rel.err()
+        );
+
+        server.abort();
+        coord.shutdown_log_writer().await;
+        coord_rel.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_clear_file_logs_revalidates_log_dir_and_preserves_non_logs_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("allowed");
+        let outside_dir = tmp.path().join("outside");
+        let valid_log_dir = allow_base.join("logs");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allow_base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::create_dir_all(&valid_log_dir).unwrap();
+
+        // Populate outside_dir with canary.txt and a fake strmflow log
+        let outside_canary = outside_dir.join("canary.txt");
+        let outside_log = outside_dir.join("strmflow-2026-01-01.log");
+        std::fs::write(&outside_canary, "outside-canary").unwrap();
+        std::fs::write(&outside_log, "outside-log").unwrap();
+
+        // Part A: Tampered/legacy DB config pointing outside --allowed-local-roots
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.logging.log_save_enabled = true;
+        cfg.logging.log_dir = outside_dir.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allow_base.clone()]);
+
+        // emit_log must skip disk write when logging.log_dir fails confinement
+        coord.emit_log("INFO", "ConfinementTest", "must-not-be-written-outside");
+        coord.flush_and_close_log_writer().await;
+        let outside_today = outside_dir.join(format!(
+            "strmflow-{}.log",
+            chrono::Utc::now().format("%Y-%m-%d")
+        ));
+        assert!(
+            !outside_today.exists(),
+            "emit_log must not create log files outside allowed roots"
+        );
+
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = ApiState {
+            coord: coord.clone(),
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            import_root: data_dir,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
+            allowed_local_roots: vec![allow_base.clone()],
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            shutdown_rx,
+        };
+
+        let err = clear_file_logs(State(state.clone())).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert!(outside_canary.exists(), "outside canary.txt must remain intact");
+        assert!(outside_log.exists(), "outside log must remain intact");
+
+        // Part B: Valid log_dir inside --allowed-local-roots deletes only regular strmflow-*.log files
+        let valid_daily = valid_log_dir.join("strmflow-2026-01-01.log");
+        let valid_rotated = valid_log_dir.join("strmflow-2026-01-01.1.log");
+        let inside_canary = valid_log_dir.join("canary.txt");
+        let other_log = valid_log_dir.join("other.log");
+        std::fs::write(&valid_daily, "daily").unwrap();
+        std::fs::write(&valid_rotated, "rotated").unwrap();
+        std::fs::write(&inside_canary, "keep-me").unwrap();
+        std::fs::write(&other_log, "keep-other").unwrap();
+
+        #[cfg(unix)]
+        let symlink_log = {
+            let link = valid_log_dir.join("strmflow-2026-01-02.log");
+            std::os::unix::fs::symlink(&outside_canary, &link).unwrap();
+            link
+        };
+
+        let mut valid_cfg = db.load_config().unwrap();
+        valid_cfg.logging.log_dir = valid_log_dir.to_string_lossy().to_string();
+        db.save_config(&valid_cfg).unwrap();
+        coord.update_logging_config(valid_cfg.logging.clone());
+
+        let Json(resp) = clear_file_logs(State(state)).await.unwrap();
+        assert_eq!(resp["removed_files"].as_u64(), Some(2));
+        assert!(!valid_daily.exists(), "daily strmflow log should be removed");
+        assert!(!valid_rotated.exists(), "rotated strmflow log should be removed");
+        assert!(inside_canary.exists(), "canary.txt must be preserved");
+        assert!(other_log.exists(), "non-strmflow .log file must be preserved");
+        #[cfg(unix)]
+        {
+            assert!(
+                std::fs::symlink_metadata(&symlink_log).is_ok(),
+                "symlink matching strmflow-*.log must not be deleted"
+            );
+            assert!(
+                outside_canary.exists(),
+                "symlink target outside_canary must remain intact"
+            );
+        }
 
         coord.shutdown_log_writer().await;
     }
