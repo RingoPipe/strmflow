@@ -24,22 +24,11 @@ import {
   Tv,
   Workflow,
 } from 'lucide-react';
-import type {
-  AccountDriveRole,
-  AccountHealthSnapshot,
-  AccountPool,
-  ActiveJob,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-  ModuleTabKey,
-  OverviewResp,
-  PendingApprovalBatch,
-  SyncTask,
-} from './types';
+import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
 import { api, setStoredToken } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
-import { seedSseLogs, syncSseConnection } from './stores/sseLogStore';
+import { syncSseConnection } from './stores/sseLogStore';
+import { domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
 import { SseStatusBadge } from './components/SseStatusBadge';
 import {
   Modal,
@@ -121,19 +110,30 @@ export function App() {
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
 
-  const [overview, setOverview] = useState<OverviewResp | null>(null);
-  const [config, setConfig] = useState<AppConfig | null>(null);
-  const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
-  const [pools, setPools] = useState<AccountPool[]>([]);
-  const [accountHealth, setAccountHealth] = useState<AccountHealthSnapshot[]>([]);
-  const [accountDriveRoles, setAccountDriveRoles] = useState<AccountDriveRole[]>([]);
-  const [drives, setDrives] = useState<DriveRecord[]>([]);
-  const [tasks, setTasks] = useState<SyncTask[]>([]);
-  const [approvals, setApprovals] = useState<PendingApprovalBatch[]>([]);
+  const handleUnauthorized = useCallback(() => {
+    setAuthRequired(true);
+  }, []);
+
+  const {
+    overview,
+    config,
+    setConfig,
+    accounts,
+    pools,
+    accountHealth,
+    accountDriveRoles,
+    drives,
+    tasks,
+    approvals,
+    refreshOverview,
+    refreshDomains,
+    bootstrapAll,
+  } = useAppDomains(handleUnauthorized);
+
   const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
   const [jobsFetchedAt, setJobsFetchedAt] = useState<number>(() => Date.now());
   const jobReqSeqRef = useRef(0);
-  const prevActiveIdsRef = useRef<Set<string>>(new Set());
+  const prevActiveJobsRef = useRef<Map<string, string>>(new Map());
   const prevJobsSigRef = useRef<string>('');
 
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
@@ -161,35 +161,37 @@ export function App() {
     }, 3500);
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
-        api.getOverview(),
-        api.getConfig(),
-        api.listAccounts(),
-        api.listPools(),
-        api.listDrives(),
-        api.listTasks(),
-        api.listApprovals(),
-        api.getLogs(),
-      ]);
+  const loadBootstrap = useCallback(async () => {
+    const ok = await bootstrapAll();
+    if (ok) {
       setAuthRequired(false);
-      setOverview(ov);
-      setConfig(cfg);
-      setAccounts(accs);
-      setPools(poolRes.pools || []);
-      setAccountHealth(poolRes.health || []);
-      setAccountDriveRoles(poolRes.drive_roles || []);
-      setDrives(drvs);
-      setTasks(tsks);
-      setApprovals(apps);
-      seedSseLogs(initLogs);
-    } catch (e: any) {
-      if (e.message === 'UNAUTHORIZED') {
-        setAuthRequired(true);
-      }
     }
-  }, []);
+  }, [bootstrapAll]);
+
+  const refreshDashboard = useCallback(
+    () => refreshDomains(['overview', 'drives', 'tasks', 'approvals']),
+    [refreshDomains]
+  );
+  const refreshAccountsDomain = useCallback(
+    () => refreshDomains(['accounts', 'overview', 'drives']),
+    [refreshDomains]
+  );
+  const refreshDrivesDomain = useCallback(
+    () => refreshDomains(['drives', 'overview']),
+    [refreshDomains]
+  );
+  const refreshFilesDomain = useCallback(
+    () => refreshDomains(['drives', 'tasks']),
+    [refreshDomains]
+  );
+  const refreshTasksDomain = useCallback(
+    () => refreshDomains(['tasks', 'overview', 'approvals']),
+    [refreshDomains]
+  );
+  const refreshApprovalsDomain = useCallback(
+    () => refreshDomains(['approvals', 'overview']),
+    [refreshDomains]
+  );
 
   const triggerJobPoll = useCallback(() => {
     const seq = ++jobReqSeqRef.current;
@@ -197,15 +199,14 @@ export function App() {
       .listActiveJobs()
       .then((jobs) => {
         if (seq < jobReqSeqRef.current) return;
-        const nextIds = new Set(jobs.map((j) => j.id));
-        let anyCompleted = false;
-        for (const oldId of prevActiveIdsRef.current) {
-          if (!nextIds.has(oldId)) {
-            anyCompleted = true;
-            break;
+        const nextJobsMap = new Map(jobs.map((j) => [j.id, j.kind]));
+        const completedKinds: string[] = [];
+        for (const [oldId, oldKind] of prevActiveJobsRef.current.entries()) {
+          if (!nextJobsMap.has(oldId)) {
+            completedKinds.push(oldKind);
           }
         }
-        prevActiveIdsRef.current = nextIds;
+        prevActiveJobsRef.current = nextJobsMap;
         const sig = jobs
           .map((j) => `${j.id}|${j.state}|${j.phase}|${j.processed}|${j.total ?? ''}`)
           .join(';');
@@ -214,26 +215,21 @@ export function App() {
           setActiveJobs(jobs);
           setJobsFetchedAt(Date.now());
         }
-        if (anyCompleted) {
-          void refreshAll();
+        if (completedKinds.length > 0) {
+          void refreshDomains(domainsForCompletedJobs(completedKinds));
         }
       })
       .catch(() => {});
-  }, [refreshAll]);
+  }, [refreshDomains]);
 
   useEffect(() => {
-    refreshAll();
+    void loadBootstrap();
     triggerJobPoll();
     const timer = setInterval(() => {
-      api
-        .getOverview()
-        .then((ov) => {
-          setOverview(ov);
-        })
-        .catch(() => {});
+      void refreshOverview();
     }, 8000);
     return () => clearInterval(timer);
-  }, [refreshAll, triggerJobPoll]);
+  }, [loadBootstrap, refreshOverview, triggerJobPoll]);
 
   const hasActiveJobs = activeJobs.length > 0;
 
@@ -308,7 +304,7 @@ export function App() {
   const handleSaveConfig = async (next: AppConfig) => {
     const saved = await api.saveConfig(next);
     setConfig(saved);
-    await refreshAll();
+    await refreshOverview();
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -318,7 +314,7 @@ export function App() {
       const res = await api.login(loginUser, loginPass);
       setStoredToken(res.token);
       setAuthRequired(false);
-      await refreshAll();
+      await loadBootstrap();
     } catch (err: any) {
       setLoginErr(err.message || '登录失败');
     }
@@ -660,7 +656,7 @@ export function App() {
                   tasks={tasks}
                   approvals={approvals}
                   onNavigate={setActiveTab}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshDashboard}
                   notify={notify}
                 />
               )}
@@ -673,7 +669,7 @@ export function App() {
                   accountDriveRoles={accountDriveRoles}
                   drives={drives}
                   onSaveConfig={handleSaveConfig}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshAccountsDomain}
                   notify={notify}
                 />
               )}
@@ -687,7 +683,7 @@ export function App() {
                   jobsFetchedAt={jobsFetchedAt}
                   presetDupDriveId={presetDupDriveId}
                   onClearPresetDupDriveId={() => setPresetDupDriveId('')}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshDrivesDomain}
                   onTriggerJobPoll={triggerJobPoll}
                   onCreateTaskFromFolders={(driveId, selectedFolders) => {
                     setPresetTaskDraft(createEmptyTask(config, driveId, selectedFolders));
@@ -700,7 +696,7 @@ export function App() {
                 <FileManagerPanel
                   tasks={tasks}
                   drives={drives}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshFilesDomain}
                   notify={notify}
                 />
               )}
@@ -718,7 +714,7 @@ export function App() {
                     setPresetDupDriveId(driveId);
                     setActiveTab('drives');
                   }}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshTasksDomain}
                   onTriggerJobPoll={triggerJobPoll}
                   notify={notify}
                 />
@@ -736,7 +732,7 @@ export function App() {
                 <LogsCenterPanel
                   mode="records"
                   approvals={approvals}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshApprovalsDomain}
                   notify={notify}
                 />
               )}
@@ -773,7 +769,7 @@ export function App() {
                 <LogsCenterPanel
                   mode="logs"
                   approvals={approvals}
-                  onRefreshAll={refreshAll}
+                  onRefreshAll={refreshApprovalsDomain}
                   notify={notify}
                 />
               )}
@@ -806,7 +802,7 @@ export function App() {
                         }
                         notify('info', `已忽略全部 ${approvals.length} 条待确认批次`);
                         setShowApprovalsModal(false);
-                        await refreshAll();
+                        await refreshApprovalsDomain();
                       } catch (e: any) {
                         notify('error', e.message);
                       } finally {
@@ -862,7 +858,7 @@ export function App() {
                             try {
                               const rep = await api.approveBatch(b.id);
                               notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
-                              await refreshAll();
+                              await refreshApprovalsDomain();
                             } catch (e: any) {
                               notify('error', e.message);
                             } finally {
@@ -881,7 +877,7 @@ export function App() {
                             try {
                               await api.rejectBatch(b.id);
                               notify('info', '已忽略该批次');
-                              await refreshAll();
+                              await refreshApprovalsDomain();
                             } catch (e: any) {
                               notify('error', e.message);
                             } finally {
