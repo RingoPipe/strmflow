@@ -14,6 +14,7 @@ import {
   makeTask,
 } from '../test/fixtures';
 import { fetchMock } from '../test/setup';
+import type { RealtimeLogEvent } from '../types';
 import { domainsForCompletedJobs, useAppDomains } from './useAppDomains';
 
 describe('domainsForCompletedJobs', () => {
@@ -51,14 +52,22 @@ describe('domainsForCompletedJobs', () => {
 describe('useAppDomains', () => {
   it('hydrates all domains, overviewStore, and sseLogStore on bootstrapAll', async () => {
     const overview = makeOverview({ total_drives: 2 });
-    const config = makeConfig({ server: { ...makeConfig().server, public_url: 'https://demo.test' } });
+    const config = makeConfig({
+      server: { ...makeConfig().server, public_url: 'https://demo.test' },
+    });
     const account = makeAccount({ id: 'acc-9' });
     const pool = makePool({ id: 'pool-9' });
     const drive = makeDrive({ drive_id: 'drv-9' });
     const task = makeTask({ id: 'task-9' });
     const approval = makeApproval({ id: 'batch-9' });
-    const initLogs = [
-      { ts: '2026-01-01T00:00:00Z', level: 'INFO', target: 'engine', message: 'booted' },
+    const initLogs: RealtimeLogEvent[] = [
+      {
+        id: 1,
+        timestamp: '2026-01-01T00:00:00Z',
+        level: 'INFO',
+        scope: 'engine',
+        message: 'booted',
+      },
     ];
 
     installFetchRouter({
@@ -124,6 +133,7 @@ describe('useAppDomains', () => {
     const { result: logsResult } = renderHook(() => useSseLogs());
     expect(logsResult.current).toHaveLength(1);
     expect(logsResult.current[0]).toMatchObject(initLogs[0]);
+    expect(logsResult.current[0].formattedTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 

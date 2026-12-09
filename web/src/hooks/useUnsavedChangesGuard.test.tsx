@@ -9,13 +9,7 @@ import {
   useUnsavedChangesGuard,
 } from './useUnsavedChangesGuard';
 
-function GuardedPanel({
-  dirty,
-  options,
-}: {
-  dirty: boolean;
-  options?: UnsavedGuardOptions;
-}) {
+function GuardedPanel({ dirty, options }: { dirty: boolean; options?: UnsavedGuardOptions }) {
   useUnsavedChangesGuard(dirty, options);
   return null;
 }
@@ -66,10 +60,13 @@ function Harness({
 describe('useUnsavedChangesGuard', () => {
   it('throws when useUnsavedChanges is called outside UnsavedChangesProvider', () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(() => renderHook(() => useUnsavedChanges())).toThrow(
-      'useUnsavedChanges must be used within an UnsavedChangesProvider'
-    );
-    consoleErrorSpy.mockRestore();
+    try {
+      expect(() => renderHook(() => useUnsavedChanges())).toThrow(
+        'useUnsavedChanges must be used within an UnsavedChangesProvider'
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 
   it('aggregates dirty state across multiple panels, cleans up on unmount, and manages beforeunload', () => {

@@ -89,7 +89,12 @@ describe('resolveCarrierSummary', () => {
     const accounts = [
       makeAccount({ id: 'sa-1', auth_type: 'service_account', sa_project_id: 'p1', enabled: true }),
       makeAccount({ id: 'sa-2', auth_type: 'service_account', sa_project_id: 'p2', enabled: true }),
-      makeAccount({ id: 'sa-3', auth_type: 'service_account', sa_project_id: 'p3', enabled: false }),
+      makeAccount({
+        id: 'sa-3',
+        auth_type: 'service_account',
+        sa_project_id: 'p3',
+        enabled: false,
+      }),
     ];
     const pools = [
       makePool({ id: 'pool-1', name: 'Fast Pool', account_ids: ['sa-1', 'sa-2', 'sa-3'] }),
@@ -105,7 +110,9 @@ describe('resolveCarrierSummary', () => {
 
   it('falls back to pool account_ids length and projectCount 1 when no members are enabled', () => {
     const accounts = [makeAccount({ id: 'sa-1', enabled: false })];
-    const pools = [makePool({ id: 'pool-disabled', name: 'Paused', account_ids: ['sa-1', 'sa-2'] })];
+    const pools = [
+      makePool({ id: 'pool-disabled', name: 'Paused', account_ids: ['sa-1', 'sa-2'] }),
+    ];
 
     expect(resolveCarrierSummary('pool-disabled', undefined, pools, accounts)).toEqual({
       accountCount: 2,

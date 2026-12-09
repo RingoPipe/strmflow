@@ -91,9 +91,9 @@ describe('domain API modules', () => {
     expect(fileManagerApi.fmRawUrl({ medium: 'local', item_id: '/data/a b.srt' })).toBe(
       '/api/fm/raw?medium=local&item_id=%2Fdata%2Fa+b.srt'
     );
-    expect(
-      fileManagerApi.fmRawUrl({ medium: 'cloud', drive_id: 'drv-1', item_id: 'node-1' })
-    ).toBe('/api/fm/raw?medium=cloud&item_id=node-1&drive_id=drv-1');
+    expect(fileManagerApi.fmRawUrl({ medium: 'cloud', drive_id: 'drv-1', item_id: 'node-1' })).toBe(
+      '/api/fm/raw?medium=cloud&item_id=node-1&drive_id=drv-1'
+    );
 
     await fileManagerApi.fmDeleteRoot('root/with space');
     await fileManagerApi.fmList({
