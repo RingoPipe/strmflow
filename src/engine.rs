@@ -15154,6 +15154,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(crate::api::LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::api::LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
             metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: tmp_dir.clone(),
