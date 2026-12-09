@@ -78,8 +78,11 @@ export function NotifyPipelinesPanel({
     if (editWh.idx >= 0) list[editWh.idx] = editWh.item;
     else list.push(editWh.item);
     const next = { ...draft, outbound_webhooks: list };
-    setDraft(next);
     await onSaveConfig(next);
+    const cleanedList = list.map((item) =>
+      item.clear_secret ? { ...item, clear_secret: false } : item
+    );
+    setDraft({ ...draft, outbound_webhooks: cleanedList });
     setEditWh(null);
     notify('success', '下游 Webhook 已保存');
   };
@@ -159,12 +162,13 @@ export function NotifyPipelinesPanel({
                 />
               </div>
             </FormRow>
-            <FormRow label="Bot Token" required>
+            <FormRow label="Bot Token" tip="已保存的密钥不会回显，留空保存将保留原值">
               <SecretInput
                 value={draft.telegram.bot_token}
                 onChange={(v) =>
                   setDraft({ ...draft, telegram: { ...draft.telegram, bot_token: v } })
                 }
+                placeholder="留空保持不变"
               />
             </FormRow>
             <FormRow label="Chat ID" required>
@@ -298,12 +302,13 @@ export function NotifyPipelinesPanel({
                     className={`${inputCls} font-mono text-xs`}
                   />
                 </FormRow>
-                <FormRow label="AppSecret" required>
+                <FormRow label="AppSecret" tip="已保存的密钥不会回显，留空保存将保留原值">
                   <SecretInput
                     value={draft.wechat.appsecret}
                     onChange={(v) =>
                       setDraft({ ...draft, wechat: { ...draft.wechat, appsecret: v } })
                     }
+                    placeholder="留空保持不变"
                   />
                 </FormRow>
                 <FormRow label="AgentId" required>
@@ -339,12 +344,13 @@ export function NotifyPipelinesPanel({
                 </FormRow>
               </>
             ) : (
-              <FormRow label="Webhook Key" required>
+              <FormRow label="Webhook Key" tip="已保存的密钥不会回显，留空保存将保留原值">
                 <SecretInput
                   value={draft.wechat.bot_webhook_key}
                   onChange={(v) =>
                     setDraft({ ...draft, wechat: { ...draft.wechat, bot_webhook_key: v } })
                   }
+                  placeholder="留空保持不变"
                 />
               </FormRow>
             )}
@@ -454,7 +460,11 @@ export function NotifyPipelinesPanel({
                 className={`${inputCls} font-mono text-xs`}
               />
             </FormRow>
-            <FormRow label="请求头" group>
+            <FormRow
+              label="请求头"
+              tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值；删除整行可移除"
+              group
+            >
               <HeadersEditor
                 headers={draft.custom_notify.headers}
                 onChange={(h) =>
@@ -611,11 +621,54 @@ export function NotifyPipelinesPanel({
               <option value="custom_template">自定义 Body 模板</option>
             </FieldSelect>
           </FormRow>
-          <FormRow label="签名密钥">
-            <SecretInput
-              value={editWh.item.secret}
-              onChange={(v) => setEditWh({ ...editWh, item: { ...editWh.item, secret: v } })}
-            />
+          <FormRow
+            label="签名密钥"
+            tip={
+              editWh.idx >= 0
+                ? '已保存的密钥不会回显，留空保存将保留原值；如需关闭 HMAC 签名请点击右侧清除按钮'
+                : '可选，填写后发送请求将附带 HMAC 签名'
+            }
+          >
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1">
+                <SecretInput
+                  value={editWh.item.secret}
+                  onChange={(v) =>
+                    setEditWh({
+                      ...editWh,
+                      item: { ...editWh.item, secret: v, clear_secret: false },
+                    })
+                  }
+                  placeholder={
+                    editWh.item.clear_secret
+                      ? '保存后将清除密钥并关闭 HMAC 签名'
+                      : editWh.idx >= 0
+                        ? '留空保持不变'
+                        : '可选，用于 HMAC 签名'
+                  }
+                />
+              </div>
+              {editWh.idx >= 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditWh({
+                      ...editWh,
+                      item: {
+                        ...editWh.item,
+                        secret: '',
+                        clear_secret: !editWh.item.clear_secret,
+                      },
+                    })
+                  }
+                  className={`${
+                    editWh.item.clear_secret ? btnDangerCls : btnSecondaryCls
+                  } whitespace-nowrap`}
+                >
+                  {editWh.item.clear_secret ? '取消清除' : '清除密钥'}
+                </button>
+              )}
+            </div>
           </FormRow>
           <FormRow label="超时 (秒)">
             <FieldInput
@@ -688,7 +741,11 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
           )}
-          <FormRow label="自定义请求头" group>
+          <FormRow
+            label="自定义请求头"
+            tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值"
+            group
+          >
             <HeadersEditor
               headers={editWh.item.headers || {}}
               onChange={(h) => setEditWh({ ...editWh, item: { ...editWh.item, headers: h } })}

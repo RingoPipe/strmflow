@@ -228,6 +228,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/approvals/:id", delete(reject_batch))
         .route("/workflows", get(list_workflows).post(create_workflow))
         .route("/workflows/:id", put(update_workflow).delete(delete_workflow))
+        .route("/workflows/:id/rotate-token", post(rotate_workflow_token))
         .route("/workflows/:id/run", post(run_workflow_manual))
         .route("/workflows/:id/runs", get(list_workflow_runs_api))
         // Emby Plugin & Force Refresh & Dashboard Media Wall
@@ -565,27 +566,6 @@ async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::
     })))
 }
 
-fn mask_email(email: &str) -> String {
-    let trimmed = email.trim();
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return trimmed.to_string();
-    };
-    let chars: Vec<char> = local.chars().collect();
-    if chars.is_empty() {
-        return format!("***@{}", domain);
-    }
-    let masked_local = if chars.len() <= 2 {
-        format!("{}***", chars[0])
-    } else if chars.len() <= 5 {
-        format!("{}***{}", chars[0], chars[chars.len() - 1])
-    } else {
-        let head: String = chars[..3].iter().collect();
-        let tail: String = chars[chars.len() - 2..].iter().collect();
-        format!("{}***{}", head, tail)
-    };
-    format!("{}@{}", masked_local, domain)
-}
-
 fn redact_account(mut acc: GoogleAccount) -> GoogleAccount {
     acc.email = mask_email(&acc.email);
     acc.client_id.clear();
@@ -595,11 +575,124 @@ fn redact_account(mut acc: GoogleAccount) -> GoogleAccount {
     acc
 }
 
+fn is_sensitive_header_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+    ) || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("key")
+        || lower.contains("auth")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("credential")
+        || lower.contains("bearer")
+        || lower.contains("signature")
+}
+
+fn redact_sensitive_headers(headers: &mut HashMap<String, String>) {
+    for (k, v) in headers.iter_mut() {
+        if is_sensitive_header_name(k) {
+            v.clear();
+        }
+    }
+}
+
+fn merge_preserved_headers(
+    incoming: &mut HashMap<String, String>,
+    existing: &HashMap<String, String>,
+) {
+    for (k, v) in incoming.iter_mut() {
+        if is_sensitive_header_name(k) && v.trim().is_empty() {
+            if let Some(prev) = existing.get(k).or_else(|| {
+                existing
+                    .iter()
+                    .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                    .map(|(_, ev)| ev)
+            }) {
+                *v = prev.clone();
+            }
+        }
+    }
+}
+
+fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match url::Url::parse(trimmed) {
+        Ok(mut parsed) => {
+            if parsed.password().is_none() && parsed.username().is_empty() {
+                return trimmed.to_string();
+            }
+            let _ = parsed.set_password(None);
+            let _ = parsed.set_username("");
+            let mut out = parsed.to_string();
+            if !trimmed.ends_with('/')
+                && parsed.path() == "/"
+                && parsed.query().is_none()
+                && parsed.fragment().is_none()
+                && out.ends_with('/')
+            {
+                out.pop();
+            }
+            out
+        }
+        Err(_) => {
+            if trimmed.contains('@') {
+                String::new()
+            } else {
+                trimmed.to_string()
+            }
+        }
+    }
+}
+
+fn merge_preserved_proxy_url(incoming: &str, existing: &str) -> String {
+    let inc_trimmed = incoming.trim();
+    if inc_trimmed.is_empty() {
+        return String::new();
+    }
+    if !existing.trim().is_empty() && inc_trimmed == redact_proxy_url(existing).trim() {
+        return existing.to_string();
+    }
+    incoming.to_string()
+}
+
+fn redact_workflow(mut wf: WorkflowDefinition) -> WorkflowDefinition {
+    wf.webhook_token.clear();
+    wf
+}
+
 fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.auth.password.clear();
     cfg.auth.api_token.clear();
     cfg.oauth_draft.client_id.clear();
     cfg.oauth_draft.client_secret.clear();
+    cfg.server.gd_webhook_secret.clear();
+    cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
+    cfg.emby_webhook.callback_secret.clear();
+    cfg.telegram.bot_token.clear();
+    cfg.wechat.appsecret.clear();
+    cfg.wechat.bot_webhook_key.clear();
+    redact_sensitive_headers(&mut cfg.custom_notify.headers);
+    for srv in &mut cfg.emby_servers {
+        srv.api_key.clear();
+    }
+    for rc in &mut cfg.rclone_targets {
+        rc.password.clear();
+        rc.clear_password = false;
+    }
+    for al in &mut cfg.alist_targets {
+        al.token.clear();
+    }
+    for wh in &mut cfg.outbound_webhooks {
+        wh.secret.clear();
+        wh.clear_secret = false;
+        redact_sensitive_headers(&mut wh.headers);
+    }
     cfg
 }
 
@@ -676,11 +769,63 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
         }
     }
     incoming.oauth_draft = merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft);
+    if incoming.server.gd_webhook_secret.trim().is_empty() {
+        incoming.server.gd_webhook_secret = existing.server.gd_webhook_secret.clone();
+    }
+    incoming.google.proxy_url =
+        merge_preserved_proxy_url(&incoming.google.proxy_url, &existing.google.proxy_url);
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = existing.emby_webhook.callback_secret.clone();
     }
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
+    }
+    if incoming.telegram.bot_token.trim().is_empty() {
+        incoming.telegram.bot_token = existing.telegram.bot_token.clone();
+    }
+    if incoming.wechat.appsecret.trim().is_empty() {
+        incoming.wechat.appsecret = existing.wechat.appsecret.clone();
+    }
+    if incoming.wechat.bot_webhook_key.trim().is_empty() {
+        incoming.wechat.bot_webhook_key = existing.wechat.bot_webhook_key.clone();
+    }
+    merge_preserved_headers(&mut incoming.custom_notify.headers, &existing.custom_notify.headers);
+
+    for srv in &mut incoming.emby_servers {
+        if srv.api_key.trim().is_empty() {
+            if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
+                srv.api_key = prev.api_key.clone();
+            }
+        }
+    }
+    for rc in &mut incoming.rclone_targets {
+        if rc.clear_password {
+            rc.password.clear();
+        } else if rc.password.trim().is_empty() {
+            if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == rc.id) {
+                rc.password = prev.password.clone();
+            }
+        }
+        rc.clear_password = false;
+    }
+    for al in &mut incoming.alist_targets {
+        if al.token.trim().is_empty() {
+            if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == al.id) {
+                al.token = prev.token.clone();
+            }
+        }
+    }
+    for wh in &mut incoming.outbound_webhooks {
+        if wh.clear_secret {
+            wh.secret.clear();
+        }
+        if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == wh.id) {
+            if !wh.clear_secret && wh.secret.trim().is_empty() {
+                wh.secret = prev.secret.clone();
+            }
+            merge_preserved_headers(&mut wh.headers, &prev.headers);
+        }
+        wh.clear_secret = false;
     }
     incoming
 }
@@ -3697,8 +3842,15 @@ async fn reject_batch(
 
 async fn test_emby_connection(
     State(st): State<ApiState>,
-    Json(srv): Json<EmbyServerConfig>,
+    Json(mut srv): Json<EmbyServerConfig>,
 ) -> ApiResult<EmbyTestResult> {
+    if srv.api_key.trim().is_empty() {
+        if let Ok(existing) = st.coord.db.load_config() {
+            if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
+                srv.api_key = prev.api_key.clone();
+            }
+        }
+    }
     let res = st
         .coord
         .dispatcher
@@ -3938,8 +4090,17 @@ async fn handle_emby_inbound_webhook(
 
 async fn test_rclone_target(
     State(st): State<ApiState>,
-    Json(target): Json<RcloneTarget>,
+    Json(mut target): Json<RcloneTarget>,
 ) -> ApiResult<serde_json::Value> {
+    if target.clear_password {
+        target.password.clear();
+    } else if target.password.trim().is_empty() {
+        if let Ok(existing) = st.coord.db.load_config() {
+            if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == target.id) {
+                target.password = prev.password.clone();
+            }
+        }
+    }
     let msg = st
         .coord
         .dispatcher
@@ -4007,8 +4168,15 @@ async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<se
 
 async fn test_alist_target(
     State(st): State<ApiState>,
-    Json(target): Json<AlistTarget>,
+    Json(mut target): Json<AlistTarget>,
 ) -> ApiResult<serde_json::Value> {
+    if target.token.trim().is_empty() {
+        if let Ok(existing) = st.coord.db.load_config() {
+            if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == target.id) {
+                target.token = prev.token.clone();
+            }
+        }
+    }
     let msg = st
         .coord
         .dispatcher
@@ -4041,8 +4209,23 @@ struct TestNotifyReq {
 
 async fn test_message_notify(
     State(st): State<ApiState>,
-    Json(req): Json<TestNotifyReq>,
+    Json(mut req): Json<TestNotifyReq>,
 ) -> ApiResult<serde_json::Value> {
+    if let Ok(existing) = st.coord.db.load_config() {
+        if req.config.telegram.bot_token.trim().is_empty() {
+            req.config.telegram.bot_token = existing.telegram.bot_token;
+        }
+        if req.config.wechat.appsecret.trim().is_empty() {
+            req.config.wechat.appsecret = existing.wechat.appsecret;
+        }
+        if req.config.wechat.bot_webhook_key.trim().is_empty() {
+            req.config.wechat.bot_webhook_key = existing.wechat.bot_webhook_key;
+        }
+        merge_preserved_headers(
+            &mut req.config.custom_notify.headers,
+            &existing.custom_notify.headers,
+        );
+    }
     let title = "🔔 StrmFlow 通知管道连通性测试";
     let content = format!(
         "这是一条来自 StrmFlow 控制台的测试通知。\n时间：{}",
@@ -4098,6 +4281,17 @@ async fn test_outbound_webhook(
         .validate_outbound_url(req.hook.url.trim())
         .map_err(internal_err)?;
     let mut hook = req.hook;
+    if hook.clear_secret {
+        hook.secret.clear();
+    }
+    if let Ok(existing) = st.coord.db.load_config() {
+        if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == hook.id) {
+            if !hook.clear_secret && hook.secret.trim().is_empty() {
+                hook.secret = prev.secret.clone();
+            }
+            merge_preserved_headers(&mut hook.headers, &prev.headers);
+        }
+    }
     hook.enabled = true;
     let ev = DownstreamChangeEvent {
         action: req.action,
@@ -4381,7 +4575,15 @@ async fn fallback_router(
 // ============================================================================
 
 async fn list_workflows(State(st): State<ApiState>) -> ApiResult<Vec<WorkflowDefinition>> {
-    Ok(Json(st.coord.db.list_workflows().map_err(internal_err)?))
+    let workflows = st
+        .coord
+        .db
+        .list_workflows()
+        .map_err(internal_err)?
+        .into_iter()
+        .map(redact_workflow)
+        .collect();
+    Ok(Json(workflows))
 }
 
 async fn create_workflow(
@@ -4430,6 +4632,27 @@ async fn update_workflow(
     crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
     wf.updated_at = Utc::now();
     st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
+    Ok(Json(redact_workflow(wf)))
+}
+
+async fn rotate_workflow_token(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<WorkflowDefinition> {
+    let mut wf = st
+        .coord
+        .db
+        .get_workflow(&id)
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
+    wf.webhook_token = Uuid::new_v4().simple().to_string();
+    wf.updated_at = Utc::now();
+    st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
+    st.coord.emit_log(
+        "INFO",
+        "Workflow",
+        format!("已重置工作流 '{}' 的 Webhook 密钥", wf.name),
+    );
     Ok(Json(wf))
 }
 
@@ -5799,6 +6022,222 @@ mod tests {
     }
 
     #[test]
+    fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
+        let mut cfg = AppConfig::default();
+        cfg.auth.password = "INERT_AUTH_PWD".into();
+        cfg.auth.api_token = "INERT_API_TOKEN".into();
+        cfg.oauth_draft.client_id = "INERT_OAUTH_CID".into();
+        cfg.oauth_draft.client_secret = "INERT_OAUTH_CSEC".into();
+        cfg.server.gd_webhook_secret = "INERT_GD_WEBHOOK_SECRET_MARKER".into();
+        cfg.google.proxy_url = "http://proxyuser:INERT_PROXY_PASS@127.0.0.1:7890".into();
+        cfg.emby_webhook.callback_secret = "INERT_EMBY_CB_SECRET_MARKER".into();
+        cfg.telegram.bot_token = "INERT_TG_BOT_TOKEN_MARKER".into();
+        cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_MARKER".into();
+        cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_MARKER".into();
+        cfg.custom_notify
+            .headers
+            .insert("Authorization".into(), "Bearer INERT_CUSTOM_AUTH_MARKER".into());
+        cfg.custom_notify
+            .headers
+            .insert("X-Api-Key".into(), "INERT_CUSTOM_APIKEY_MARKER".into());
+        cfg.custom_notify
+            .headers
+            .insert("Content-Type".into(), "application/json".into());
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby-1".into(),
+            name: "Main Emby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: "INERT_EMBY_API_KEY_MARKER".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        });
+        cfg.rclone_targets.push(RcloneTarget {
+            id: "rc-1".into(),
+            name: "Rclone 1".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5572".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: "rcuser".into(),
+            password: "INERT_RCLONE_PASS_MARKER".into(),
+            clear_password: false,
+            timeout_seconds: 60,
+            wait_sync: true,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        cfg.alist_targets.push(AlistTarget {
+            id: "al-1".into(),
+            name: "Alist 1".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5244".into(),
+            token: "INERT_ALIST_TOKEN_MARKER".into(),
+            timeout_seconds: 60,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        let mut wh_headers = HashMap::new();
+        wh_headers.insert("X-Webhook-Token".into(), "INERT_WH_HDR_TOKEN_MARKER".into());
+        wh_headers.insert("X-Source".into(), "strmflow".into());
+        cfg.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "wh-1".into(),
+            name: "Hook 1".into(),
+            enabled: true,
+            url: "http://127.0.0.1:9000/hook".into(),
+            timeout_seconds: 60,
+            secret: "INERT_WH_SECRET_MARKER".into(),
+            clear_secret: false,
+            format: WebhookFormat::NativeJson,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            headers: wh_headers,
+            custom_body_template: String::new(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+        });
+
+        // 1. Redact config must strip all secrets while keeping non-secret fields intact
+        let red = redact_config(cfg.clone());
+        assert!(red.auth.password.is_empty());
+        assert!(red.auth.api_token.is_empty());
+        assert!(red.oauth_draft.client_id.is_empty());
+        assert!(red.oauth_draft.client_secret.is_empty());
+        assert!(red.server.gd_webhook_secret.is_empty());
+        assert_eq!(red.google.proxy_url, "http://127.0.0.1:7890");
+        assert!(red.emby_webhook.callback_secret.is_empty());
+        assert!(red.telegram.bot_token.is_empty());
+        assert!(red.wechat.appsecret.is_empty());
+        assert!(red.wechat.bot_webhook_key.is_empty());
+        assert_eq!(red.custom_notify.headers.get("Authorization").unwrap(), "");
+        assert_eq!(red.custom_notify.headers.get("X-Api-Key").unwrap(), "");
+        assert_eq!(
+            red.custom_notify.headers.get("Content-Type").unwrap(),
+            "application/json"
+        );
+        assert!(red.emby_servers[0].api_key.is_empty());
+        assert!(red.rclone_targets[0].password.is_empty());
+        assert!(red.alist_targets[0].token.is_empty());
+        assert!(red.outbound_webhooks[0].secret.is_empty());
+        assert_eq!(
+            red.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            red.outbound_webhooks[0].headers.get("X-Source").unwrap(),
+            "strmflow"
+        );
+
+        let serialized = serde_json::to_string(&red).unwrap();
+        for marker in [
+            "INERT_AUTH_PWD",
+            "INERT_API_TOKEN",
+            "INERT_OAUTH_CID",
+            "INERT_OAUTH_CSEC",
+            "INERT_GD_WEBHOOK_SECRET_MARKER",
+            "INERT_PROXY_PASS",
+            "INERT_EMBY_CB_SECRET_MARKER",
+            "INERT_TG_BOT_TOKEN_MARKER",
+            "INERT_WECHAT_APPSECRET_MARKER",
+            "INERT_WECHAT_BOT_KEY_MARKER",
+            "INERT_CUSTOM_AUTH_MARKER",
+            "INERT_CUSTOM_APIKEY_MARKER",
+            "INERT_EMBY_API_KEY_MARKER",
+            "INERT_RCLONE_PASS_MARKER",
+            "INERT_ALIST_TOKEN_MARKER",
+            "INERT_WH_SECRET_MARKER",
+            "INERT_WH_HDR_TOKEN_MARKER",
+        ] {
+            assert!(
+                !serialized.contains(marker),
+                "redacted config must not contain {}",
+                marker
+            );
+        }
+
+        // 2. Round-trip saving redacted config preserves every stored secret
+        let merged = merge_preserved_config_secrets(red.clone(), &cfg);
+        assert_eq!(merged.server.gd_webhook_secret, "INERT_GD_WEBHOOK_SECRET_MARKER");
+        assert_eq!(
+            merged.google.proxy_url,
+            "http://proxyuser:INERT_PROXY_PASS@127.0.0.1:7890"
+        );
+        assert_eq!(
+            merged.emby_webhook.callback_secret,
+            "INERT_EMBY_CB_SECRET_MARKER"
+        );
+        assert_eq!(merged.telegram.bot_token, "INERT_TG_BOT_TOKEN_MARKER");
+        assert_eq!(merged.wechat.appsecret, "INERT_WECHAT_APPSECRET_MARKER");
+        assert_eq!(
+            merged.wechat.bot_webhook_key,
+            "INERT_WECHAT_BOT_KEY_MARKER"
+        );
+        assert_eq!(
+            merged.custom_notify.headers.get("Authorization").unwrap(),
+            "Bearer INERT_CUSTOM_AUTH_MARKER"
+        );
+        assert_eq!(
+            merged.custom_notify.headers.get("X-Api-Key").unwrap(),
+            "INERT_CUSTOM_APIKEY_MARKER"
+        );
+        assert_eq!(merged.emby_servers[0].api_key, "INERT_EMBY_API_KEY_MARKER");
+        assert_eq!(merged.rclone_targets[0].password, "INERT_RCLONE_PASS_MARKER");
+        assert_eq!(merged.alist_targets[0].token, "INERT_ALIST_TOKEN_MARKER");
+        assert_eq!(merged.outbound_webhooks[0].secret, "INERT_WH_SECRET_MARKER");
+        assert_eq!(
+            merged.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            "INERT_WH_HDR_TOKEN_MARKER"
+        );
+
+        // 3. Explicit clearing of proxy_url, optional secrets, and removing a sensitive header are respected
+        let mut cleared = red;
+        cleared.google.proxy_url.clear();
+        cleared.custom_notify.headers.remove("X-Api-Key");
+        cleared.emby_servers[0].api_key = "ROTATED_EMBY_KEY".into();
+        cleared.rclone_targets[0].clear_password = true;
+        cleared.outbound_webhooks[0].clear_secret = true;
+        let merged_cleared = merge_preserved_config_secrets(cleared, &cfg);
+        assert!(merged_cleared.google.proxy_url.is_empty());
+        assert!(!merged_cleared.custom_notify.headers.contains_key("X-Api-Key"));
+        assert_eq!(merged_cleared.emby_servers[0].api_key, "ROTATED_EMBY_KEY");
+        assert!(merged_cleared.rclone_targets[0].password.is_empty());
+        assert!(!merged_cleared.rclone_targets[0].clear_password);
+        assert!(merged_cleared.outbound_webhooks[0].secret.is_empty());
+        assert!(!merged_cleared.outbound_webhooks[0].clear_secret);
+        // Unrelated secrets remain preserved
+        assert_eq!(
+            merged_cleared.telegram.bot_token,
+            "INERT_TG_BOT_TOKEN_MARKER"
+        );
+        assert_eq!(
+            merged_cleared.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            "INERT_WH_HDR_TOKEN_MARKER"
+        );
+
+        // 4. Proxy URL without credentials remains unchanged on redact
+        assert_eq!(
+            redact_proxy_url("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            redact_proxy_url("socks5h://proxy.internal:1080"),
+            "socks5h://proxy.internal:1080"
+        );
+    }
+
+    #[test]
     fn test_escape_html_encodes_special_characters() {
         assert_eq!(escape_html(""), "");
         assert_eq!(escape_html("plain text 123"), "plain text 123");
@@ -5848,6 +6287,222 @@ mod tests {
                 .get(header::X_CONTENT_TYPE_OPTIONS)
                 .and_then(|v| v.to_str().ok()),
             Some("nosniff")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_http_config_and_workflow_secret_redaction_and_rotation() {
+        use axum::body::to_bytes;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut init_cfg = AppConfig::default();
+        init_cfg.auth.enabled = true;
+        init_cfg.auth.api_token = "test-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &init_cfg);
+        let app = build_router(state.clone());
+
+        // Populate all secrets via PUT /api/config
+        let mut updated_cfg = redact_config(init_cfg.clone());
+        updated_cfg.server.gd_webhook_secret = "INERT_GD_WEBHOOK_SECRET_MARKER".into();
+        updated_cfg.emby_webhook.callback_secret = "INERT_EMBY_CB_SECRET_MARKER".into();
+        updated_cfg.telegram.bot_token = "INERT_TG_BOT_TOKEN_MARKER".into();
+        updated_cfg.google.proxy_url = "http://u:INERT_PROXY_SECRET@127.0.0.1:7890".into();
+        updated_cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby-http-1".into(),
+            name: "Emby HTTP".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: "INERT_EMBY_API_KEY_MARKER".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        });
+
+        let put_req = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&updated_cfg).unwrap()))
+            .unwrap();
+        let put_resp = app.clone().oneshot(put_req).await.unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK);
+        let put_body = String::from_utf8(
+            to_bytes(put_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+
+        let get_req = Request::builder()
+            .method("GET")
+            .uri("/api/config")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let get_resp = app.clone().oneshot(get_req).await.unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let get_body = String::from_utf8(
+            to_bytes(get_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+
+        for marker in [
+            "INERT_GD_WEBHOOK_SECRET_MARKER",
+            "INERT_EMBY_CB_SECRET_MARKER",
+            "INERT_TG_BOT_TOKEN_MARKER",
+            "INERT_PROXY_SECRET",
+            "INERT_EMBY_API_KEY_MARKER",
+        ] {
+            assert!(!put_body.contains(marker), "PUT /api/config leaked {}", marker);
+            assert!(!get_body.contains(marker), "GET /api/config leaked {}", marker);
+        }
+
+        // Save unmodified GET /api/config response back to PUT /api/config
+        let roundtrip_req = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(get_body))
+            .unwrap();
+        let roundtrip_resp = app.clone().oneshot(roundtrip_req).await.unwrap();
+        assert_eq!(roundtrip_resp.status(), StatusCode::OK);
+
+        // Verify SQLite still holds all original secrets intact
+        let persisted = state.coord.db.load_config().unwrap();
+        assert_eq!(
+            persisted.server.gd_webhook_secret,
+            "INERT_GD_WEBHOOK_SECRET_MARKER"
+        );
+        assert_eq!(
+            persisted.emby_webhook.callback_secret,
+            "INERT_EMBY_CB_SECRET_MARKER"
+        );
+        assert_eq!(persisted.telegram.bot_token, "INERT_TG_BOT_TOKEN_MARKER");
+        assert_eq!(
+            persisted.google.proxy_url,
+            "http://u:INERT_PROXY_SECRET@127.0.0.1:7890"
+        );
+        assert_eq!(
+            persisted.emby_servers[0].api_key,
+            "INERT_EMBY_API_KEY_MARKER"
+        );
+
+        // Workflow creation returns token once; list & update redact it; rotate returns a new token
+        let wf_payload = json!({
+            "id": "wf-sec-test",
+            "name": "Secret Workflow",
+            "description": "",
+            "enabled": true,
+            "webhook_token": "INERT_WF_TOKEN_MARKER",
+            "nodes": [{
+                "id": "n1",
+                "kind": "trigger_webhook",
+                "label": "Webhook",
+                "x": 0.0,
+                "y": 0.0,
+                "config": {},
+                "on_error": "stop"
+            }],
+            "edges": []
+        });
+        let create_wf_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&wf_payload).unwrap()))
+            .unwrap();
+        let create_wf_resp = app.clone().oneshot(create_wf_req).await.unwrap();
+        assert_eq!(create_wf_resp.status(), StatusCode::OK);
+        let created_wf: WorkflowDefinition = serde_json::from_slice(
+            &to_bytes(create_wf_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(created_wf.webhook_token, "INERT_WF_TOKEN_MARKER");
+
+        // GET /api/workflows must redact webhook_token
+        let list_wf_req = Request::builder()
+            .method("GET")
+            .uri("/api/workflows")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let list_wf_resp = app.clone().oneshot(list_wf_req).await.unwrap();
+        assert_eq!(list_wf_resp.status(), StatusCode::OK);
+        let list_wf_body = String::from_utf8(
+            to_bytes(list_wf_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!list_wf_body.contains("INERT_WF_TOKEN_MARKER"));
+        let listed: Vec<WorkflowDefinition> = serde_json::from_str(&list_wf_body).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].webhook_token.is_empty());
+
+        // PUT /api/workflows/:id with blank webhook_token preserves existing token in DB and redacts response
+        let mut wf_edit = listed[0].clone();
+        wf_edit.name = "Updated Workflow".into();
+        let upd_wf_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-sec-test")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&wf_edit).unwrap()))
+            .unwrap();
+        let upd_wf_resp = app.clone().oneshot(upd_wf_req).await.unwrap();
+        assert_eq!(upd_wf_resp.status(), StatusCode::OK);
+        let upd_wf: WorkflowDefinition = serde_json::from_slice(
+            &to_bytes(upd_wf_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert!(upd_wf.webhook_token.is_empty());
+        assert_eq!(
+            state
+                .coord
+                .db
+                .get_workflow("wf-sec-test")
+                .unwrap()
+                .unwrap()
+                .webhook_token,
+            "INERT_WF_TOKEN_MARKER"
+        );
+
+        // POST /api/workflows/:id/rotate-token returns new non-empty token and persists it
+        let rot_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-sec-test/rotate-token")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let rot_resp = app.clone().oneshot(rot_req).await.unwrap();
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rotated: WorkflowDefinition = serde_json::from_slice(
+            &to_bytes(rot_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert!(!rotated.webhook_token.is_empty());
+        assert_ne!(rotated.webhook_token, "INERT_WF_TOKEN_MARKER");
+        assert_eq!(
+            state
+                .coord
+                .db
+                .get_workflow("wf-sec-test")
+                .unwrap()
+                .unwrap()
+                .webhook_token,
+            rotated.webhook_token
         );
     }
 
