@@ -50,7 +50,9 @@ const OAUTH_STATE_TTL_SECS: i64 = 10 * 60;
 const MAX_OAUTH_STATES: usize = 128;
 const POOL_ACCOUNT_TEST_CONCURRENCY: usize = 16;
 pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
-pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize = 16;
+#[allow(dead_code)]
+pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
+    crate::engine::DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY;
 pub const BLOCKING_FS_CONCURRENCY: usize = 8;
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;

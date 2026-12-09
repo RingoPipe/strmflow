@@ -25,6 +25,7 @@ import {
   tableThCls,
   textareaCls,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 const VARS = [
   '{{ACTION}}',
@@ -65,8 +66,8 @@ export function NotifyPipelinesPanel({
     try {
       const res = await api.testMessageNotify(ch, draft);
       notify('success', res.message);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setTesting('');
     }
@@ -789,8 +790,8 @@ export function NotifyPipelinesPanel({
                   try {
                     const res = await api.testOutboundWebhook(editWh.item, testPath, testAction);
                     notify('success', res.results.join(' | '));
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   }
                 }}
                 className={btnSecondaryCls}

@@ -13,6 +13,7 @@ import {
   useConfirm,
 } from '../../UiPrimitives';
 import { formatBytes } from '../formatBytes';
+import { getErrorMessage } from '../../../utils/error';
 
 export function CompareStrmModal({
   driveId,
@@ -48,8 +49,8 @@ export function CompareStrmModal({
         local_strm_dir: localDir.trim(),
       });
       setResult(res);
-    } catch (e: any) {
-      notify('error', e.message || '对照失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '对照失败'));
     } finally {
       setLoading(false);
     }
@@ -76,8 +77,8 @@ export function CompareStrmModal({
       });
       notify('success', `已补生成 ${res.succeeded} 个缺失 STRM`);
       await runCompare();
-    } catch (e: any) {
-      notify('error', e.message || '补生成失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '补生成失败'));
     } finally {
       setFixing(false);
     }
@@ -102,8 +103,8 @@ export function CompareStrmModal({
       });
       notify('success', `已清理 ${res.succeeded} 个孤儿 STRM`);
       await runCompare();
-    } catch (e: any) {
-      notify('error', e.message || '清理失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '清理失败'));
     } finally {
       setFixing(false);
     }

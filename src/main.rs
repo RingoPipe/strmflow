@@ -200,9 +200,7 @@ async fn main() -> Result<()> {
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
-        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
-        )),
+        workflow_webhook_semaphore: coord.workflow_semaphore(),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::BLOCKING_FS_CONCURRENCY,
         )),
