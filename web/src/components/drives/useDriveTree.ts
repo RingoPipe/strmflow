@@ -13,6 +13,7 @@ import type {
 } from '../../types';
 import { api } from '../../api';
 import type { AppDomainKey } from '../../hooks/useAppDomains';
+import { useConfirm } from '../UiPrimitives';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
 
 export interface UseDriveTreeParams {
@@ -44,6 +45,7 @@ export function useDriveTree({
   onCreateTaskFromFolders,
   notify,
 }: UseDriveTreeParams) {
+  const confirmDialog = useConfirm();
   const [subTab, setSubTab] = useState<'list' | 'tree' | 'duplicates'>('list');
   const [pendingJobs, setPendingJobs] = useState<Record<string, { label: string; startedAt: number }>>({});
 
@@ -170,9 +172,11 @@ export function useDriveTree({
   const controlDriveJob = async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
     if (action === 'cancel') {
       if (
-        !confirm(
-          `确认停止「${job.target_name}」的${job.action_label}吗？\n\n停止后原有目录树与游标保持不变。`
-        )
+        !(await confirmDialog({
+          title: '停止网盘任务',
+          message: `确认停止「${job.target_name}」的${job.action_label}吗？\n\n停止后原有目录树与游标保持不变。`,
+          confirmLabel: '确认停止',
+        }))
       ) {
         return;
       }
@@ -258,9 +262,11 @@ export function useDriveTree({
         ? `目录「${dedupeOpts.path_prefix.trim()}」`
         : '整个网盘';
       if (
-        !confirm(
-          `确认对${scopeDesc}执行真实云端整合吗？\n\n• 同名目录将合并子节点后把空壳移入回收站\n• 被去重/清理的文件均进入 Google Drive 回收站（30 天内可恢复，不会物理删除）\n• 清理空目录前会实时校验云端无残留文件\n• 任务将在后台异步运行，可随时关闭弹窗并在顶部进度条查看或停止`
-        )
+        !(await confirmDialog({
+          title: '执行云端整合',
+          message: `确认对${scopeDesc}执行真实云端整合吗？\n\n• 同名目录将合并子节点后把空壳移入回收站\n• 被去重/清理的文件均进入 Google Drive 回收站（30 天内可恢复，不会物理删除）\n• 清理空目录前会实时校验云端无残留文件\n• 任务将在后台异步运行，可随时关闭弹窗并在顶部进度条查看或停止`,
+          confirmLabel: '开始整合',
+        }))
       ) {
         return;
       }

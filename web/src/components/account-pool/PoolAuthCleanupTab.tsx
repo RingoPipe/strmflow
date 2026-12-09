@@ -14,11 +14,13 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  useConfirm,
 } from '../UiPrimitives';
 import { PoolAuthCleanupReport } from './PoolAuthCleanupReport';
 import type { AccountPoolsController } from './useAccountPools';
 
 export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
+  const confirmDialog = useConfirm();
   const {
     authModalPool,
     authOrgAccId,
@@ -348,7 +350,7 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                         !cleanupReport.dry_run ||
                         cleanupReport.total_matched === 0
                       }
-                      onClick={() => {
+                      onClick={async () => {
                         if (!cleanupReport) return;
                         const parts: string[] = [];
                         if (cleanupReport.drive_matched > 0)
@@ -364,9 +366,11 @@ export function PoolAuthCleanupTab({ ctrl }: { ctrl: AccountPoolsController }) {
                         if (cleanupReport.pool_will_delete)
                           parts.push(`删除号池「${authModalPool.name}」`);
                         if (
-                          !confirm(
-                            `确认执行以下清理操作？\n\n• ${parts.join('\n• ')}\n\n已核对 Dry-Run 清单后点击确定继续。`
-                          )
+                          !(await confirmDialog({
+                            title: '执行号池清理',
+                            message: `确认执行以下清理操作？\n\n• ${parts.join('\n• ')}\n\n已核对 Dry-Run 清单后点击确定继续。`,
+                            confirmLabel: '确认清理',
+                          }))
                         ) {
                           return;
                         }

@@ -29,6 +29,7 @@ import {
   selectCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 
 function auditStatusBadge(status: string): { label: string; cls: string } {
@@ -75,6 +76,7 @@ export function InvalidAccountAuditModal({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [loading, setLoading] = useState(true);
+  const confirmDialog = useConfirm();
   const [audit, setAudit] = useState<AccountAuditResp | null>(null);
   const [filterMode, setFilterMode] = useState<'abnormal' | 'dead' | 'no_drive' | 'all'>('abnormal');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -138,7 +140,11 @@ export function InvalidAccountAuditModal({
         : `彻底删除本地所选 ${selectedIds.length} 个账号（同时自动移出所有所属号池，不动云端文件）`;
     if (
       selectedIds.length > 0 &&
-      !confirm(`确认${actionText}？${hasDangling ? `（同步清理 ${audit?.dangling_account_ids.length} 条悬空引用）` : ''}`)
+      !(await confirmDialog({
+        title: '清理无效账号',
+        message: `确认${actionText}？${hasDangling ? `（同步清理 ${audit?.dangling_account_ids.length} 条悬空引用）` : ''}`,
+        confirmLabel: '确认执行',
+      }))
     ) {
       return;
     }
@@ -506,6 +512,7 @@ export function DirectSaCleanupModal({
   onCleaned: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const confirmDialog = useConfirm();
   const oauthAccounts = useMemo(
     () => accounts.filter((a) => (a.auth_type || 'oauth') === 'oauth'),
     [accounts]
@@ -617,9 +624,11 @@ export function DirectSaCleanupModal({
 
   const handleExecute = async () => {
     if (
-      !confirm(
-        `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n（仅清理所选 SA，绝不会移除整个群组或删除号池本身）`
-      )
+      !(await confirmDialog({
+        title: '执行 SA 联动清理',
+        message: `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n（仅清理所选 SA，绝不会移除整个群组或删除号池本身）`,
+        confirmLabel: '确认清理',
+      }))
     ) {
       return;
     }

@@ -26,11 +26,13 @@ import {
   stickyActionThCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from '../UiPrimitives';
 import { DriveJobClock } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
 export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
+  const confirmDialog = useConfirm();
   const {
     drives,
     accounts,
@@ -506,7 +508,16 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                   type="button"
                                   disabled={isDriveBusy}
                                   onClick={async () => {
-                                    if (!confirm(`确认全量重新拉取「${d.drive_name}」目录树？`)) return;
+                                    if (
+                                      !(await confirmDialog({
+                                        title: '全量拉取目录树',
+                                        message: `确认全量重新拉取「${d.drive_name}」目录树？`,
+                                        confirmLabel: '确认拉取',
+                                        danger: false,
+                                      }))
+                                    ) {
+                                      return;
+                                    }
                                     setPendingJobs((prev) => ({
                                       ...prev,
                                       [d.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
@@ -574,9 +585,18 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                               <button
                                 type="button"
                                 disabled={isDriveBusy}
+                                aria-label={`移除网盘 ${d.drive_name}`}
                                 title="移除网盘"
                                 onClick={async () => {
-                                  if (!confirm(`确认移除网盘「${d.drive_name}」？`)) return;
+                                  if (
+                                    !(await confirmDialog({
+                                      title: '移除网盘',
+                                      message: `确认移除网盘「${d.drive_name}」？`,
+                                      confirmLabel: '确认移除',
+                                    }))
+                                  ) {
+                                    return;
+                                  }
                                   await api.deleteDrive(d.drive_id);
                                   await onRefreshAll(['accounts']);
                                 }}

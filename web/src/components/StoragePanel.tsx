@@ -21,6 +21,7 @@ import {
   selectCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 
 export function StoragePanel({
@@ -33,6 +34,7 @@ export function StoragePanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState<'rclone' | 'shared_regex' | 'alist' | 'mount'>('rclone');
+  const confirmDialog = useConfirm();
 
   const [editRc, setEditRc] = useState<{ idx: number; item: RcloneTarget } | null>(null);
   const [editAl, setEditAl] = useState<{ idx: number; item: AlistTarget } | null>(null);
@@ -237,7 +239,15 @@ export function StoragePanel({
                           type="button"
                           aria-label={`删除 Rclone ${rc.name}`}
                           onClick={async () => {
-                            if (!confirm(`删除 Rclone「${rc.name}」？`)) return;
+                            if (
+                              !(await confirmDialog({
+                                title: '删除 Rclone 实例',
+                                message: `删除 Rclone「${rc.name}」？`,
+                                confirmLabel: '确认删除',
+                              }))
+                            ) {
+                              return;
+                            }
                             await onSaveConfig({
                               ...config,
                               rclone_targets: config.rclone_targets.filter((_, i) => i !== idx),
@@ -325,7 +335,15 @@ export function StoragePanel({
                         type="button"
                         aria-label={`删除 Alist ${al.name}`}
                         onClick={async () => {
-                          if (!confirm(`删除 Alist「${al.name}」？`)) return;
+                          if (
+                            !(await confirmDialog({
+                              title: '删除 Alist 实例',
+                              message: `删除 Alist「${al.name}」？`,
+                              confirmLabel: '确认删除',
+                            }))
+                          ) {
+                            return;
+                          }
                           await onSaveConfig({
                             ...config,
                             alist_targets: config.alist_targets.filter((_, i) => i !== idx),
