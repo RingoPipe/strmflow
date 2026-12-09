@@ -73,6 +73,22 @@ impl JobControl {
         t.0 + t.1.map(|s| s.elapsed().as_secs()).unwrap_or(0)
     }
 
+    /// Resolves as soon as this job is cancelled.
+    pub async fn cancelled(&self) {
+        loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Parks cleanly while paused; returns `true` if cancelled, `false` if safe to proceed.
     pub async fn wait_if_paused_or_cancelled(&self) -> bool {
         loop {
@@ -80,7 +96,7 @@ impl JobControl {
                 return true;
             }
             if !self.paused.load(Ordering::SeqCst) {
-                return false;
+                return self.cancelled.load(Ordering::SeqCst);
             }
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -89,7 +105,7 @@ impl JobControl {
                 return true;
             }
             if !self.paused.load(Ordering::SeqCst) {
-                return false;
+                return self.cancelled.load(Ordering::SeqCst);
             }
             notified.await;
         }
@@ -10637,5 +10653,39 @@ mod tests {
         let ok = SyncCoordinator::join_rel(&base, "Anime/Season 1/poster.jpg").unwrap();
         assert_eq!(ok, base.join("Anime").join("Season 1").join("poster.jpg"));
         assert!(ok.starts_with(&base));
+    }
+
+    #[tokio::test]
+    async fn test_job_control_cancelled_wakeup_and_already_cancelled() {
+        // Already cancelled resolves immediately
+        let ctrl_done = JobControl::new();
+        ctrl_done.cancel();
+        tokio::time::timeout(Duration::from_millis(100), ctrl_done.cancelled())
+            .await
+            .expect("already-cancelled JobControl::cancelled() should resolve immediately");
+
+        // Ignores pause/resume notifications and wakes immediately on cancel()
+        let ctrl = Arc::new(JobControl::new());
+        let ctrl_waiter = ctrl.clone();
+        let waiter = tokio::spawn(async move {
+            ctrl_waiter.cancelled().await;
+        });
+
+        tokio::task::yield_now().await;
+        ctrl.pause();
+        ctrl.resume();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(
+            !waiter.is_finished(),
+            "pause/resume must not resolve JobControl::cancelled()"
+        );
+
+        let started = Instant::now();
+        ctrl.cancel();
+        tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("cancel() must wake JobControl::cancelled() promptly")
+            .expect("waiter task should not panic");
+        assert!(started.elapsed() < Duration::from_millis(200));
     }
 }
