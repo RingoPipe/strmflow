@@ -228,7 +228,7 @@ pub(super) async fn send_telegram(
             body_snippet = %truncate_body_for_log(&body, 256),
             "Telegram notification returned non-success status"
         );
-        bail!("Telegram 返回 HTTP {}", status);
+        bail!("Telegram 推送失败 (HTTP {})", status.as_u16());
     }
     Ok("Telegram 消息推送成功".to_string())
 }
@@ -282,7 +282,7 @@ pub(super) async fn send_custom_notify(
             body_snippet = %truncate_body_for_log(&body, 256),
             "Custom notify returned non-success status"
         );
-        bail!("HTTP {}", status);
+        bail!("自定义通知「{}」推送失败 (HTTP {})", cm.name, status.as_u16());
     }
     Ok(format!("{} 推送成功", cm.name))
 }

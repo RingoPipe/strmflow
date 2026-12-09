@@ -1348,7 +1348,7 @@ export function RegexRulesEditor({
   sharedRules?: RegexMappingRule[];
   showTester?: boolean;
 }) {
-  const [samplePath, setSamplePath] = useState('/pilipili2/动漫/S01E01.mkv');
+  const [samplePath, setSamplePath] = useState('/my-drive/动漫/S01E01.mkv');
   const [previewOut, setPreviewOut] = useState<{ output_path: string; matched: boolean } | null>(
     null
   );
@@ -1379,7 +1379,7 @@ export function RegexRulesEditor({
               next[idx] = { ...next[idx], regex: e.target.value };
               onChange(next);
             }}
-            placeholder="正则表达式 (如 ^/pilipili2/(.*)$)"
+            placeholder="正则表达式 (如 ^/my-drive/(.*)$)"
             aria-label={`正则表达式 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />

@@ -168,7 +168,7 @@ function ActivityRow({
                   : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
               }`}
             >
-              {isSpared ? '同名保护' : isFolderDel ? '整剧 O(1) 移除' : '单集移除'}
+              {isSpared ? '同名保护' : isFolderDel ? '整目录合并移除' : '单集移除'}
             </span>
           )}
           {rec.meta_gc_count > 0 && (

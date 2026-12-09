@@ -85,7 +85,7 @@ export function TaskReportModal({
                     if (
                       !(await confirmDialog({
                         title: '强制生成 STRM',
-                        message: `确认跳过警告，直接生成这 ${dupSkippedCount} 个 STRM 吗？\n\n同级存在重名文件夹或文件时，Rclone 本地挂载可能指向空目录，导致 Emby 无法播放。`,
+                        message: `确认跳过重名警告，强制生成这 ${dupSkippedCount} 个 STRM？\n同级存在重名项时，本地挂载路径可能无法正常播放。`,
                         confirmLabel: '强制生成',
                       }))
                     ) {
