@@ -94,6 +94,28 @@ interface ToastMsg {
   closing?: boolean;
 }
 
+const MODULE_TAB_LABELS: Record<ModuleTabKey, string> = {
+  dashboard: '仪表盘',
+  accounts: '账号授权',
+  drives: '网盘与目录树',
+  files: '文件管理',
+  tasks: '同步任务',
+  workflows: '工作流编排',
+  records: '执行记录',
+  storage: '挂载与缓存',
+  emby: '媒体服务器',
+  notify: '消息与 Webhook',
+  settings: '系统设置',
+  logs: '运行日志',
+};
+
+interface TrackedJobSnapshot {
+  kind: string;
+  targetName: string;
+  actionLabel: string;
+  state: ActiveJob['state'];
+}
+
 function ViewSkeleton() {
   return (
     <div className="space-y-5 animate-view-enter" aria-label="加载中">
@@ -160,7 +182,9 @@ export function App() {
   const [loginErr, setLoginErr] = useState('');
   const loginUserId = useId();
   const loginPassId = useId();
+  const navGroupIdBase = useId();
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
 
   const navigateTab = useCallback((nextTab: ModuleTabKey) => {
     setActiveTab(nextTab);
@@ -197,11 +221,12 @@ export function App() {
 
   const [activeJobs, setActiveJobs] = useState<ActiveJob[]>([]);
   const [jobsFetchedAt, setJobsFetchedAt] = useState<number>(() => Date.now());
+  const [jobAnnouncement, setJobAnnouncement] = useState<string>('');
   const jobReqSeqRef = useRef(0);
   const jobPollAbortRef = useRef<AbortController | null>(null);
   const overviewPollAbortRef = useRef<AbortController | null>(null);
   const prevVisibleRef = useRef<boolean>(isVisible);
-  const prevActiveJobsRef = useRef<Map<string, string>>(new Map());
+  const prevActiveJobsRef = useRef<Map<string, TrackedJobSnapshot>>(new Map());
   const prevJobsSigRef = useRef<string>('');
 
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
@@ -222,6 +247,15 @@ export function App() {
       localStorage.setItem('strmflow_theme', 'light');
     }
   }, [dark]);
+
+  useEffect(() => {
+    if (authRequired) {
+      document.title = '登录 · StrmFlow';
+      return;
+    }
+    const label = MODULE_TAB_LABELS[activeTab];
+    document.title = label ? `${label} · StrmFlow` : 'StrmFlow';
+  }, [activeTab, authRequired]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
@@ -303,14 +337,52 @@ export function App() {
       .listActiveJobs({ signal: ctrl.signal })
       .then((jobs) => {
         if (seq < jobReqSeqRef.current) return;
-        const nextJobsMap = new Map(jobs.map((j) => [j.id, j.kind]));
+        const prevMap = prevActiveJobsRef.current;
+        const nextJobsMap = new Map<string, TrackedJobSnapshot>(
+          jobs.map((j) => [
+            j.id,
+            {
+              kind: j.kind,
+              targetName: j.target_name,
+              actionLabel: j.action_label,
+              state: j.state,
+            },
+          ])
+        );
+        const transitionMessages: string[] = [];
+        for (const j of jobs) {
+          const prev = prevMap.get(j.id);
+          if (!prev) {
+            if (j.state === 'paused') {
+              transitionMessages.push(`后台任务「${j.target_name}」${j.action_label}已暂停`);
+            } else if (j.state === 'cancelling') {
+              transitionMessages.push(`后台任务「${j.target_name}」正在停止`);
+            } else {
+              transitionMessages.push(`后台任务「${j.target_name}」${j.action_label}已开始`);
+            }
+          } else if (prev.state !== j.state) {
+            if (j.state === 'paused') {
+              transitionMessages.push(`后台任务「${j.target_name}」已暂停`);
+            } else if (j.state === 'cancelling') {
+              transitionMessages.push(`后台任务「${j.target_name}」正在停止`);
+            } else if (prev.state === 'paused' && j.state === 'running') {
+              transitionMessages.push(`后台任务「${j.target_name}」已继续`);
+            }
+          }
+        }
         const completedKinds: string[] = [];
-        for (const [oldId, oldKind] of prevActiveJobsRef.current.entries()) {
+        for (const [oldId, oldJob] of prevMap.entries()) {
           if (!nextJobsMap.has(oldId)) {
-            completedKinds.push(oldKind);
+            completedKinds.push(oldJob.kind);
+            transitionMessages.push(
+              `后台任务「${oldJob.targetName}」${oldJob.actionLabel}已完成`
+            );
           }
         }
         prevActiveJobsRef.current = nextJobsMap;
+        if (transitionMessages.length > 0) {
+          setJobAnnouncement(transitionMessages.join('；'));
+        }
         const sig = jobs
           .map((j) => `${j.id}|${j.state}|${j.phase}|${j.processed}|${j.total ?? ''}`)
           .join(';');
@@ -580,12 +652,12 @@ export function App() {
     .flatMap((g) => g.items.map((item) => ({ group: g.group, ...item })))
     .find((i) => i.key === activeTab);
 
-  const renderSidebarBody = (onSelectTab?: () => void) => (
+  const renderSidebarBody = (scope: 'desktop' | 'mobile', onSelectTab?: () => void) => (
     <>
       <div className="h-[56px] shrink-0 px-5 border-b border-slate-200/80 dark:border-zinc-800/90 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/25 ring-1 ring-inset ring-white/20">
-            <Layers className="h-4 w-4" />
+            <Layers className="h-4 w-4" aria-hidden="true" />
           </div>
           <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-zinc-50">
             StrmFlow
@@ -610,63 +682,71 @@ export function App() {
       </div>
 
       <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-5">
-        {navGroups.map((grp) => (
-          <div key={grp.group}>
-            <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-              {grp.group}
-            </div>
-            <div className="space-y-0.5">
-              {grp.items.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => {
-                      navigateTab(item.key);
-                      onSelectTab?.();
-                    }}
-                    className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
-                      active
-                        ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
-                        : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
-                    }`}
-                  >
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-r-full bg-blue-600 dark:bg-blue-400"
-                      />
-                    )}
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon
-                        className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
+        {navGroups.map((grp, grpIdx) => {
+          const groupLabelId = `${navGroupIdBase}-${scope}-group-${grpIdx}`;
+          return (
+            <div key={grp.group} role="group" aria-labelledby={groupLabelId}>
+              <div
+                id={groupLabelId}
+                className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+              >
+                {grp.group}
+              </div>
+              <ul className="space-y-0.5">
+                {grp.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.key;
+                  return (
+                    <li key={item.key}>
+                      <button
+                        type="button"
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => {
+                          navigateTab(item.key);
+                          onSelectTab?.();
+                        }}
+                        className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
                           active
-                            ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-ink-muted group-hover:text-ink-secondary'
-                        }`}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge !== undefined && item.badge > 0 && (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
-                          active
-                            ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                            : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                            ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
+                            : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
                         }`}
                       >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                        {active && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-r-full bg-blue-600 dark:bg-blue-400"
+                          />
+                        )}
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            aria-hidden="true"
+                            className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
+                              active
+                                ? 'text-blue-600 dark:text-blue-400'
+                                : 'text-ink-muted group-hover:text-ink-secondary'
+                            }`}
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.badge !== undefined && item.badge > 0 && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
+                              active
+                                ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                                : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </nav>
 
       <div className="shrink-0 px-4 py-3.5 border-t border-slate-200/80 dark:border-zinc-800/90 surface-subtle space-y-2 text-xs">
@@ -686,50 +766,101 @@ export function App() {
     </>
   );
 
+  const errorToasts = toasts.filter((t) => t.type === 'error');
+  const politeToasts = toasts.filter((t) => t.type !== 'error');
+
+  const renderToastItem = (t: ToastMsg) => (
+    <div
+      key={t.id}
+      className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-popover backdrop-blur-md ${
+        t.closing ? 'animate-toast-out' : 'animate-toast-in'
+      } ${
+        t.type === 'error'
+          ? 'bg-red-50/95 dark:bg-red-950/90 border-red-200/90 dark:border-red-800/80 text-red-700 dark:text-red-200'
+          : t.type === 'success'
+          ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
+          : 'bg-white/95 dark:bg-zinc-900/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
+      }`}
+    >
+      {t.type === 'error' ? (
+        <AlertCircle
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 mt-0.5 text-red-500 dark:text-red-400"
+        />
+      ) : t.type === 'success' ? (
+        <CheckCircle2
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400"
+        />
+      ) : (
+        <Info
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400"
+        />
+      )}
+      <span className="flex-1 min-w-0 leading-snug">{t.text}</span>
+      <button
+        type="button"
+        aria-label="关闭通知"
+        onClick={() => dismissToast(t.id)}
+        className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-0 lg:min-w-0 lg:my-0 lg:mr-0 rounded lg:p-0.5 opacity-60 hover:opacity-100 transition-opacity"
+      >
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
+
   return (
     <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
-      {/* 右上角提示 */}
-      <div
-        aria-live="polite"
-        className="fixed top-4 right-4 sm:right-6 z-[70] flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      {/* 跳转至主内容（键盘焦点可见） */}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          mainRef.current?.focus();
+          mainRef.current?.scrollIntoView?.({ block: 'start' });
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-lg focus:bg-blue-600 focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-popover focus:outline-none focus:ring-2 focus:ring-blue-400 focus:ring-offset-2 dark:focus:ring-offset-zinc-900"
       >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role={t.type === 'error' ? 'alert' : 'status'}
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-popover backdrop-blur-md ${
-              t.closing ? 'animate-toast-out' : 'animate-toast-in'
-            } ${
-              t.type === 'error'
-                ? 'bg-red-50/95 dark:bg-red-950/90 border-red-200/90 dark:border-red-800/80 text-red-700 dark:text-red-200'
-                : t.type === 'success'
-                ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
-                : 'bg-white/95 dark:bg-zinc-900/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
-            }`}
-          >
-            {t.type === 'error' ? (
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-500 dark:text-red-400" />
-            ) : t.type === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <Info className="h-4 w-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
-            )}
-            <span className="flex-1 min-w-0 leading-snug">{t.text}</span>
-            <button
-              type="button"
-              aria-label="关闭通知"
-              onClick={() => dismissToast(t.id)}
-              className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-0 lg:min-w-0 lg:my-0 lg:mr-0 rounded lg:p-0.5 opacity-60 hover:opacity-100 transition-opacity"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
+        跳至主内容
+      </a>
+
+      {/* 后台任务状态变更播报器（常驻挂载，不播报 1 秒计时器） */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="job-status-announcer"
+        className="sr-only"
+      >
+        {jobAnnouncement}
+      </div>
+
+      {/* 右上角提示（常驻挂载 alert 与 status 实时区域） */}
+      <div className="fixed top-4 right-4 sm:right-6 z-[70] flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none">
+        <div
+          role="alert"
+          aria-live="assertive"
+          aria-atomic="false"
+          data-testid="toast-alert-region"
+          className={errorToasts.length > 0 ? 'flex flex-col gap-2' : ''}
+        >
+          {errorToasts.map(renderToastItem)}
+        </div>
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="false"
+          data-testid="toast-status-region"
+          className={politeToasts.length > 0 ? 'flex flex-col gap-2' : ''}
+        >
+          {politeToasts.map(renderToastItem)}
+        </div>
       </div>
 
       {/* 左侧固定导航栏（桌面端） */}
       <aside className="hidden lg:flex w-60 shrink-0 h-full border-r border-slate-200/85 dark:border-zinc-800/90 surface-sidebar flex-col">
-        {renderSidebarBody()}
+        {renderSidebarBody('desktop')}
       </aside>
 
       {/* 移动端侧边抽屉导航（Radix Dialog 焦点锁定 + 平滑进出场动画） */}
@@ -747,7 +878,7 @@ export function App() {
             className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[82vw] border-r border-slate-200/90 dark:border-zinc-800 surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
           >
             <Dialog.Title className="sr-only">导航菜单</Dialog.Title>
-            {renderSidebarBody(() => setMobileNavOpen(false))}
+            {renderSidebarBody('mobile', () => setMobileNavOpen(false))}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
@@ -844,7 +975,10 @@ export function App() {
         </header>
 
         {activeJobs.length > 0 && (
-          <div className="shrink-0 border-b border-blue-200/80 dark:border-blue-900/60 bg-blue-50/85 dark:bg-blue-950/45 px-4 sm:px-6 py-2 animate-tab-enter">
+          <section
+            aria-label="后台运行任务"
+            className="shrink-0 border-b border-blue-200/80 dark:border-blue-900/60 bg-blue-50/85 dark:bg-blue-950/45 px-4 sm:px-6 py-2 animate-tab-enter"
+          >
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-blue-800 dark:text-blue-200">
               {activeJobs.map((job) => {
                 const isPaused = job.state === 'paused';
@@ -852,9 +986,15 @@ export function App() {
                 return (
                   <div key={job.id} className="inline-flex items-center gap-2">
                     {isPaused ? (
-                      <Pause className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <Pause
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0"
+                      />
                     ) : (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
+                      <Loader2
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400 shrink-0"
+                      />
                     )}
                     <span className="font-semibold">{job.target_name}</span>
                     <span
@@ -876,11 +1016,11 @@ export function App() {
                       >
                         {isPaused ? (
                           <>
-                            <Play className="h-2.5 w-2.5" /> 继续
+                            <Play className="h-2.5 w-2.5" aria-hidden="true" /> 继续
                           </>
                         ) : (
                           <>
-                            <Pause className="h-2.5 w-2.5" /> 暂停
+                            <Pause className="h-2.5 w-2.5" aria-hidden="true" /> 暂停
                           </>
                         )}
                       </button>
@@ -891,17 +1031,22 @@ export function App() {
                         onClick={() => void handleJobControl(job, 'cancel')}
                         className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-red-200 dark:border-red-800/80 bg-white/85 dark:bg-zinc-900/85 px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/60 active:scale-[0.97] transition-all duration-150"
                       >
-                        <Square className="h-2.5 w-2.5" /> 停止
+                        <Square className="h-2.5 w-2.5" aria-hidden="true" /> 停止
                       </button>
                     )}
                   </div>
                 );
               })}
             </div>
-          </div>
+          </section>
         )}
 
-        <main className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full">
+        <main
+          ref={mainRef}
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full focus:outline-none"
+        >
           <div className="w-full">
           {!config ? (
             bootstrapError ? (
