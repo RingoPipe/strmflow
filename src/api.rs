@@ -285,10 +285,11 @@ async fn get_metrics(
         .trim();
     let required_token: Option<&str> = if !configured_metrics_token.is_empty() {
         Some(configured_metrics_token)
-    } else if !is_loopback && cfg.auth.enabled {
-        // When metrics_loopback_only is disabled and no dedicated metrics_token is
-        // configured, never serve /metrics unauthenticated to non-loopback clients
-        // while auth is enabled: require auth.api_token (fail closed if empty).
+    } else if cfg.auth.enabled {
+        // When no dedicated metrics_token is configured and auth is enabled,
+        // require auth.api_token on all interfaces including loopback so local
+        // reverse proxies (127.0.0.1/::1) cannot expose /metrics unauthenticated
+        // (fails closed if auth.api_token is empty).
         Some(cfg.auth.api_token.as_str())
     } else {
         None
@@ -5921,22 +5922,52 @@ mod tests {
         let (st, _, _) = call_router(state.clone(), req_remote_unauth).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-        // 3. Default config (metrics_loopback_only = true, metrics_token = "") allows loopback
-        //    clients (IPv4, IPv6, and IPv4-mapped IPv6) out of the box without a bearer token.
+        // 3. Default config (metrics_loopback_only = true, metrics_token = "", auth.enabled = true):
+        //    unauthenticated loopback clients (IPv4, IPv6, and IPv4-mapped IPv6) are rejected with
+        //    401 + WWW-Authenticate (preventing local reverse proxy bypass), while loopback clients
+        //    with Bearer auth.api_token succeed with 200.
         let v4_mapped_loopback = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
         for peer in [
             SocketAddr::from(([127, 0, 0, 1], 55556)),
             SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 55559)),
             SocketAddr::new(std::net::IpAddr::V6(v4_mapped_loopback), 55560),
         ] {
-            let mut req = Request::builder()
+            let mut req_unauth = Request::builder()
                 .method("GET")
                 .uri("/metrics")
                 .body(Body::empty())
                 .unwrap();
-            req.extensions_mut().insert(ConnectInfo(peer));
-            let (st, _, body) = call_router(state.clone(), req).await;
-            assert_eq!(st, StatusCode::OK, "expected 200 for loopback peer {}", peer);
+            req_unauth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(state.clone(), req_unauth).await;
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "expected 401 for unauthenticated loopback peer {}",
+                peer
+            );
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+
+            let mut req_auth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", cfg.auth.api_token),
+                )
+                .body(Body::empty())
+                .unwrap();
+            req_auth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, _, body) = call_router(state.clone(), req_auth).await;
+            assert_eq!(
+                st,
+                StatusCode::OK,
+                "expected 200 for authenticated loopback peer {}",
+                peer
+            );
             assert!(body.contains("strmflow_process_uptime_seconds"));
         }
 
@@ -5957,8 +5988,8 @@ mod tests {
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
         // 5. Explicit metrics_loopback_only = false + empty metrics_token + auth.enabled = true:
-        //    unauthenticated non-loopback (and missing ConnectInfo) rejected with 401 + WWW-Authenticate,
-        //    while valid auth.api_token and loopback clients succeed.
+        //    unauthenticated requests (remote, missing ConnectInfo, and loopback) are rejected with
+        //    401 + WWW-Authenticate, while valid auth.api_token succeeds.
         let mut non_loopback_state = state.clone();
         non_loopback_state.metrics_overrides.loopback_only = Some(false);
         let mut req_remote_no_tok = Request::builder()
@@ -6008,32 +6039,40 @@ mod tests {
         req_loopback_no_tok
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 55564))));
-        let (st, _, _) = call_router(non_loopback_state, req_loopback_no_tok).await;
-        assert_eq!(st, StatusCode::OK);
-
-        // 6. Auth enabled with empty api_token, loopback_only = false, and empty metrics_token ->
-        //    fail closed (401) for non-loopback clients.
-        let tmp_empty = tempfile::TempDir::new().unwrap();
-        let mut empty_tok_cfg = AppConfig::default();
-        empty_tok_cfg.auth.enabled = true;
-        empty_tok_cfg.auth.api_token.clear();
-        empty_tok_cfg.server.metrics_loopback_only = false;
-        let empty_tok_state = build_test_api_state(tmp_empty.path(), &empty_tok_cfg);
-        let mut req_empty = Request::builder()
-            .method("GET")
-            .uri("/metrics")
-            .body(Body::empty())
-            .unwrap();
-        req_empty
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55561))));
-        let (st, hdrs, _) = call_router(empty_tok_state, req_empty).await;
+        let (st, hdrs, _) = call_router(non_loopback_state, req_loopback_no_tok).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         assert_eq!(
             hdrs.get(header::WWW_AUTHENTICATE)
                 .and_then(|v| v.to_str().ok()),
             Some("Bearer")
         );
+
+        // 6. Auth enabled with empty api_token and empty metrics_token ->
+        //    fail closed (401) for both remote and loopback clients.
+        let tmp_empty = tempfile::TempDir::new().unwrap();
+        let mut empty_tok_cfg = AppConfig::default();
+        empty_tok_cfg.auth.enabled = true;
+        empty_tok_cfg.auth.api_token.clear();
+        empty_tok_cfg.server.metrics_loopback_only = false;
+        let empty_tok_state = build_test_api_state(tmp_empty.path(), &empty_tok_cfg);
+        for peer in [
+            SocketAddr::from(([203, 0, 113, 10], 55561)),
+            SocketAddr::from(([127, 0, 0, 1], 55565)),
+        ] {
+            let mut req_empty = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_empty.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(empty_tok_state.clone(), req_empty).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+        }
 
         // 7. Explicit opt-out: auth disabled + loopback_only disabled + no metrics_token -> 200
         let tmp_open = tempfile::TempDir::new().unwrap();
