@@ -251,3 +251,77 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_delays() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::time::{Duration, Instant};
+
+    let (tmp_dir, coord) = make_test_coord("rclone_parallel");
+    let mut app_cfg = coord.db.load_config().unwrap();
+    let mut handles = Vec::new();
+    let delays_ms = [180u64, 30, 180];
+
+    for (idx, delay) in delays_ms.iter().copied().enumerate() {
+        let app = Router::new().route(
+            "/vfs/refresh",
+            post(move || async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                StatusCode::OK
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        handles.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        app_cfg.rclone_targets.push(RcloneTarget {
+            id: format!("wf-rc-{}", idx),
+            name: format!("WfRC-{}", idx),
+            enabled: true,
+            host: format!("http://{}", addr),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 15,
+            wait_sync: true,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+    }
+    coord.db.save_config(&app_cfg).unwrap();
+
+    let t0 = Instant::now();
+    let out = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node("rc_par", "rclone_refresh", json!({})),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    let elapsed = t0.elapsed();
+
+    for h in handles {
+        h.abort();
+    }
+
+    assert_eq!(out.run.status, "success", "error: {:?}", out.run.error);
+    assert!(
+        elapsed < Duration::from_millis(320),
+        "rclone_refresh workflow node must run targets concurrently (<320ms vs serial >=390ms), took {:?}",
+        elapsed
+    );
+    let pos0 = out.run.summary.find("WfRC-0").expect("missing WfRC-0");
+    let pos1 = out.run.summary.find("WfRC-1").expect("missing WfRC-1");
+    let pos2 = out.run.summary.find("WfRC-2").expect("missing WfRC-2");
+    assert!(
+        pos0 < pos1 && pos1 < pos2,
+        "summary must preserve target order: {}",
+        out.run.summary
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

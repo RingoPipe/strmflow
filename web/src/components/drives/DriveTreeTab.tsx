@@ -109,28 +109,29 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                   {item.is_dir && (
                     <input
                       type="checkbox"
+                      aria-label={`选择文件夹 ${item.name}`}
                       checked={checked}
                       onChange={() => toggleSelectFolder(item)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 cursor-pointer"
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
                     />
                   )}
                 </td>
                 <td className={tableTdCls}>
-                  <div
-                    onClick={() =>
-                      item.is_dir && currentDrive && browseDrive(currentDrive, item.id, item.name)
-                    }
-                    className={`inline-flex items-center gap-2 ${
-                      item.is_dir ? 'cursor-pointer hover:text-blue-600 font-medium' : ''
-                    }`}
-                  >
-                    {item.is_dir ? (
-                      <Folder className="h-4 w-4 text-amber-500 shrink-0" />
-                    ) : (
-                      <File className="h-4 w-4 text-ink-muted shrink-0" />
-                    )}
-                    <span>{item.name}</span>
-                  </div>
+                  {item.is_dir ? (
+                    <button
+                      type="button"
+                      onClick={() => currentDrive && browseDrive(currentDrive, item.id, item.name)}
+                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 font-medium rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                    >
+                      <Folder className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
+                      <span>{item.name}</span>
+                    </button>
+                  ) : (
+                    <div className="inline-flex items-center gap-2">
+                      <File className="h-4 w-4 text-ink-muted shrink-0" aria-hidden="true" />
+                      <span>{item.name}</span>
+                    </div>
+                  )}
                 </td>
                 <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                   {item.is_dir ? '-' : formatBytes(item.size)}

@@ -594,7 +594,7 @@ export function DashboardPanel({
                   href={item.emby_web_url || '#'}
                   target="_blank"
                   rel="noreferrer"
-                  className={`group block space-y-1.5 focus:outline-none ${
+                  className={`group block space-y-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900 ${
                     wallExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
                   }`}
                 >
@@ -848,10 +848,17 @@ export function DashboardPanel({
                       className="cursor-pointer hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors duration-150"
                     >
                       <td className={`${tableTdCls} font-medium whitespace-nowrap`}>
-                        <span className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNavigate('tasks');
+                          }}
+                          className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                        >
                           <StatusDot on={t.enabled} />
                           <span>{t.name}</span>
-                        </span>
+                        </button>
                       </td>
                       <td className={`${tableTdCls} whitespace-nowrap`}>
                         <span className="rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 font-mono text-xs font-medium text-blue-600 dark:text-blue-400 uppercase">
