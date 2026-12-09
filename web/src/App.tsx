@@ -1,17 +1,22 @@
 import React, { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
+  AlertCircle,
   Bell,
+  CheckCircle2,
   Database,
   FolderOpen,
   FolderSync,
   HardDrive,
   History,
+  Info,
   KeyRound,
   Layers,
   LayoutDashboard,
   Loader2,
   Lock,
   LogOut,
+  Menu,
   Moon,
   Pause,
   Play,
@@ -23,6 +28,7 @@ import {
   Terminal,
   Tv,
   Workflow,
+  X,
 } from 'lucide-react';
 import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
 import { api, setStoredToken } from './api';
@@ -36,6 +42,7 @@ import {
 import { SseStatusBadge } from './components/SseStatusBadge';
 import {
   Modal,
+  Skeleton,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -80,6 +87,37 @@ interface ToastMsg {
   id: number;
   type: 'success' | 'error' | 'info';
   text: string;
+  closing?: boolean;
+}
+
+function ViewSkeleton() {
+  return (
+    <div className="space-y-5 animate-view-enter" aria-label="加载中">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {[0, 1, 2, 3].map((idx) => (
+          <div
+            key={idx}
+            className="rounded-xl border border-slate-200/80 dark:border-zinc-800/90 surface-card p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <Skeleton className="h-3.5 w-24" />
+              <Skeleton className="h-8 w-8 rounded-lg" />
+            </div>
+            <Skeleton className="h-7 w-28" />
+            <Skeleton className="h-3 w-36" />
+          </div>
+        ))}
+      </div>
+      <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800/90 surface-card p-5 space-y-3.5">
+        <Skeleton className="h-4 w-44" />
+        <div className="space-y-2.5 pt-1">
+          <Skeleton className="h-10 w-full rounded-lg" />
+          <Skeleton className="h-10 w-full rounded-lg" />
+          <Skeleton className="h-10 w-4/5 rounded-lg" />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function JobElapsedSec({ job, fetchedAt }: { job: ActiveJob; fetchedAt: number }) {
@@ -147,6 +185,7 @@ export function App() {
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
   const [approvalBusyId, setApprovalBusyId] = useState('');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -159,13 +198,35 @@ export function App() {
     }
   }, [dark]);
 
-  const notify = useCallback((type: 'success' | 'error' | 'info', text: string) => {
-    const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (e: MediaQueryListEvent | MediaQueryList) => {
+      if (e.matches) {
+        setMobileNavOpen(false);
+      }
+    };
+    handleChange(mq);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, closing: true } : t)));
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3500);
+    }, 200);
   }, []);
+
+  const notify = useCallback(
+    (type: 'success' | 'error' | 'info', text: string) => {
+      const id = Date.now() + Math.random();
+      setToasts((prev) => [...prev.slice(-3), { id, type, text, closing: false }]);
+      setTimeout(() => {
+        dismissToast(id);
+      }, 3400);
+    },
+    [dismissToast]
+  );
 
   const loadBootstrap = useCallback(async () => {
     const ok = await bootstrapAll();
@@ -328,16 +389,29 @@ export function App() {
 
   if (authRequired) {
     return (
-      <div className="h-screen flex items-center justify-center bg-slate-100 dark:bg-zinc-950 p-4">
+      <div className="h-dvh flex items-center justify-center surface-canvas p-4">
         <form
           onSubmit={handleLogin}
-          className="w-full max-w-sm rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-md space-y-4"
+          className="w-full max-w-sm rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter"
         >
           <div className="flex items-center gap-2.5">
-            <Lock className="h-4 w-4 text-blue-600" />
-            <span className="text-sm font-semibold">StrmFlow 登录</span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-600/20">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+                StrmFlow 登录
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                请输入管理员凭据以继续
+              </div>
+            </div>
           </div>
-          {loginErr && <div className="text-xs text-red-600">{loginErr}</div>}
+          {loginErr && (
+            <div className="rounded-lg border border-red-200/80 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+              {loginErr}
+            </div>
+          )}
           <div className="space-y-3">
             <div>
               <label
@@ -436,133 +510,212 @@ export function App() {
     .flatMap((g) => g.items.map((item) => ({ group: g.group, ...item })))
     .find((i) => i.key === activeTab);
 
+  const renderSidebarBody = (onSelectTab?: () => void) => (
+    <>
+      <div className="h-[56px] shrink-0 px-5 border-b border-slate-200/80 dark:border-zinc-800/90 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/25 ring-1 ring-inset ring-white/20">
+            <Layers className="h-4 w-4" />
+          </div>
+          <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-zinc-50">
+            StrmFlow
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/80 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
+            v0.2.0
+          </span>
+          {onSelectTab && (
+            <Dialog.Close asChild>
+              <button
+                type="button"
+                aria-label="关闭导航菜单"
+                className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </Dialog.Close>
+          )}
+        </div>
+      </div>
+
+      <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-5">
+        {navGroups.map((grp) => (
+          <div key={grp.group}>
+            <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-slate-400/90 dark:text-zinc-500 uppercase">
+              {grp.group}
+            </div>
+            <div className="space-y-0.5">
+              {grp.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      setActiveTab(item.key);
+                      onSelectTab?.();
+                    }}
+                    className={`group relative w-full flex items-center justify-between rounded-lg px-3 py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
+                      active
+                        ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
+                        : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-zinc-100 font-medium'
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-r-full bg-blue-600 dark:bg-blue-400"
+                      />
+                    )}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
+                          active
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-slate-400 dark:text-zinc-500 group-hover:text-slate-600 dark:group-hover:text-zinc-300'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
+                          active
+                            ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      <div className="shrink-0 px-4 py-3.5 border-t border-slate-200/80 dark:border-zinc-800/90 surface-subtle space-y-2 text-xs">
+        <div className="flex items-center justify-between">
+          <SseStatusBadge />
+          <span className="rounded bg-slate-200/60 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-500 dark:text-zinc-400">
+            SQLite
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
+          <Database className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+          <span className="truncate">
+            已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
+          </span>
+        </div>
+      </div>
+    </>
+  );
+
   return (
-    <div className="h-dvh w-screen overflow-hidden flex bg-slate-100/80 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
+    <div className="h-dvh w-screen overflow-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
       {/* 右上角提示 */}
-      <div className="fixed top-4 right-6 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
+      <div
+        aria-live="polite"
+        className="fixed top-4 right-4 sm:right-6 z-[60] flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      >
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto rounded-lg border px-4 py-2.5 text-[13px] shadow-lg ${
+            role={t.type === 'error' ? 'alert' : 'status'}
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-popover backdrop-blur-md ${
+              t.closing ? 'animate-toast-out' : 'animate-toast-in'
+            } ${
               t.type === 'error'
-                ? 'bg-red-50 dark:bg-red-950 border-red-200 dark:border-red-800 text-red-700 dark:text-red-200'
+                ? 'bg-red-50/95 dark:bg-red-950/90 border-red-200/90 dark:border-red-800/80 text-red-700 dark:text-red-200'
                 : t.type === 'success'
-                ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200'
-                : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-200'
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
+                : 'bg-white/95 dark:bg-zinc-900/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
             }`}
           >
-            {t.text}
+            {t.type === 'error' ? (
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-500 dark:text-red-400" />
+            ) : t.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Info className="h-4 w-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+            )}
+            <span className="flex-1 min-w-0 leading-snug">{t.text}</span>
+            <button
+              type="button"
+              aria-label="关闭通知"
+              onClick={() => dismissToast(t.id)}
+              className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100 transition-opacity"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         ))}
       </div>
 
-      {/* 左侧固定导航栏 */}
-      <aside className="w-60 shrink-0 h-full border-r border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col">
-        <div className="h-[56px] shrink-0 px-5 border-b border-slate-200/90 dark:border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
-              <Layers className="h-4 w-4" />
-            </div>
-            <span className="text-base font-bold leading-none tracking-tight text-slate-900 dark:text-zinc-50">
-              StrmFlow
-            </span>
-          </div>
-          <span className="rounded-md bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
-            v0.2.0
-          </span>
-        </div>
-
-        <nav className="flex-1 min-h-0 overflow-y-auto px-3.5 py-5 space-y-5">
-          {navGroups.map((grp) => (
-            <div key={grp.group}>
-              <div className="px-3 mb-2 text-[11px] font-semibold tracking-wider text-slate-400 dark:text-zinc-500">
-                {grp.group}
-              </div>
-              <div className="space-y-1">
-                {grp.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.key;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => setActiveTab(item.key)}
-                      className={`w-full flex items-center justify-between rounded-lg px-3 py-2.5 text-[13.5px] leading-none transition-colors ${
-                        active
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
-                          : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-zinc-200 font-medium'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            active
-                              ? 'text-blue-600 dark:text-blue-400'
-                              : 'text-slate-400 dark:text-zinc-500'
-                          }`}
-                        />
-                        <span>{item.label}</span>
-                      </span>
-                      {item.badge !== undefined && item.badge > 0 && (
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono ${
-                            active
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <SseStatusBadge />
-            <span className="font-mono text-[11px] text-slate-400">SQLite</span>
-          </div>
-          <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono">
-            <Database className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">
-              已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
-            </span>
-          </div>
-        </div>
+      {/* 左侧固定导航栏（桌面端） */}
+      <aside className="hidden lg:flex w-60 shrink-0 h-full border-r border-slate-200/85 dark:border-zinc-800/90 surface-sidebar flex-col">
+        {renderSidebarBody()}
       </aside>
+
+      {/* 移动端侧边抽屉导航（Radix Dialog 焦点锁定 + 平滑进出场动画） */}
+      <Dialog.Root open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] lg:hidden data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
+          <Dialog.Content
+            aria-describedby={undefined}
+            className="fixed inset-y-0 left-0 z-50 w-64 max-w-[82vw] border-r border-slate-200/90 dark:border-zinc-800 surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
+          >
+            <Dialog.Title className="sr-only">导航菜单</Dialog.Title>
+            {renderSidebarBody(() => setMobileNavOpen(false))}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       {/* 右侧工作区 */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        <header className="h-[56px] shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-sm leading-none">
-            <span className="text-slate-400 dark:text-zinc-500">{activeNav?.group}</span>
-            <span className="text-slate-300 dark:text-zinc-700">/</span>
-            <span className="font-semibold text-slate-900 dark:text-zinc-100">
-              {activeNav?.label}
-            </span>
+        <header className="h-[56px] shrink-0 border-b border-slate-200/85 dark:border-zinc-800/90 surface-header px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              aria-label="打开导航菜单"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden inline-flex items-center justify-center h-8 w-8 rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all duration-150 shrink-0"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex items-center gap-2 text-sm leading-none min-w-0">
+              <span className="hidden sm:inline text-slate-400 dark:text-zinc-500">
+                {activeNav?.group}
+              </span>
+              <span className="hidden sm:inline text-slate-300 dark:text-zinc-700">/</span>
+              <span className="font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+                {activeNav?.label}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {approvals.length > 0 && (
               <button
                 type="button"
+                aria-label={`待确认删除 (${approvals.length})`}
                 onClick={() => setShowApprovalsModal(true)}
-                className="inline-flex items-center gap-1.5 h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                className="inline-flex items-center gap-1.5 h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-2.5 sm:px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-[0.98] transition-all duration-150"
               >
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                <span>待确认删除</span>
-                <span className="rounded-full bg-amber-600 text-white px-1.5 py-0.5 font-mono text-[10px] leading-none">
+                <span className="hidden sm:inline">待确认删除</span>
+                <span className="rounded-full bg-amber-600 text-white px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums">
                   {approvals.length}
                 </span>
               </button>
             )}
 
-            <div className="hidden md:flex items-center gap-3 rounded-md bg-slate-50 dark:bg-zinc-800/70 border border-slate-200/80 dark:border-zinc-700/80 px-3 py-1.5 text-xs leading-none text-slate-500 dark:text-zinc-400">
+            <div className="hidden md:flex items-center gap-3 rounded-lg surface-subtle border border-slate-200/80 dark:border-zinc-800 px-3 py-1.5 text-xs leading-none text-slate-500 dark:text-zinc-400 tabular-nums">
               <span>
                 网盘 <b className="font-mono text-slate-700 dark:text-zinc-200">{drives.length}</b>
               </span>
@@ -582,29 +735,32 @@ export function App() {
             <button
               type="button"
               onClick={() => setDark((d) => !d)}
-              className="inline-flex items-center gap-1.5 h-8 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-700 transition-colors"
+              aria-label={dark ? '切换浅色主题' : '切换深色主题'}
+              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-2.5 sm:px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150"
             >
-              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5" />}
-              <span>{dark ? '浅色' : '深色'}</span>
+              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-slate-500" />}
+              <span className="hidden sm:inline">{dark ? '浅色' : '深色'}</span>
             </button>
 
             {config?.auth.enabled && (
               <button
                 type="button"
+                aria-label="退出登录"
                 onClick={() => {
                   setStoredToken('');
                   setAuthRequired(true);
                 }}
-                className="inline-flex items-center gap-1.5 h-8 rounded-md border border-slate-200 dark:border-zinc-700 px-3 text-xs leading-none text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-2.5 sm:px-3 text-xs leading-none font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] transition-all duration-150"
               >
-                <LogOut className="h-3.5 w-3.5" /> 退出
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">退出</span>
               </button>
             )}
           </div>
         </header>
 
         {activeJobs.length > 0 && (
-          <div className="shrink-0 border-b border-blue-200 dark:border-blue-900/60 bg-blue-50/90 dark:bg-blue-950/50 px-6 py-2">
+          <div className="shrink-0 border-b border-blue-200/80 dark:border-blue-900/60 bg-blue-50/85 dark:bg-blue-950/45 px-4 sm:px-6 py-2 animate-tab-enter">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-blue-800 dark:text-blue-200">
               {activeJobs.map((job) => {
                 const isPaused = job.state === 'paused';
@@ -618,10 +774,10 @@ export function App() {
                     )}
                     <span className="font-semibold">{job.target_name}</span>
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
                         isPaused
                           ? 'bg-amber-100 dark:bg-amber-900/70 text-amber-800 dark:text-amber-200'
-                          : 'bg-blue-100 dark:bg-blue-900/80'
+                          : 'bg-blue-100/90 dark:bg-blue-900/80 text-blue-700 dark:text-blue-200'
                       }`}
                     >
                       {isPaused ? '已暂停' : isCancelling ? '停止中' : job.action_label}
@@ -632,7 +788,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
-                        className="inline-flex items-center gap-1 rounded border border-blue-300/90 dark:border-blue-700 bg-white/80 dark:bg-zinc-900/80 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-zinc-800 transition-colors"
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-300/90 dark:border-blue-700 bg-white/85 dark:bg-zinc-900/85 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-zinc-800 active:scale-[0.97] transition-all duration-150"
                       >
                         {isPaused ? (
                           <>
@@ -649,7 +805,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => void handleJobControl(job, 'cancel')}
-                        className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-800/80 bg-white/80 dark:bg-zinc-900/80 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/60 transition-colors"
+                        className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-800/80 bg-white/85 dark:bg-zinc-900/85 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/60 active:scale-[0.97] transition-all duration-150"
                       >
                         <Square className="h-2.5 w-2.5" /> 停止
                       </button>
@@ -661,19 +817,13 @@ export function App() {
           </div>
         )}
 
-        <main className="flex-1 min-w-0 overflow-y-auto px-6 py-5 w-full">
+        <main className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full">
           <div className="w-full">
           {!config ? (
-            <div className="py-20 text-center text-sm text-slate-400">加载中...</div>
+            <ViewSkeleton />
           ) : (
-            <Suspense
-              fallback={
-                <div className="py-20 flex items-center justify-center gap-2 text-sm text-slate-400">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>加载模块中...</span>
-                </div>
-              }
-            >
+            <Suspense fallback={<ViewSkeleton />}>
+              <div key={activeTab} className="animate-view-enter">
               {activeTab === 'dashboard' && (
                 <DashboardPanel
                   overview={overview}
@@ -799,17 +949,18 @@ export function App() {
                   notify={notify}
                 />
               )}
+              </div>
             </Suspense>
           )}
           </div>
         </main>
       </div>
 
-      {showApprovalsModal && (
-        <Modal
-          title={`防炸库熔断 · 待确认删除 (${approvals.length})`}
-          widthCls="max-w-2xl"
-          onClose={() => !approvalBusyId && setShowApprovalsModal(false)}
+      <Modal
+        open={showApprovalsModal}
+        title={`防炸库熔断 · 待确认删除 (${approvals.length})`}
+        widthCls="max-w-2xl"
+        onClose={() => !approvalBusyId && setShowApprovalsModal(false)}
           footer={
             <div className="flex w-full items-center justify-between gap-2">
               <span className="text-[11px] text-slate-500">
@@ -939,7 +1090,6 @@ export function App() {
             </div>
           )}
         </Modal>
-      )}
     </div>
   );
 }

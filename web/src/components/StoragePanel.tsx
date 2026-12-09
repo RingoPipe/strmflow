@@ -488,11 +488,54 @@ export function StoragePanel({
               className={inputCls}
             />
           </FormRow>
-          <FormRow label="密码">
-            <SecretInput
-              value={editRc.item.password}
-              onChange={(v) => setEditRc({ ...editRc, item: { ...editRc.item, password: v } })}
-            />
+          <FormRow
+            label="密码"
+            tip={
+              editRc.idx >= 0
+                ? '已保存的密码不会回显，留空保存将保留原值；如需移除 Basic Auth 密码请点击右侧清除按钮'
+                : '可选，用于 Rclone RC Basic Auth 鉴权'
+            }
+          >
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1">
+                <SecretInput
+                  value={editRc.item.password}
+                  onChange={(v) =>
+                    setEditRc({
+                      ...editRc,
+                      item: { ...editRc.item, password: v, clear_password: false },
+                    })
+                  }
+                  placeholder={
+                    editRc.item.clear_password
+                      ? '保存后将清除已保存密码'
+                      : editRc.idx >= 0
+                        ? '留空保持不变'
+                        : '可选'
+                  }
+                />
+              </div>
+              {editRc.idx >= 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditRc({
+                      ...editRc,
+                      item: {
+                        ...editRc.item,
+                        password: '',
+                        clear_password: !editRc.item.clear_password,
+                      },
+                    })
+                  }
+                  className={`${
+                    editRc.item.clear_password ? btnDangerCls : btnSecondaryCls
+                  } whitespace-nowrap`}
+                >
+                  {editRc.item.clear_password ? '取消清除' : '清除密码'}
+                </button>
+              )}
+            </div>
           </FormRow>
           <FormRow label="超时时间 (秒)">
             <FieldInput
@@ -577,10 +620,15 @@ export function StoragePanel({
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
-          <FormRow label="管理 Token" required>
+          <FormRow
+            label="管理 Token"
+            required={editAl.idx < 0}
+            tip={editAl.idx >= 0 ? '已保存的 Token 不会回显，留空保存将保留原值' : undefined}
+          >
             <SecretInput
               value={editAl.item.token}
               onChange={(v) => setEditAl({ ...editAl, item: { ...editAl.item, token: v } })}
+              placeholder={editAl.idx >= 0 ? '留空保持不变' : ''}
             />
           </FormRow>
           <FormRow label="路径前缀映射" group>
