@@ -484,7 +484,8 @@ impl IntegrationDispatcher {
             non_rec = folded.into_iter().collect();
         }
 
-        let mut out: Vec<(String, bool)> = kept_recursive.iter().map(|d| (d.clone(), true)).collect();
+        let mut out: Vec<(String, bool)> =
+            kept_recursive.iter().map(|d| (d.clone(), true)).collect();
         non_rec.sort();
         for d in non_rec {
             out.push((d, false));
@@ -515,7 +516,10 @@ impl IntegrationDispatcher {
         if hints.is_empty() {
             return logs;
         }
-        for target in targets.iter().filter(|t| t.enabled && !t.host.trim().is_empty()) {
+        for target in targets
+            .iter()
+            .filter(|t| t.enabled && !t.host.trim().is_empty())
+        {
             let planned = Self::plan_rclone_refreshes(shared_regex, target, hints);
             if planned.is_empty() {
                 continue;
@@ -552,13 +556,10 @@ impl IntegrationDispatcher {
                     let t_user = t_user.clone();
                     let t_pass = t_pass.clone();
                     async move {
-                        let mut req = client
-                            .post(&url)
-                            .timeout(timeout)
-                            .json(&json!({
-                                "dir": dir,
-                                "recursive": if recursive { "true" } else { "false" }
-                            }));
+                        let mut req = client.post(&url).timeout(timeout).json(&json!({
+                            "dir": dir,
+                            "recursive": if recursive { "true" } else { "false" }
+                        }));
                         if !t_user.is_empty() {
                             req = req.basic_auth(&t_user, Some(&t_pass));
                         }
@@ -567,12 +568,9 @@ impl IntegrationDispatcher {
                                 "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
                                 t_name, dir, recursive, sync_mode
                             ),
-                            Ok(r) => format!(
-                                "Rclone [{}] HTTP {} dir='{}'",
-                                t_name,
-                                r.status(),
-                                dir
-                            ),
+                            Ok(r) => {
+                                format!("Rclone [{}] HTTP {} dir='{}'", t_name, r.status(), dir)
+                            }
                             Err(e) => format!("Rclone [{}] 请求异常: {}", t_name, e),
                         }
                     }
@@ -638,12 +636,8 @@ impl IntegrationDispatcher {
         let has_mapping_rules = !target.regex_mappings.is_empty() || !target.mappings.is_empty();
         let mut dirs = HashSet::new();
         for (cp, is_dir) in cloud_full_paths {
-            let (mapped, matched) = Self::apply_combined_mappings(
-                cp,
-                &[],
-                &target.regex_mappings,
-                &target.mappings,
-            );
+            let (mapped, matched) =
+                Self::apply_combined_mappings(cp, &[], &target.regex_mappings, &target.mappings);
             if has_mapping_rules && !matched {
                 continue;
             }
@@ -685,7 +679,10 @@ impl IntegrationDispatcher {
         if cloud_full_paths.is_empty() {
             return logs;
         }
-        for target in targets.iter().filter(|t| t.enabled && !t.host.trim().is_empty()) {
+        for target in targets
+            .iter()
+            .filter(|t| t.enabled && !t.host.trim().is_empty())
+        {
             let dirs = Self::plan_alist_refreshes(target, cloud_full_paths);
             if dirs.is_empty() {
                 continue;
@@ -702,16 +699,13 @@ impl IntegrationDispatcher {
                     let t_name = t_name.clone();
                     let t_token = t_token.clone();
                     async move {
-                        let mut req = client
-                            .post(&url)
-                            .timeout(timeout)
-                            .json(&json!({
-                                "path": dir,
-                                "password": "",
-                                "page": 1,
-                                "per_page": 1,
-                                "refresh": true
-                            }));
+                        let mut req = client.post(&url).timeout(timeout).json(&json!({
+                            "path": dir,
+                            "password": "",
+                            "page": 1,
+                            "per_page": 1,
+                            "refresh": true
+                        }));
                         if !t_token.is_empty() {
                             req = req.header("Authorization", &t_token);
                         }
@@ -897,7 +891,8 @@ impl IntegrationDispatcher {
                 }
             }
 
-            let optimized_deep = optimize_deep_refresh_paths(&deep_refresh_paths, &mapped_protected);
+            let optimized_deep =
+                optimize_deep_refresh_paths(&deep_refresh_paths, &mapped_protected);
             if updates.is_empty() && optimized_deep.is_empty() {
                 continue;
             }
@@ -1119,7 +1114,13 @@ impl IntegrationDispatcher {
                 .send()
                 .await
                 .ok()
-                .and_then(|r| if r.status().is_success() { Some(r) } else { None });
+                .and_then(|r| {
+                    if r.status().is_success() {
+                        Some(r)
+                    } else {
+                        None
+                    }
+                });
             let counts = match counts_v {
                 Some(r) => r.json::<serde_json::Value>().await.unwrap_or_default(),
                 None => serde_json::Value::Null,
@@ -1345,11 +1346,7 @@ impl IntegrationDispatcher {
         let resp = self
             .lan_client
             .get(&url)
-            .query(&[
-                ("maxWidth", "340"),
-                ("quality", "85"),
-                ("api_key", key),
-            ])
+            .query(&[("maxWidth", "340"), ("quality", "85"), ("api_key", key)])
             .timeout(Duration::from_secs(10))
             .send()
             .await?;
@@ -1377,13 +1374,35 @@ impl IntegrationDispatcher {
             }
         }
         s.chars()
-            .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '_' | '-' | '!' | '！' | '【' | '】' | '「' | '」' | '『' | '』' | ':' | '：' | '～' | '~' | '·'))
+            .filter(|c| {
+                !c.is_whitespace()
+                    && !matches!(
+                        c,
+                        '.' | '_'
+                            | '-'
+                            | '!'
+                            | '！'
+                            | '【'
+                            | '】'
+                            | '「'
+                            | '」'
+                            | '『'
+                            | '』'
+                            | ':'
+                            | '：'
+                            | '～'
+                            | '~'
+                            | '·'
+                    )
+            })
             .flat_map(|c| c.to_lowercase())
             .collect()
     }
 
     // ---------------- Generic Outbound Webhook Pipeline (`gdwatcher` + Custom Headers/Template) ----------------
-    pub fn build_clouddrive2_compat_payload(events: &[DownstreamChangeEvent]) -> Option<serde_json::Value> {
+    pub fn build_clouddrive2_compat_payload(
+        events: &[DownstreamChangeEvent],
+    ) -> Option<serde_json::Value> {
         let data: Vec<_> = events
             .iter()
             .filter(|e| e.action == "create" || e.action == "delete")
@@ -1430,7 +1449,10 @@ impl IntegrationDispatcher {
             return logs;
         }
 
-        for hook in hooks.iter().filter(|h| h.enabled && !h.url.trim().is_empty()) {
+        for hook in hooks
+            .iter()
+            .filter(|h| h.enabled && !h.url.trim().is_empty())
+        {
             let mut filtered_events = Vec::new();
             for ev in &optimized {
                 let (mapped_cp, matched) = Self::apply_combined_mappings(
@@ -1623,7 +1645,11 @@ impl IntegrationDispatcher {
     }
 
     fn hit_filter_words(text: &str, filter_words: &str) -> bool {
-        for line in filter_words.lines().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        for line in filter_words
+            .lines()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             if let Ok(re) = Regex::new(line) {
                 if re.is_match(text) {
                     return true;
@@ -1796,7 +1822,12 @@ impl IntegrationDispatcher {
             .send()
             .await?;
         let send_val: serde_json::Value = send_resp.json().await?;
-        if send_val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+        if send_val
+            .get("errcode")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(-1)
+            != 0
+        {
             bail!("企微发送失败: {}", send_val);
         }
         Ok("企业微信应用消息推送成功".to_string())
@@ -1814,8 +1845,14 @@ impl IntegrationDispatcher {
         let escaped_url = cm
             .url
             .trim()
-            .replace("{{title}}", &url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>())
-            .replace("{{content}}", &url::form_urlencoded::byte_serialize(content.as_bytes()).collect::<String>());
+            .replace(
+                "{{title}}",
+                &url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>(),
+            )
+            .replace(
+                "{{content}}",
+                &url::form_urlencoded::byte_serialize(content.as_bytes()).collect::<String>(),
+            );
 
         let mut req = if cm.method.eq_ignore_ascii_case("GET") {
             self.lan_client.get(&escaped_url)
@@ -1823,7 +1860,10 @@ impl IntegrationDispatcher {
             let body = cm
                 .body_template
                 .replace("{{title}}", &title.replace('"', "\\\""))
-                .replace("{{content}}", &content.replace('\n', "\\n").replace('"', "\\\""));
+                .replace(
+                    "{{content}}",
+                    &content.replace('\n', "\\n").replace('"', "\\\""),
+                );
             self.lan_client
                 .post(&escaped_url)
                 .header("Content-Type", "application/json")
@@ -1993,13 +2033,17 @@ mod tests {
         let opt = optimize_downstream_events(&events, &protected);
         // 12 individual deletes + 1 collapsed Season 1 create + 1 standalone OtherShow poster.jpg = 14
         assert_eq!(opt.len(), 14);
-        assert_eq!(opt.iter().filter(|e| e.action == "delete" && !e.is_dir).count(), 12);
-        assert!(opt
-            .iter()
-            .any(|e| e.action == "create" && e.is_dir && e.local_path == "/Media/strm/Anime/Show/Season 1"));
-        assert!(opt
-            .iter()
-            .any(|e| e.media_kind == "metadata" && e.local_path == "/Media/strm/Anime/OtherShow/poster.jpg"));
+        assert_eq!(
+            opt.iter()
+                .filter(|e| e.action == "delete" && !e.is_dir)
+                .count(),
+            12
+        );
+        assert!(opt.iter().any(|e| e.action == "create"
+            && e.is_dir
+            && e.local_path == "/Media/strm/Anime/Show/Season 1"));
+        assert!(opt.iter().any(|e| e.media_kind == "metadata"
+            && e.local_path == "/Media/strm/Anime/OtherShow/poster.jpg"));
     }
 
     #[test]
@@ -2125,10 +2169,7 @@ mod tests {
         );
         assert_eq!(
             alist_dirs,
-            vec![
-                "/gd/Anime".to_string(),
-                "/gd/Anime/Show (2026)".to_string()
-            ]
+            vec!["/gd/Anime".to_string(), "/gd/Anime/Show (2026)".to_string()]
         );
     }
 }

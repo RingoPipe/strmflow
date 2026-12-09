@@ -80,8 +80,14 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/accounts", get(list_accounts).post(upsert_account))
         .route("/accounts/:id", delete(delete_account))
         .route("/accounts/:id/discover-drives", post(discover_drives))
-        .route("/accounts/:id/reset-health", post(reset_single_account_health))
-        .route("/accounts/:id/drive-roles", post(update_account_drive_roles))
+        .route(
+            "/accounts/:id/reset-health",
+            post(reset_single_account_health),
+        )
+        .route(
+            "/accounts/:id/drive-roles",
+            post(update_account_drive_roles),
+        )
         // Account Pools & API Scheduler
         .route("/pools", get(list_pools).post(upsert_pool))
         .route("/pools/:id", put(upsert_pool_by_id).delete(delete_pool))
@@ -132,7 +138,10 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/approvals/:id/approve", post(approve_batch))
         .route("/approvals/:id", delete(reject_batch))
         .route("/workflows", get(list_workflows).post(create_workflow))
-        .route("/workflows/:id", put(update_workflow).delete(delete_workflow))
+        .route(
+            "/workflows/:id",
+            put(update_workflow).delete(delete_workflow),
+        )
         .route("/workflows/:id/run", post(run_workflow_manual))
         .route("/workflows/:id/runs", get(list_workflow_runs_api))
         // Emby Plugin & Force Refresh & Dashboard Media Wall
@@ -142,8 +151,14 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/emby/force-refresh", post(emby_force_refresh))
         // Notification Pipelines & Mount Probes & Quick Actions
         .route("/test/rclone", post(test_rclone_target))
-        .route("/actions/rclone-full-refresh", post(action_rclone_full_refresh))
-        .route("/actions/sync-all-incremental", post(action_sync_all_incremental))
+        .route(
+            "/actions/rclone-full-refresh",
+            post(action_rclone_full_refresh),
+        )
+        .route(
+            "/actions/sync-all-incremental",
+            post(action_sync_all_incremental),
+        )
         .route("/test/alist", post(test_alist_target))
         .route("/test/mount-check", post(test_mount_rule))
         .route("/test/notify", post(test_message_notify))
@@ -244,8 +259,7 @@ async fn auth_login(
     Json(req): Json<LoginReq>,
 ) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if !cfg.auth.enabled
-        || (req.username == cfg.auth.username && req.password == cfg.auth.password)
+    if !cfg.auth.enabled || (req.username == cfg.auth.username && req.password == cfg.auth.password)
     {
         Ok(Json(json!({
             "token": cfg.auth.api_token,
@@ -1020,7 +1034,10 @@ async fn upsert_account(
                 ));
             };
             (
-                existing.as_ref().map(|e| e.client_id.clone()).unwrap_or_default(),
+                existing
+                    .as_ref()
+                    .map(|e| e.client_id.clone())
+                    .unwrap_or_default(),
                 String::new(),
                 String::new(),
                 pk,
@@ -1069,7 +1086,10 @@ async fn upsert_account(
             })
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
         name: req.name.trim().to_string(),
-        email: existing.as_ref().map(|e| e.email.clone()).unwrap_or_default(),
+        email: existing
+            .as_ref()
+            .map(|e| e.email.clone())
+            .unwrap_or_default(),
         auth_type,
         client_id,
         client_secret,
@@ -1099,7 +1119,11 @@ async fn upsert_account(
     st.coord.emit_log(
         "SUCCESS",
         "Account",
-        format!("已保存 Google 凭证 '{}' ({})", acc.name, mask_email(&acc.email)),
+        format!(
+            "已保存 Google 凭证 '{}' ({})",
+            acc.name,
+            mask_email(&acc.email)
+        ),
     );
     Ok(Json(redact_account(acc)))
 }
@@ -1123,8 +1147,8 @@ async fn import_service_accounts(
     State(st): State<ApiState>,
     Json(req): Json<ImportSaReq>,
 ) -> ApiResult<serde_json::Value> {
-    let parsed = GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text)
-        .map_err(internal_err)?;
+    let parsed =
+        GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text).map_err(internal_err)?;
     let existing_accounts = st.coord.db.list_accounts().map_err(internal_err)?;
     let prefix = req.name_prefix.trim();
 
@@ -1152,9 +1176,7 @@ async fn import_service_accounts(
             id: existing
                 .map(|e| e.id.clone())
                 .unwrap_or_else(|| format!("sa-{}", Uuid::new_v4().simple())),
-            name: existing
-                .map(|e| e.name.clone())
-                .unwrap_or(default_label),
+            name: existing.map(|e| e.name.clone()).unwrap_or(default_label),
             email,
             auth_type: GoogleAuthType::ServiceAccount,
             client_id: item.client_id.trim().to_string(),
@@ -1186,7 +1208,12 @@ async fn import_service_accounts(
     // Optionally attach imported SAs to an existing or newly created pool
     let mut attached_pool_id: Option<String> = None;
     if !req.pool_id.trim().is_empty() {
-        if let Some(mut pool) = st.coord.db.get_pool(req.pool_id.trim()).map_err(internal_err)? {
+        if let Some(mut pool) = st
+            .coord
+            .db
+            .get_pool(req.pool_id.trim())
+            .map_err(internal_err)?
+        {
             for aid in &added_ids {
                 if !pool.account_ids.contains(aid) {
                     pool.account_ids.push(aid.clone());
@@ -1226,9 +1253,7 @@ async fn import_service_accounts(
     })))
 }
 
-async fn list_account_health(
-    State(st): State<ApiState>,
-) -> ApiResult<Vec<AccountHealthSnapshot>> {
+async fn list_account_health(State(st): State<ApiState>) -> ApiResult<Vec<AccountHealthSnapshot>> {
     let accts = st.coord.db.list_accounts().map_err(internal_err)?;
     Ok(Json(st.coord.gdrive.get_account_health_snapshots(&accts)))
 }
@@ -1411,7 +1436,10 @@ async fn update_account_drive_roles(
                     action: "error".into(),
                     effective_role: String::new(),
                     note: String::new(),
-                    error: format!("读取共享盘成员失败（请确认管理员拥有 organizer 权限）: {}", e),
+                    error: format!(
+                        "读取共享盘成员失败（请确认管理员拥有 organizer 权限）: {}",
+                        e
+                    ),
                 });
                 continue;
             }
@@ -1439,8 +1467,8 @@ async fn update_account_drive_roles(
                 }
             } else {
                 action = "not_direct".into();
-                note = "未找到该账号的个人直加记录（如仍有访问权，说明权限继承自 Google 群组）"
-                    .into();
+                note =
+                    "未找到该账号的个人直加记录（如仍有访问权，说明权限继承自 Google 群组）".into();
             }
         } else if let Some(perm) = direct_perm {
             if perm.role.eq_ignore_ascii_case(norm_role) {
@@ -1460,7 +1488,13 @@ async fn update_account_drive_roles(
             match st
                 .coord
                 .gdrive
-                .create_drive_permission(&admin_acc, &drv.drive_id, "user", &target_email, norm_role)
+                .create_drive_permission(
+                    &admin_acc,
+                    &drv.drive_id,
+                    "user",
+                    &target_email,
+                    norm_role,
+                )
                 .await
             {
                 Ok(()) => action = "created".into(),
@@ -1687,7 +1721,10 @@ async fn audit_accounts(
     let mut roles_by_acc: HashMap<String, Vec<AccountDriveRole>> = HashMap::new();
     for r in all_roles {
         if shared_drive_ids.contains(&r.drive_id) {
-            roles_by_acc.entry(r.account_id.clone()).or_default().push(r);
+            roles_by_acc
+                .entry(r.account_id.clone())
+                .or_default()
+                .push(r);
         }
     }
 
@@ -1923,7 +1960,13 @@ async fn cleanup_invalid_accounts(
                     continue;
                 }
             }
-            if st.coord.db.get_account(aid).map_err(internal_err)?.is_some() {
+            if st
+                .coord
+                .db
+                .get_account(aid)
+                .map_err(internal_err)?
+                .is_some()
+            {
                 st.coord.db.delete_account(aid).map_err(internal_err)?;
                 st.coord.gdrive.invalidate_account_cache(aid);
                 deleted_accounts.push(aid.clone());
@@ -2005,11 +2048,7 @@ async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_json::Value> 
     let pools = st.coord.db.list_pools().map_err(internal_err)?;
     let accts = st.coord.db.list_accounts().map_err(internal_err)?;
     let health = st.coord.gdrive.get_account_health_snapshots(&accts);
-    let drive_roles = st
-        .coord
-        .db
-        .list_account_drive_roles()
-        .unwrap_or_default();
+    let drive_roles = st.coord.db.list_account_drive_roles().unwrap_or_default();
     Ok(Json(json!({
         "pools": pools,
         "health": health,
@@ -2017,16 +2056,21 @@ async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_json::Value> 
     })))
 }
 
-async fn save_pool_inner(st: &ApiState, id_opt: Option<String>, req: UpsertPoolReq) -> ApiResult<AccountPool> {
+async fn save_pool_inner(
+    st: &ApiState,
+    id_opt: Option<String>,
+    req: UpsertPoolReq,
+) -> ApiResult<AccountPool> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "请填写号池名称"));
     }
-    let existing = if let Some(ref pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        st.coord.db.get_pool(pid).map_err(internal_err)?
-    } else {
-        None
-    };
+    let existing =
+        if let Some(ref pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            st.coord.db.get_pool(pid).map_err(internal_err)?
+        } else {
+            None
+        };
     let mut dedup_ids = Vec::new();
     for aid in req.account_ids {
         let a = aid.trim().to_string();
@@ -2038,7 +2082,11 @@ async fn save_pool_inner(st: &ApiState, id_opt: Option<String>, req: UpsertPoolR
         id: existing
             .as_ref()
             .map(|e| e.id.clone())
-            .or_else(|| id_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                id_opt
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| format!("pool-{}", Uuid::new_v4().simple())),
         name: name.to_string(),
         description: req.description.trim().to_string(),
@@ -2111,7 +2159,9 @@ async fn reset_pool_health(
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     st.coord.gdrive.reset_accounts_health(&pool.account_ids);
-    Ok(Json(json!({ "ok": true, "reset_count": pool.account_ids.len() })))
+    Ok(Json(
+        json!({ "ok": true, "reset_count": pool.account_ids.len() }),
+    ))
 }
 
 async fn test_pool_accounts(
@@ -2674,7 +2724,10 @@ async fn update_drive_remark(
                 st.coord.emit_log(
                     "INFO",
                     "Drive",
-                    format!("网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）", drive.drive_name),
+                    format!(
+                        "网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）",
+                        drive.drive_name
+                    ),
                 );
             }
         } else if wid != drive.watch_account_id {
@@ -3287,10 +3340,7 @@ async fn run_task_now(
 // ---------------- Approvals, Emby Plugin & Testers ----------------
 async fn list_approvals(State(st): State<ApiState>) -> ApiResult<Vec<PendingApprovalBatch>> {
     Ok(Json(
-        st.coord
-            .db
-            .list_pending_approvals()
-            .map_err(internal_err)?,
+        st.coord.db.list_pending_approvals().map_err(internal_err)?,
     ))
 }
 
@@ -3372,8 +3422,7 @@ async fn emby_force_refresh(
         .await
         .map_err(internal_err)?;
     for m in &msgs {
-        st.coord
-            .emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
+        st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
     }
     Ok(Json(json!({ "results": msgs })))
 }
@@ -3478,7 +3527,10 @@ async fn handle_emby_inbound_webhook(
     st.coord.emit_log(
         "INFO",
         "EmbyWebhook",
-        format!("收到 Emby 回调事件 '{}'：{} ({})", event_name, item_name, item_path),
+        format!(
+            "收到 Emby 回调事件 '{}'：{} ({})",
+            event_name, item_name, item_path
+        ),
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
@@ -3491,7 +3543,10 @@ async fn handle_emby_inbound_webhook(
         let msg = if public_link.is_empty() {
             format!("名称：{}\n路径：{}", item_name, item_path)
         } else {
-            format!("名称：{}\n路径：{}\n播放入口：{}", item_name, item_path, public_link)
+            format!(
+                "名称：{}\n路径：{}\n播放入口：{}",
+                item_name, item_path, public_link
+            )
         };
         let _ = st
             .coord
@@ -3601,7 +3656,10 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
         }
     }
     if results.is_empty() {
-        return Err(err_resp(StatusCode::BAD_REQUEST, "未配置任何已启用的 Rclone 实例"));
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "未配置任何已启用的 Rclone 实例",
+        ));
     }
     for r in &results {
         st.coord.emit_log("INFO", "QuickAction", r.clone());
@@ -3682,7 +3740,11 @@ async fn test_message_notify(
             };
             st.coord
                 .dispatcher
-                .send_telegram(&cli, &req.config.telegram, &format!("{}\n{}", title, content))
+                .send_telegram(
+                    &cli,
+                    &req.config.telegram,
+                    &format!("{}\n{}", title, content),
+                )
                 .await
                 .map_err(internal_err)?
         }
@@ -3750,9 +3812,7 @@ struct RegexPreviewReq {
     pub prefix_rules: Vec<PathRule>,
 }
 
-async fn preview_regex_rules(
-    Json(req): Json<RegexPreviewReq>,
-) -> ApiResult<serde_json::Value> {
+async fn preview_regex_rules(Json(req): Json<RegexPreviewReq>) -> ApiResult<serde_json::Value> {
     for (idx, r) in req.shared_rules.iter().chain(req.rules.iter()).enumerate() {
         if !r.regex.trim().is_empty() {
             if let Err(e) = regex::Regex::new(r.regex.trim()) {
@@ -3806,9 +3866,7 @@ async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Va
     Ok(Json(json!({ "removed_files": removed })))
 }
 
-async fn list_history(
-    State(st): State<ApiState>,
-) -> ApiResult<Vec<(String, SyncExecutionStats)>> {
+async fn list_history(State(st): State<ApiState>) -> ApiResult<Vec<(String, SyncExecutionStats)>> {
     Ok(Json(st.coord.db.list_history(80).map_err(internal_err)?))
 }
 
@@ -4012,7 +4070,8 @@ async fn create_workflow(
     wf.created_at = now;
     wf.updated_at = now;
     st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
-    st.coord.emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
+    st.coord
+        .emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
     Ok(Json(wf))
 }
 
@@ -4130,7 +4189,10 @@ async fn trigger_workflow_webhook(
         hdr_tok
     };
     if wf.webhook_token.trim().is_empty() || provided != wf.webhook_token.trim() {
-        return Err(err_resp(StatusCode::FORBIDDEN, "Invalid workflow webhook token"));
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "Invalid workflow webhook token",
+        ));
     }
 
     let payload: serde_json::Value = if raw_body.is_empty() {
@@ -4150,27 +4212,16 @@ async fn trigger_workflow_webhook(
     if q.r#async {
         let coord = st.coord.clone();
         tokio::spawn(async move {
-            let _ = crate::workflow::execute_workflow(
-                &coord,
-                &wf,
-                "WebhookAPI",
-                entry_nodes,
-                payload,
-            )
-            .await;
+            let _ =
+                crate::workflow::execute_workflow(&coord, &wf, "WebhookAPI", entry_nodes, payload)
+                    .await;
         });
         return Ok(Json(json!({ "accepted": true, "mode": "async" })));
     }
 
-    let rec = crate::workflow::execute_workflow(
-        &st.coord,
-        &wf,
-        "WebhookAPI",
-        entry_nodes,
-        payload,
-    )
-    .await
-    .map_err(internal_err)?;
+    let rec = crate::workflow::execute_workflow(&st.coord, &wf, "WebhookAPI", entry_nodes, payload)
+        .await
+        .map_err(internal_err)?;
     Ok(Json(serde_json::to_value(rec).map_err(internal_err)?))
 }
 
@@ -4214,7 +4265,10 @@ async fn fm_add_root(
         .iter()
         .any(|r| r.path.replace('\\', "/") == norm_path)
     {
-        return Err(err_resp(StatusCode::BAD_REQUEST, "该目录已存在于收藏根目录中"));
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "该目录已存在于收藏根目录中",
+        ));
     }
     let item = FileManagerRoot {
         id: format!("fmroot-{}", Uuid::new_v4().simple()),
@@ -4426,7 +4480,10 @@ mod tests {
         assert!(red_acc.refresh_token.is_empty());
         assert!(red_acc.sa_private_key.is_empty());
         assert_eq!(red_acc.email, "u***r@example.com");
-        assert_eq!(mask_email("alice.example99@gmail.com"), "ali***99@gmail.com");
+        assert_eq!(
+            mask_email("alice.example99@gmail.com"),
+            "ali***99@gmail.com"
+        );
         assert_eq!(mask_email("ab@gmail.com"), "a***@gmail.com");
 
         let mut cfg = AppConfig::default();
@@ -4590,10 +4647,8 @@ mod tests {
         );
         assert_eq!(st3, "transient_error");
 
-        let (st4, _) = classify_audit_token_error(
-            false,
-            "Google OAuth HTTP 503 Service Unavailable",
-        );
+        let (st4, _) =
+            classify_audit_token_error(false, "Google OAuth HTTP 503 Service Unavailable");
         assert_eq!(st4, "transient_error");
     }
 
@@ -4721,7 +4776,10 @@ mod tests {
 
         let (matched_default, canon_default) =
             resolve_confined_strm_path(&in_default, &roots).expect("in-default should be allowed");
-        assert_eq!(matched_default, std::fs::canonicalize(&default_root).unwrap());
+        assert_eq!(
+            matched_default,
+            std::fs::canonicalize(&default_root).unwrap()
+        );
         assert_eq!(canon_default, std::fs::canonicalize(&in_default).unwrap());
 
         let (matched_task, canon_task) =
@@ -4804,12 +4862,8 @@ mod tests {
         cfg.emby_webhook.callback_secret = "   ".into();
         state.coord.db.save_config(&cfg).expect("save empty secret");
         assert_eq!(
-            send_emby_webhook_request(
-                state,
-                "/api/webhook/emby?token=super-secret-token",
-                payload
-            )
-            .await,
+            send_emby_webhook_request(state, "/api/webhook/emby?token=super-secret-token", payload)
+                .await,
             StatusCode::FORBIDDEN
         );
     }
@@ -4850,7 +4904,10 @@ mod tests {
             .await,
             StatusCode::OK
         );
-        assert!(outside_strm.exists(), "out-of-root .strm must not be deleted");
+        assert!(
+            outside_strm.exists(),
+            "out-of-root .strm must not be deleted"
+        );
 
         // Traversal path escaping root must NOT be deleted
         let traversal_str = format!(
@@ -4943,12 +5000,8 @@ mod tests {
             "Item": { "Name": "MovieB", "Path": task_strm.to_string_lossy() }
         });
         assert_eq!(
-            send_emby_webhook_request(
-                state,
-                "/api/webhook/emby?token=delete-secret",
-                task_payload
-            )
-            .await,
+            send_emby_webhook_request(state, "/api/webhook/emby?token=delete-secret", task_payload)
+                .await,
             StatusCode::OK
         );
         assert!(!task_strm.exists(), "task-root .strm should be deleted");

@@ -595,10 +595,16 @@ fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String)
         }
     }
     // 3. E05 / EP05 / [05] / - 05
-    if let Ok(re) = Regex::new(r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$") {
+    if let Ok(re) = Regex::new(
+        r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$",
+    ) {
         if let Some(c) = re.captures(stem) {
             let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
-            let ep_s = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)).map(|m| m.as_str());
+            let ep_s = c
+                .get(2)
+                .or_else(|| c.get(3))
+                .or_else(|| c.get(4))
+                .map(|m| m.as_str());
             let e = ep_s.and_then(|v| v.parse::<i32>().ok());
             let tail = c[5].trim().to_string();
             return (title, None, e, tail);
@@ -799,9 +805,7 @@ fn describe_drive_carrier(
     let account_name = primary_acc
         .map(|a| a.name.clone())
         .unwrap_or_else(|| "未绑定账号".into());
-    let account_email = primary_acc
-        .map(|a| a.email.clone())
-        .unwrap_or_default();
+    let account_email = primary_acc.map(|a| a.email.clone()).unwrap_or_default();
 
     let Some(acc) = primary_acc else {
         return FmDriveCarrierMeta {
@@ -854,7 +858,10 @@ fn describe_drive_carrier(
         let w_cap = crate::gdrive::recommended_cloud_write_stream_cap(write_n.max(1));
         let w_auto = crate::gdrive::auto_cloud_write_streams(write_n.max(1), 0);
         if write_n > 1 {
-            format!("可写载体 {} 号 · 写流自动 {} 流 (上限 {} 流)", write_n, w_auto, w_cap)
+            format!(
+                "可写载体 {} 号 · 写流自动 {} 流 (上限 {} 流)",
+                write_n, w_auto, w_cap
+            )
         } else {
             format!("单可写号 · 写流自动 {} 流 (上限 {} 流)", w_auto, w_cap)
         }
@@ -881,40 +888,41 @@ pub fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorageMedium
     let mut media: Vec<FmStorageMedium> = Vec::new();
     let mut seen_local: HashSet<String> = HashSet::new();
 
-    let mut push_local = |id: String, group: &str, label: String, path_s: String, removable: bool| {
-        let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
-        let norm = if norm.is_empty() && path_s.trim().starts_with('/') {
-            "/".to_string()
-        } else {
-            norm
-        };
-        if norm.is_empty() || !seen_local.insert(norm.clone()) {
-            return;
-        }
-        let exists = Path::new(&norm).exists();
-        media.push(FmStorageMedium {
-            id,
-            medium: "local".into(),
-            group: group.into(),
-            label,
-            subtitle: if exists {
-                norm.clone()
+    let mut push_local =
+        |id: String, group: &str, label: String, path_s: String, removable: bool| {
+            let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
+            let norm = if norm.is_empty() && path_s.trim().starts_with('/') {
+                "/".to_string()
             } else {
-                format!("{} (目录暂不存在)", norm)
-            },
-            root_path: norm,
-            drive_id: String::new(),
-            read_only: false,
-            removable,
-            account_name: String::new(),
-            account_email: String::new(),
-            pool_name: String::new(),
-            pool_size: 0,
-            pool_projects: 0,
-            read_stream_summary: String::new(),
-            write_stream_summary: String::new(),
-        });
-    };
+                norm
+            };
+            if norm.is_empty() || !seen_local.insert(norm.clone()) {
+                return;
+            }
+            let exists = Path::new(&norm).exists();
+            media.push(FmStorageMedium {
+                id,
+                medium: "local".into(),
+                group: group.into(),
+                label,
+                subtitle: if exists {
+                    norm.clone()
+                } else {
+                    format!("{} (目录暂不存在)", norm)
+                },
+                root_path: norm,
+                drive_id: String::new(),
+                read_only: false,
+                removable,
+                account_name: String::new(),
+                account_email: String::new(),
+                pool_name: String::new(),
+                pool_size: 0,
+                pool_projects: 0,
+                read_stream_summary: String::new(),
+                write_stream_summary: String::new(),
+            });
+        };
 
     // 1. User custom local roots first
     for r in &cfg.file_manager_roots {
@@ -1166,7 +1174,10 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
     while !walk_id.is_empty() && walk_id != drive.drive_id && guard < 64 {
         guard += 1;
         if let Some(node) = coord.db.get_node(&walk_id)? {
-            crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
+            crumbs.push((
+                node.id.clone(),
+                Database::sanitize_drive_segment(&node.name),
+            ));
             walk_id = node.parent_id;
         } else {
             break;
@@ -1363,7 +1374,12 @@ async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHi
     if let Ok(cfg) = coord.db.load_config() {
         let logs = coord
             .dispatcher
-            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &hints, true)
+            .notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &hints,
+                true,
+            )
             .await;
         for msg in logs {
             coord.emit_log("INFO", "Rclone", msg);
@@ -1486,14 +1502,22 @@ pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<(
         .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
     let node = coord.db.get_node(req.item_id.trim())?;
     let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
-    let old_path = coord.db.resolve_node_path(req.item_id.trim()).ok().flatten();
+    let old_path = coord
+        .db
+        .resolve_node_path(req.item_id.trim())
+        .ok()
+        .flatten();
 
     coord
         .gdrive
         .rename_file(&acc, req.item_id.trim(), &new_name)
         .await?;
     coord.db.update_node_name(req.item_id.trim(), &new_name)?;
-    let new_path = coord.db.resolve_node_path(req.item_id.trim()).ok().flatten();
+    let new_path = coord
+        .db
+        .resolve_node_path(req.item_id.trim())
+        .ok()
+        .flatten();
 
     let mut hints = Vec::new();
     if let Some(op) = old_path {
@@ -1598,7 +1622,8 @@ pub async fn execute_batch_rename(
                 Ok(_) => staged.push((tmp, final_dst, row.old_name.clone(), clean_new)),
                 Err(e) => {
                     out.failed += 1;
-                    out.errors.push(format!("{} -> {}: {}", row.old_name, clean_new, e));
+                    out.errors
+                        .push(format!("{} -> {}: {}", row.old_name, clean_new, e));
                 }
             }
         }
@@ -1636,8 +1661,8 @@ pub async fn execute_batch_rename(
     } else {
         write_accts
     };
-    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
-        .min(active.len().max(1));
+    let streams =
+        crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(active.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
     let write_pool = Arc::new(write_pool);
 
@@ -1656,7 +1681,14 @@ pub async fn execute_batch_rename(
             .map(|n| n.is_dir)
             .unwrap_or(false);
         let old_p = coord.db.resolve_node_path(&row.id).ok().flatten();
-        prepared.push((idx, row.id.clone(), row.old_name.clone(), clean_new, is_dir, old_p));
+        prepared.push((
+            idx,
+            row.id.clone(),
+            row.old_name.clone(),
+            clean_new,
+            is_dir,
+            old_p,
+        ));
     }
 
     let mut handles = Vec::with_capacity(prepared.len());
@@ -1725,7 +1757,8 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
             let p = PathBuf::from(raw.trim());
             if is_protected_system_path(&p) {
                 out.failed += 1;
-                out.errors.push(format!("拒绝删除受保护的系统目录 '{}'", raw));
+                out.errors
+                    .push(format!("拒绝删除受保护的系统目录 '{}'", raw));
                 continue;
             }
             if !p.exists() {
@@ -1764,8 +1797,8 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
     } else {
         write_accts
     };
-    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
-        .min(req.item_ids.len().max(1));
+    let streams =
+        crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(req.item_ids.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
     let write_pool = Arc::new(write_pool);
 
@@ -1884,7 +1917,8 @@ pub async fn transfer_items(
             if is_move {
                 if src.is_dir() && dst.starts_with(&src) {
                     out.failed += 1;
-                    out.errors.push(format!("不能将 '{}' 移动到自身子目录", raw));
+                    out.errors
+                        .push(format!("不能将 '{}' 移动到自身子目录", raw));
                     continue;
                 }
                 let res = match std::fs::rename(&src, &dst) {
@@ -1904,7 +1938,8 @@ pub async fn transfer_items(
                 match res {
                     Ok(_) => {
                         out.succeeded += 1;
-                        out.messages.push(format!("已移动 {}", fname.to_string_lossy()));
+                        out.messages
+                            .push(format!("已移动 {}", fname.to_string_lossy()));
                     }
                     Err(e) => {
                         out.failed += 1;
@@ -1915,7 +1950,8 @@ pub async fn transfer_items(
                 match copy_local_recursive(&src, &dst) {
                     Ok(_) => {
                         out.succeeded += 1;
-                        out.messages.push(format!("已复制 {}", fname.to_string_lossy()));
+                        out.messages
+                            .push(format!("已复制 {}", fname.to_string_lossy()));
                     }
                     Err(e) => {
                         out.failed += 1;
@@ -2016,13 +2052,20 @@ pub async fn transfer_items(
                         }
                         Err(e) => {
                             out.failed += 1;
-                            out.errors.push(format!("复制目录 '{}' 失败: {}", node.name, e));
+                            out.errors
+                                .push(format!("复制目录 '{}' 失败: {}", node.name, e));
                         }
                     }
                 } else {
                     match coord
                         .gdrive
-                        .copy_file(&dst_acc, &dst_drive.drive_id, &node.id, &dst_fid, Some(&node.name))
+                        .copy_file(
+                            &dst_acc,
+                            &dst_drive.drive_id,
+                            &node.id,
+                            &dst_fid,
+                            Some(&node.name),
+                        )
                         .await
                     {
                         Ok(copied) => {
@@ -2101,7 +2144,8 @@ pub async fn transfer_items(
                         continue;
                     }
                     if added >= 200 {
-                        out.errors.push("单次目录下载上限 200 个文件，已截断".into());
+                        out.errors
+                            .push("单次目录下载上限 200 个文件，已截断".into());
                         break;
                     }
                     let target = folder_dst.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -2188,7 +2232,8 @@ pub async fn transfer_items(
         }
         for (dname, cnt) in dir_summaries {
             out.succeeded += 1;
-            out.messages.push(format!("已下载目录 {} ({} 文件)", dname, cnt));
+            out.messages
+                .push(format!("已下载目录 {} ({} 文件)", dname, cnt));
         }
         return Ok(out);
     }
@@ -2206,7 +2251,9 @@ pub async fn transfer_items(
         let (w_accts, w_pkey, w_strat, w_cd) =
             coord.resolve_drive_write_pool(&dst_drive, &dst_acc, None, false);
         if w_accts.is_empty() {
-            bail!("目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法上传文件");
+            bail!(
+                "目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法上传文件"
+            );
         }
         let dst_fid = if req.dst_folder_id.trim().is_empty() {
             dst_drive.drive_id.clone()
@@ -2496,7 +2543,9 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
     if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm")
         && node.size <= MAX_TEXT_BYTES as i64
     {
-        let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
+        let bytes = coord
+            .download_cloud_file_bytes(&drive, &acc, &node.id)
+            .await?;
         let content = String::from_utf8_lossy(&bytes).to_string();
         return Ok(FmPreviewResp {
             name: node.name,
@@ -2625,7 +2674,9 @@ pub async fn read_raw_bytes(
     if node.size > 32 * 1024 * 1024 {
         bail!("云端文件超过 32MB 预览上限");
     }
-    let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
+    let bytes = coord
+        .download_cloud_file_bytes(&drive, &acc, &node.id)
+        .await?;
     Ok((bytes, guess_ct(&node.name)))
 }
 
@@ -2719,10 +2770,10 @@ pub async fn sync_selected_from_cloud(
         let chosen = mappings
             .iter()
             .find(|m| {
-                let pfx = SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+                let pfx =
+                    SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
                 !first_node_path.is_empty()
-                    && (first_node_path == pfx
-                        || first_node_path.starts_with(&format!("{}/", pfx)))
+                    && (first_node_path == pfx || first_node_path.starts_with(&format!("{}/", pfx)))
             })
             .cloned()
             .unwrap_or_else(|| mappings.into_iter().next().unwrap());
@@ -2889,8 +2940,8 @@ pub async fn sync_selected_from_cloud(
     let mut pending_ups: Vec<FmPendingUp> = Vec::new();
 
     for (node, full_cp) in candidates {
-        let rel = SyncCoordinator::strip_monitor_scope(&full_cp, &monitor_prefix)
-            .unwrap_or_else(|| {
+        let rel =
+            SyncCoordinator::strip_monitor_scope(&full_cp, &monitor_prefix).unwrap_or_else(|| {
                 full_cp
                     .trim_start_matches(&format!("/{}/", drive.drive_name))
                     .trim_start_matches('/')
@@ -2987,8 +3038,9 @@ pub async fn sync_selected_from_cloud(
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            let can_upload =
-                !acc.read_only_lock && upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+            let can_upload = !acc.read_only_lock
+                && upload_exts.contains(&ext)
+                && !is_stream_tech_cache(&node.name);
 
             let dec = evaluate_alive_metadata(
                 &base_task,
@@ -3002,7 +3054,8 @@ pub async fn sync_selected_from_cloud(
             );
 
             match dec {
-                AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
+                AliveMetaDecision::DownloadFromCloud
+                | AliveMetaDecision::OverwriteLocalFromCloud => {
                     let is_overwrite = dec == AliveMetaDecision::OverwriteLocalFromCloud;
                     let dst_display = dst.to_string_lossy().replace('\\', "/");
                     if req.dry_run {
@@ -3056,24 +3109,21 @@ pub async fn sync_selected_from_cloud(
         let (read_accts, read_pkey, read_strat, _pc, read_cd) =
             coord.resolve_drive_read_pool(&drive, &acc);
         let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
-        let desired_conc = req
-            .concurrency
-            .filter(|c| *c > 0)
-            .unwrap_or_else(|| {
-                let (cfg, cap) = if !req.task_id.trim().is_empty() {
-                    (base_task.num_threads, base_task.meta_download_cap)
-                } else {
-                    (0, 0)
-                };
-                SyncCoordinator::resolve_meta_download_streams(
-                    cfg,
-                    read_accts.len(),
-                    read_projects,
-                    cap,
-                    false,
-                    pending_dls.len(),
-                )
-            });
+        let desired_conc = req.concurrency.filter(|c| *c > 0).unwrap_or_else(|| {
+            let (cfg, cap) = if !req.task_id.trim().is_empty() {
+                (base_task.num_threads, base_task.meta_download_cap)
+            } else {
+                (0, 0)
+            };
+            SyncCoordinator::resolve_meta_download_streams(
+                cfg,
+                read_accts.len(),
+                read_projects,
+                cap,
+                false,
+                pending_dls.len(),
+            )
+        });
         let eff_conc = desired_conc.max(1).min(pending_dls.len());
         let sem = Arc::new(Semaphore::new(eff_conc));
         let read_accts = Arc::new(read_accts);
@@ -3229,7 +3279,12 @@ pub async fn sync_selected_from_cloud(
     if !req.dry_run && req.notify_rclone && !rclone_hints.is_empty() {
         let rc_logs = coord
             .dispatcher
-            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &rclone_hints, false)
+            .notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &rclone_hints,
+                false,
+            )
             .await;
         for msg in rc_logs {
             coord.emit_log("INFO", "Rclone", msg);
@@ -3285,12 +3340,14 @@ pub fn compare_cloud_vs_local_strm(
             Path::new(&t.strm_output_dir),
             &m.strm_sub_dir,
         );
-        let monitor_prefix = SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
-        let sub_dir = if let Some(rel) = SyncCoordinator::strip_monitor_scope(&cloud_path, &monitor_prefix) {
-            base_strm.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
-        } else {
-            base_strm
-        };
+        let monitor_prefix =
+            SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+        let sub_dir =
+            if let Some(rel) = SyncCoordinator::strip_monitor_scope(&cloud_path, &monitor_prefix) {
+                base_strm.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+            } else {
+                base_strm
+            };
         (
             sub_dir,
             parse_ext_set(&t.strm_exts),
@@ -3433,7 +3490,12 @@ pub async fn notify_refresh_paths(
             .collect();
         let logs = coord
             .dispatcher
-            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &hints, true)
+            .notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &hints,
+                true,
+            )
             .await;
         for m in logs {
             coord.emit_log("INFO", "Rclone", m.clone());
@@ -3606,10 +3668,7 @@ pub fn organize_local_dir(req: &FmLocalOrganizeReq) -> Result<FmLocalOrganizeRes
         for d in all_dirs {
             let is_empty_after = if req.dry_run {
                 std::fs::read_dir(&d)
-                    .map(|rd| {
-                        rd.flatten()
-                            .all(|e| deleted_paths.contains(&e.path()))
-                    })
+                    .map(|rd| rd.flatten().all(|e| deleted_paths.contains(&e.path())))
                     .unwrap_or(false)
             } else {
                 std::fs::read_dir(&d)
@@ -3718,10 +3777,8 @@ mod tests {
 
     #[test]
     fn test_local_organize_dry_run_and_execute_protects_show_root_meta() {
-        let tmp = std::env::temp_dir().join(format!(
-            "strmflow_fm_org_{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("strmflow_fm_org_{}", uuid::Uuid::new_v4().simple()));
         let show = tmp.join("ShowA");
         let s1 = show.join("Season 1");
         let dead = tmp.join("DeadShow");

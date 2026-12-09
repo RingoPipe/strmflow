@@ -1669,7 +1669,9 @@ pub fn parse_media_title_and_episode(rel_path: &str) -> (String, String, String)
             || low.starts_with("special")
             || low == "sp"
             || low == "ova"
-            || (seg.starts_with('S') && seg.len() <= 3 && seg[1..].chars().all(|c| c.is_ascii_digit()));
+            || (seg.starts_with('S')
+                && seg.len() <= 3
+                && seg[1..].chars().all(|c| c.is_ascii_digit()));
         let is_year_only = seg.len() == 4 && seg.chars().all(|c| c.is_ascii_digit());
         if !is_season && !is_year_only {
             folder_title = seg.to_string();

@@ -251,10 +251,7 @@ impl StagedTreeOverlay {
                 continue;
             }
             if let Some(updated) = self.upserted.get(&n.id) {
-                if updated.trashed
-                    || updated.parent_id != parent_id
-                    || updated.name != name
-                {
+                if updated.trashed || updated.parent_id != parent_id || updated.name != name {
                     continue;
                 }
             }
@@ -422,7 +419,10 @@ impl SyncCoordinator {
     ) -> ActiveJobGuard {
         let id = Uuid::new_v4().to_string();
         let can_pause = matches!(kind, "tree_pull" | "sa_provision");
-        let can_cancel = matches!(kind, "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision");
+        let can_cancel = matches!(
+            kind,
+            "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision"
+        );
         let job = ActiveJob {
             id: id.clone(),
             kind: kind.to_string(),
@@ -440,9 +440,7 @@ impl SyncCoordinator {
         };
         let control = Arc::new(JobControl::new());
         self.active_jobs.lock().push(job);
-        self.job_controls
-            .lock()
-            .insert(id.clone(), control.clone());
+        self.job_controls.lock().insert(id.clone(), control.clone());
         ActiveJobGuard {
             id,
             jobs: self.active_jobs.clone(),
@@ -762,14 +760,19 @@ impl SyncCoordinator {
                 .pull_drive_full_tree_with_job(&did, Some(&jid), continue_calibrate)
                 .await
             {
-                coord.emit_log("ERROR", "TreeSync", format!("拉取目录树失败 ({}): {}", did, e));
+                coord.emit_log(
+                    "ERROR",
+                    "TreeSync",
+                    format!("拉取目录树失败 ({}): {}", did, e),
+                );
             }
         });
         Ok(true)
     }
 
     pub async fn pull_drive_full_tree(&self, drive_id: &str) -> Result<DriveRecord> {
-        self.pull_drive_full_tree_with_job(drive_id, None, false).await
+        self.pull_drive_full_tree_with_job(drive_id, None, false)
+            .await
     }
 
     async fn pull_drive_full_tree_with_job(
@@ -818,7 +821,15 @@ impl SyncCoordinator {
         }
 
         let outcome = self
-            .commit_tree_pull_locked(drive, &acc, &job_id, t0, token_before, nodes, had_prior_token)
+            .commit_tree_pull_locked(
+                drive,
+                &acc,
+                &job_id,
+                t0,
+                token_before,
+                nodes,
+                had_prior_token,
+            )
             .await?;
 
         let mut reconcile_all_ok = true;
@@ -1235,30 +1246,31 @@ impl SyncCoordinator {
             .list_account_drive_roles_for_drive(&drive.drive_id)
             .unwrap_or_default();
 
-        let collect_pool = |pid: &str| -> Option<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
-            let pool = self.db.get_pool(pid).ok()??;
-            let mut accts = Vec::new();
-            let mut seen = HashSet::new();
-            for aid in &pool.account_ids {
-                if seen.insert(aid.clone()) {
-                    if let Ok(Some(a)) = self.db.get_account(aid) {
-                        if Self::is_account_writable_for_drive(
-                            &a,
-                            role_map.get(&a.id),
-                            require_trash_move,
-                        ) {
-                            accts.push(a);
+        let collect_pool =
+            |pid: &str| -> Option<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
+                let pool = self.db.get_pool(pid).ok()??;
+                let mut accts = Vec::new();
+                let mut seen = HashSet::new();
+                for aid in &pool.account_ids {
+                    if seen.insert(aid.clone()) {
+                        if let Ok(Some(a)) = self.db.get_account(aid) {
+                            if Self::is_account_writable_for_drive(
+                                &a,
+                                role_map.get(&a.id),
+                                require_trash_move,
+                            ) {
+                                accts.push(a);
+                            }
                         }
                     }
                 }
-            }
-            Some((
-                accts,
-                format!("write:{}", pool.id),
-                pool.strategy,
-                pool.cooldown_base_secs.max(5),
-            ))
-        };
+                Some((
+                    accts,
+                    format!("write:{}", pool.id),
+                    pool.strategy,
+                    pool.cooldown_base_secs.max(5),
+                ))
+            };
 
         if let Some(pid) = explicit_pool_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
             if let Some(res) = collect_pool(pid) {
@@ -1307,7 +1319,8 @@ impl SyncCoordinator {
         primary_acc: &GoogleAccount,
         file_id: &str,
     ) -> Result<Vec<u8>> {
-        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        let (accts, pkey, strat, _conc, cooldown) =
+            self.resolve_drive_read_pool(drive, primary_acc);
         self.gdrive
             .download_file_bytes_pooled(&accts, &pkey, strat, cooldown, &drive.drive_id, file_id)
             .await
@@ -1319,7 +1332,8 @@ impl SyncCoordinator {
         primary_acc: &GoogleAccount,
         folder_id: &str,
     ) -> Result<Vec<CloudNode>> {
-        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        let (accts, pkey, strat, _conc, cooldown) =
+            self.resolve_drive_read_pool(drive, primary_acc);
         self.gdrive
             .list_live_folder_children_pooled(
                 &accts,
@@ -1447,7 +1461,8 @@ impl SyncCoordinator {
                         pending_window_token = Some(new_token);
                     }
                 } else if !new_token.is_empty() && new_token != token_before {
-                    self.db.refresh_drive_stats_and_token(&drive.drive_id, &new_token)?;
+                    self.db
+                        .refresh_drive_stats_and_token(&drive.drive_id, &new_token)?;
                 }
             }
             Err(e) => {
@@ -1650,7 +1665,6 @@ impl SyncCoordinator {
         dry_run: bool,
         existing_job_id: Option<&str>,
     ) -> Result<Vec<SyncExecutionStats>> {
-
         let drive = self
             .db
             .get_drive(drive_id)?
@@ -1716,7 +1730,11 @@ impl SyncCoordinator {
                 "drive_inc",
                 &drive.drive_id,
                 &drive.drive_name,
-                if dry_run { "增量演练" } else { "增量同步" },
+                if dry_run {
+                    "增量演练"
+                } else {
+                    "增量同步"
+                },
                 "正在拉取云端增量变更...",
             ))
         } else {
@@ -1747,7 +1765,10 @@ impl SyncCoordinator {
                     if let Some(ref jid) = inc_job_id {
                         self.update_job_progress(
                             jid,
-                            format!("正在拉取云端增量变更：第 {} 页（累计 {} 条）...", pages, cnt),
+                            format!(
+                                "正在拉取云端增量变更：第 {} 页（累计 {} 条）...",
+                                pages, cnt
+                            ),
                             cnt,
                             None,
                         );
@@ -1831,12 +1852,16 @@ impl SyncCoordinator {
 
         if raw_changes.is_empty() {
             if !dry_run && new_token != drive.start_page_token {
-                self.db.refresh_drive_stats_and_token(drive_id, &new_token)?;
+                self.db
+                    .refresh_drive_stats_and_token(drive_id, &new_token)?;
             }
             self.emit_log(
                 "INFO",
                 trigger_source,
-                format!("网盘 '{}' 无新增变更 (Token={})", drive.drive_name, new_token),
+                format!(
+                    "网盘 '{}' 无新增变更 (Token={})",
+                    drive.drive_name, new_token
+                ),
             );
             return Ok(Vec::new());
         }
@@ -1846,7 +1871,10 @@ impl SyncCoordinator {
             .into_iter()
             .filter(|ch| {
                 if let Some(ref n) = ch.node {
-                    !self.db.is_self_upload(&n.id, &n.md5_checksum).unwrap_or(false)
+                    !self
+                        .db
+                        .is_self_upload(&n.id, &n.md5_checksum)
+                        .unwrap_or(false)
                 } else {
                     true
                 }
@@ -1967,7 +1995,12 @@ impl SyncCoordinator {
                 backfill_calls += 1;
                 match self
                     .gdrive
-                    .fetch_file_node_by_id(&watch_acc, &drive.drive_id, drive.is_team_drive, &cur_pid)
+                    .fetch_file_node_by_id(
+                        &watch_acc,
+                        &drive.drive_id,
+                        drive.is_team_drive,
+                        &cur_pid,
+                    )
                     .await
                 {
                     Ok(Some(parent_node)) => {
@@ -2120,10 +2153,8 @@ impl SyncCoordinator {
                 self.emit_log("INFO", "Rclone", msg);
             }
             if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
-                tokio::time::sleep(Duration::from_secs(
-                    cfg.server.rclone_wait_seconds.min(120),
-                ))
-                .await;
+                tokio::time::sleep(Duration::from_secs(cfg.server.rclone_wait_seconds.min(120)))
+                    .await;
             }
             for msg in self
                 .dispatcher
@@ -2272,8 +2303,7 @@ impl SyncCoordinator {
         let mut total_existing_strms = 0usize;
 
         for m in &mappings {
-            let monitor_prefix =
-                Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+            let monitor_prefix = Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
             let m_strm_root = Self::resolve_mapping_strm_root(&base_strm_root, &m.strm_sub_dir);
             protected_roots.push(norm_slash_path(&m_strm_root.to_string_lossy()));
             protected_roots.push(norm_slash_path(&monitor_prefix));
@@ -2300,16 +2330,15 @@ impl SyncCoordinator {
                         if ch.is_dir {
                             if !n_rel.is_empty() {
                                 let new_local_dir = Self::join_rel(&m_strm_root, &n_rel);
-                                let new_cloud_dir = format!(
-                                    "{}/{}",
-                                    monitor_prefix.trim_end_matches('/'),
-                                    n_rel
-                                );
+                                let new_cloud_dir =
+                                    format!("{}/{}", monitor_prefix.trim_end_matches('/'), n_rel);
                                 created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
                             }
-                            if let Ok(descendants) = overlay
-                                .list_subtree_files_with_rel_path(&self.db, &drive.drive_id, &ch.file_id)
-                            {
+                            if let Ok(descendants) = overlay.list_subtree_files_with_rel_path(
+                                &self.db,
+                                &drive.drive_id,
+                                &ch.file_id,
+                            ) {
                                 for (d_node, sub_rel) in descendants {
                                     if !d_node.is_dir {
                                         let combined_rel = if n_rel.is_empty() {
@@ -2357,19 +2386,15 @@ impl SyncCoordinator {
                                 .unwrap_or(false)
                             {
                                 stats.duplicate_siblings_spared += 1;
-                                stats.sample_actions.push(format!(
-                                    "[同名保护] 忽略删除 '{}'",
-                                    o_rel
-                                ));
+                                stats
+                                    .sample_actions
+                                    .push(format!("[同名保护] 忽略删除 '{}'", o_rel));
                                 continue;
                             }
                         }
 
-                        let cloud_fp = format!(
-                            "{}/{}",
-                            monitor_prefix.trim_end_matches('/'),
-                            o_rel
-                        );
+                        let cloud_fp =
+                            format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
                         if ch.is_dir {
                             let local_folder = Self::join_rel(&m_strm_root, &o_rel);
                             if local_folder.exists() {
@@ -2427,11 +2452,8 @@ impl SyncCoordinator {
 
                     (Some(o_rel), Some(n_rel)) => {
                         if o_rel != n_rel {
-                            let cloud_fp = format!(
-                                "{}/{}",
-                                monitor_prefix.trim_end_matches('/'),
-                                o_rel
-                            );
+                            let cloud_fp =
+                                format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
                             if ch.is_dir {
                                 let old_folder = Self::join_rel(&m_strm_root, &o_rel);
                                 if old_folder.exists() {
@@ -2453,13 +2475,11 @@ impl SyncCoordinator {
                                     );
                                     created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
                                 }
-                                if let Ok(descendants) = overlay
-                                    .list_subtree_files_with_rel_path(
-                                        &self.db,
-                                        &drive.drive_id,
-                                        &ch.file_id,
-                                    )
-                                {
+                                if let Ok(descendants) = overlay.list_subtree_files_with_rel_path(
+                                    &self.db,
+                                    &drive.drive_id,
+                                    &ch.file_id,
+                                ) {
                                     for (d_node, sub_rel) in descendants {
                                         if !d_node.is_dir {
                                             let combined_rel = if n_rel.is_empty() {
@@ -2502,10 +2522,9 @@ impl SyncCoordinator {
                                         .unwrap_or(false);
                                 if has_old_sibling {
                                     stats.duplicate_siblings_spared += 1;
-                                    stats.sample_actions.push(format!(
-                                        "[同名保护] 改名/移走保留旧位 '{}'",
-                                        o_rel
-                                    ));
+                                    stats
+                                        .sample_actions
+                                        .push(format!("[同名保护] 改名/移走保留旧位 '{}'", o_rel));
                                 } else {
                                     let old_ext = file_ext_lower(&ch.old_name);
                                     if strm_exts.contains(&old_ext) {
@@ -2549,9 +2568,10 @@ impl SyncCoordinator {
                                             if let Ok(c) = std::fs::read(&sp) {
                                                 let _ = std::fs::write(&sp, c);
                                             }
-                                            if let (Some(pdir), Some(stem)) =
-                                                (sp.parent(), sp.file_stem().and_then(|s| s.to_str()))
-                                            {
+                                            if let (Some(pdir), Some(stem)) = (
+                                                sp.parent(),
+                                                sp.file_stem().and_then(|s| s.to_str()),
+                                            ) {
                                                 if let Ok(rd) = std::fs::read_dir(pdir) {
                                                     for e in rd.flatten() {
                                                         let fnm = e
@@ -3065,7 +3085,10 @@ impl SyncCoordinator {
                             None,
                         );
                         let _ = self
-                            .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                            .pull_drive_full_tree_locked_with_job(
+                                &task.drive_id,
+                                Some(&task_job_id),
+                            )
                             .await?;
                     } else if let Err(e) = self
                         .run_drive_incremental_sync_locked_with_job(
@@ -3093,9 +3116,15 @@ impl SyncCoordinator {
                                 None,
                             );
                             let _ = self
-                                .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                                .pull_drive_full_tree_locked_with_job(
+                                    &task.drive_id,
+                                    Some(&task_job_id),
+                                )
                                 .await?;
-                        } else if es.contains("HTTP 400") || es.contains("HTTP 410") || es.contains("pageToken") {
+                        } else if es.contains("HTTP 400")
+                            || es.contains("HTTP 410")
+                            || es.contains("pageToken")
+                        {
                             self.emit_log(
                                 "WARN",
                                 "TreeHealth",
@@ -3111,7 +3140,10 @@ impl SyncCoordinator {
                                 None,
                             );
                             let _ = self
-                                .pull_drive_full_tree_locked_with_job(&task.drive_id, Some(&task_job_id))
+                                .pull_drive_full_tree_locked_with_job(
+                                    &task.drive_id,
+                                    Some(&task_job_id),
+                                )
                                 .await?;
                         } else {
                             self.emit_log(
@@ -3179,7 +3211,12 @@ impl SyncCoordinator {
             stats.sample_actions.push(notice);
         }
 
-        self.update_job_progress(&task_job_id, "正在扫描目录树并对账 STRM...".to_string(), 0, None);
+        self.update_job_progress(
+            &task_job_id,
+            "正在扫描目录树并对账 STRM...".to_string(),
+            0,
+            None,
+        );
         let mut was_cancelled = false;
         if !skip_empty_history {
             self.emit_log(
@@ -3427,8 +3464,10 @@ impl SyncCoordinator {
 
                 // Pre-index duplicate sibling directories and duplicate sibling files inside this subtree
                 let mut parent_of: HashMap<String, String> = HashMap::with_capacity(subtree_total);
-                let mut dir_groups: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
-                let mut file_groups: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+                let mut dir_groups: HashMap<(String, String), Vec<(String, String)>> =
+                    HashMap::new();
+                let mut file_groups: HashMap<(String, String), Vec<(String, String)>> =
+                    HashMap::new();
                 for (n, rp) in &subtree_items {
                     parent_of.insert(n.id.clone(), n.parent_id.clone());
                     let key = (
@@ -3493,7 +3532,12 @@ impl SyncCoordinator {
                     if (idx + 1) % 300 == 0 {
                         self.update_job_progress(
                             &task_job_id,
-                            format!("已对账 {}/{} 个节点（新建 {} STRM）", idx + 1, subtree_total, stats.strm_created),
+                            format!(
+                                "已对账 {}/{} 个节点（新建 {} STRM）",
+                                idx + 1,
+                                subtree_total,
+                                stats.strm_created
+                            ),
                             idx + 1,
                             Some(subtree_total),
                         );
@@ -3632,7 +3676,9 @@ impl SyncCoordinator {
                                 if dry_run {
                                     stats.meta_downloaded += 1;
                                     if stats.sample_actions.len() < 40 {
-                                        stats.sample_actions.push(format!("[+元数据] {}", rel_path));
+                                        stats
+                                            .sample_actions
+                                            .push(format!("[+元数据] {}", rel_path));
                                     }
                                 } else {
                                     let use_local_mount = scoped_task.meta_download_source
@@ -3919,10 +3965,8 @@ impl SyncCoordinator {
                                     .await
                                 {
                                     Ok(up_node) => {
-                                        let _ = db.record_self_upload(
-                                            &up_node.id,
-                                            &up_node.md5_checksum,
-                                        );
+                                        let _ = db
+                                            .record_self_upload(&up_node.id, &up_node.md5_checksum);
                                         let _ = db.upsert_node(&up_node);
                                         Ok(())
                                     }
@@ -4072,8 +4116,7 @@ impl SyncCoordinator {
                 continue;
             }
             let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&rel_s);
-            let dec =
-                evaluate_alive_metadata(&task, false, true, false, 0, 0, false, can_upload);
+            let dec = evaluate_alive_metadata(&task, false, true, false, 0, 0, false, can_upload);
             match dec {
                 AliveMetaDecision::DeleteLocal => {
                     if !dry_run {
@@ -4081,7 +4124,9 @@ impl SyncCoordinator {
                     }
                     stats.meta_deleted_or_gc += 1;
                     if stats.sample_actions.len() < 40 {
-                        stats.sample_actions.push(format!("[-多余元数据] {}", rel_s));
+                        stats
+                            .sample_actions
+                            .push(format!("[-多余元数据] {}", rel_s));
                     }
                 }
                 AliveMetaDecision::UploadNewToCloud => {
@@ -4095,9 +4140,9 @@ impl SyncCoordinator {
                         } else {
                             format!("{}/{}", m_cloud_path.trim_end_matches('/'), parent_rel)
                         };
-                        if let Ok(Some(parent_fid)) =
-                            self.db
-                                .find_folder_id_by_path(&drive.drive_id, &full_parent_cp)
+                        if let Ok(Some(parent_fid)) = self
+                            .db
+                            .find_folder_id_by_path(&drive.drive_id, &full_parent_cp)
                         {
                             if dry_run {
                                 stats.meta_uploaded += 1;
@@ -4191,7 +4236,9 @@ impl SyncCoordinator {
                                 Ok(()) => {
                                     stats.meta_uploaded += 1;
                                     if stats.sample_actions.len() < 40 {
-                                        stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
+                                        stats
+                                            .sample_actions
+                                            .push(format!("[上传元数据] {}", rel_s));
                                     }
                                 }
                                 Err(e) => stats.errors.push(e),
@@ -4303,10 +4350,7 @@ impl SyncCoordinator {
                 let protected_roots: Vec<String> = scanned_roots
                     .iter()
                     .flat_map(|(r, cp)| {
-                        [
-                            norm_slash_path(&r.to_string_lossy()),
-                            norm_slash_path(cp),
-                        ]
+                        [norm_slash_path(&r.to_string_lossy()), norm_slash_path(cp)]
                     })
                     .collect();
                 self.record_downstream_media_activities(
@@ -4611,7 +4655,8 @@ impl SyncCoordinator {
                 ev.local_path.as_str()
             };
             let (title, ep, fname) = parse_media_title_and_episode(rel_source);
-            let gc_for_row = if (action == "deleted" || action == "folder_deleted") && !gc_assigned {
+            let gc_for_row = if (action == "deleted" || action == "folder_deleted") && !gc_assigned
+            {
                 gc_assigned = true;
                 total_meta_gc
             } else {
@@ -4623,7 +4668,11 @@ impl SyncCoordinator {
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 action: action.to_string(),
-                media_title: if title.is_empty() { fname.clone() } else { title },
+                media_title: if title.is_empty() {
+                    fname.clone()
+                } else {
+                    title
+                },
                 episode_label: ep,
                 file_name: fname,
                 rel_path: rel_source.to_string(),
@@ -4749,10 +4798,7 @@ impl SyncCoordinator {
         )
     }
 
-    fn resolve_path_in_map(
-        nodes: &HashMap<String, CloudNode>,
-        start_id: &str,
-    ) -> (String, usize) {
+    fn resolve_path_in_map(nodes: &HashMap<String, CloudNode>, start_id: &str) -> (String, usize) {
         let mut segs: Vec<String> = Vec::new();
         let mut cur = start_id.to_string();
         let mut seen: HashSet<String> = HashSet::new();
@@ -4844,8 +4890,7 @@ impl SyncCoordinator {
         } else {
             Some(opts.write_pool_id.trim())
         };
-        let (write_accts, _, _, _) =
-            self.resolve_drive_write_pool(&drive, &acc, explicit_wp, true);
+        let (write_accts, _, _, _) = self.resolve_drive_write_pool(&drive, &acc, explicit_wp, true);
 
         if write_accts.is_empty() {
             if explicit_wp.is_some() {
@@ -4952,28 +4997,28 @@ impl SyncCoordinator {
             opts.allow_over_cap,
         );
 
-        let (_owned_dedupe_job, dedupe_job_id, dedupe_ctrl) = if let Some((jid, ctrl)) = existing_job
-        {
-            (None, Some(jid), Some(ctrl))
-        } else if !opts.dry_run {
-            let init_phase = format!(
-                "正在合并同名目录与清理重复文件（{} 写入流 · 载体 {} 可写号）...",
-                eff_write_conc,
-                write_accts.len()
-            );
-            let g = self.begin_job(
-                "drive_dedupe",
-                &drive.drive_id,
-                &drive.drive_name,
-                "一键整合去重",
-                &init_phase,
-            );
-            let jid = g.id().to_string();
-            let ctrl = g.control();
-            (Some(g), Some(jid), Some(ctrl))
-        } else {
-            (None, None, None)
-        };
+        let (_owned_dedupe_job, dedupe_job_id, dedupe_ctrl) =
+            if let Some((jid, ctrl)) = existing_job {
+                (None, Some(jid), Some(ctrl))
+            } else if !opts.dry_run {
+                let init_phase = format!(
+                    "正在合并同名目录与清理重复文件（{} 写入流 · 载体 {} 可写号）...",
+                    eff_write_conc,
+                    write_accts.len()
+                );
+                let g = self.begin_job(
+                    "drive_dedupe",
+                    &drive.drive_id,
+                    &drive.drive_name,
+                    "一键整合去重",
+                    &init_phase,
+                );
+                let jid = g.id().to_string();
+                let ctrl = g.control();
+                (Some(g), Some(jid), Some(ctrl))
+            } else {
+                (None, None, None)
+            };
 
         let nodes_vec = self.db.list_all_drive_nodes(drive_id)?;
         let (mut report, rclone_hints) = self
@@ -5119,10 +5164,8 @@ impl SyncCoordinator {
         const MAX_REPORT_ACTIONS: usize = 300;
         let is_cancelled = || control.map(|c| c.is_cancelled()).unwrap_or(false);
         let t0 = Instant::now();
-        let mut nodes_map: HashMap<String, CloudNode> = nodes_vec
-            .into_iter()
-            .map(|n| (n.id.clone(), n))
-            .collect();
+        let mut nodes_map: HashMap<String, CloudNode> =
+            nodes_vec.into_iter().map(|n| (n.id.clone(), n)).collect();
 
         let drive_root_path = format!("/{}", drive.drive_name.trim_matches('/'));
         let scope_prefix = if opts.path_prefix.trim().is_empty() || opts.path_prefix.trim() == "/" {
@@ -5132,9 +5175,8 @@ impl SyncCoordinator {
         };
         let scope_child_prefix = format!("{}/", scope_prefix.trim_end_matches('/'));
 
-        let in_scope = |path: &str| -> bool {
-            path == scope_prefix || path.starts_with(&scope_child_prefix)
-        };
+        let in_scope =
+            |path: &str| -> bool { path == scope_prefix || path.starts_with(&scope_child_prefix) };
         let strictly_under_scope = |path: &str| -> bool { path.starts_with(&scope_child_prefix) };
 
         let mut report = DriveDedupeReport {
@@ -5147,17 +5189,20 @@ impl SyncCoordinator {
         let mut failed_dirs: HashSet<String> = HashSet::new();
         let eff_conc = write_conc.max(1);
 
-        let push_action =
-            |report: &mut DriveDedupeReport, kind: &str, path: String, node_id: String, detail: String| {
-                if report.actions.len() < MAX_REPORT_ACTIONS {
-                    report.actions.push(DedupeActionItem {
-                        kind: kind.to_string(),
-                        path,
-                        node_id,
-                        detail,
-                    });
-                }
-            };
+        let push_action = |report: &mut DriveDedupeReport,
+                           kind: &str,
+                           path: String,
+                           node_id: String,
+                           detail: String| {
+            if report.actions.len() < MAX_REPORT_ACTIONS {
+                report.actions.push(DedupeActionItem {
+                    kind: kind.to_string(),
+                    path,
+                    node_id,
+                    detail,
+                });
+            }
+        };
 
         // ------------------------------------------------------------------
         // Step 1: Top-Down Iterative Recursive Duplicate Directory Merge
@@ -5300,7 +5345,10 @@ impl SyncCoordinator {
                                             "move_child",
                                             child_path,
                                             cid,
-                                            format!("从重复目录 {} 移入主目录 {}", sec_id, primary_id),
+                                            format!(
+                                                "从重复目录 {} 移入主目录 {}",
+                                                sec_id, primary_id
+                                            ),
                                         );
                                     }
                                     Err(e) => {
@@ -5663,9 +5711,8 @@ impl SyncCoordinator {
                     }
                     SizeMismatchPolicy::RenameKeepAll => {
                         let kept = &normal_files[0];
-                        let existing_sibling_names = sibling_names_cache
-                            .entry(pid.clone())
-                            .or_insert_with(|| {
+                        let existing_sibling_names =
+                            sibling_names_cache.entry(pid.clone()).or_insert_with(|| {
                                 nodes_map
                                     .values()
                                     .filter(|n| n.parent_id == pid)
@@ -6064,11 +6111,7 @@ impl SyncCoordinator {
                                 )
                                 .await
                             {
-                                Ok(true) => (
-                                    did,
-                                    dpath,
-                                    Err("云端实查存在未同步子项".to_string()),
-                                ),
+                                Ok(true) => (did, dpath, Err("云端实查存在未同步子项".to_string())),
                                 Ok(false) => {
                                     match hub
                                         .trash_file_pooled(
@@ -6390,7 +6433,11 @@ impl SyncCoordinator {
                     continue;
                 }
             }
-            match self.gdrive.list_drive_permissions(&acc, &drv.drive_id).await {
+            match self
+                .gdrive
+                .list_drive_permissions(&acc, &drv.drive_id)
+                .await
+            {
                 Ok(perms) => {
                     item.total_members = perms.len();
                     item.group_members = perms
@@ -6432,7 +6479,10 @@ impl SyncCoordinator {
         target_role: &str,
         report: &mut SaProvisionRunReport,
     ) -> Result<()> {
-        let perms = self.gdrive.list_drive_permissions(admin_acc, drive_id).await?;
+        let perms = self
+            .gdrive
+            .list_drive_permissions(admin_acc, drive_id)
+            .await?;
         let email_low = email.trim().to_lowercase();
         if let Some(existing) = perms
             .iter()
@@ -6649,8 +6699,7 @@ impl SyncCoordinator {
                 } else {
                     req.sa_name_prefix.trim()
                 };
-                let planned_ids =
-                    GoogleDriveHub::plan_next_sa_ids(prefix, sa_count, &existing_set);
+                let planned_ids = GoogleDriveHub::plan_next_sa_ids(prefix, sa_count, &existing_set);
 
                 const SA_PIPELINE_BATCH_SIZE: usize = 8;
                 const SA_KEY_RETRY_DELAYS_MS: &[u64] = &[1500, 2500, 4000, 6000, 8000];
@@ -6784,7 +6833,11 @@ impl SyncCoordinator {
                                     }
                                     match self
                                         .gdrive
-                                        .create_service_account_key(&gcp_acc, &project_id, &sa_email)
+                                        .create_service_account_key(
+                                            &gcp_acc,
+                                            &project_id,
+                                            &sa_email,
+                                        )
                                         .await
                                     {
                                         Ok(k) => {
@@ -6968,7 +7021,12 @@ impl SyncCoordinator {
         let target_drives: Vec<DriveRecord> = req
             .drive_ids
             .iter()
-            .filter_map(|did| all_drives.iter().find(|d| d.drive_id == did.trim()).cloned())
+            .filter_map(|did| {
+                all_drives
+                    .iter()
+                    .find(|d| d.drive_id == did.trim())
+                    .cloned()
+            })
             .collect();
 
         // ---------------- Phase B: 3-Mode Shared Drive Authorization ----------------
@@ -6993,7 +7051,11 @@ impl SyncCoordinator {
                         message: format!(
                             "已整理 {} 个 SA 邮箱（每批 10 个可一键复制粘贴至 Google 免费群组 {}）",
                             report.target_sa_emails.len(),
-                            if ge.is_empty() { "groups.google.com" } else { ge }
+                            if ge.is_empty() {
+                                "groups.google.com"
+                            } else {
+                                ge
+                            }
                         ),
                     });
                     if req.grant_group_to_drives
@@ -7057,7 +7119,9 @@ impl SyncCoordinator {
                 "org_group" => {
                     let ge = req.group_email.trim();
                     if ge.is_empty() {
-                        bail!("域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）");
+                        bail!(
+                            "域名组织群组模式必须填写目标群组邮箱（例如 sa-pool@your-domain.com）"
+                        );
                     }
                     let org_acc = self
                         .db
@@ -7149,7 +7213,10 @@ impl SyncCoordinator {
                             }
                             self.update_job_progress(
                                 &job_id,
-                                format!("正在将域名群组 {} 授权到网盘「{}」...", ge, drv.drive_name),
+                                format!(
+                                    "正在将域名群组 {} 授权到网盘「{}」...",
+                                    ge, drv.drive_name
+                                ),
                                 idx,
                                 Some(target_drives.len()),
                             );
@@ -7487,7 +7554,12 @@ impl SyncCoordinator {
         let target_drives: Vec<DriveRecord> = req
             .drive_ids
             .iter()
-            .filter_map(|did| all_drives.iter().find(|d| d.drive_id == did.trim()).cloned())
+            .filter_map(|did| {
+                all_drives
+                    .iter()
+                    .find(|d| d.drive_id == did.trim())
+                    .cloned()
+            })
             .collect();
 
         let mut report = SaProvisionRevokeReport {
@@ -7815,8 +7887,8 @@ impl SyncCoordinator {
         }
 
         let ge_trimmed = req.group_email.trim().to_string();
-        let is_free_group = !ge_trimmed.is_empty()
-            && GoogleDriveHub::is_free_google_group_email(&ge_trimmed);
+        let is_free_group =
+            !ge_trimmed.is_empty() && GoogleDriveHub::is_free_google_group_email(&ge_trimmed);
         if is_free_group {
             let _ = self.record_free_group_history(&ge_trimmed);
         }
@@ -7908,7 +7980,12 @@ impl SyncCoordinator {
             let target_drives: Vec<DriveRecord> = req
                 .drive_ids
                 .iter()
-                .filter_map(|did| all_drives.iter().find(|d| d.drive_id == did.trim()).cloned())
+                .filter_map(|did| {
+                    all_drives
+                        .iter()
+                        .find(|d| d.drive_id == did.trim())
+                        .cloned()
+                })
                 .collect();
 
             for (d_idx, drv) in target_drives.iter().enumerate() {
@@ -7933,10 +8010,9 @@ impl SyncCoordinator {
                 {
                     Ok(p) => p,
                     Err(e) => {
-                        report.errors.push(format!(
-                            "获取网盘「{}」成员列表失败: {}",
-                            drv.drive_name, e
-                        ));
+                        report
+                            .errors
+                            .push(format!("获取网盘「{}」成员列表失败: {}", drv.drive_name, e));
                         continue;
                     }
                 };
@@ -8005,7 +8081,10 @@ impl SyncCoordinator {
                 stage: "drive_revoke".into(),
                 ok: true,
                 message: if req.dry_run {
-                    format!("共享盘权限预览：共匹配 {} 条待收回权限", report.drive_matched)
+                    format!(
+                        "共享盘权限预览：共匹配 {} 条待收回权限",
+                        report.drive_matched
+                    )
                 } else {
                     format!(
                         "共享盘权限收回完成：已移除 {} / {} 条权限",
@@ -8071,7 +8150,9 @@ impl SyncCoordinator {
                 let org_acc = self
                     .db
                     .get_account(req.org_group_account_id.trim())?
-                    .ok_or_else(|| anyhow!("阶段 2（域名群组清理）请选择域名群组管理员账号（角色 C）"))?;
+                    .ok_or_else(|| {
+                        anyhow!("阶段 2（域名群组清理）请选择域名群组管理员账号（角色 C）")
+                    })?;
 
                 if req.remove_from_org_group && !target_sa_emails_lower.is_empty() {
                     if !job_id.is_empty() {
@@ -8090,7 +8171,9 @@ impl SyncCoordinator {
                         Ok(members) => {
                             let matched_members: Vec<String> = members
                                 .into_iter()
-                                .filter(|m| target_sa_emails_lower.contains(&m.trim().to_lowercase()))
+                                .filter(|m| {
+                                    target_sa_emails_lower.contains(&m.trim().to_lowercase())
+                                })
                                 .collect();
                             report.org_group_members_matched = matched_members.len();
                             for (m_idx, mem) in matched_members.iter().enumerate() {
@@ -8127,12 +8210,14 @@ impl SyncCoordinator {
                                     {
                                         Ok(()) => {
                                             report.org_group_members_removed += 1;
-                                            report.org_group_members.push(OrgGroupCleanupMemberItem {
-                                                group_email: ge_trimmed.clone(),
-                                                member_email: mem.clone(),
-                                                removed: true,
-                                                error: String::new(),
-                                            });
+                                            report.org_group_members.push(
+                                                OrgGroupCleanupMemberItem {
+                                                    group_email: ge_trimmed.clone(),
+                                                    member_email: mem.clone(),
+                                                    removed: true,
+                                                    error: String::new(),
+                                                },
+                                            );
                                         }
                                         Err(e) => {
                                             let emsg = e.to_string();
@@ -8140,12 +8225,14 @@ impl SyncCoordinator {
                                                 "从群组 {} 移出 {} 失败: {}",
                                                 ge_trimmed, mem, emsg
                                             ));
-                                            report.org_group_members.push(OrgGroupCleanupMemberItem {
-                                                group_email: ge_trimmed.clone(),
-                                                member_email: mem.clone(),
-                                                removed: false,
-                                                error: emsg,
-                                            });
+                                            report.org_group_members.push(
+                                                OrgGroupCleanupMemberItem {
+                                                    group_email: ge_trimmed.clone(),
+                                                    member_email: mem.clone(),
+                                                    removed: false,
+                                                    error: emsg,
+                                                },
+                                            );
                                         }
                                     }
                                     Self::gentle_throttle_sleep(400, 150).await;
@@ -8230,7 +8317,9 @@ impl SyncCoordinator {
             let gcp_acc = self
                 .db
                 .get_account(req.gcp_account_id.trim())?
-                .ok_or_else(|| anyhow!("阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号（角色 A）"))?;
+                .ok_or_else(|| {
+                    anyhow!("阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号（角色 A）")
+                })?;
             if target_sa_accounts.is_empty() {
                 bail!("阶段 3（GCP 云端 SA 清理）未找到任何目标 Service Account");
             }
@@ -8248,7 +8337,8 @@ impl SyncCoordinator {
                 }
                 let pid = if !acc.sa_project_id.trim().is_empty() {
                     acc.sa_project_id.trim().to_string()
-                } else if let Some(inferred) = GoogleDriveHub::extract_gcp_project_from_sa_email(&em)
+                } else if let Some(inferred) =
+                    GoogleDriveHub::extract_gcp_project_from_sa_email(&em)
                 {
                     inferred
                 } else {
@@ -8274,10 +8364,9 @@ impl SyncCoordinator {
                         );
                     }
                     Err(e) => {
-                        report.errors.push(format!(
-                            "查询 GCP 项目 {} 内 SA 列表失败: {}",
-                            pid, e
-                        ));
+                        report
+                            .errors
+                            .push(format!("查询 GCP 项目 {} 内 SA 列表失败: {}", pid, e));
                     }
                 }
             }
@@ -8876,10 +8965,14 @@ mod tests {
             db.resolve_node_path("ep_old").unwrap().as_deref(),
             Some("/pilipili2/_strmflow_e2e_test/E01_2160p.mkv")
         );
-        assert!(paths.iter().any(|p| p == "/pilipili2/_strmflow_e2e_test/E01.mkv"));
+        assert!(paths
+            .iter()
+            .any(|p| p == "/pilipili2/_strmflow_e2e_test/E01.mkv"));
         assert!(hints
             .iter()
-            .any(|h| h.path == "/pilipili2/_strmflow_e2e_test/NewShow" && h.is_dir && !h.is_deleted));
+            .any(|h| h.path == "/pilipili2/_strmflow_e2e_test/NewShow"
+                && h.is_dir
+                && !h.is_deleted));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
@@ -8955,10 +9048,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "strmflow_dedupe_test_{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_dedupe_test_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
@@ -9152,34 +9243,51 @@ mod tests {
     #[test]
     fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
         // 1. Deleting 9 or 12 episodes in a 40-file sandbox must NOT trigger
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 9, 0, 40).is_none());
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 12, 0, 40).is_none());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 9, 0, 40).is_none()
+        );
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 12, 0, 40).is_none()
+        );
 
         // 2. Deleting a 24-episode anime in a 150-file library must NOT trigger (< 50 ratio floor)
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 24, 0, 150).is_none());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 24, 0, 150).is_none()
+        );
 
         // 3. Moving/renaming a 300-episode show (+300 / -300, net=0) must NOT trigger
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 300, 300, 500).is_none());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 300, 300, 500)
+                .is_none()
+        );
 
         // 4. Genuine large wipeout: net 80 / 300 = 26.7% (> 15% and >= 50 floor and >= 100 base) MUST trigger
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 80, 0, 300).is_some());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 80, 0, 300).is_some()
+        );
 
         // 5. Exceeding absolute max_delete_count (201 > 200) MUST trigger
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 201, 0, 5000).is_some());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 201, 0, 5000)
+                .is_some()
+        );
 
         // 6. 100% library wipeout on a 40-file library (40/40) MUST trigger
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 40, 0, 40).is_some());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 40, 0, 40).is_some()
+        );
 
         // 7. Disabled circuit breaker never triggers
-        assert!(SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500).is_none());
+        assert!(
+            SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500)
+                .is_none()
+        );
     }
 
     #[test]
     fn test_slash_in_drive_node_name_sanitized_like_rclone() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "strmflow_slash_test_{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_slash_test_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let drive = DriveRecord {
@@ -9438,7 +9546,11 @@ mod tests {
         }));
         assert!(existing_strm.exists());
         assert!(strm_dir.join("正常番剧").join("E06.strm").exists());
-        assert!(!strm_dir.join("魔剑谭").join("Season 1").join("E02.strm").exists());
+        assert!(!strm_dir
+            .join("魔剑谭")
+            .join("Season 1")
+            .join("E02.strm")
+            .exists());
         assert!(!strm_dir.join("正常番剧").join("E05.strm").exists());
 
         // 2. ForceGenerate policy: E02 & E05 are now generated and recorded with skipped=false
@@ -9459,7 +9571,11 @@ mod tests {
         assert_eq!(rep_force.duplicate_conflicts_skipped, 0);
         assert_eq!(rep_force.duplicate_conflicts.len(), 2);
         assert!(rep_force.duplicate_conflicts.iter().all(|c| !c.skipped));
-        assert!(strm_dir.join("魔剑谭").join("Season 1").join("E02.strm").exists());
+        assert!(strm_dir
+            .join("魔剑谭")
+            .join("Season 1")
+            .join("E02.strm")
+            .exists());
         assert!(strm_dir.join("正常番剧").join("E05.strm").exists());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -9695,10 +9811,14 @@ mod tests {
             error: String::new(),
             checked_at: Utc::now(),
         };
-        db.upsert_account_drive_role(&mk_role("sa_viewer", "viewer", false, false)).unwrap();
-        db.upsert_account_drive_role(&mk_role("sa_contrib", "contributor", true, false)).unwrap();
-        db.upsert_account_drive_role(&mk_role("sa_cm_locked", "content_manager", true, true)).unwrap();
-        db.upsert_account_drive_role(&mk_role("sa_cm_ok", "content_manager", true, true)).unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_viewer", "viewer", false, false))
+            .unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_contrib", "contributor", true, false))
+            .unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_cm_locked", "content_manager", true, true))
+            .unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_cm_ok", "content_manager", true, true))
+            .unwrap();
 
         // 1. Write pool role filtering: trash/move allows ONLY unlocked content_manager; upload allows contributor + unlocked CM
         let (trash_accts, _, _, _) =
@@ -9790,40 +9910,98 @@ mod tests {
     #[test]
     fn test_auto_meta_download_and_upload_concurrency_sizing() {
         // Drive API auto mode follows empirically calibrated Stream x Carrier sizing
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 1, false, 200), 16);
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 3, false, 200), 18);
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 5, false, 200), 30);
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 10, false, 200), 48);
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 200), 80);
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 40, false, 200), 96);
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 1, false, 200),
+            16
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 3, false, 200),
+            18
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 5, false, 200),
+            30
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 10, false, 200),
+            48
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 200),
+            80
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 40, false, 200),
+            96
+        );
         // Never exceeds pending item count
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 3), 3);
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 3),
+            3
+        );
         // Local mount auto mode stays gentle at 4 to avoid saturating Rclone VFS
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(0, 20, true, 100), 4);
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(0, 20, true, 100),
+            4
+        );
         // Explicit manual override honored up to recommended cap, and overridable via cap_override
-        assert_eq!(SyncCoordinator::resolve_meta_download_concurrency(12, 20, false, 100), 12);
-        assert_eq!(SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 0, false, 200), 24);
-        assert_eq!(SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 48, false, 200), 40);
-        assert_eq!(SyncCoordinator::resolve_meta_download_streams(200, 50, 2, 0, false, 300), 200);
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_concurrency(12, 20, false, 100),
+            12
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 0, false, 200),
+            24
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 48, false, 200),
+            40
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_download_streams(200, 50, 2, 0, false, 300),
+            200
+        );
         // Upload / cloud-write streams: single auto=4 (cap 6), 2..3 auto=6, 4+ auto=8 (cap 12), override cap 16
-        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 1, 50), 4);
-        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 2, 50), 6);
-        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(0, 20, 50), 8);
-        assert_eq!(SyncCoordinator::resolve_meta_upload_concurrency(16, 20, 50), 12);
-        assert_eq!(SyncCoordinator::resolve_meta_upload_streams(16, 20, 16, 50), 16);
+        assert_eq!(
+            SyncCoordinator::resolve_meta_upload_concurrency(0, 1, 50),
+            4
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_upload_concurrency(0, 2, 50),
+            6
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_upload_concurrency(0, 20, 50),
+            8
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_upload_concurrency(16, 20, 50),
+            12
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_meta_upload_streams(16, 20, 16, 50),
+            16
+        );
         assert_eq!(SyncCoordinator::resolve_cloud_write_streams(0, 1, false), 4);
-        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(10, 1, false), 6);
+        assert_eq!(
+            SyncCoordinator::resolve_cloud_write_streams(10, 1, false),
+            6
+        );
         assert_eq!(SyncCoordinator::resolve_cloud_write_streams(10, 1, true), 8);
-        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(16, 10, false), 12);
-        assert_eq!(SyncCoordinator::resolve_cloud_write_streams(16, 10, true), 16);
+        assert_eq!(
+            SyncCoordinator::resolve_cloud_write_streams(16, 10, false),
+            12
+        );
+        assert_eq!(
+            SyncCoordinator::resolve_cloud_write_streams(16, 10, true),
+            16
+        );
     }
 
     #[tokio::test]
     async fn test_delete_pool_and_local_cleanup_safety_isolation() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "strmflow_cleanup_test_{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_cleanup_test_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
@@ -10063,7 +10241,10 @@ mod tests {
             Some("/gdshare/Anime/E01.mkv")
         );
         assert!(db.get_node("del_me").unwrap().is_some());
-        assert_eq!(db.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_old");
+        assert_eq!(
+            db.get_drive("drv1").unwrap().unwrap().start_page_token,
+            "tok_old"
+        );
 
         // Overlay sees post-mutation paths AND detects surviving sibling dup_b for dup_a's old name
         assert_eq!(
@@ -10092,7 +10273,10 @@ mod tests {
             Some("/gdshare/Anime/E01_alt.mkv")
         );
         assert!(db.get_node("del_me").unwrap().is_none());
-        assert_eq!(db.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_new");
+        assert_eq!(
+            db.get_drive("drv1").unwrap().unwrap().start_page_token,
+            "tok_new"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
@@ -10276,10 +10460,18 @@ mod tests {
         assert_eq!(after_del.effective_watch_account_id(), "oauth_primary");
 
         // Free @googlegroups.com history dedup, domain filtering & local listing
-        coord.record_free_group_history("not-free@example.com").unwrap();
-        coord.record_free_group_history("My-Pool@GoogleGroups.com").unwrap();
-        coord.record_free_group_history("second-pool@googlegroups.com").unwrap();
-        coord.record_free_group_history("my-pool@googlegroups.com").unwrap();
+        coord
+            .record_free_group_history("not-free@example.com")
+            .unwrap();
+        coord
+            .record_free_group_history("My-Pool@GoogleGroups.com")
+            .unwrap();
+        coord
+            .record_free_group_history("second-pool@googlegroups.com")
+            .unwrap();
+        coord
+            .record_free_group_history("my-pool@googlegroups.com")
+            .unwrap();
         let hist = coord.list_free_group_history().unwrap();
         assert_eq!(
             hist,

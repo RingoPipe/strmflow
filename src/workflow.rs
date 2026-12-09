@@ -159,7 +159,9 @@ pub fn validate_workflow_dag(wf: &WorkflowDefinition) -> Result<()> {
         if !ids.contains(e.source.as_str()) || !ids.contains(e.target.as_str()) {
             bail!("存在指向不存在节点的连线 ({} -> {})", e.source, e.target);
         }
-        adj.entry(e.source.as_str()).or_default().push(e.target.as_str());
+        adj.entry(e.source.as_str())
+            .or_default()
+            .push(e.target.as_str());
         *in_deg.entry(e.target.as_str()).or_insert(0) += 1;
     }
 
@@ -217,7 +219,12 @@ struct NodeExecResult {
     dedupe_found: usize,
 }
 
-fn render_template(tpl: &str, wf_name: &str, trigger_source: &str, ctx: &UpstreamContext) -> String {
+fn render_template(
+    tpl: &str,
+    wf_name: &str,
+    trigger_source: &str,
+    ctx: &UpstreamContext,
+) -> String {
     let summary = if ctx.summaries.is_empty() {
         "上游已完成".to_string()
     } else {
@@ -250,10 +257,7 @@ fn eval_condition(cfg: &Value, ctx: &UpstreamContext) -> (bool, String) {
         .get("rule")
         .and_then(|v| v.as_str())
         .unwrap_or("prev_has_changes");
-    let threshold = cfg
-        .get("threshold")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(1) as usize;
+    let threshold = cfg.get("threshold").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
     let keyword = cfg
         .get("keyword")
         .and_then(|v| v.as_str())
@@ -335,263 +339,122 @@ async fn execute_single_node(
 
     let res: Result<(String, Option<String>, usize, usize, usize, usize)> = async {
         match node.kind.as_str() {
-        "trigger_manual" | "trigger_cron" | "trigger_webhook" | "trigger_event" => {
-            let detail = match node.kind.as_str() {
-                "trigger_cron" => format!(
-                    "定时触发 ({})",
-                    cfg.get("cron").and_then(|v| v.as_str()).unwrap_or("-")
-                ),
-                "trigger_webhook" => "外部 Webhook 接口触发".to_string(),
-                "trigger_event" => format!(
-                    "内部事件触发 ({})",
-                    cfg.get("event_type").and_then(|v| v.as_str()).unwrap_or("-")
-                ),
-                _ => "手动触发".to_string(),
-            };
-            Ok((detail, None, 0, 0, 0, 0))
-        }
-
-        "condition" => {
-            let (passed, desc) = eval_condition(cfg, &ctx);
-            let branch = if passed { "true" } else { "false" }.to_string();
-            Ok((
-                desc,
-                Some(branch),
-                ctx.strm_created,
-                ctx.strm_deleted,
-                ctx.changed_count,
-                ctx.dedupe_found,
-            ))
-        }
-
-        "delay" => {
-            let secs = cfg
-                .get("seconds")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(5)
-                .min(3600);
-            if secs > 0 {
-                tokio::time::sleep(Duration::from_secs(secs)).await;
+            "trigger_manual" | "trigger_cron" | "trigger_webhook" | "trigger_event" => {
+                let detail = match node.kind.as_str() {
+                    "trigger_cron" => format!(
+                        "定时触发 ({})",
+                        cfg.get("cron").and_then(|v| v.as_str()).unwrap_or("-")
+                    ),
+                    "trigger_webhook" => "外部 Webhook 接口触发".to_string(),
+                    "trigger_event" => format!(
+                        "内部事件触发 ({})",
+                        cfg.get("event_type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("-")
+                    ),
+                    _ => "手动触发".to_string(),
+                };
+                Ok((detail, None, 0, 0, 0, 0))
             }
-            Ok((
-                format!("已等待 {} 秒", secs),
+
+            "condition" => {
+                let (passed, desc) = eval_condition(cfg, &ctx);
+                let branch = if passed { "true" } else { "false" }.to_string();
+                Ok((
+                    desc,
+                    Some(branch),
+                    ctx.strm_created,
+                    ctx.strm_deleted,
+                    ctx.changed_count,
+                    ctx.dedupe_found,
+                ))
+            }
+
+            "delay" => {
+                let secs = cfg
+                    .get("seconds")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(5)
+                    .min(3600);
+                if secs > 0 {
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                }
+                Ok((
+                    format!("已等待 {} 秒", secs),
+                    None,
+                    ctx.strm_created,
+                    ctx.strm_deleted,
+                    ctx.changed_count,
+                    ctx.dedupe_found,
+                ))
+            }
+
+            "merge" => Ok((
+                format!(
+                    "汇合完成：累计 +{} / -{} STRM，变更 {}",
+                    ctx.strm_created, ctx.strm_deleted, ctx.changed_count
+                ),
                 None,
                 ctx.strm_created,
                 ctx.strm_deleted,
                 ctx.changed_count,
                 ctx.dedupe_found,
-            ))
-        }
+            )),
 
-        "merge" => Ok((
-            format!(
-                "汇合完成：累计 +{} / -{} STRM，变更 {}",
-                ctx.strm_created, ctx.strm_deleted, ctx.changed_count
-            ),
-            None,
-            ctx.strm_created,
-            ctx.strm_deleted,
-            ctx.changed_count,
-            ctx.dedupe_found,
-        )),
-
-        "drive_pull_tree" => {
-            let drive_id = cfg
-                .get("drive_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if drive_id.is_empty() {
-                Err(anyhow!("未配置目标网盘 drive_id"))
-            } else {
-                match coord.pull_drive_full_tree(drive_id).await {
-                    Ok(drv) => Ok((
-                        format!("目录树拉取完成：{}（{} 节点）", drv.drive_name, drv.total_nodes),
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                    )),
-                    Err(e) => Err(e),
-                }
-            }
-        }
-
-        "drive_incremental" => {
-            let drive_id = cfg
-                .get("drive_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let dry_run = cfg
-                .get("dry_run")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if drive_id.is_empty() {
-                Err(anyhow!("未配置目标网盘 drive_id"))
-            } else {
-                match coord
-                    .run_drive_incremental_sync(drive_id, "WorkflowIncremental", dry_run)
-                    .await
-                {
-                    Ok(reps) => {
-                        let c: usize = reps.iter().map(|r| r.strm_created).sum();
-                        let d: usize = reps.iter().map(|r| r.strm_deleted).sum();
-                        let m: usize = reps
-                            .iter()
-                            .map(|r| r.meta_downloaded + r.meta_deleted_or_gc + r.strm_updated)
-                            .sum();
-                        Ok((
+            "drive_pull_tree" => {
+                let drive_id = cfg
+                    .get("drive_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if drive_id.is_empty() {
+                    Err(anyhow!("未配置目标网盘 drive_id"))
+                } else {
+                    match coord.pull_drive_full_tree(drive_id).await {
+                        Ok(drv) => Ok((
                             format!(
-                                "网盘增量同步完成（{} 个任务）：+{} / -{} STRM{}",
-                                reps.len(),
-                                c,
-                                d,
-                                if dry_run { " [演练]" } else { "" }
+                                "目录树拉取完成：{}（{} 节点）",
+                                drv.drive_name, drv.total_nodes
                             ),
                             None,
-                            c,
-                            d,
-                            c + d + m,
                             0,
-                        ))
+                            0,
+                            0,
+                            0,
+                        )),
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
                 }
             }
-        }
 
-        "drive_dedupe" => {
-            let drive_id = cfg
-                .get("drive_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            if drive_id.is_empty() {
-                Err(anyhow!("未配置目标网盘 drive_id"))
-            } else {
-                let policy = match cfg
-                    .get("size_mismatch_policy")
+            "drive_incremental" => {
+                let drive_id = cfg
+                    .get("drive_id")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("keep_largest")
-                {
-                    "keep_newest_valid" => SizeMismatchPolicy::KeepNewestValid,
-                    "smart_by_type" => SizeMismatchPolicy::SmartByType,
-                    "rename_keep_all" => SizeMismatchPolicy::RenameKeepAll,
-                    "skip" => SizeMismatchPolicy::Skip,
-                    _ => SizeMismatchPolicy::KeepLargest,
-                };
-                let opts = DriveDedupeOptions {
-                    dry_run: cfg.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true),
-                    path_prefix: cfg
-                        .get("path_prefix")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    merge_duplicate_dirs: cfg
-                        .get("merge_duplicate_dirs")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true),
-                    dedupe_identical_files: cfg
-                        .get("dedupe_identical_files")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true),
-                    size_mismatch_policy: policy,
-                    clean_zero_byte_files: cfg
-                        .get("clean_zero_byte_files")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true),
-                    clean_empty_dirs: cfg
-                        .get("clean_empty_dirs")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true),
-                    write_pool_id: cfg
-                        .get("write_pool_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    concurrency: cfg
-                        .get("concurrency")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as usize,
-                    allow_over_cap: cfg
-                        .get("allow_over_cap")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                };
-                match coord.reconcile_drive_duplicates(drive_id, &opts).await {
-                    Ok(rep) => {
-                        let ops = rep.dirs_merged
-                            + rep.identical_files_trashed
-                            + rep.mismatch_files_trashed
-                            + rep.mismatch_files_renamed
-                            + rep.zero_byte_files_trashed
-                            + rep.empty_dirs_trashed;
-                        let found = ops + rep.mismatch_groups_skipped;
-                        let summary = format!(
-                            "{}整合：合并目录 {}，去重/冲突 {}/{}/{}，0B {}，空目录 {}",
-                            if rep.dry_run { "[预览] " } else { "" },
-                            rep.dirs_merged,
-                            rep.identical_files_trashed,
-                            rep.mismatch_files_trashed,
-                            rep.mismatch_files_renamed,
-                            rep.zero_byte_files_trashed,
-                            rep.empty_dirs_trashed
-                        );
-                        if !rep.errors.is_empty() {
-                            Err(anyhow!("{}（错误 {} 条：{}）", summary, rep.errors.len(), rep.errors[0]))
-                        } else {
-                            Ok((summary, None, 0, 0, ops, found))
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-        }
-
-        "task_sync" => {
-            let task_id = cfg
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let mode_str = cfg
-                .get("mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("full_tree");
-            let dry_run = cfg
-                .get("dry_run")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if task_id.is_empty() {
-                Err(anyhow!("未配置同步任务 task_id"))
-            } else {
-                let mode = match mode_str {
-                    "full_local" => SyncTriggerMode::FullLocal,
-                    "incremental_api" => SyncTriggerMode::IncrementalApi,
-                    _ => SyncTriggerMode::FullTree,
-                };
-                if mode == SyncTriggerMode::IncrementalApi {
-                    match coord.db.get_task(task_id)? {
-                        Some(t) if !t.drive_id.is_empty() => {
-                            let reps = coord
-                                .run_drive_incremental_sync(&t.drive_id, "WorkflowIncremental", dry_run)
-                                .await?;
-                            let matched = reps.into_iter().find(|r| r.task_id == t.id);
-                            let (c, d, m) = matched
-                                .map(|r| {
-                                    (
-                                        r.strm_created,
-                                        r.strm_deleted,
-                                        r.meta_downloaded + r.meta_deleted_or_gc + r.strm_updated,
-                                    )
-                                })
-                                .unwrap_or((0, 0, 0));
+                    .unwrap_or("")
+                    .trim();
+                let dry_run = cfg
+                    .get("dry_run")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if drive_id.is_empty() {
+                    Err(anyhow!("未配置目标网盘 drive_id"))
+                } else {
+                    match coord
+                        .run_drive_incremental_sync(drive_id, "WorkflowIncremental", dry_run)
+                        .await
+                    {
+                        Ok(reps) => {
+                            let c: usize = reps.iter().map(|r| r.strm_created).sum();
+                            let d: usize = reps.iter().map(|r| r.strm_deleted).sum();
+                            let m: usize = reps
+                                .iter()
+                                .map(|r| r.meta_downloaded + r.meta_deleted_or_gc + r.strm_updated)
+                                .sum();
                             Ok((
                                 format!(
-                                    "任务「{}」增量同步：+{} / -{} STRM{}",
-                                    t.name,
+                                    "网盘增量同步完成（{} 个任务）：+{} / -{} STRM{}",
+                                    reps.len(),
                                     c,
                                     d,
                                     if dry_run { " [演练]" } else { "" }
@@ -603,244 +466,393 @@ async fn execute_single_node(
                                 0,
                             ))
                         }
-                        Some(_) => Err(anyhow!("该任务未绑定网盘，无法执行增量同步")),
-                        None => Err(anyhow!("任务 '{}' 不存在", task_id)),
+                        Err(e) => Err(e),
                     }
+                }
+            }
+
+            "drive_dedupe" => {
+                let drive_id = cfg
+                    .get("drive_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if drive_id.is_empty() {
+                    Err(anyhow!("未配置目标网盘 drive_id"))
                 } else {
-                    let dup_policy = match cfg
-                        .get("duplicate_policy")
+                    let policy = match cfg
+                        .get("size_mismatch_policy")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("skip")
+                        .unwrap_or("keep_largest")
                     {
-                        "force_generate" => DuplicateStrmPolicy::ForceGenerate,
-                        _ => DuplicateStrmPolicy::Skip,
+                        "keep_newest_valid" => SizeMismatchPolicy::KeepNewestValid,
+                        "smart_by_type" => SizeMismatchPolicy::SmartByType,
+                        "rename_keep_all" => SizeMismatchPolicy::RenameKeepAll,
+                        "skip" => SizeMismatchPolicy::Skip,
+                        _ => SizeMismatchPolicy::KeepLargest,
                     };
-                    let rep = coord
-                        .run_task_full_sync_with_policy(task_id, mode, false, dry_run, dup_policy)
-                        .await?;
-                    let changed = rep.strm_created
-                        + rep.strm_deleted
-                        + rep.strm_updated
-                        + rep.meta_downloaded
-                        + rep.meta_deleted_or_gc;
-                    Ok((
-                        format!(
-                            "任务「{}」{}：+{} / -{} STRM{}{}",
-                            rep.task_name,
-                            if mode == SyncTriggerMode::FullLocal {
-                                "扫本地"
+                    let opts = DriveDedupeOptions {
+                        dry_run: cfg.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true),
+                        path_prefix: cfg
+                            .get("path_prefix")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        merge_duplicate_dirs: cfg
+                            .get("merge_duplicate_dirs")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true),
+                        dedupe_identical_files: cfg
+                            .get("dedupe_identical_files")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true),
+                        size_mismatch_policy: policy,
+                        clean_zero_byte_files: cfg
+                            .get("clean_zero_byte_files")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true),
+                        clean_empty_dirs: cfg
+                            .get("clean_empty_dirs")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true),
+                        write_pool_id: cfg
+                            .get("write_pool_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        concurrency: cfg.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(0)
+                            as usize,
+                        allow_over_cap: cfg
+                            .get("allow_over_cap")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    };
+                    match coord.reconcile_drive_duplicates(drive_id, &opts).await {
+                        Ok(rep) => {
+                            let ops = rep.dirs_merged
+                                + rep.identical_files_trashed
+                                + rep.mismatch_files_trashed
+                                + rep.mismatch_files_renamed
+                                + rep.zero_byte_files_trashed
+                                + rep.empty_dirs_trashed;
+                            let found = ops + rep.mismatch_groups_skipped;
+                            let summary = format!(
+                                "{}整合：合并目录 {}，去重/冲突 {}/{}/{}，0B {}，空目录 {}",
+                                if rep.dry_run { "[预览] " } else { "" },
+                                rep.dirs_merged,
+                                rep.identical_files_trashed,
+                                rep.mismatch_files_trashed,
+                                rep.mismatch_files_renamed,
+                                rep.zero_byte_files_trashed,
+                                rep.empty_dirs_trashed
+                            );
+                            if !rep.errors.is_empty() {
+                                Err(anyhow!(
+                                    "{}（错误 {} 条：{}）",
+                                    summary,
+                                    rep.errors.len(),
+                                    rep.errors[0]
+                                ))
                             } else {
-                                "树同步"
-                            },
+                                Ok((summary, None, 0, 0, ops, found))
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+
+            "task_sync" => {
+                let task_id = cfg
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let mode_str = cfg
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("full_tree");
+                let dry_run = cfg
+                    .get("dry_run")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if task_id.is_empty() {
+                    Err(anyhow!("未配置同步任务 task_id"))
+                } else {
+                    let mode = match mode_str {
+                        "full_local" => SyncTriggerMode::FullLocal,
+                        "incremental_api" => SyncTriggerMode::IncrementalApi,
+                        _ => SyncTriggerMode::FullTree,
+                    };
+                    if mode == SyncTriggerMode::IncrementalApi {
+                        match coord.db.get_task(task_id)? {
+                            Some(t) if !t.drive_id.is_empty() => {
+                                let reps = coord
+                                    .run_drive_incremental_sync(
+                                        &t.drive_id,
+                                        "WorkflowIncremental",
+                                        dry_run,
+                                    )
+                                    .await?;
+                                let matched = reps.into_iter().find(|r| r.task_id == t.id);
+                                let (c, d, m) = matched
+                                    .map(|r| {
+                                        (
+                                            r.strm_created,
+                                            r.strm_deleted,
+                                            r.meta_downloaded
+                                                + r.meta_deleted_or_gc
+                                                + r.strm_updated,
+                                        )
+                                    })
+                                    .unwrap_or((0, 0, 0));
+                                Ok((
+                                    format!(
+                                        "任务「{}」增量同步：+{} / -{} STRM{}",
+                                        t.name,
+                                        c,
+                                        d,
+                                        if dry_run { " [演练]" } else { "" }
+                                    ),
+                                    None,
+                                    c,
+                                    d,
+                                    c + d + m,
+                                    0,
+                                ))
+                            }
+                            Some(_) => Err(anyhow!("该任务未绑定网盘，无法执行增量同步")),
+                            None => Err(anyhow!("任务 '{}' 不存在", task_id)),
+                        }
+                    } else {
+                        let dup_policy = match cfg
+                            .get("duplicate_policy")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("skip")
+                        {
+                            "force_generate" => DuplicateStrmPolicy::ForceGenerate,
+                            _ => DuplicateStrmPolicy::Skip,
+                        };
+                        let rep = coord
+                            .run_task_full_sync_with_policy(
+                                task_id, mode, false, dry_run, dup_policy,
+                            )
+                            .await?;
+                        let changed = rep.strm_created
+                            + rep.strm_deleted
+                            + rep.strm_updated
+                            + rep.meta_downloaded
+                            + rep.meta_deleted_or_gc;
+                        Ok((
+                            format!(
+                                "任务「{}」{}：+{} / -{} STRM{}{}",
+                                rep.task_name,
+                                if mode == SyncTriggerMode::FullLocal {
+                                    "扫本地"
+                                } else {
+                                    "树同步"
+                                },
+                                rep.strm_created,
+                                rep.strm_deleted,
+                                if rep.duplicate_conflicts_skipped > 0 {
+                                    format!("（跳过重名冲突 {}）", rep.duplicate_conflicts_skipped)
+                                } else {
+                                    String::new()
+                                },
+                                if dry_run { " [演练]" } else { "" }
+                            ),
+                            None,
                             rep.strm_created,
                             rep.strm_deleted,
-                            if rep.duplicate_conflicts_skipped > 0 {
-                                format!("（跳过重名冲突 {}）", rep.duplicate_conflicts_skipped)
-                            } else {
-                                String::new()
-                            },
-                            if dry_run { " [演练]" } else { "" }
-                        ),
-                        None,
-                        rep.strm_created,
-                        rep.strm_deleted,
-                        changed,
-                        rep.duplicate_conflicts_skipped,
-                    ))
-                }
-            }
-        }
-
-        "rclone_refresh" => {
-            let cfg_app = coord.db.load_config()?;
-            let path = cfg
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let logs = if path.is_empty() {
-                let mut results = Vec::new();
-                for rc in cfg_app.rclone_targets.iter().filter(|r| r.enabled) {
-                    match coord
-                        .dispatcher
-                        .test_or_full_refresh_rclone(rc, true)
-                        .await
-                    {
-                        Ok(m) => results.push(m),
-                        Err(e) => results.push(format!("Rclone [{}] 失败: {}", rc.name, e)),
+                            changed,
+                            rep.duplicate_conflicts_skipped,
+                        ))
                     }
                 }
-                results
-            } else {
-                let hints = vec![RcloneRefreshHint {
-                    path: path.clone(),
-                    is_dir: true,
-                    is_deleted: false,
-                }];
-                coord
-                    .dispatcher
-                    .notify_rclone(
-                        &cfg_app.rclone_shared_mappings,
-                        &cfg_app.rclone_targets,
-                        &hints,
-                        true,
-                    )
-                    .await
-            };
-            Ok((
-                if logs.is_empty() {
-                    "未配置已启用的 Rclone 目标".to_string()
-                } else {
-                    logs.join("；")
-                },
-                None,
-                0,
-                0,
-                0,
-                0,
-            ))
-        }
-
-        "emby_refresh" => {
-            let cfg_app = coord.db.load_config()?;
-            let server_id = cfg
-                .get("server_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let target_path = cfg
-                .get("target_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let replace_meta = cfg
-                .get("replace_all_metadata")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let replace_img = cfg
-                .get("replace_all_images")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if target_path.is_empty() {
-                Err(anyhow!("未配置 Emby 刷新目标路径"))
-            } else {
-                let out = coord
-                    .dispatcher
-                    .manual_force_refresh_emby(
-                        &cfg_app.emby_servers,
-                        if server_id.is_empty() {
-                            None
-                        } else {
-                            Some(server_id)
-                        },
-                        target_path,
-                        replace_meta,
-                        replace_img,
-                    )
-                    .await?;
-                Ok((out.join("；"), None, 0, 0, 0, 0))
             }
-        }
 
-        "notify_message" => {
-            let cfg_app = coord.db.load_config()?;
-            let raw_title = cfg
-                .get("title")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("StrmFlow 工作流通知：{{workflow_name}}");
-            let raw_body = cfg
-                .get("body")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("工作流「{{workflow_name}}」执行摘要：{{summary}}");
-            let title = render_template(raw_title, &wf_name, &trigger_source, &ctx);
-            let body = render_template(raw_body, &wf_name, &trigger_source, &ctx);
-            let res_logs = coord
-                .dispatcher
-                .broadcast_notification(
-                    &cfg_app,
-                    &coord.gdrive.get_client(),
-                    "sync_task",
-                    &title,
-                    &body,
-                )
-                .await;
-            Ok((
-                if res_logs.is_empty() {
-                    format!("已发送通知（无启用推送渠道）：{}", title)
-                } else {
-                    res_logs.join("；")
-                },
-                None,
-                0,
-                0,
-                0,
-                0,
-            ))
-        }
-
-        "http_request" => {
-            let url = cfg
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let method = cfg
-                .get("method")
-                .and_then(|v| v.as_str())
-                .unwrap_or("POST")
-                .to_uppercase();
-            if url.is_empty() {
-                Err(anyhow!("未配置 HTTP 请求 URL"))
-            } else {
-                let raw_body = cfg.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                let rendered_body = render_template(raw_body, &wf_name, &trigger_source, &ctx);
-                let client = &coord.dispatcher.lan_client;
-                let mut req = match method.as_str() {
-                    "GET" => client.get(url),
-                    "PUT" => client.put(url),
-                    "DELETE" => client.delete(url),
-                    _ => client.post(url),
-                };
-                if let Some(hdrs) = cfg.get("headers").and_then(|v| v.as_object()) {
-                    for (k, v) in hdrs {
-                        if let Some(vs) = v.as_str() {
-                            req = req.header(k.as_str(), vs);
+            "rclone_refresh" => {
+                let cfg_app = coord.db.load_config()?;
+                let path = cfg
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let logs = if path.is_empty() {
+                    let mut results = Vec::new();
+                    for rc in cfg_app.rclone_targets.iter().filter(|r| r.enabled) {
+                        match coord.dispatcher.test_or_full_refresh_rclone(rc, true).await {
+                            Ok(m) => results.push(m),
+                            Err(e) => results.push(format!("Rclone [{}] 失败: {}", rc.name, e)),
                         }
                     }
-                }
-                if method != "GET" && !rendered_body.trim().is_empty() {
-                    req = req
-                        .header("Content-Type", "application/json")
-                        .body(rendered_body);
-                }
-                let resp = req.send().await?;
-                let code = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
-                if !code.is_success() {
-                    Err(anyhow!(
-                        "HTTP {} {} 返回 {}: {}",
-                        method,
-                        url,
-                        code.as_u16(),
-                        txt.chars().take(180).collect::<String>()
-                    ))
+                    results
                 } else {
-                    Ok((
-                        format!("HTTP {} {} -> {}", method, url, code.as_u16()),
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                    ))
+                    let hints = vec![RcloneRefreshHint {
+                        path: path.clone(),
+                        is_dir: true,
+                        is_deleted: false,
+                    }];
+                    coord
+                        .dispatcher
+                        .notify_rclone(
+                            &cfg_app.rclone_shared_mappings,
+                            &cfg_app.rclone_targets,
+                            &hints,
+                            true,
+                        )
+                        .await
+                };
+                Ok((
+                    if logs.is_empty() {
+                        "未配置已启用的 Rclone 目标".to_string()
+                    } else {
+                        logs.join("；")
+                    },
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                ))
+            }
+
+            "emby_refresh" => {
+                let cfg_app = coord.db.load_config()?;
+                let server_id = cfg
+                    .get("server_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let target_path = cfg
+                    .get("target_path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let replace_meta = cfg
+                    .get("replace_all_metadata")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let replace_img = cfg
+                    .get("replace_all_images")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if target_path.is_empty() {
+                    Err(anyhow!("未配置 Emby 刷新目标路径"))
+                } else {
+                    let out = coord
+                        .dispatcher
+                        .manual_force_refresh_emby(
+                            &cfg_app.emby_servers,
+                            if server_id.is_empty() {
+                                None
+                            } else {
+                                Some(server_id)
+                            },
+                            target_path,
+                            replace_meta,
+                            replace_img,
+                        )
+                        .await?;
+                    Ok((out.join("；"), None, 0, 0, 0, 0))
                 }
             }
-        }
 
-        other => Err(anyhow!("不支持的工作流节点类型 '{}'", other)),
+            "notify_message" => {
+                let cfg_app = coord.db.load_config()?;
+                let raw_title = cfg
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("StrmFlow 工作流通知：{{workflow_name}}");
+                let raw_body = cfg
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("工作流「{{workflow_name}}」执行摘要：{{summary}}");
+                let title = render_template(raw_title, &wf_name, &trigger_source, &ctx);
+                let body = render_template(raw_body, &wf_name, &trigger_source, &ctx);
+                let res_logs = coord
+                    .dispatcher
+                    .broadcast_notification(
+                        &cfg_app,
+                        &coord.gdrive.get_client(),
+                        "sync_task",
+                        &title,
+                        &body,
+                    )
+                    .await;
+                Ok((
+                    if res_logs.is_empty() {
+                        format!("已发送通知（无启用推送渠道）：{}", title)
+                    } else {
+                        res_logs.join("；")
+                    },
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                ))
+            }
+
+            "http_request" => {
+                let url = cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let method = cfg
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("POST")
+                    .to_uppercase();
+                if url.is_empty() {
+                    Err(anyhow!("未配置 HTTP 请求 URL"))
+                } else {
+                    let raw_body = cfg.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                    let rendered_body = render_template(raw_body, &wf_name, &trigger_source, &ctx);
+                    let client = &coord.dispatcher.lan_client;
+                    let mut req = match method.as_str() {
+                        "GET" => client.get(url),
+                        "PUT" => client.put(url),
+                        "DELETE" => client.delete(url),
+                        _ => client.post(url),
+                    };
+                    if let Some(hdrs) = cfg.get("headers").and_then(|v| v.as_object()) {
+                        for (k, v) in hdrs {
+                            if let Some(vs) = v.as_str() {
+                                req = req.header(k.as_str(), vs);
+                            }
+                        }
+                    }
+                    if method != "GET" && !rendered_body.trim().is_empty() {
+                        req = req
+                            .header("Content-Type", "application/json")
+                            .body(rendered_body);
+                    }
+                    let resp = req.send().await?;
+                    let code = resp.status();
+                    let txt = resp.text().await.unwrap_or_default();
+                    if !code.is_success() {
+                        Err(anyhow!(
+                            "HTTP {} {} 返回 {}: {}",
+                            method,
+                            url,
+                            code.as_u16(),
+                            txt.chars().take(180).collect::<String>()
+                        ))
+                    } else {
+                        Ok((
+                            format!("HTTP {} {} -> {}", method, url, code.as_u16()),
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ))
+                    }
+                }
+            }
+
+            other => Err(anyhow!("不支持的工作流节点类型 '{}'", other)),
         }
     }
     .await;
@@ -936,8 +948,14 @@ pub async fn execute_workflow(
     let mut incoming: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
     let mut outgoing: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
     for e in &wf.edges {
-        incoming.entry(e.target.clone()).or_default().push(e.clone());
-        outgoing.entry(e.source.clone()).or_default().push(e.clone());
+        incoming
+            .entry(e.target.clone())
+            .or_default()
+            .push(e.clone());
+        outgoing
+            .entry(e.source.clone())
+            .or_default()
+            .push(e.clone());
     }
 
     // Determine entry nodes
@@ -1066,7 +1084,8 @@ pub async fn execute_workflow(
                         ctx.changed_count += pr.run.changed_count;
                         ctx.dedupe_found += pr.dedupe_found;
                         if !pr.run.summary.is_empty() && !is_trigger_kind(&pr.run.kind) {
-                            ctx.summaries.push(format!("{}: {}", pr.run.label, pr.run.summary));
+                            ctx.summaries
+                                .push(format!("{}: {}", pr.run.label, pr.run.summary));
                         }
                     }
                 }
@@ -1132,7 +1151,8 @@ pub async fn execute_workflow(
 
             if let Some(outs) = outgoing.get(&nid) {
                 for e in outs {
-                    let st = if res.run.status == "failed" && on_error == WorkflowErrorPolicy::Stop {
+                    let st = if res.run.status == "failed" && on_error == WorkflowErrorPolicy::Stop
+                    {
                         EdgeState::Inactive
                     } else if res.run.kind == "condition" {
                         let branch = res.run.branch_taken.as_deref().unwrap_or("false");
@@ -1153,8 +1173,14 @@ pub async fn execute_workflow(
     }
 
     let failed_cnt = ordered_runs.iter().filter(|r| r.status == "failed").count();
-    let success_cnt = ordered_runs.iter().filter(|r| r.status == "success").count();
-    let skipped_cnt = ordered_runs.iter().filter(|r| r.status == "skipped").count();
+    let success_cnt = ordered_runs
+        .iter()
+        .filter(|r| r.status == "success")
+        .count();
+    let skipped_cnt = ordered_runs
+        .iter()
+        .filter(|r| r.status == "skipped")
+        .count();
 
     let status = if failed_cnt == 0 {
         "success".to_string()
@@ -1267,10 +1293,7 @@ pub fn dispatch_internal_event(
 }
 
 /// Checks enabled Cron trigger nodes against current local minute, firing each matching node at most once per minute.
-pub fn tick_cron_workflows(
-    coord: &SyncCoordinator,
-    fired_minutes: &mut HashMap<String, String>,
-) {
+pub fn tick_cron_workflows(coord: &SyncCoordinator, fired_minutes: &mut HashMap<String, String>) {
     let now_local = Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
     let Ok(workflows) = coord.db.list_workflows() else {
@@ -1382,10 +1405,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_dag_conditional_branching_and_parallel_merge() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "strmflow_wf_test_{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_wf_test_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
@@ -1460,12 +1481,42 @@ mod tests {
                 },
             ],
             edges: vec![
-                WorkflowEdge { id: "e1".into(), source: "trig".into(), source_port: "out".into(), target: "cond".into() },
-                WorkflowEdge { id: "e2".into(), source: "cond".into(), source_port: "true".into(), target: "pa".into() },
-                WorkflowEdge { id: "e3".into(), source: "cond".into(), source_port: "true".into(), target: "pb".into() },
-                WorkflowEdge { id: "e4".into(), source: "cond".into(), source_port: "false".into(), target: "pf".into() },
-                WorkflowEdge { id: "e5".into(), source: "pa".into(), source_port: "out".into(), target: "mrg".into() },
-                WorkflowEdge { id: "e6".into(), source: "pb".into(), source_port: "out".into(), target: "mrg".into() },
+                WorkflowEdge {
+                    id: "e1".into(),
+                    source: "trig".into(),
+                    source_port: "out".into(),
+                    target: "cond".into(),
+                },
+                WorkflowEdge {
+                    id: "e2".into(),
+                    source: "cond".into(),
+                    source_port: "true".into(),
+                    target: "pa".into(),
+                },
+                WorkflowEdge {
+                    id: "e3".into(),
+                    source: "cond".into(),
+                    source_port: "true".into(),
+                    target: "pb".into(),
+                },
+                WorkflowEdge {
+                    id: "e4".into(),
+                    source: "cond".into(),
+                    source_port: "false".into(),
+                    target: "pf".into(),
+                },
+                WorkflowEdge {
+                    id: "e5".into(),
+                    source: "pa".into(),
+                    source_port: "out".into(),
+                    target: "mrg".into(),
+                },
+                WorkflowEdge {
+                    id: "e6".into(),
+                    source: "pb".into(),
+                    source_port: "out".into(),
+                    target: "mrg".into(),
+                },
             ],
             created_at: Utc::now(),
             updated_at: Utc::now(),

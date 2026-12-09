@@ -17,7 +17,10 @@ struct ReaderPool {
 
 impl ReaderPool {
     fn new(conns: Vec<Connection>) -> Self {
-        assert!(!conns.is_empty(), "ReaderPool requires at least one connection");
+        assert!(
+            !conns.is_empty(),
+            "ReaderPool requires at least one connection"
+        );
         Self {
             conns: Mutex::new(conns),
             available: Condvar::new(),
@@ -93,9 +96,7 @@ impl Database {
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
-            .with_context(|| {
-                format!("Failed to open read-only SQLite DB at {}", path.display())
-            })?;
+            .with_context(|| format!("Failed to open read-only SQLite DB at {}", path.display()))?;
             rconn.execute_batch(
                 "PRAGMA query_only = ON;
                  PRAGMA busy_timeout = 5000;
@@ -129,7 +130,9 @@ impl Database {
 
     fn load_or_init_config_on_conn(conn: &Connection) -> Result<AppConfig> {
         let raw: Option<String> = conn
-            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| {
+                r.get(0)
+            })
             .optional()?;
         match raw {
             Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
@@ -300,9 +303,8 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
             .unwrap_or(0);
         if ma_cnt == 0 {
-            let mut stmt = conn.prepare(
-                "SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200",
-            )?;
+            let mut stmt = conn
+                .prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200")?;
             let rows: Vec<(String, String)> = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .filter_map(|r| r.ok())
@@ -404,9 +406,11 @@ impl Database {
     pub fn get_account(&self, id: &str) -> Result<Option<GoogleAccount>> {
         let conn = self.read_conn();
         let raw: Option<String> = conn
-            .query_row("SELECT json FROM gd_accounts WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT json FROM gd_accounts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -424,7 +428,10 @@ impl Database {
     pub fn delete_account(&self, id: &str) -> Result<()> {
         let conn = self.writer.lock();
         conn.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
-        conn.execute("DELETE FROM gd_account_drive_roles WHERE account_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM gd_account_drive_roles WHERE account_id = ?1",
+            params![id],
+        )?;
         conn.execute(
             "UPDATE gd_drives SET watch_account_id = '' WHERE watch_account_id = ?1",
             params![id],
@@ -734,9 +741,18 @@ impl Database {
     pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
         let conn = self.writer.lock();
         let tx = conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM gd_nodes WHERE drive_id = ?1", params![drive_id])?;
-        tx.execute("DELETE FROM gd_account_drive_roles WHERE drive_id = ?1", params![drive_id])?;
-        tx.execute("DELETE FROM gd_drives WHERE drive_id = ?1", params![drive_id])?;
+        tx.execute(
+            "DELETE FROM gd_nodes WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
+        tx.execute(
+            "DELETE FROM gd_account_drive_roles WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
+        tx.execute(
+            "DELETE FROM gd_drives WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -1253,7 +1269,11 @@ impl Database {
         Ok(out)
     }
 
-    pub fn find_folder_id_by_path(&self, drive_id: &str, cloud_path: &str) -> Result<Option<String>> {
+    pub fn find_folder_id_by_path(
+        &self,
+        drive_id: &str,
+        cloud_path: &str,
+    ) -> Result<Option<String>> {
         let trimmed = cloud_path.trim().trim_matches('/');
         if trimmed.is_empty() {
             return Ok(Some(drive_id.to_string()));
@@ -1448,7 +1468,10 @@ impl Database {
             v
         };
 
-        let video_exts = [".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm"];
+        let video_exts = [
+            ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb",
+            ".webm",
+        ];
         let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
         let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
         let meta_exts = [".nfo", ".xml", ".json", ".txt"];
@@ -1735,9 +1758,11 @@ impl Database {
     pub fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
         let conn = self.read_conn();
         let raw: Option<String> = conn
-            .query_row("SELECT json FROM sync_tasks WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT json FROM sync_tasks WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -1769,7 +1794,8 @@ impl Database {
         let mut duplicate_ids: Vec<String> = Vec::new();
         {
             let mut stmt = conn.prepare("SELECT id, json FROM pending_approvals")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows.flatten() {
                 if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
                     if existing.task_id == batch.task_id {
@@ -1785,7 +1811,10 @@ impl Database {
             }
         }
         for old_id in duplicate_ids {
-            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![old_id])?;
+            conn.execute(
+                "DELETE FROM pending_approvals WHERE id = ?1",
+                params![old_id],
+            )?;
         }
         let s = serde_json::to_string(batch)?;
         conn.execute(
@@ -1853,9 +1882,8 @@ impl Database {
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
-            "SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
@@ -1886,9 +1914,11 @@ impl Database {
     pub fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>> {
         let conn = self.read_conn();
         let raw: Option<String> = conn
-            .query_row("SELECT json FROM workflows WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT json FROM workflows WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -1905,7 +1935,10 @@ impl Database {
 
     pub fn delete_workflow(&self, id: &str) -> Result<()> {
         let conn = self.writer.lock();
-        conn.execute("DELETE FROM workflow_runs WHERE workflow_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM workflow_runs WHERE workflow_id = ?1",
+            params![id],
+        )?;
         conn.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -1935,7 +1968,9 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT json FROM workflow_runs WHERE workflow_id = ?1 ORDER BY created_at DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
         let mut out = Vec::new();
         for r in rows {
             if let Ok(rec) = serde_json::from_str::<WorkflowRunRecord>(&r?) {
@@ -2079,7 +2114,13 @@ mod tests {
         }
     }
 
-    fn sample_node(id: &str, drive_id: &str, parent_id: &str, name: &str, is_dir: bool) -> CloudNode {
+    fn sample_node(
+        id: &str,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+        is_dir: bool,
+    ) -> CloudNode {
         CloudNode {
             id: id.to_string(),
             drive_id: drive_id.to_string(),
@@ -2136,7 +2177,12 @@ mod tests {
             let children = db_reader.browse_children("drv1", "dir1").unwrap();
             let all_nodes = db_reader.list_all_drive_nodes("drv1").unwrap();
             let cfg = db_reader.load_config().unwrap();
-            (drives.len(), children.len(), all_nodes.len(), cfg.server.gd_webhook_path)
+            (
+                drives.len(),
+                children.len(),
+                all_nodes.len(),
+                cfg.server.gd_webhook_path,
+            )
         });
 
         let (drive_cnt, child_cnt, all_cnt, webhook_path) = handle.join().unwrap();
@@ -2163,7 +2209,10 @@ mod tests {
             "INSERT INTO app_kv (key, val) VALUES ('should_fail', '1')",
             [],
         );
-        assert!(res.is_err(), "read-only WAL reader connection must reject writes");
+        assert!(
+            res.is_err(),
+            "read-only WAL reader connection must reject writes"
+        );
     }
 
     #[test]
@@ -2211,9 +2260,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
 
-        let err: Result<()> = db
-            .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
-            .await;
+        let err: Result<()> = db.run_blocking(|_db| Err(anyhow::anyhow!("boom"))).await;
         assert!(err.is_err());
     }
 }

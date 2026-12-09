@@ -183,7 +183,9 @@ pub fn count_distinct_projects(accounts: &[GoogleAccount]) -> usize {
             let pid = acc.sa_project_id.trim();
             if !pid.is_empty() {
                 projects.insert(format!("gcp:{}", pid.to_ascii_lowercase()));
-            } else if let Some(inferred) = GoogleDriveHub::extract_gcp_project_from_sa_email(&acc.email) {
+            } else if let Some(inferred) =
+                GoogleDriveHub::extract_gcp_project_from_sa_email(&acc.email)
+            {
                 projects.insert(format!("gcp:{}", inferred.to_ascii_lowercase()));
             } else {
                 projects.insert(format!("sa:{}", acc.id));
@@ -244,7 +246,11 @@ pub fn hard_meta_download_stream_cap(n_accounts: usize) -> usize {
 }
 
 /// Auto-adaptive default metadata download streams within the effective cap.
-pub fn auto_meta_download_streams(n_accounts: usize, n_projects: usize, cap_override: usize) -> usize {
+pub fn auto_meta_download_streams(
+    n_accounts: usize,
+    n_projects: usize,
+    cap_override: usize,
+) -> usize {
     let hard = hard_meta_download_stream_cap(n_accounts);
     let cap = if cap_override > 0 {
         cap_override.clamp(1, hard)
@@ -354,7 +360,8 @@ impl RampUpCalibrator {
         //    ignoring isolated <1% transient Drive list noise at high stream counts.
         let total_attempts = delta_pages.saturating_add(delta_rate_limits).max(1);
         let meaningful_rl = delta_rate_limits > 0
-            && (delta_rate_limits >= 6 || delta_rate_limits.saturating_mul(100) >= total_attempts.saturating_mul(3));
+            && (delta_rate_limits >= 6
+                || delta_rate_limits.saturating_mul(100) >= total_attempts.saturating_mul(3));
         if meaningful_rl {
             self.locked = true;
             let safe_w = self
@@ -413,7 +420,11 @@ impl RampUpCalibrator {
     /// - Slower drive (>8.5s) finishing before hitting plateau, rate-limit, or `max_avail` ->
     ///   persist the highest verified stream count as active baseline with `finalized = false` so
     ///   normal pulls run stably at this speed and the user can optionally click "Continue probing".
-    pub fn finalize_calibration(&self, total_nodes_pulled: usize, elapsed_secs: f64) -> (usize, bool) {
+    pub fn finalize_calibration(
+        &self,
+        total_nodes_pulled: usize,
+        elapsed_secs: f64,
+    ) -> (usize, bool) {
         let cap = self.max_avail.max(1);
         if self.locked {
             return (self.best_workers.clamp(1, cap), true);
@@ -694,8 +705,8 @@ impl GoogleDriveHub {
             match val {
                 serde_json::Value::Array(arr) => {
                     for elem in arr {
-                        let parsed: ParsedServiceAccountJson = serde_json::from_value(elem)
-                            .context("SA 数组条目结构无效")?;
+                        let parsed: ParsedServiceAccountJson =
+                            serde_json::from_value(elem).context("SA 数组条目结构无效")?;
                         if !parsed.client_email.trim().is_empty()
                             && !parsed.private_key.trim().is_empty()
                         {
@@ -831,7 +842,9 @@ impl GoogleDriveHub {
             ])
             .send()
             .await
-            .context("连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）")?;
+            .context(
+                "连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）",
+            )?;
 
         let status = resp.status();
         let body = resp.text().await?;
@@ -1300,7 +1313,11 @@ impl GoogleDriveHub {
         ];
         match self.get_json_with_retry(acc, &url, &q).await {
             Ok(val) => {
-                if val.get("trashed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if val
+                    .get("trashed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     return Ok(None);
                 }
                 if !Self::should_include_change_for_drive(drive_id, is_team_drive, Some(&val)) {
@@ -1719,7 +1736,8 @@ impl GoogleDriveHub {
             q.push(("removeParents", old_parent_id.to_string()));
         }
         let url = format!("https://www.googleapis.com/drive/v3/files/{}", file_id);
-        self.patch_json_with_retry(acc, &url, &q, &json!({})).await?;
+        self.patch_json_with_retry(acc, &url, &q, &json!({}))
+            .await?;
         Ok(())
     }
 
@@ -2285,7 +2303,11 @@ impl GoogleDriveHub {
                     if kind == PoolErrorKind::DownloadQuota {
                         download_quota_hits += 1;
                         if download_quota_hits >= 2 {
-                            bail!("文件 {} 触发单文件下载配额限制（已由 2 个账号确认）: {}", file_id, msg);
+                            bail!(
+                                "文件 {} 触发单文件下载配额限制（已由 2 个账号确认）: {}",
+                                file_id,
+                                msg
+                            );
                         }
                     } else if kind == PoolErrorKind::Fatal {
                         return Err(last_err);
@@ -2348,9 +2370,8 @@ impl GoogleDriveHub {
     ) -> (String, bool, bool, bool) {
         let b = |k: &str| caps.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         let can_manage = b("canManageMembers");
-        let can_trash = b("canTrashChildren")
-            || b("canDeleteChildren")
-            || b("canMoveChildrenWithinDrive");
+        let can_trash =
+            b("canTrashChildren") || b("canDeleteChildren") || b("canMoveChildrenWithinDrive");
         let can_add = b("canAddChildren");
         let can_comment = b("canComment");
         let can_edit = b("canEdit");
@@ -2636,7 +2657,14 @@ impl GoogleDriveHub {
             tried.insert(acc.id.clone());
             let guard = self.begin_account_call(&acc.id);
             match self
-                .upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
+                .upload_metadata_file(
+                    &acc,
+                    drive_id,
+                    parent_id,
+                    existing_file_id,
+                    file_name,
+                    bytes,
+                )
                 .await
             {
                 Ok(node) => {
@@ -2805,7 +2833,13 @@ impl GoogleDriveHub {
             s = s.replace("--", "-");
         }
         s = s.trim_matches('-').to_string();
-        if s.is_empty() || !s.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+        if s.is_empty()
+            || !s
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false)
+        {
             s = format!("sf-{}", s.trim_matches('-'));
             s = s.trim_matches('-').to_string();
         }
@@ -3090,7 +3124,9 @@ impl GoogleDriveHub {
             "https://serviceusage.googleapis.com/v1/projects/{}/services/{}:enable",
             project_id, service_name
         );
-        let op = self.post_json_with_retry(acc, &url, &[], &json!({})).await?;
+        let op = self
+            .post_json_with_retry(acc, &url, &[], &json!({}))
+            .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Ok(());
         }
@@ -3213,10 +3249,7 @@ impl GoogleDriveHub {
         let em = sa_email.trim();
         let pid = project_id.trim();
         if pid.is_empty() || !Self::is_user_managed_sa_email(em) {
-            bail!(
-                "安全拦截：拒绝删除非用户自建的 Service Account（{}）",
-                em
-            );
+            bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em);
         }
         let encoded_em: String = url::form_urlencoded::byte_serialize(em.as_bytes()).collect();
         let url = format!(
@@ -3858,7 +3891,11 @@ impl GoogleDriveHub {
         }
         let next_depth = shard.depth.saturating_add(1);
         let mut sub_shards = Vec::with_capacity(boundaries.len() + 1);
-        sub_shards.push(TimeShard::new(shard.start_ts, Some(boundaries[0]), next_depth));
+        sub_shards.push(TimeShard::new(
+            shard.start_ts,
+            Some(boundaries[0]),
+            next_depth,
+        ));
         for w in boundaries.windows(2) {
             sub_shards.push(TimeShard::new(Some(w[0]), Some(w[1]), next_depth));
         }
@@ -4039,7 +4076,8 @@ impl GoogleDriveHub {
                             }
                             prev_mtime = Some(node.modified_time);
                             min_seen_ts = Some(
-                                min_seen_ts.map_or(node.modified_time, |m| m.min(node.modified_time)),
+                                min_seen_ts
+                                    .map_or(node.modified_time, |m| m.min(node.modified_time)),
                             );
                         }
                         out.push(node);
@@ -4297,12 +4335,14 @@ impl GoogleDriveHub {
         let pages_counter = Arc::new(AtomicUsize::new(0));
         let nodes_counter = Arc::new(AtomicUsize::new(0));
         let rate_limit_counter = Arc::new(AtomicUsize::new(0));
-        let progress_cb: Arc<dyn Fn(usize, usize, usize, bool) + Send + Sync> = Arc::new(on_progress);
+        let progress_cb: Arc<dyn Fn(usize, usize, usize, bool) + Send + Sync> =
+            Arc::new(on_progress);
         let log_cb: Arc<dyn Fn(String) + Send + Sync> = Arc::new(on_calibration_log);
         let pool_accounts_arc = Arc::new(active_pool);
         let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
         let cancelled_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let handles: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let handles: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            Arc::new(Mutex::new(Vec::new()));
 
         let spawn_worker = {
             let hub = self.clone();
@@ -4359,7 +4399,12 @@ impl GoogleDriveHub {
                         let tw_i = target_w.clone();
                         let cf_i = cal_f.clone();
                         move |p: usize, n: usize| {
-                            cb_i(p, n, tw_i.load(Ordering::Relaxed), cf_i.load(Ordering::Relaxed));
+                            cb_i(
+                                p,
+                                n,
+                                tw_i.load(Ordering::Relaxed),
+                                cf_i.load(Ordering::Relaxed),
+                            );
                         }
                     };
 
@@ -4402,8 +4447,9 @@ impl GoogleDriveHub {
                                 dnfy.notify_waiters();
                                 return;
                             }
-                            let _ = tokio::time::timeout(Duration::from_millis(200), nfy.notified())
-                                .await;
+                            let _ =
+                                tokio::time::timeout(Duration::from_millis(200), nfy.notified())
+                                    .await;
                         };
 
                         let _worker_guard = ActiveWorkerGuard(active_w.clone(), nfy.clone());
@@ -4423,14 +4469,9 @@ impl GoogleDriveHub {
                                     return;
                                 }
                             }
-                            let Some(acc) = hub.select_from_pool(
-                                &pkey,
-                                strategy,
-                                &accts,
-                                &did,
-                                &tried,
-                                false,
-                            ) else {
+                            let Some(acc) =
+                                hub.select_from_pool(&pkey, strategy, &accts, &did, &tried, false)
+                            else {
                                 break;
                             };
                             tried.insert(acc.id.clone());
@@ -4647,9 +4688,13 @@ impl GoogleDriveHub {
                 {
                     break;
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(100), done_notify.notified()).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(100), done_notify.notified()).await;
                 let still_empty = handles.lock().is_empty();
-                if still_empty && active_workers.load(Ordering::SeqCst) == 0 && queue.lock().is_empty() {
+                if still_empty
+                    && active_workers.load(Ordering::SeqCst) == 0
+                    && queue.lock().is_empty()
+                {
                     done_flag.store(true, Ordering::SeqCst);
                     done_notify.notify_waiters();
                     break;
@@ -4678,7 +4723,10 @@ impl GoogleDriveHub {
         }
 
         if cancelled_flag.load(Ordering::Relaxed)
-            || control.as_deref().map(|c| c.is_cancelled()).unwrap_or(false)
+            || control
+                .as_deref()
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false)
         {
             return Ok(None);
         }
@@ -4699,7 +4747,8 @@ impl GoogleDriveHub {
         } else {
             (None, true)
         };
-        let used_workers = final_calibrated.unwrap_or_else(|| target_workers.load(Ordering::Relaxed));
+        let used_workers =
+            final_calibrated.unwrap_or_else(|| target_workers.load(Ordering::Relaxed));
         Ok(Some(PooledPullResult {
             start_token,
             nodes,
@@ -4791,31 +4840,66 @@ mod tests {
 
         // Failover always picks first healthy account
         let picked = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked.id, "a1");
 
         // Require write skips read-only a1 & a2 and picks a3
         let w = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, true)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                true,
+            )
             .unwrap();
         assert_eq!(w.id, "a3");
 
         // Cooling down a1 shifts failover to a2
         hub.record_pool_error("a1", "d1", PoolErrorKind::RateLimited, 15, "HTTP 429");
         let picked2 = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked2.id, "a2");
 
         // Drive denial isolates a2 only for drive d1 (still healthy for d2!)
         hub.record_pool_error("a2", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 404");
         let picked_d1 = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked_d1.id, "a3");
         let picked_d2 = hub
-            .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d2", &empty, false)
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d2",
+                &empty,
+                false,
+            )
             .unwrap();
         assert_eq!(picked_d2.id, "a2");
 
@@ -4853,8 +4937,9 @@ mod tests {
 
         // Dynamic work-stealing bisection of a hot shard (newest-first, lossless half-open)
         let hot = TimeShard::new(Some(1_700_000_000), None, 0);
-        let subs = GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
-            .expect("should split hot shard");
+        let subs =
+            GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+                .expect("should split hot shard");
         assert_eq!(subs.len(), 3);
         // Returned newest-first: subs[0] is top [b1, cursor+1), subs[2] is bottom [start, b0)
         assert_eq!(subs[0].end_ts, Some(1_700_300_001));
@@ -4865,9 +4950,13 @@ mod tests {
 
         // Open-bottom shard keeps start_ts = None on its bottommost sub-shard
         let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
-        let subs_open =
-            GoogleDriveHub::split_time_shard_remaining(&open_bottom, 1_700_000_000, 1_700_200_000, 2)
-                .expect("should split open-bottom shard");
+        let subs_open = GoogleDriveHub::split_time_shard_remaining(
+            &open_bottom,
+            1_700_000_000,
+            1_700_200_000,
+            2,
+        )
+        .expect("should split open-bottom shard");
         assert_eq!(subs_open.len(), 2);
         assert!(subs_open[1].start_ts.is_none());
         assert_eq!(subs_open[0].end_ts, Some(1_700_200_001));
@@ -4884,22 +4973,37 @@ mod tests {
 
         // Max depth guard stops splitting at depth 16
         let deep = TimeShard::new(Some(1_700_000_000), None, 16);
-        assert!(GoogleDriveHub::split_time_shard_remaining(
-            &deep,
-            1_700_000_000,
-            1_700_300_000,
-            2
-        )
-        .is_none());
+        assert!(
+            GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
+                .is_none()
+        );
 
         // Adaptive stream recommendations by drive scale (cold drives stay uncapped)
         assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(15_800), Some(8));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(58_149), Some(20));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(200_000), Some(40));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(418_210), Some(120));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(800_000), Some(160));
-        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(1_500_000), Some(200));
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(15_800),
+            Some(8)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(58_149),
+            Some(20)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(200_000),
+            Some(40)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(418_210),
+            Some(120)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(800_000),
+            Some(160)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(1_500_000),
+            Some(200)
+        );
     }
 
     #[test]
@@ -4907,36 +5011,72 @@ mod tests {
         // 1. Scale-up with fast proportional ladder and 2-window plateau lock on a 20-stream cap
         let mut cal = RampUpCalibrator::new(20);
         assert_eq!(cal.current_workers, 2);
-        assert_eq!(cal.evaluate_window(2_000, 5, 4.0, 0), RampDecision::ScaleUp(4));
-        assert_eq!(cal.evaluate_window(3_900, 9, 4.0, 0), RampDecision::ScaleUp(8));
-        assert_eq!(cal.evaluate_window(7_200, 16, 4.0, 0), RampDecision::ScaleUp(12));
+        assert_eq!(
+            cal.evaluate_window(2_000, 5, 4.0, 0),
+            RampDecision::ScaleUp(4)
+        );
+        assert_eq!(
+            cal.evaluate_window(3_900, 9, 4.0, 0),
+            RampDecision::ScaleUp(8)
+        );
+        assert_eq!(
+            cal.evaluate_window(7_200, 16, 4.0, 0),
+            RampDecision::ScaleUp(12)
+        );
         // Flat window #1 holds to avoid noise false-lock
-        assert_eq!(cal.evaluate_window(7_300, 17, 4.0, 0), RampDecision::KeepMeasuring);
+        assert_eq!(
+            cal.evaluate_window(7_300, 17, 4.0, 0),
+            RampDecision::KeepMeasuring
+        );
         // Flat window #2 confirms plateau and locks back at best_workers = 8
-        assert_eq!(cal.evaluate_window(7_250, 17, 4.0, 0), RampDecision::PlateauLock(8));
+        assert_eq!(
+            cal.evaluate_window(7_250, 17, 4.0, 0),
+            RampDecision::PlateauLock(8)
+        );
         assert_eq!(cal.finalize_calibration(58_000, 22.0), (8, true));
 
         // 2. Meaningful rate-limit (>=3% or >=6 hits) immediately backs off one step and locks
         let mut cal_rl = RampUpCalibrator::new(20);
-        assert_eq!(cal_rl.evaluate_window(2_000, 5, 4.0, 0), RampDecision::ScaleUp(4));
-        assert_eq!(cal_rl.evaluate_window(4_000, 10, 4.0, 0), RampDecision::ScaleUp(8));
-        assert_eq!(cal_rl.evaluate_window(3_000, 8, 4.0, 1), RampDecision::BackoffAndLock(4));
+        assert_eq!(
+            cal_rl.evaluate_window(2_000, 5, 4.0, 0),
+            RampDecision::ScaleUp(4)
+        );
+        assert_eq!(
+            cal_rl.evaluate_window(4_000, 10, 4.0, 0),
+            RampDecision::ScaleUp(8)
+        );
+        assert_eq!(
+            cal_rl.evaluate_window(3_000, 8, 4.0, 1),
+            RampDecision::BackoffAndLock(4)
+        );
         assert_eq!(cal_rl.finalize_calibration(200_000, 14.0), (4, true));
 
         // 2b. Isolated <1% transient noise at high stream counts does NOT prematurely lock
         let mut cal_hi = RampUpCalibrator::new_with_start(16, 200);
-        assert_eq!(cal_hi.evaluate_window(50_000, 100, 4.0, 1), RampDecision::ScaleUp(32));
+        assert_eq!(
+            cal_hi.evaluate_window(50_000, 100, 4.0, 1),
+            RampDecision::ScaleUp(32)
+        );
 
         // 3. Fast/short drive finishing within <= 8.5s locks cleanly without chasing diminishing returns
         let mut cal_small = RampUpCalibrator::new_with_start(16, 200);
-        assert_eq!(cal_small.evaluate_window(12_000, 24, 4.0, 0), RampDecision::ScaleUp(32));
+        assert_eq!(
+            cal_small.evaluate_window(12_000, 24, 4.0, 0),
+            RampDecision::ScaleUp(32)
+        );
         assert_eq!(cal_small.finalize_calibration(16_000, 5.2), (32, true));
 
         // 3b. Medium/large drive (>8.5s) finishing mid-ramp before plateau/RL/cap returns finalized=false
         //     so baseline is saved and user can optionally trigger Round 2 from reached streams
         let mut cal_mid = RampUpCalibrator::new_with_start(16, 200);
-        assert_eq!(cal_mid.evaluate_window(20_000, 40, 4.0, 0), RampDecision::ScaleUp(32));
-        assert_eq!(cal_mid.evaluate_window(38_000, 76, 4.0, 0), RampDecision::ScaleUp(64));
+        assert_eq!(
+            cal_mid.evaluate_window(20_000, 40, 4.0, 0),
+            RampDecision::ScaleUp(32)
+        );
+        assert_eq!(
+            cal_mid.evaluate_window(38_000, 76, 4.0, 0),
+            RampDecision::ScaleUp(64)
+        );
         assert_eq!(cal_mid.finalize_calibration(250_000, 14.5), (64, false));
 
         // 4. Fast proportional ladder covers 16 -> 200 in 5 steps
@@ -5039,8 +5179,7 @@ mod tests {
             GoogleDriveHub::oauth_scope_for_mode("readwrite"),
             "https://www.googleapis.com/auth/drive"
         );
-        assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder")
-            .contains("cloud-platform"));
+        assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder").contains("cloud-platform"));
         assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
             .contains("admin.directory.group"));
         assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
@@ -5107,7 +5246,10 @@ mod tests {
             403,
             r#"{"error":{"reason":"SERVICE_DISABLED","message":"Enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=123"}}"#,
         );
-        assert!(disabled_err.contains("尚未启用") && disabled_err.contains("console.developers.google.com"));
+        assert!(
+            disabled_err.contains("尚未启用")
+                && disabled_err.contains("console.developers.google.com")
+        );
 
         // 6. Cleanup safety guards: system SAs rejected, project ID inferred, free group URL, GCP display name sanitized
         assert!(GoogleDriveHub::is_user_managed_sa_email(
@@ -5119,17 +5261,19 @@ mod tests {
         assert!(!GoogleDriveHub::is_user_managed_sa_email(
             "service-123456@gcp-sa-drive.iam.gserviceaccount.com"
         ));
-        assert!(!GoogleDriveHub::is_user_managed_sa_email(
-            "owner@gmail.com"
-        ));
+        assert!(!GoogleDriveHub::is_user_managed_sa_email("owner@gmail.com"));
         assert_eq!(
             GoogleDriveHub::extract_gcp_project_from_sa_email(
                 "sf-node-01@demo-sa-pool.iam.gserviceaccount.com"
             ),
             Some("demo-sa-pool".to_string())
         );
-        assert!(GoogleDriveHub::is_free_google_group_email("My-Pool@GoogleGroups.com"));
-        assert!(!GoogleDriveHub::is_free_google_group_email("sa-pool@example.com"));
+        assert!(GoogleDriveHub::is_free_google_group_email(
+            "My-Pool@GoogleGroups.com"
+        ));
+        assert!(!GoogleDriveHub::is_free_google_group_email(
+            "sa-pool@example.com"
+        ));
         assert_eq!(
             GoogleDriveHub::free_google_group_manage_url("my-pool@googlegroups.com"),
             "https://groups.google.com/g/my-pool/members"
