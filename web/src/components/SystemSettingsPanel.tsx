@@ -1,10 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, Save, Trash2, Upload } from 'lucide-react';
 import type { AppConfig, CloudLinkType, StrmDefaultsConfig, StrmMode } from '../types';
 import { api } from '../api';
+import { serializeNormalized, useConfigDraft } from '../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
+import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import {
   FieldInput,
   FieldSelect,
+  FieldTextarea,
   CopyButton,
   FormRow,
   Panel,
@@ -45,15 +49,75 @@ export function SystemSettingsPanel({
 }) {
   const [sec, setSec] = useState<SettingsSection>('auth');
   const confirmDialog = useConfirm();
-  const [draft, setDraft] = useState<AppConfig>(() => ({
-    ...structuredClone(config),
-    strm_defaults: { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) },
-  }));
   const [allowlistText, setAllowlistText] = useState<string>(() =>
     (config.server.outbound_allowlist || []).join('\n')
   );
+  const { draft, setDraft, isDirty, reset, runSave } = useConfigDraft(config, {
+    select: (cfg) => ({
+      ...cfg,
+      strm_defaults: { ...DEFAULT_STRM_DEFS, ...(cfg.strm_defaults || {}) },
+    }),
+    onSync: (synced) => {
+      setAllowlistText((synced.server.outbound_allowlist || []).join('\n'));
+    },
+  });
   const [saving, setSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useUnsavedChangesGuard(isDirty, { label: '系统设置' });
+
+  const sectionDirty = useMemo<Record<SettingsSection, boolean>>(() => {
+    const baseDefs = { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) };
+    const draftDefs = draft.strm_defaults || DEFAULT_STRM_DEFS;
+    return {
+      auth:
+        serializeNormalized({
+          auth: draft.auth,
+          restrict_to_domain: draft.server.restrict_to_domain ?? false,
+          ssl_enabled: draft.server.ssl_enabled ?? false,
+          ssl_cert_path: draft.server.ssl_cert_path || '',
+          ssl_key_path: draft.server.ssl_key_path || '',
+        }) !==
+        serializeNormalized({
+          auth: config.auth,
+          restrict_to_domain: config.server.restrict_to_domain ?? false,
+          ssl_enabled: config.server.ssl_enabled ?? false,
+          ssl_cert_path: config.server.ssl_cert_path || '',
+          ssl_key_path: config.server.ssl_key_path || '',
+        }),
+      network:
+        serializeNormalized({
+          google: draft.google,
+          block_private_outbound: Boolean(draft.server.block_private_outbound),
+          outbound_allowlist: draft.server.outbound_allowlist || [],
+        }) !==
+        serializeNormalized({
+          google: config.google,
+          block_private_outbound: Boolean(config.server.block_private_outbound),
+          outbound_allowlist: config.server.outbound_allowlist || [],
+        }),
+      webhook:
+        serializeNormalized({
+          public_url: draft.server.public_url,
+          gd_webhook_path: draft.server.gd_webhook_path,
+          gd_webhook_secret: draft.server.gd_webhook_secret,
+          debounce_seconds: draft.server.debounce_seconds,
+          rclone_wait_seconds: draft.server.rclone_wait_seconds ?? 5,
+          fallback_poll_minutes: draft.server.fallback_poll_minutes,
+        }) !==
+        serializeNormalized({
+          public_url: config.server.public_url,
+          gd_webhook_path: config.server.gd_webhook_path,
+          gd_webhook_secret: config.server.gd_webhook_secret,
+          debounce_seconds: config.server.debounce_seconds,
+          rclone_wait_seconds: config.server.rclone_wait_seconds ?? 5,
+          fallback_poll_minutes: config.server.fallback_poll_minutes,
+        }),
+      defaults: serializeNormalized(draftDefs) !== serializeNormalized(baseDefs),
+      logging: serializeNormalized(draft.logging) !== serializeNormalized(config.logging),
+      backup: false,
+    };
+  }, [config, draft]);
 
   const defs = draft.strm_defaults || DEFAULT_STRM_DEFS;
   const setDefs = (patch: Partial<StrmDefaultsConfig>) =>
@@ -62,7 +126,7 @@ export function SystemSettingsPanel({
   const handleSave = async () => {
     setSaving(true);
     try {
-      await onSaveConfig(draft);
+      await runSave(() => onSaveConfig(draft));
       notify('success', '系统设置已保存');
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -93,13 +157,20 @@ export function SystemSettingsPanel({
               key={s.key}
               type="button"
               onClick={() => setSec(s.key)}
-              className={`w-full text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
+              className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
                 sec === s.key
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
               }`}
             >
-              {s.label}
+              <span>{s.label}</span>
+              {sectionDirty[s.key] && (
+                <span
+                  aria-hidden="true"
+                  title="该分组有未保存的修改"
+                  className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30 shrink-0"
+                />
+              )}
             </button>
           ))}
         </div>
@@ -110,7 +181,7 @@ export function SystemSettingsPanel({
             sec !== 'backup' ? (
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !isDirty}
                 onClick={handleSave}
                 className={btnPrimaryCls}
               >
@@ -310,7 +381,7 @@ export function SystemSettingsPanel({
                   label="出站内网白名单"
                   tip="严格模式下允许访问的内网 IP、CIDR 或主机名（每行一条或逗号分隔，也支持环境变量 STRMFLOW_OUTBOUND_ALLOWLIST）"
                 >
-                  <textarea
+                  <FieldTextarea
                     rows={3}
                     value={allowlistText}
                     onChange={(e) => {
@@ -660,8 +731,7 @@ export function SystemSettingsPanel({
                   r.onload = async () => {
                     try {
                       const parsed = JSON.parse(String(r.result)) as AppConfig;
-                      setDraft(parsed);
-                      await onSaveConfig(parsed);
+                      await runSave(() => onSaveConfig(parsed));
                       notify('success', '配置已恢复');
                     } catch (err: unknown) {
                       notify('error', getErrorMessage(err));
@@ -703,6 +773,14 @@ export function SystemSettingsPanel({
           )}
         </Panel>
       </div>
+
+      <UnsavedChangesBar
+        dirty={isDirty}
+        saving={saving}
+        onDiscard={reset}
+        onSave={handleSave}
+        saveLabel="保存当前设置"
+      />
     </div>
   );
 }

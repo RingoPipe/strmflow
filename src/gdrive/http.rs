@@ -80,7 +80,7 @@ impl GoogleDriveHub {
         Ok(())
     }
 
-    fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
+    pub(super) fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
         #[cfg(test)]
         if let Some(override_ms) = self.state.lock().retry_backoff_override_ms {
             return Duration::from_millis(override_ms);

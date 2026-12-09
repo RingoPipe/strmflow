@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   FolderPlus,
@@ -22,7 +22,7 @@ const AddCustomRootModal = lazy(() =>
   }))
 );
 
-export function FileManagerPanel({
+export const FileManagerPanel = memo(function FileManagerPanel({
   tasks,
   drives,
   notify,
@@ -84,6 +84,26 @@ export function FileManagerPanel({
     setReloadSignal((n) => n + 1);
   }, []);
 
+  const handleActivateLeftPane = useCallback(() => {
+    setActivePaneId('left');
+  }, []);
+
+  const handleActivateRightPane = useCallback(() => {
+    setActivePaneId('right');
+  }, []);
+
+  const handleOpenAddRoot = useCallback(() => {
+    setShowAddRoot(true);
+  }, []);
+
+  const handleCloseAddRoot = useCallback(() => {
+    setShowAddRoot(false);
+  }, []);
+
+  const handleRootAdded = useCallback(() => {
+    void loadMedia();
+  }, [loadMedia]);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -127,7 +147,7 @@ export function FileManagerPanel({
 
           <button
             type="button"
-            onClick={() => setShowAddRoot(true)}
+            onClick={handleOpenAddRoot}
             className={`${btnSecondaryCls} lg:h-8 text-xs`}
           >
             <FolderPlus className="h-3.5 w-3.5" />
@@ -168,7 +188,7 @@ export function FileManagerPanel({
             paneId="left"
             paneLabel={dualPane ? '左侧' : undefined}
             isActivePane={activePaneId === 'left'}
-            onActivatePane={() => setActivePaneId('left')}
+            onActivatePane={handleActivateLeftPane}
             media={media}
             tasks={tasks}
             initialMediumId={defaultLeftId}
@@ -180,7 +200,7 @@ export function FileManagerPanel({
             onLocationChange={setLeftLoc}
             onAnyPaneShouldReload={triggerReloadBoth}
             onMediaChanged={loadMedia}
-            onOpenAddRoot={() => setShowAddRoot(true)}
+            onOpenAddRoot={handleOpenAddRoot}
             notify={notify}
           />
           {dualPane && (
@@ -188,7 +208,7 @@ export function FileManagerPanel({
               paneId="right"
               paneLabel="右侧"
               isActivePane={activePaneId === 'right'}
-              onActivatePane={() => setActivePaneId('right')}
+              onActivatePane={handleActivateRightPane}
               media={media}
               tasks={tasks}
               initialMediumId={defaultRightId}
@@ -200,7 +220,7 @@ export function FileManagerPanel({
               onLocationChange={setRightLoc}
               onAnyPaneShouldReload={triggerReloadBoth}
               onMediaChanged={loadMedia}
-              onOpenAddRoot={() => setShowAddRoot(true)}
+              onOpenAddRoot={handleOpenAddRoot}
               notify={notify}
             />
           )}
@@ -210,12 +230,12 @@ export function FileManagerPanel({
       {showAddRoot && (
         <Suspense fallback={null}>
           <AddCustomRootModal
-            onClose={() => setShowAddRoot(false)}
-            onAdded={() => void loadMedia()}
+            onClose={handleCloseAddRoot}
+            onAdded={handleRootAdded}
             notify={notify}
           />
         </Suspense>
       )}
     </div>
   );
-}
+});

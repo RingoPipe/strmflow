@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Copy,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import type {
   AppConfig,
@@ -49,6 +50,7 @@ export function WorkflowInspector({
   onUpdateSelectedNode,
   onUpdateSelectedNodeConfig,
   onConnectNodes,
+  onDeleteNode,
   onDeleteEdge,
 }: {
   draft: WorkflowDefinition;
@@ -72,6 +74,7 @@ export function WorkflowInspector({
   onUpdateSelectedNode: (patch: Partial<WorkflowNode>, commitHistory?: boolean) => void;
   onUpdateSelectedNodeConfig: (patch: Record<string, any>) => void;
   onConnectNodes: (source: string, sourcePort: string, target: string) => void;
+  onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;
 }) {
   const [newConnPort, setNewConnPort] = useState<'out' | 'true' | 'false'>('out');
@@ -437,6 +440,17 @@ export function WorkflowInspector({
                 </select>
               </div>
             )}
+
+            <div className="pt-3 border-t border-slate-200 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => onDeleteNode(selectedNode.id)}
+                className={`${btnDangerCls} w-full`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                删除节点
+              </button>
+            </div>
           </div>
         )}
       </div>

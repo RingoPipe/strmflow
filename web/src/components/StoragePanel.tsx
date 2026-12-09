@@ -2,14 +2,15 @@ import { useState } from 'react';
 import { Plus, Save, Trash2 } from 'lucide-react';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../types';
 import { api } from '../api';
+import { useConfigDraft } from '../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
+import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import {
   FieldInput,
   FieldSelect,
   FormRow,
   Modal,
   Panel,
-  PathRulesEditor,
-  RegexRulesEditor,
   SecretInput,
   Switch,
   UnderlineTabs,
@@ -23,6 +24,7 @@ import {
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { PathRulesEditor, RegexRulesEditor } from './editors/RuleEditors';
 import { getErrorMessage } from '../utils/error';
 
 export function StoragePanel({
@@ -40,7 +42,30 @@ export function StoragePanel({
   const [editRc, setEditRc] = useState<{ idx: number; item: RcloneTarget } | null>(null);
   const [editAl, setEditAl] = useState<{ idx: number; item: AlistTarget } | null>(null);
   const [editMount, setEditMount] = useState<{ idx: number; item: CloudStatusRule } | null>(null);
-  const [sharedRegex, setSharedRegex] = useState(() => config.rclone_shared_mappings || []);
+  const {
+    draft: sharedRegex,
+    setDraft: setSharedRegex,
+    isDirty,
+    reset,
+    runSave,
+  } = useConfigDraft(config.rclone_shared_mappings, {
+    select: (rules) => rules || [],
+  });
+  const [saving, setSaving] = useState(false);
+
+  useUnsavedChangesGuard(isDirty, { label: '挂载与缓存' });
+
+  const saveSharedRegex = async () => {
+    setSaving(true);
+    try {
+      await runSave(() => onSaveConfig({ ...config, rclone_shared_mappings: sharedRegex }));
+      notify('success', '共享正则已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const saveRcloneItem = async () => {
     if (!editRc) return;
@@ -157,13 +182,11 @@ export function StoragePanel({
           ) : (
             <button
               type="button"
-              onClick={async () => {
-                await onSaveConfig({ ...config, rclone_shared_mappings: sharedRegex });
-                notify('success', '共享正则已保存');
-              }}
+              disabled={saving || !isDirty}
+              onClick={saveSharedRegex}
               className={btnPrimaryCls}
             >
-              <Save className="h-3.5 w-3.5" /> 保存规则
+              <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存规则'}
             </button>
           )
         }
@@ -442,6 +465,14 @@ export function StoragePanel({
           </table>
         </Panel>
       )}
+
+      <UnsavedChangesBar
+        dirty={isDirty}
+        saving={saving}
+        onDiscard={reset}
+        onSave={saveSharedRegex}
+        saveLabel="保存规则"
+      />
 
       {editRc && (
         <Modal

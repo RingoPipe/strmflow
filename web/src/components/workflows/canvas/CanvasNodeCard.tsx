@@ -183,12 +183,17 @@ export function CanvasNodeCard({
               onCompleteConnection(pendingConnection.sourceId, pendingConnection.sourcePort, node);
             }
           }}
-          className={`absolute -left-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 ${
-            (wiring && wiring.hasDragged && wiring.sourceId !== node.id) || isPendingTarget
-              ? 'bg-blue-500 scale-125 ring-4 ring-blue-400/30 cursor-pointer'
-              : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500 cursor-pointer'
-          }`}
-        />
+          className="absolute -left-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+        >
+          <span
+            aria-hidden="true"
+            className={`h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform ${
+              (wiring && wiring.hasDragged && wiring.sourceId !== node.id) || isPendingTarget
+                ? 'bg-blue-500 scale-125 ring-4 ring-blue-400/30'
+                : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500'
+            }`}
+          />
+        </button>
       )}
 
       {/* Content */}
@@ -215,7 +220,7 @@ export function CanvasNodeCard({
             }}
             className={`${
               isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-            } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
+            } group-focus-within:opacity-100 focus:opacity-100 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center shrink-0 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
           >
             <X className="h-3 w-3" />
           </button>
@@ -257,11 +262,16 @@ export function CanvasNodeCard({
             onPointerDown={(e) => beginWireFromPort(e, 'true')}
             onClick={(e) => handlePortClick(e, 'true')}
             style={{ top: '30%' }}
-            className={`absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-emerald-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 ${
-              isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
-            }`}
+            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
           >
-            T
+            <span
+              aria-hidden="true"
+              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-emerald-500 text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+                isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
+              }`}
+            >
+              T
+            </span>
           </button>
           <button
             type="button"
@@ -271,11 +281,16 @@ export function CanvasNodeCard({
             onPointerDown={(e) => beginWireFromPort(e, 'false')}
             onClick={(e) => handlePortClick(e, 'false')}
             style={{ top: '72%' }}
-            className={`absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-amber-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1 ${
-              isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
-            }`}
+            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
           >
-            F
+            <span
+              aria-hidden="true"
+              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-amber-500 text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+                isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
+              }`}
+            >
+              F
+            </span>
           </button>
         </>
       ) : (
@@ -286,10 +301,15 @@ export function CanvasNodeCard({
           aria-pressed={isPendingOut}
           onPointerDown={(e) => beginWireFromPort(e, 'out')}
           onClick={(e) => handlePortClick(e, 'out')}
-          className={`absolute -right-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 ${
-            isPendingOut ? 'scale-125 ring-4 ring-blue-400/50 animate-pulse' : ''
-          }`}
-        />
+          className="group/port absolute -right-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+        >
+          <span
+            aria-hidden="true"
+            className={`h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 group-hover/port:scale-125 transition-transform ${
+              isPendingOut ? 'scale-125 ring-4 ring-blue-400/50 animate-pulse' : ''
+            }`}
+          />
+        </button>
       )}
     </div>
   );

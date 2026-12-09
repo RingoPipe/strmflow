@@ -3,6 +3,7 @@ use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -90,6 +91,8 @@ impl GoogleDriveHub {
             || low.contains("invalid_client")
             || low.contains("token refresh failed (400")
             || low.contains("token refresh failed (401")
+            || low.contains("http 401")
+            || low.contains("(401")
             || low.contains("令牌刷新失败 (http 400")
             || low.contains("令牌刷新失败 (http 401")
         {
@@ -125,6 +128,13 @@ impl GoogleDriveHub {
             || low.contains("timed out")
             || low.contains("timeout")
             || low.contains("connection")
+            || low.contains("interrupted")
+            || low.contains("unexpected eof")
+            || low.contains("incomplete")
+            || low.contains("reset by peer")
+            || low.contains("broken pipe")
+            || low.contains("network error")
+            || low.contains("error sending request")
         {
             return PoolErrorKind::Transient;
         }
@@ -299,7 +309,7 @@ impl GoogleDriveHub {
                     return Ok(val);
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = format!("{:#}", e);
                     let kind = Self::classify_error(&msg);
                     guard.mark_error();
                     let error_drive_id = if opts.record_drive_denied {
@@ -360,6 +370,62 @@ impl GoogleDriveHub {
                 download_quota_file_id: Some(file_id),
             },
             |acc| async move { self.download_file_bytes(&acc, file_id).await },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_file_to_path_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: Some(file_id),
+            },
+            |acc| async move { self.download_file_to_path(&acc, file_id, target).await },
+        )
+        .await
+    }
+
+    pub async fn download_file_stream_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: Some(file_id),
+            },
+            |acc| async move { self.download_file_stream(&acc, file_id).await },
         )
         .await
     }
@@ -542,6 +608,47 @@ impl GoogleDriveHub {
             |acc| async move {
                 self.upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
                     .await
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_file_resumable_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        parent_id: &str,
+        existing_file_id: Option<&str>,
+        file_name: &str,
+        source_path: &Path,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                record_drive_denied: true,
+                empty_pool_msg: "无可用可写账号执行文件上传",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.upload_file_resumable(
+                    &acc,
+                    drive_id,
+                    parent_id,
+                    existing_file_id,
+                    file_name,
+                    source_path,
+                )
+                .await
             },
         )
         .await

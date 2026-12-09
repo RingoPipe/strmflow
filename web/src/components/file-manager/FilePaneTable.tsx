@@ -7,19 +7,14 @@ import {
   ArrowUp,
   ArrowUpDown,
   Copy,
-  Edit3,
-  Eye,
-  FolderOpen,
   FolderPlus,
   FolderSync,
   Loader2,
-  MoreVertical,
   MoveRight,
   RefreshCw,
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { formatBytes } from './formatBytes';
 import {
   Skeleton,
   btnDangerCls,
@@ -27,7 +22,7 @@ import {
   btnPrimaryCls,
   btnSecondaryCls,
 } from '../UiPrimitives';
-import { EntryIcon, formatUnixTime } from './fileManagerTypes';
+import { FilePaneRow } from './FilePaneRow';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import {
   DEFAULT_VIRTUAL_INITIAL_RECT,
@@ -43,6 +38,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     dragPayload,
     anchorIdxRef,
     searchInput,
+    deferredSearchInput,
     activeMedium,
     isMissingRoot,
     initializingRoot,
@@ -57,8 +53,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     globalResults,
     sortKey,
     sortAsc,
-    setRenameTarget,
-    setRenameDraft,
     setShowBatchRename,
     setTransferAction,
     setShowSyncModal,
@@ -72,6 +66,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     toggleSort,
     toggleSelectAll,
     handleRowSelect,
+    handleStartRename,
     handleOpenEntry,
     handleDelete,
     handleTransferSelectedTo,
@@ -83,7 +78,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     openBlankContextMenuFromElement,
     canTransferToPeer,
     dropHighlight,
-    setDropHighlight,
+    clearDropHighlightForKey,
     handleRowDragStart,
     handleRowDragEnd,
     handleDragOverTarget,
@@ -96,7 +91,8 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
   const rowVirtualizer = useVirtualizer({
     count: displayedEntries.length,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => (globalResults ? 52 : 40),
+    estimateSize: (index) =>
+      globalResults || displayedEntries[index]?.strm_target ? 52 : 40,
     overscan: 10,
     initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
     observeElementRect: observeVirtualElementRect,
@@ -109,7 +105,15 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     if (el) {
       el.scrollTop = 0;
     }
-  }, [listing?.current_path, listing?.current_id, sortKey, sortAsc, kindFilter, searchInput, globalResults]);
+  }, [
+    listing?.current_path,
+    listing?.current_id,
+    sortKey,
+    sortAsc,
+    kindFilter,
+    deferredSearchInput,
+    globalResults,
+  ]);
 
   const virtualItems = rowVirtualizer.getVirtualItems();
   const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
@@ -150,7 +154,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
           }}
           onDragLeave={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-              setDropHighlight((cur) => (cur?.targetKey === '__pane__' ? null : cur));
+              clearDropHighlightForKey('__pane__');
             }
           }}
           onDrop={(e) => {
@@ -331,205 +335,36 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   const idx = virtualRow.index;
                   const entry = displayedEntries[idx];
                   if (!entry) return null;
-                  const checked = selectedIds.has(entry.id);
                   const rowKey = `dir:${entry.id}`;
-                  const isDropFolder = entry.is_dir && dropHighlight?.targetKey === rowKey;
-                  const isMenuOpen =
-                    ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id;
                   return (
-                    <tr
+                    <FilePaneRow
                       key={virtualRow.key}
-                      data-index={idx}
-                      ref={rowVirtualizer.measureElement}
-                      tabIndex={0}
-                      aria-selected={checked}
-                      draggable={!busyAction}
-                      onClick={(e) => handleRowSelect(idx, entry, e, false)}
-                      onDoubleClick={() => handleOpenEntry(entry)}
-                      onContextMenu={(e) => openRowContextMenu(e, idx, entry)}
-                      onKeyDown={(e) => {
-                        if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          const trigger =
-                            e.target instanceof HTMLElement ? e.target : e.currentTarget;
-                          openRowContextMenuFromElement(trigger, idx, entry);
-                          return;
-                        }
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleOpenEntry(entry);
-                        } else if (e.key === ' ') {
-                          e.preventDefault();
-                          handleRowSelect(idx, entry, e, true);
-                        }
-                      }}
-                      onDragStart={(e) => handleRowDragStart(e, idx, entry)}
-                      onDragEnd={handleRowDragEnd}
-                      onDragOver={(e) => {
-                        if (entry.is_dir && dragPayload) {
-                          handleDragOverTarget(e, rowKey, entry.path, entry.id);
-                        }
-                      }}
-                      onDragLeave={(e) => {
-                        if (entry.is_dir && !e.currentTarget.contains(e.relatedTarget as Node)) {
-                          setDropHighlight((cur) => (cur?.targetKey === rowKey ? null : cur));
-                        }
-                      }}
-                      onDrop={(e) => {
-                        if (entry.is_dir && dragPayload) {
-                          handleDropOnTarget(e, entry.path, entry.id);
-                        }
-                      }}
-                      className={`group/row cursor-pointer border-b border-slate-100 dark:border-zinc-800/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/60 ${
-                        isDropFolder
-                          ? 'bg-blue-100/80 dark:bg-blue-900/50 outline outline-2 -outline-offset-2 outline-blue-500'
-                          : checked
-                            ? 'bg-blue-50/70 dark:bg-blue-950/35'
-                            : 'hover:bg-slate-50/80 dark:hover:bg-zinc-800/50'
-                      }`}
-                    >
-                      <td
-                        className="px-3 py-2 align-middle"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (e.target === e.currentTarget) {
-                            handleRowSelect(idx, entry, e, true);
-                          }
-                        }}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          aria-label={`选择 ${entry.name}`}
-                          checked={checked}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => {
-                            const nativeEv = e.nativeEvent as MouseEvent | KeyboardEvent;
-                            handleRowSelect(
-                              idx,
-                              entry,
-                              {
-                                ctrlKey: false,
-                                metaKey: false,
-                                shiftKey: Boolean('shiftKey' in nativeEv && nativeEv.shiftKey),
-                              },
-                              true
-                            );
-                          }}
-                          className="rounded border-slate-300 text-blue-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
-                        />
-                      </td>
-                      <td className="px-2 py-2 align-middle min-w-0 overflow-hidden">
-                        <div className="flex items-start gap-2 text-left min-w-0 w-full">
-                          <span className="mt-0.5 shrink-0" aria-hidden="true">
-                            <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
-                          </span>
-                          <span className="min-w-0 flex-1 overflow-hidden">
-                            <span
-                              className={`block truncate font-medium transition-colors ${
-                                checked
-                                  ? 'text-blue-700 dark:text-blue-300'
-                                  : 'text-slate-800 dark:text-zinc-200 group-hover/row:text-blue-600 dark:group-hover/row:text-blue-400'
-                              }`}
-                              title={`${entry.name}（双击或聚焦行按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
-                            >
-                              {entry.name}
-                            </span>
-                            {globalResults && (
-                              <span
-                                className="block truncate text-[11px] font-mono text-ink-muted"
-                                title={entry.path}
-                              >
-                                {entry.path}
-                              </span>
-                            )}
-                            {!globalResults && entry.strm_target && (
-                              <span
-                                className="block truncate text-[11px] font-mono text-emerald-600/80 dark:text-emerald-400/75"
-                                title={entry.strm_target}
-                              >
-                                → {entry.strm_target}
-                              </span>
-                            )}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-2 py-2 align-middle text-right font-mono text-xs text-ink-muted whitespace-nowrap">
-                        {entry.is_dir ? '-' : formatBytes(entry.size)}
-                      </td>
-                      {!compact && (
-                        <td className="px-2 py-2 align-middle font-mono text-[11px] text-ink-muted whitespace-nowrap">
-                          {formatUnixTime(entry.modified_time)}
-                        </td>
-                      )}
-                      <td
-                        className="px-2.5 py-2 align-middle text-right whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEntry(entry)}
-                            title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
-                            aria-label={entry.is_dir ? `进入文件夹 ${entry.name}` : `预览或编辑 ${entry.name}`}
-                            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
-                          >
-                            {entry.is_dir ? (
-                              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                          </button>
-                          {!readOnly && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRenameTarget(entry);
-                                  setRenameDraft(entry.name);
-                                }}
-                                title="重命名 (F2)"
-                                aria-label={`重命名 ${entry.name}`}
-                                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleDelete([entry])}
-                                title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
-                                aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
-                                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            data-ctx-menu-trigger="true"
-                            aria-label={`更多操作 ${entry.name}`}
-                            title="更多操作 (Shift+F10)"
-                            aria-haspopup="menu"
-                            aria-expanded={isMenuOpen}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isMenuOpen) {
-                                closeContextMenu(true);
-                              } else {
-                                openRowContextMenuFromElement(e.currentTarget, idx, entry);
-                              }
-                            }}
-                            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
-                          >
-                            <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                      idx={idx}
+                      entry={entry}
+                      checked={selectedIds.has(entry.id)}
+                      compact={compact}
+                      readOnly={readOnly}
+                      isGdrive={isGdrive}
+                      busyAction={busyAction}
+                      showGlobalPath={Boolean(globalResults)}
+                      isDropFolder={entry.is_dir && dropHighlight?.targetKey === rowKey}
+                      isMenuOpen={
+                        ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id
+                      }
+                      measureElement={rowVirtualizer.measureElement}
+                      onRowSelect={handleRowSelect}
+                      onOpenEntry={handleOpenEntry}
+                      onStartRename={handleStartRename}
+                      onDeleteEntry={handleDelete}
+                      onOpenRowContextMenu={openRowContextMenu}
+                      onOpenRowContextMenuFromElement={openRowContextMenuFromElement}
+                      onCloseContextMenu={closeContextMenu}
+                      onRowDragStart={handleRowDragStart}
+                      onRowDragEnd={handleRowDragEnd}
+                      onDragOverTarget={handleDragOverTarget}
+                      onClearDropHighlight={clearDropHighlightForKey}
+                      onDropOnTarget={handleDropOnTarget}
+                    />
                   );
                 })}
                 {paddingBottom > 0 && (

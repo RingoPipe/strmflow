@@ -1,9 +1,93 @@
 use super::{GoogleDriveHub, PoolErrorKind};
 use crate::models::{AccountDriveRole, CloudNode, GoogleAccount};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::io::SeekFrom;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+pub const RESUMABLE_UPLOAD_CHUNK_SIZE: usize = 8 * 1024 * 1024;
+const TRANSFER_MAX_RETRIES: u32 = 4;
+const RESUMABLE_CHUNK_MAX_RETRIES: u32 = 5;
+const RESUMABLE_MAX_STALL_RETRIES: u32 = 3;
+
+fn remove_part_file_with_retry(path: &Path) {
+    // On Windows, if a task is aborted while `tokio::fs::File::write_all` is
+    // still finishing on the blocking pool, an immediate unlink can hit
+    // ERROR_SHARING_VIOLATION. Retry briefly off the Tokio worker thread until
+    // the file handle is released.
+    for attempt in 0..10u32 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 9 => {
+                let delay_ms = (5u64 << attempt.min(5)).min(50);
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+struct PartFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl PartFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || remove_part_file_with_retry(&p));
+            } else {
+                remove_part_file_with_retry(&p);
+            }
+        }
+    }
+}
+
+fn is_retryable_transfer_status(status: reqwest::StatusCode, err_text: &str) -> bool {
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        return true;
+    }
+    if status == reqwest::StatusCode::FORBIDDEN {
+        let low = err_text.to_ascii_lowercase();
+        if (low.contains("ratelimitexceeded") || low.contains("userratelimitexceeded"))
+            && !low.contains("downloadquotaexceeded")
+            && !low.contains("dailylimitexceeded")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+enum ResumableQueryOutcome {
+    Completed(CloudNode),
+    CommittedOffset(u64),
+    SessionGone(String),
+    TransientError,
+}
+
+fn parse_resumable_range_next_offset(range_header: &str) -> Option<u64> {
+    let trimmed = range_header.trim();
+    let rest = trimmed.strip_prefix("bytes=")?;
+    let (_, end_str) = rest.split_once('-')?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    end.checked_add(1)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedDriveBrief {
@@ -424,6 +508,723 @@ impl GoogleDriveHub {
             }
         }
         Ok(resp.bytes().await?.to_vec())
+    }
+
+    fn transfer_backoff_duration(&self, attempt: u32) -> std::time::Duration {
+        let jitter = rand::Rng::gen_range(&mut rand::thread_rng(), 150..650);
+        let default_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
+        self.compute_backoff_duration(default_ms)
+    }
+
+    async fn query_resumable_upload_offset(
+        client: &reqwest::Client,
+        session_uri: &str,
+        token: &str,
+        total_size: u64,
+        drive_id: &str,
+    ) -> ResumableQueryOutcome {
+        let resp = match client
+            .put(session_uri)
+            .bearer_auth(token)
+            .header("Content-Length", "0")
+            .header("Content-Range", format!("bytes */{}", total_size))
+            .body(Vec::<u8>::new())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return ResumableQueryOutcome::TransientError,
+        };
+        let status = resp.status();
+        if status.as_u16() == 308 {
+            let committed = resp
+                .headers()
+                .get(reqwest::header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_resumable_range_next_offset)
+                .unwrap_or(0)
+                .min(total_size);
+            return ResumableQueryOutcome::CommittedOffset(committed);
+        }
+        if status.is_success() {
+            if let Ok(txt) = resp.text().await {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    if let Some(node) = Self::parse_file_json(&val, drive_id) {
+                        return ResumableQueryOutcome::Completed(node);
+                    }
+                }
+            }
+            return ResumableQueryOutcome::TransientError;
+        }
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            let txt = resp.text().await.unwrap_or_default();
+            return ResumableQueryOutcome::SessionGone(format!(
+                "Resumable upload session expired or gone ({}): {}",
+                status, txt
+            ));
+        }
+        ResumableQueryOutcome::TransientError
+    }
+
+    pub async fn download_file_stream(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        self.download_file_stream_from_url(acc, &url, file_id).await
+    }
+
+    pub(super) async fn download_file_stream_from_url(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        self.download_file_stream_from_url_with_range(acc, url, file_id, None)
+            .await
+    }
+
+    async fn download_file_stream_from_url_with_range(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        range_start: Option<u64>,
+    ) -> Result<reqwest::Response> {
+        let client = self.get_transfer_client();
+        let mut refreshed_auth = false;
+        for attempt in 0..TRANSFER_MAX_RETRIES {
+            self.acquire_rate_slot_for(acc).await;
+            let token = self.get_access_token(acc, false).await?;
+            let mut req = client
+                .get(url)
+                .bearer_auth(&token)
+                .query(&[("alt", "media"), ("supportsAllDrives", "true")]);
+            if let Some(start) = range_start.filter(|&s| s > 0) {
+                req = req.header(reqwest::header::RANGE, format!("bytes={}-", start));
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return Ok(resp);
+                    }
+                    let txt = resp.text().await.unwrap_or_default();
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        && !refreshed_auth
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
+                        refreshed_auth = true;
+                        crate::metrics::record_gdrive_retry("GET", "401");
+                        self.get_access_token(acc, true).await?;
+                        continue;
+                    }
+                    if is_retryable_transfer_status(status, &txt)
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
+                        let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                            "429"
+                        } else if status == reqwest::StatusCode::FORBIDDEN {
+                            "403_rate_limit"
+                        } else {
+                            "5xx"
+                        };
+                        crate::metrics::record_gdrive_retry("GET", reason);
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    bail!("Download file {} failed ({}): {}", file_id, status, txt);
+                }
+                Err(e) => {
+                    if attempt + 1 < TRANSFER_MAX_RETRIES {
+                        crate::metrics::record_gdrive_retry("GET", "network");
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    return Err(anyhow::Error::new(e)
+                        .context(format!("Download file {} network error", file_id)));
+                }
+            }
+        }
+        bail!("Download file {} max retries exceeded", file_id)
+    }
+
+    pub async fn download_file_to_path(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        self.download_file_to_path_from_url(acc, &url, file_id, target)
+            .await
+    }
+
+    pub(super) async fn download_file_to_path_from_url(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let initial_resp = self
+            .download_file_stream_from_url_with_range(acc, url, file_id, None)
+            .await?;
+        let mut expected_len: Option<u64> =
+            if initial_resp.status() == reqwest::StatusCode::OK {
+                initial_resp.content_length()
+            } else {
+                None
+            };
+
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        tokio::fs::create_dir_all(parent).await?;
+
+        let base_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "download".to_string());
+        let part_path = parent.join(format!(
+            ".{}.{}.part",
+            base_name,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut guard = PartFileGuard::new(part_path.clone());
+
+        let write_result: Result<u64> = async {
+            let mut file = tokio::fs::File::create(&part_path).await?;
+            let mut total_bytes: u64 = 0;
+            let mut current_resp = initial_resp;
+
+            for stream_attempt in 0..TRANSFER_MAX_RETRIES {
+                let mut stream = current_resp.bytes_stream();
+                let mut stream_err: Option<anyhow::Error> = None;
+
+                while let Some(chunk_res) = stream.next().await {
+                    match chunk_res {
+                        Ok(chunk) => {
+                            file.write_all(&chunk).await?;
+                            total_bytes += chunk.len() as u64;
+                        }
+                        Err(e) => {
+                            stream_err = Some(anyhow::Error::new(e).context(format!(
+                                "Streaming download interrupted for file {}",
+                                file_id
+                            )));
+                            break;
+                        }
+                    }
+                }
+
+                if stream_err.is_none() {
+                    if let Some(expected) = expected_len {
+                        if total_bytes != expected {
+                            stream_err = Some(anyhow!(
+                                "Streaming download incomplete for file {}: received {} of {} bytes (unexpected eof)",
+                                file_id,
+                                total_bytes,
+                                expected
+                            ));
+                        }
+                    }
+                }
+
+                if let Some(err) = stream_err {
+                    if stream_attempt + 1 >= TRANSFER_MAX_RETRIES {
+                        return Err(err);
+                    }
+                    let _ = file.flush().await;
+                    crate::metrics::record_gdrive_retry("GET", "stream_resume");
+                    tokio::time::sleep(self.transfer_backoff_duration(stream_attempt)).await;
+
+                    let range_start = (total_bytes > 0).then_some(total_bytes);
+                    match self
+                        .download_file_stream_from_url_with_range(acc, url, file_id, range_start)
+                        .await
+                    {
+                        Ok(next_resp) => {
+                            if next_resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                                file.set_len(0).await?;
+                                file.seek(SeekFrom::Start(0)).await?;
+                                total_bytes = 0;
+                                expected_len = next_resp.content_length();
+                            }
+                            current_resp = next_resp;
+                            continue;
+                        }
+                        Err(retry_err) => {
+                            if range_start.is_some()
+                                && retry_err.to_string().contains("(416")
+                            {
+                                file.set_len(0).await?;
+                                file.seek(SeekFrom::Start(0)).await?;
+                                total_bytes = 0;
+                                let fresh_resp = self
+                                    .download_file_stream_from_url_with_range(
+                                        acc, url, file_id, None,
+                                    )
+                                    .await?;
+                                expected_len = fresh_resp.content_length();
+                                current_resp = fresh_resp;
+                                continue;
+                            }
+                            return Err(retry_err);
+                        }
+                    }
+                }
+
+                file.flush().await?;
+                drop(file);
+                tokio::fs::rename(&part_path, target).await?;
+                return Ok(total_bytes);
+            }
+
+            bail!("Streaming download interrupted for file {}: max retries exceeded", file_id)
+        }
+        .await;
+
+        match write_result {
+            Ok(total_bytes) => {
+                guard.disarm();
+                Ok(total_bytes)
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                guard.disarm();
+                Err(e)
+            }
+        }
+    }
+
+    /// Streams a local file to Google Drive via `uploadType=resumable` in fixed 8 MB chunks.
+    /// Strictly guarded by `account.read_only_lock`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_file_resumable(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        parent_id: &str,
+        existing_file_id: Option<&str>,
+        file_name: &str,
+        source_path: &Path,
+    ) -> Result<CloudNode> {
+        let init_url = if let Some(fid) = existing_file_id {
+            self.api_url(&format!(
+                "/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
+                fid
+            ))
+        } else {
+            self.api_url(
+                "/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
+            )
+        };
+        self.upload_file_resumable_to_url(
+            acc,
+            &init_url,
+            drive_id,
+            parent_id,
+            existing_file_id,
+            file_name,
+            source_path,
+            RESUMABLE_UPLOAD_CHUNK_SIZE,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn upload_file_resumable_to_url(
+        &self,
+        acc: &GoogleAccount,
+        init_url: &str,
+        drive_id: &str,
+        parent_id: &str,
+        existing_file_id: Option<&str>,
+        file_name: &str,
+        source_path: &Path,
+        chunk_size: usize,
+    ) -> Result<CloudNode> {
+        if acc.read_only_lock {
+            bail!(
+                "Account '{}' has Read-Only Lock enabled! Disable read_only_lock to upload files to Google Drive.",
+                acc.name
+            );
+        }
+
+        let mut file = tokio::fs::File::open(source_path)
+            .await
+            .with_context(|| format!("Failed to open local file '{}'", source_path.display()))?;
+        let total_size = file.metadata().await?.len();
+        let mime = mime_guess::from_path(file_name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+
+        let client = self.get_transfer_client();
+        let meta_json = if existing_file_id.is_some() {
+            json!({ "name": file_name })
+        } else {
+            json!({ "name": file_name, "parents": [parent_id] })
+        };
+        let init_method_label = if existing_file_id.is_some() {
+            "PATCH"
+        } else {
+            "POST"
+        };
+
+        let mut token = self.get_access_token(acc, false).await?;
+        let mut init_refreshed_auth = false;
+        let mut session_uri_opt: Option<String> = None;
+
+        for attempt in 0..TRANSFER_MAX_RETRIES {
+            self.acquire_rate_slot_for(acc).await;
+            let init_req = if existing_file_id.is_some() {
+                client.patch(init_url)
+            } else {
+                client.post(init_url)
+            };
+            match init_req
+                .bearer_auth(&token)
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .header("X-Upload-Content-Type", &mime)
+                .header("X-Upload-Content-Length", total_size.to_string())
+                .json(&meta_json)
+                .send()
+                .await
+            {
+                Ok(init_resp) => {
+                    let init_status = init_resp.status();
+                    if init_status.is_success() {
+                        let raw_location = init_resp
+                            .headers()
+                            .get(reqwest::header::LOCATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                anyhow!("Resumable upload initiation missing Location header")
+                            })?
+                            .to_string();
+                        let resolved = url::Url::parse(init_url)
+                            .and_then(|base| base.join(&raw_location))
+                            .map(|u| u.to_string())
+                            .unwrap_or(raw_location);
+                        session_uri_opt = Some(resolved);
+                        break;
+                    }
+                    let txt = init_resp.text().await.unwrap_or_default();
+                    if init_status == reqwest::StatusCode::UNAUTHORIZED
+                        && !init_refreshed_auth
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
+                        init_refreshed_auth = true;
+                        crate::metrics::record_gdrive_retry(init_method_label, "401");
+                        token = self.get_access_token(acc, true).await?;
+                        continue;
+                    }
+                    if is_retryable_transfer_status(init_status, &txt)
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
+                        let reason = if init_status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                            "429"
+                        } else if init_status == reqwest::StatusCode::FORBIDDEN {
+                            "403_rate_limit"
+                        } else {
+                            "5xx"
+                        };
+                        crate::metrics::record_gdrive_retry(init_method_label, reason);
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    bail!(
+                        "Resumable upload initiation failed ({}): {}",
+                        init_status,
+                        txt
+                    );
+                }
+                Err(e) => {
+                    if attempt + 1 < TRANSFER_MAX_RETRIES {
+                        crate::metrics::record_gdrive_retry(init_method_label, "network");
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    return Err(anyhow::Error::new(e)
+                        .context("Resumable upload initiation network error"));
+                }
+            }
+        }
+        let session_uri = session_uri_opt
+            .ok_or_else(|| anyhow!("Resumable upload initiation max retries exceeded"))?;
+
+        if total_size == 0 {
+            let mut empty_refreshed_auth = false;
+            for attempt in 0..RESUMABLE_CHUNK_MAX_RETRIES {
+                match client
+                    .put(&session_uri)
+                    .bearer_auth(&token)
+                    .header("Content-Type", &mime)
+                    .header("Content-Length", "0")
+                    .header("Content-Range", "bytes */0")
+                    .body(Vec::<u8>::new())
+                    .send()
+                    .await
+                {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        let txt = resp.text().await.unwrap_or_default();
+                        if status.is_success() {
+                            let val: serde_json::Value = serde_json::from_str(&txt)?;
+                            return Self::parse_file_json(&val, drive_id)
+                                .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+                        }
+                        if status == reqwest::StatusCode::UNAUTHORIZED
+                            && !empty_refreshed_auth
+                            && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
+                        {
+                            empty_refreshed_auth = true;
+                            crate::metrics::record_gdrive_retry("PUT", "401");
+                            token = self.get_access_token(acc, true).await?;
+                            continue;
+                        }
+                        if is_retryable_transfer_status(status, &txt)
+                            && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
+                        {
+                            crate::metrics::record_gdrive_retry("PUT", "empty_retry");
+                            tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                            continue;
+                        }
+                        bail!("Resumable empty file upload failed ({}): {}", status, txt);
+                    }
+                    Err(e) => {
+                        if attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES {
+                            crate::metrics::record_gdrive_retry("PUT", "network");
+                            tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                            continue;
+                        }
+                        return Err(anyhow::Error::new(e)
+                            .context("Resumable empty file upload network error"));
+                    }
+                }
+            }
+            bail!("Resumable empty file upload max retries exceeded");
+        }
+
+        let eff_chunk = chunk_size.max(1);
+        let mut offset: u64 = 0;
+        let mut stall_count: u32 = 0;
+        while offset < total_size {
+            let to_read = (total_size - offset).min(eff_chunk as u64) as usize;
+            let mut chunk = vec![0u8; to_read];
+            let mut filled = 0usize;
+            while filled < to_read {
+                let n = file.read(&mut chunk[filled..]).await?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 {
+                bail!(
+                    "Unexpected EOF while reading '{}' at offset {}/{}",
+                    source_path.display(),
+                    offset,
+                    total_size
+                );
+            }
+            chunk.truncate(filled);
+            let chunk_bytes = axum::body::Bytes::from(chunk);
+
+            let end = offset + filled as u64 - 1;
+            let content_range = format!("bytes {}-{}/{}", offset, end, total_size);
+            let mut chunk_refreshed_auth = false;
+            let mut chunk_progressed = false;
+
+            for chunk_attempt in 0..RESUMABLE_CHUNK_MAX_RETRIES {
+                let send_res = client
+                    .put(&session_uri)
+                    .bearer_auth(&token)
+                    .header("Content-Type", &mime)
+                    .header("Content-Range", &content_range)
+                    .body(chunk_bytes.clone())
+                    .send()
+                    .await;
+
+                match send_res {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status.as_u16() == 308 {
+                            // Per Google Drive resumable upload protocol, a 308 without a
+                            // Range header indicates 0 bytes have been committed so far.
+                            let next_offset = resp
+                                .headers()
+                                .get(reqwest::header::RANGE)
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(parse_resumable_range_next_offset)
+                                .unwrap_or(0);
+                            if next_offset > total_size {
+                                bail!(
+                                    "Resumable upload server reported out-of-bounds offset {} > {}",
+                                    next_offset,
+                                    total_size
+                                );
+                            }
+                            if next_offset <= offset {
+                                stall_count += 1;
+                                if stall_count > RESUMABLE_MAX_STALL_RETRIES {
+                                    bail!(
+                                        "Resumable upload stalled at offset {}/{} (server committed {})",
+                                        offset,
+                                        total_size,
+                                        next_offset
+                                    );
+                                }
+                                tokio::time::sleep(self.transfer_backoff_duration(stall_count - 1))
+                                    .await;
+                            } else {
+                                stall_count = 0;
+                            }
+                            if next_offset != offset + filled as u64 {
+                                file.seek(SeekFrom::Start(next_offset)).await?;
+                            }
+                            offset = next_offset;
+                            chunk_progressed = true;
+                            break;
+                        }
+                        if status.is_success() {
+                            let txt = resp.text().await?;
+                            let val: serde_json::Value = serde_json::from_str(&txt)?;
+                            return Self::parse_file_json(&val, drive_id)
+                                .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+                        }
+                        let txt = resp.text().await.unwrap_or_default();
+                        if status == reqwest::StatusCode::UNAUTHORIZED
+                            && !chunk_refreshed_auth
+                            && chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
+                        {
+                            chunk_refreshed_auth = true;
+                            crate::metrics::record_gdrive_retry("PUT", "401");
+                            token = self.get_access_token(acc, true).await?;
+                            continue;
+                        }
+                        if is_retryable_transfer_status(status, &txt)
+                            && chunk_attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
+                        {
+                            let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                                "429"
+                            } else if status == reqwest::StatusCode::FORBIDDEN {
+                                "403_rate_limit"
+                            } else {
+                                "5xx"
+                            };
+                            crate::metrics::record_gdrive_retry("PUT", reason);
+                            tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
+                            match Self::query_resumable_upload_offset(
+                                &client,
+                                &session_uri,
+                                &token,
+                                total_size,
+                                drive_id,
+                            )
+                            .await
+                            {
+                                ResumableQueryOutcome::Completed(node) => return Ok(node),
+                                ResumableQueryOutcome::CommittedOffset(committed) => {
+                                    if committed > offset {
+                                        stall_count = 0;
+                                        file.seek(SeekFrom::Start(committed)).await?;
+                                        offset = committed;
+                                        chunk_progressed = true;
+                                        break;
+                                    } else if committed < offset {
+                                        stall_count += 1;
+                                        if stall_count > RESUMABLE_MAX_STALL_RETRIES {
+                                            bail!(
+                                                "Resumable upload stalled at offset {}/{} (server rolled back to {})",
+                                                offset,
+                                                total_size,
+                                                committed
+                                            );
+                                        }
+                                        file.seek(SeekFrom::Start(committed)).await?;
+                                        offset = committed;
+                                        chunk_progressed = true;
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                ResumableQueryOutcome::SessionGone(msg) => bail!("{}", msg),
+                                ResumableQueryOutcome::TransientError => continue,
+                            }
+                        }
+                        bail!(
+                            "Resumable upload chunk ({}) failed ({}): {}",
+                            content_range,
+                            status,
+                            txt
+                        );
+                    }
+                    Err(e) => {
+                        if chunk_attempt + 1 >= RESUMABLE_CHUNK_MAX_RETRIES {
+                            return Err(anyhow::Error::new(e).context(format!(
+                                "Resumable upload chunk ({}) network error",
+                                content_range
+                            )));
+                        }
+                        crate::metrics::record_gdrive_retry("PUT", "network");
+                        tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
+                        match Self::query_resumable_upload_offset(
+                            &client,
+                            &session_uri,
+                            &token,
+                            total_size,
+                            drive_id,
+                        )
+                        .await
+                        {
+                            ResumableQueryOutcome::Completed(node) => return Ok(node),
+                            ResumableQueryOutcome::CommittedOffset(committed) => {
+                                if committed > offset {
+                                    stall_count = 0;
+                                    file.seek(SeekFrom::Start(committed)).await?;
+                                    offset = committed;
+                                    chunk_progressed = true;
+                                    break;
+                                } else if committed < offset {
+                                    stall_count += 1;
+                                    if stall_count > RESUMABLE_MAX_STALL_RETRIES {
+                                        bail!(
+                                            "Resumable upload stalled at offset {}/{} (server rolled back to {})",
+                                            offset,
+                                            total_size,
+                                            committed
+                                        );
+                                    }
+                                    file.seek(SeekFrom::Start(committed)).await?;
+                                    offset = committed;
+                                    chunk_progressed = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                            ResumableQueryOutcome::SessionGone(msg) => bail!("{}", msg),
+                            ResumableQueryOutcome::TransientError => continue,
+                        }
+                    }
+                }
+            }
+            if !chunk_progressed {
+                bail!(
+                    "Resumable upload chunk ({}) max retries exceeded",
+                    content_range
+                );
+            }
+        }
+
+        bail!("Resumable upload ended without completion response")
     }
 
     /// Uploads or overwrites a metadata file on Google Drive.

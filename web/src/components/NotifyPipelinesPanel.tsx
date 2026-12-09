@@ -2,16 +2,16 @@ import { useState } from 'react';
 import { Plus, Save, Send, Trash2 } from 'lucide-react';
 import type { AppConfig, OutboundWebhookConfig, WebhookFormat } from '../types';
 import { api } from '../api';
+import { useConfigDraft } from '../hooks/useConfigDraft';
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
+import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import {
   FieldInput,
   FieldSelect,
   FieldTextarea,
   FormRow,
-  HeadersEditor,
   Modal,
   Panel,
-  PathRulesEditor,
-  RegexRulesEditor,
   SecretInput,
   Switch,
   UnderlineTabs,
@@ -25,6 +25,7 @@ import {
   tableThCls,
   textareaCls,
 } from './UiPrimitives';
+import { HeadersEditor, PathRulesEditor, RegexRulesEditor } from './editors/RuleEditors';
 import { getErrorMessage } from '../utils/error';
 
 const VARS = [
@@ -49,16 +50,26 @@ export function NotifyPipelinesPanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState<'telegram' | 'wechat' | 'custom' | 'webhook'>('telegram');
-  const [draft, setDraft] = useState<AppConfig>(() => structuredClone(config));
+  const { draft, setDraft, isDirty, reset, runSave } = useConfigDraft(config);
+  const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
+
+  useUnsavedChangesGuard(isDirty, { label: '消息与 Webhook' });
 
   const [editWh, setEditWh] = useState<{ idx: number; item: OutboundWebhookConfig } | null>(null);
   const [testPath, setTestPath] = useState('/my-drive/动漫/S01E01.strm');
   const [testAction, setTestAction] = useState('create');
 
   const saveAll = async () => {
-    await onSaveConfig(draft);
-    notify('success', '通知配置已保存');
+    setSaving(true);
+    try {
+      await runSave(() => onSaveConfig(draft));
+      notify('success', '通知配置已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const testChannel = async (ch: 'telegram' | 'wechat' | 'custom') => {
@@ -79,11 +90,7 @@ export function NotifyPipelinesPanel({
     if (editWh.idx >= 0) list[editWh.idx] = editWh.item;
     else list.push(editWh.item);
     const next = { ...draft, outbound_webhooks: list };
-    await onSaveConfig(next);
-    const cleanedList = list.map((item) =>
-      item.clear_secret ? { ...item, clear_secret: false } : item
-    );
-    setDraft({ ...draft, outbound_webhooks: cleanedList });
+    await runSave(() => onSaveConfig(next));
     setEditWh(null);
     notify('success', '下游 Webhook 已保存');
   };
@@ -142,8 +149,13 @@ export function NotifyPipelinesPanel({
               >
                 <Send className="h-3.5 w-3.5" /> 测试发送
               </button>
-              <button type="button" onClick={saveAll} className={btnPrimaryCls}>
-                <Save className="h-3.5 w-3.5" /> 保存配置
+              <button
+                type="button"
+                disabled={saving || !isDirty}
+                onClick={saveAll}
+                className={btnPrimaryCls}
+              >
+                <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存配置'}
               </button>
             </div>
           )
@@ -529,8 +541,7 @@ export function NotifyPipelinesPanel({
                           const list = [...draft.outbound_webhooks];
                           list[idx] = { ...wh, enabled: v };
                           const next = { ...draft, outbound_webhooks: list };
-                          setDraft(next);
-                          await onSaveConfig(next);
+                          await runSave(() => onSaveConfig(next));
                         }}
                       />
                     </td>
@@ -559,8 +570,7 @@ export function NotifyPipelinesPanel({
                                 (_, i) => i !== idx
                               ),
                             };
-                            setDraft(next);
-                            await onSaveConfig(next);
+                            await runSave(() => onSaveConfig(next));
                           }}
                           className={btnDangerCls}
                         >
@@ -575,6 +585,14 @@ export function NotifyPipelinesPanel({
           </table>
         </Panel>
       )}
+
+      <UnsavedChangesBar
+        dirty={isDirty}
+        saving={saving}
+        onDiscard={reset}
+        onSave={saveAll}
+        saveLabel="保存配置"
+      />
 
       {editWh && (
         <Modal

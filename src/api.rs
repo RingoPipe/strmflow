@@ -23,9 +23,9 @@ use parking_lot::Mutex;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +56,280 @@ pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_ACTIVE_SESSIONS: usize = 128;
+pub const LOGIN_VERIFY_CONCURRENCY: usize = 4;
+const LOGIN_PER_IP_WINDOW: Duration = Duration::from_secs(300);
+const LOGIN_PER_IP_MAX_FAILURES: usize = 5;
+const LOGIN_BASE_LOCKOUT_SECS: u64 = 15;
+const LOGIN_MAX_LOCKOUT_SECS: u64 = 900;
+const LOGIN_GLOBAL_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_GLOBAL_MAX_FAILURES: usize = 30;
+const LOGIN_GLOBAL_LOCKOUT_SECS: u64 = 30;
+const LOGIN_MAX_TRACKED_IPS: usize = 4096;
+const LOGIN_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+struct LoginAttemptState {
+    failures: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+    last_seen: Instant,
+}
+
+impl LoginAttemptState {
+    fn prune_failures(&mut self, now: Instant, window: Duration) {
+        while let Some(&oldest) = self.failures.front() {
+            if now.saturating_duration_since(oldest) >= window {
+                self.failures.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.locked_until.is_some_and(|until| until <= now) {
+            self.locked_until = None;
+        }
+    }
+
+    fn is_expired(&self, now: Instant, window: Duration) -> bool {
+        let locked = self.locked_until.is_some_and(|until| until > now);
+        if locked {
+            return false;
+        }
+        self.failures
+            .back()
+            .is_none_or(|&latest| now.saturating_duration_since(latest) >= window)
+    }
+}
+
+#[derive(Debug)]
+pub struct LoginRateLimiter {
+    per_ip: HashMap<IpAddr, LoginAttemptState>,
+    global_failures: VecDeque<Instant>,
+    global_locked_until: Option<Instant>,
+    last_pruned: Instant,
+    per_ip_window: Duration,
+    per_ip_max_failures: usize,
+    base_lockout_secs: u64,
+    max_lockout_secs: u64,
+    global_window: Duration,
+    global_max_failures: usize,
+    global_lockout_secs: u64,
+    max_entries: usize,
+    prune_interval: Duration,
+}
+
+impl LoginRateLimiter {
+    pub fn new() -> Self {
+        Self::with_limits(
+            LOGIN_PER_IP_WINDOW,
+            LOGIN_PER_IP_MAX_FAILURES,
+            LOGIN_BASE_LOCKOUT_SECS,
+            LOGIN_MAX_LOCKOUT_SECS,
+            LOGIN_GLOBAL_WINDOW,
+            LOGIN_GLOBAL_MAX_FAILURES,
+            LOGIN_GLOBAL_LOCKOUT_SECS,
+            LOGIN_MAX_TRACKED_IPS,
+            LOGIN_PRUNE_INTERVAL,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_limits(
+        per_ip_window: Duration,
+        per_ip_max_failures: usize,
+        base_lockout_secs: u64,
+        max_lockout_secs: u64,
+        global_window: Duration,
+        global_max_failures: usize,
+        global_lockout_secs: u64,
+        max_entries: usize,
+        prune_interval: Duration,
+    ) -> Self {
+        Self {
+            per_ip: HashMap::new(),
+            global_failures: VecDeque::new(),
+            global_locked_until: None,
+            last_pruned: Instant::now(),
+            per_ip_window,
+            per_ip_max_failures,
+            base_lockout_secs,
+            max_lockout_secs,
+            global_window,
+            global_max_failures,
+            global_lockout_secs,
+            max_entries: max_entries.max(1),
+            prune_interval,
+        }
+    }
+
+    fn remaining_retry_after_secs(until: Instant, now: Instant) -> Option<u64> {
+        if until <= now {
+            return None;
+        }
+        let rem = until.saturating_duration_since(now);
+        let secs = rem.as_secs() + u64::from(rem.subsec_nanos() > 0);
+        Some(secs.max(1))
+    }
+
+    fn prune_global(&mut self, now: Instant) {
+        while let Some(&oldest) = self.global_failures.front() {
+            if now.saturating_duration_since(oldest) >= self.global_window {
+                self.global_failures.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.global_locked_until.is_some_and(|until| until <= now) {
+            self.global_locked_until = None;
+        }
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        let window = self.per_ip_window;
+        self.per_ip.retain(|_, state| {
+            state.prune_failures(now, window);
+            !state.is_expired(now, window)
+        });
+        self.prune_global(now);
+        self.last_pruned = now;
+    }
+
+    fn maybe_prune(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_pruned) >= self.prune_interval {
+            self.prune_expired(now);
+        }
+    }
+
+    fn evict_to_capacity(&mut self, now: Instant, target_cap: usize) {
+        if self.per_ip.len() <= target_cap {
+            return;
+        }
+        self.prune_expired(now);
+        while self.per_ip.len() > target_cap {
+            // Prefer evicting the oldest unlocked entry so distributed noise cannot flush locked IPs.
+            let victim = self
+                .per_ip
+                .iter()
+                .min_by(|(ip_a, state_a), (ip_b, state_b)| {
+                    let locked_a = state_a.locked_until.is_some_and(|u| u > now);
+                    let locked_b = state_b.locked_until.is_some_and(|u| u > now);
+                    locked_a
+                        .cmp(&locked_b)
+                        .then_with(|| state_a.last_seen.cmp(&state_b.last_seen))
+                        .then_with(|| ip_a.cmp(ip_b))
+                })
+                .map(|(ip, _)| *ip);
+            let Some(ip) = victim else {
+                break;
+            };
+            self.per_ip.remove(&ip);
+        }
+    }
+
+    pub fn check_throttled(&mut self, ip: IpAddr, now: Instant) -> Option<u64> {
+        self.maybe_prune(now);
+        self.prune_global(now);
+
+        let global_wait = self
+            .global_locked_until
+            .and_then(|until| Self::remaining_retry_after_secs(until, now));
+
+        let ip_wait = self.per_ip.get_mut(&ip).and_then(|state| {
+            state.prune_failures(now, self.per_ip_window);
+            state
+                .locked_until
+                .and_then(|until| Self::remaining_retry_after_secs(until, now))
+        });
+
+        match (global_wait, ip_wait) {
+            (Some(g), Some(i)) => Some(g.max(i)),
+            (Some(g), None) => Some(g),
+            (None, Some(i)) => Some(i),
+            (None, None) => None,
+        }
+    }
+
+    pub fn record_failure(&mut self, ip: IpAddr, now: Instant) {
+        self.maybe_prune(now);
+        if !self.per_ip.contains_key(&ip) && self.per_ip.len() >= self.max_entries {
+            self.evict_to_capacity(now, self.max_entries.saturating_sub(1));
+        }
+
+        let per_ip_window = self.per_ip_window;
+        let per_ip_max_failures = self.per_ip_max_failures;
+        let base_lockout_secs = self.base_lockout_secs;
+        let max_lockout_secs = self.max_lockout_secs;
+
+        let entry = self.per_ip.entry(ip).or_insert_with(|| LoginAttemptState {
+            failures: VecDeque::new(),
+            locked_until: None,
+            last_seen: now,
+        });
+        entry.prune_failures(now, per_ip_window);
+        entry.failures.push_back(now);
+        entry.last_seen = now;
+
+        if entry.failures.len() >= per_ip_max_failures {
+            let excess = (entry.failures.len() - per_ip_max_failures).min(10) as u32;
+            let lockout_secs = base_lockout_secs
+                .saturating_mul(1u64 << excess)
+                .min(max_lockout_secs);
+            let new_until = now + Duration::from_secs(lockout_secs);
+            entry.locked_until = Some(
+                entry
+                    .locked_until
+                    .map_or(new_until, |existing| existing.max(new_until)),
+            );
+        }
+
+        self.prune_global(now);
+        self.global_failures.push_back(now);
+        if self.global_failures.len() >= self.global_max_failures {
+            let new_global_until = now + Duration::from_secs(self.global_lockout_secs);
+            self.global_locked_until = Some(
+                self.global_locked_until
+                    .map_or(new_global_until, |existing| existing.max(new_global_until)),
+            );
+        }
+    }
+
+    pub fn record_success(&mut self, ip: IpAddr) {
+        self.per_ip.remove(&ip);
+    }
+}
+
+impl Default for LoginRateLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn normalize_peer_ip(connect_info: Option<ConnectInfo<SocketAddr>>) -> IpAddr {
+    match connect_info {
+        Some(ConnectInfo(addr)) => match addr.ip() {
+            IpAddr::V4(v4) => IpAddr::V4(v4),
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(IpAddr::V4)
+                .unwrap_or(IpAddr::V6(v6)),
+        },
+        None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    }
+}
+
+fn login_rate_limited_response(retry_after_secs: u64) -> Response {
+    let retry_after = retry_after_secs.max(1);
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": "Too many login attempts; please try again later",
+            "retry_after_seconds": retry_after
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
 
 #[derive(Debug, Clone)]
 pub struct AuthSession {
@@ -164,6 +438,8 @@ pub struct ApiState {
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
+    pub login_rate_limiter: Arc<Mutex<LoginRateLimiter>>,
+    pub login_verify_semaphore: Arc<tokio::sync::Semaphore>,
     pub metrics_handle: PrometheusHandle,
     pub metrics_overrides: MetricsRuntimeOverrides,
     pub import_root: PathBuf,
@@ -762,22 +1038,63 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
 
 async fn auth_login(
     State(st): State<ApiState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     uri: Uri,
     Json(req): Json<LoginReq>,
-) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    let cfg = st.coord.db.load_config().map_err(|err| {
-        tracing::error!("Failed to load configuration in auth_login: {}", err);
-        err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Authentication configuration unavailable",
-        )
-    })?;
+) -> Response {
+    let peer_ip = normalize_peer_ip(connect_info);
+    if let Some(retry_after) = st
+        .login_rate_limiter
+        .lock()
+        .check_throttled(peer_ip, Instant::now())
+    {
+        return login_rate_limited_response(retry_after);
+    }
+
+    let permit = match Arc::clone(&st.login_verify_semaphore).try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return login_rate_limited_response(1);
+        }
+    };
+
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!("Failed to load configuration in auth_login: {}", err);
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Authentication configuration unavailable",
+            )
+            .into_response();
+        }
+    };
+
     let username_ok = !req.username.is_empty()
         && !cfg.auth.username.is_empty()
         && constant_time_eq(req.username.as_bytes(), cfg.auth.username.as_bytes());
-    let password_ok = verify_password(&req.password, &cfg.auth.password);
+    let candidate_password = req.password;
+    let stored_password = cfg.auth.password.clone();
+    let password_ok = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify_password(&candidate_password, &stored_password)
+    })
+    .await
+    {
+        Ok(ok) => ok,
+        Err(err) => {
+            tracing::error!("Password verification task failed in auth_login: {}", err);
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Authentication verification failed",
+            )
+            .into_response();
+        }
+    };
+
     if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
+        st.login_rate_limiter.lock().record_success(peer_ip);
         let session_token = generate_session_token();
         let now = Utc::now();
         let session = AuthSession {
@@ -809,9 +1126,12 @@ async fn auth_login(
             header::SET_COOKIE,
             build_session_cookie(&session_token, SESSION_TTL_SECS, secure),
         );
-        Ok(resp)
+        resp
     } else {
-        Err(err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误"))
+        st.login_rate_limiter
+            .lock()
+            .record_failure(peer_ip, Instant::now());
+        err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误").into_response()
     }
 }
 
@@ -1128,8 +1448,85 @@ fn merge_preserved_proxy_url(incoming: &str, existing: &str) -> String {
     incoming.to_string()
 }
 
+fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
+    for node in &mut wf.nodes {
+        if let Some(headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut()) {
+            for (k, v) in headers.iter_mut() {
+                if is_sensitive_header_name(k) {
+                    *v = serde_json::Value::String(String::new());
+                }
+            }
+        }
+    }
+}
+
+fn normalized_url_origin(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+fn workflow_node_same_origin(
+    incoming_cfg: &serde_json::Value,
+    existing_cfg: &serde_json::Value,
+) -> bool {
+    let Some(inc_url) = incoming_cfg.get("url").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(prev_url) = existing_cfg.get("url").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    match (normalized_url_origin(inc_url), normalized_url_origin(prev_url)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn merge_preserved_workflow_node_headers(
+    incoming: &mut WorkflowDefinition,
+    existing: &WorkflowDefinition,
+) {
+    for node in &mut incoming.nodes {
+        let Some(prev) = existing.nodes.iter().find(|n| n.id == node.id) else {
+            continue;
+        };
+        if !workflow_node_same_origin(&node.config, &prev.config) {
+            continue;
+        }
+        let Some(prev_headers) = prev.config.get("headers").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(inc_headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut())
+        else {
+            continue;
+        };
+        for (k, v) in inc_headers.iter_mut() {
+            if is_sensitive_header_name(k) && v.as_str().is_some_and(|s| s.trim().is_empty()) {
+                if let Some(prev_val) = prev_headers
+                    .get(k)
+                    .and_then(|ev| ev.as_str())
+                    .or_else(|| {
+                        prev_headers
+                            .iter()
+                            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                            .and_then(|(_, ev)| ev.as_str())
+                    })
+                {
+                    *v = serde_json::Value::String(prev_val.to_string());
+                }
+            }
+        }
+    }
+}
+
 fn redact_workflow(mut wf: WorkflowDefinition) -> WorkflowDefinition {
     wf.webhook_token.clear();
+    redact_workflow_node_headers(&mut wf);
     wf
 }
 
@@ -5548,6 +5945,7 @@ async fn create_workflow(
     wf.updated_at = now;
     st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     st.coord.emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
+    redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
 
@@ -5557,16 +5955,16 @@ async fn update_workflow(
     Json(mut wf): Json<WorkflowDefinition>,
 ) -> ApiResult<WorkflowDefinition> {
     wf.id = id.clone();
+    let existing = st.coord.db.get_workflow(&id).await.map_err(internal_err)?;
     if wf.webhook_token.trim().is_empty() {
-        wf.webhook_token = st
-            .coord
-            .db
-            .get_workflow(&id)
-            .await
-            .map_err(internal_err)?
-            .map(|e| e.webhook_token)
+        wf.webhook_token = existing
+            .as_ref()
+            .map(|e| e.webhook_token.clone())
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    }
+    if let Some(prev_wf) = existing.as_ref() {
+        merge_preserved_workflow_node_headers(&mut wf, prev_wf);
     }
     wf.name = wf.name.trim().to_string();
     if wf.name.is_empty() {
@@ -5597,6 +5995,7 @@ async fn rotate_workflow_token(
         "Workflow",
         format!("已重置工作流 '{}' 的 Webhook 密钥", wf.name),
     );
+    redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
 
@@ -5759,12 +6158,17 @@ async fn fm_add_root(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmAddRootReq>,
 ) -> ApiResult<FileManagerRoot> {
-    let raw_path = req.path.trim();
+    let raw_path = req.path.trim().to_string();
     if raw_path.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    let canon = filemanager::validate_configured_local_root(&st.coord, raw_path, true)
-        .map_err(fm_err)?;
+    let coord = st.coord.clone();
+    let canon = tokio::task::spawn_blocking(move || {
+        filemanager::validate_configured_local_root(&coord, &raw_path, true)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("校验本地根目录任务异常: {}", e)))?
+    .map_err(fm_err)?;
 
     let norm_path = filemanager::path_to_display_slash(&canon);
     let label = if req.name.trim().is_empty() {
@@ -5947,8 +6351,8 @@ async fn fm_raw_file(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmPreviewQuery>,
 ) -> Response {
-    match filemanager::read_raw_bytes(&st.coord, &q).await {
-        Ok((bytes, ctype)) => {
+    match filemanager::open_raw_stream(&st.coord, &q).await {
+        Ok((body, ctype)) => {
             let is_raster = is_safe_raster_image_content_type(&ctype);
             let mut resp = (
                 [
@@ -5957,7 +6361,7 @@ async fn fm_raw_file(
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                     (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
                 ],
-                bytes,
+                body,
             )
                 .into_response();
             if !is_raster {
@@ -6312,6 +6716,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -6806,6 +7214,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -6996,6 +7408,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: import_root2,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7071,6 +7487,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
             metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
@@ -8090,6 +8510,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -9415,6 +9839,413 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_redact_workflow_node_headers_and_non_object_edge_cases() {
+        let now = Utc::now();
+        let wf = WorkflowDefinition {
+            id: "wf-unit-redact".into(),
+            name: "Unit Redact".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: "INERT_UNIT_WEBHOOK_TOKEN".into(),
+            nodes: vec![
+                WorkflowNode {
+                    id: "n-http".into(),
+                    kind: "http_request".into(),
+                    label: "HTTP".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    config: json!({
+                        "url": "https://api.example.com/hook",
+                        "method": "POST",
+                        "headers": {
+                            "Authorization": "Bearer inert-secret-marker",
+                            "X-Api-Key": "inert-apikey-marker",
+                            "Content-Type": "application/json",
+                            "X-Custom-Token": 12345
+                        }
+                    }),
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+                WorkflowNode {
+                    id: "n-non-obj-headers".into(),
+                    kind: "http_request".into(),
+                    label: "Malformed Headers".into(),
+                    x: 100.0,
+                    y: 0.0,
+                    config: json!({
+                        "url": "https://api.example.com/other",
+                        "headers": "not-an-object"
+                    }),
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+                WorkflowNode {
+                    id: "n-non-obj-config".into(),
+                    kind: "trigger_manual".into(),
+                    label: "Manual".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    config: serde_json::Value::Null,
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+            ],
+            edges: vec![],
+            created_at: now,
+            updated_at: now,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let redacted = redact_workflow(wf);
+        assert!(redacted.webhook_token.is_empty());
+        let hdrs = redacted.nodes[0].config["headers"].as_object().unwrap();
+        assert_eq!(hdrs.get("Authorization").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(hdrs.get("X-Api-Key").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(
+            hdrs.get("X-Custom-Token").and_then(|v| v.as_str()),
+            Some("")
+        );
+        assert_eq!(
+            hdrs.get("Content-Type").and_then(|v| v.as_str()),
+            Some("application/json")
+        );
+        assert_eq!(
+            redacted.nodes[1].config["headers"].as_str(),
+            Some("not-an-object")
+        );
+        assert!(redacted.nodes[2].config.is_null());
+    }
+
+    #[test]
+    fn test_merge_preserved_workflow_node_headers_origin_boundaries() {
+        let now = Utc::now();
+        let make_wf = |url: &str, headers: serde_json::Value| WorkflowDefinition {
+            id: "wf-origin-test".into(),
+            name: "Origin Test".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![WorkflowNode {
+                id: "n-http".into(),
+                kind: "http_request".into(),
+                label: "HTTP".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({ "url": url, "headers": headers }),
+                on_error: WorkflowErrorPolicy::Stop,
+            }],
+            edges: vec![],
+            created_at: now,
+            updated_at: now,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let existing = make_wf(
+            "https://api.example.com/v1/hook",
+            json!({
+                "Authorization": "Bearer inert-secret",
+                "X-Api-Key": "inert-key",
+                "Content-Type": "application/json"
+            }),
+        );
+
+        // Scheme change (https -> http) must NOT preserve
+        let mut scheme_changed = make_wf(
+            "http://api.example.com/v1/hook",
+            json!({ "Authorization": "", "X-Api-Key": "" }),
+        );
+        merge_preserved_workflow_node_headers(&mut scheme_changed, &existing);
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["Authorization"], "");
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+        // Port change (:443 -> :8443) must NOT preserve
+        let mut port_changed = make_wf(
+            "https://api.example.com:8443/v1/hook",
+            json!({ "Authorization": "", "X-Api-Key": "" }),
+        );
+        merge_preserved_workflow_node_headers(&mut port_changed, &existing);
+        assert_eq!(port_changed.nodes[0].config["headers"]["Authorization"], "");
+        assert_eq!(port_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+        // Same origin with explicit overwrite keeps the new value and ignores non-string values
+        let mut overwritten = make_wf(
+            "https://api.example.com:443/v2/hook",
+            json!({
+                "Authorization": "Bearer new-secret",
+                "x-api-key": "",
+                "X-Secret-Num": 42
+            }),
+        );
+        merge_preserved_workflow_node_headers(&mut overwritten, &existing);
+        assert_eq!(
+            overwritten.nodes[0].config["headers"]["Authorization"],
+            "Bearer new-secret"
+        );
+        assert_eq!(
+            overwritten.nodes[0].config["headers"]["x-api-key"],
+            "inert-key"
+        );
+        assert_eq!(overwritten.nodes[0].config["headers"]["X-Secret-Num"], 42);
+    }
+
+    #[tokio::test]
+    async fn test_workflow_http_headers_redaction_and_same_origin_preservation() {
+        use axum::body::to_bytes;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut init_cfg = AppConfig::default();
+        init_cfg.auth.enabled = true;
+        init_cfg.auth.api_token = "test-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &init_cfg);
+        let app = build_router(state.clone());
+
+        let auth_marker = "Bearer inert-secret-marker";
+        let apikey_marker = "inert-apikey-marker";
+        let webhook_token_marker = "INERT_WF_HTTP_TOKEN_MARKER";
+
+        let wf_payload = json!({
+            "id": "wf-hdr-sec",
+            "name": "HTTP Header Redaction Workflow",
+            "description": "",
+            "enabled": true,
+            "webhook_token": webhook_token_marker,
+            "nodes": [
+                {
+                    "id": "n-trigger",
+                    "kind": "trigger_webhook",
+                    "label": "Webhook",
+                    "x": 0.0,
+                    "y": 0.0,
+                    "config": {},
+                    "on_error": "stop"
+                },
+                {
+                    "id": "n-http",
+                    "kind": "http_request",
+                    "label": "Call API",
+                    "x": 200.0,
+                    "y": 0.0,
+                    "config": {
+                        "url": "https://api.example.com/v1/notify",
+                        "method": "POST",
+                        "headers": {
+                            "Authorization": auth_marker,
+                            "X-Api-Key": apikey_marker,
+                            "Content-Type": "application/json"
+                        }
+                    },
+                    "on_error": "stop"
+                }
+            ],
+            "edges": [{
+                "id": "e1",
+                "source": "n-trigger",
+                "source_port": "out",
+                "target": "n-http"
+            }]
+        });
+
+        // 1. POST /api/workflows returns one-time webhook_token but redacts sensitive HTTP headers
+        let create_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&wf_payload).unwrap()))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_body = String::from_utf8(
+            to_bytes(create_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!create_body.contains(auth_marker));
+        assert!(!create_body.contains(apikey_marker));
+        let created: WorkflowDefinition = serde_json::from_str(&create_body).unwrap();
+        assert_eq!(created.webhook_token, webhook_token_marker);
+        assert_eq!(created.nodes[1].config["headers"]["Authorization"], "");
+        assert_eq!(created.nodes[1].config["headers"]["X-Api-Key"], "");
+        assert_eq!(
+            created.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // Verify persisted workflow in DB still stores full secrets
+        let stored_after_create = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_after_create.nodes[1].config["headers"]["Authorization"],
+            auth_marker
+        );
+        assert_eq!(
+            stored_after_create.nodes[1].config["headers"]["X-Api-Key"],
+            apikey_marker
+        );
+
+        // 2. GET /api/workflows redacts webhook_token and sensitive HTTP headers while keeping Content-Type
+        let list_req = Request::builder()
+            .method("GET")
+            .uri("/api/workflows")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let list_resp = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_body = String::from_utf8(
+            to_bytes(list_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!list_body.contains(auth_marker));
+        assert!(!list_body.contains(apikey_marker));
+        assert!(!list_body.contains(webhook_token_marker));
+        let listed: Vec<WorkflowDefinition> = serde_json::from_str(&list_body).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].nodes[1].config["headers"]["Authorization"], "");
+        assert_eq!(listed[0].nodes[1].config["headers"]["X-Api-Key"], "");
+        assert_eq!(
+            listed[0].nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // 3. PUT /api/workflows/:id on the SAME normalized origin (explicit :443, different path,
+        //    mixed-case header keys) preserves blank sensitive headers in DB and redacts response
+        let mut same_origin_edit = listed[0].clone();
+        same_origin_edit.nodes[1].config = json!({
+            "url": "HTTPS://API.EXAMPLE.COM:443/v2/notify?ok=1",
+            "method": "POST",
+            "headers": {
+                "authorization": "",
+                "x-api-key": "   ",
+                "Content-Type": "application/json"
+            }
+        });
+        let same_upd_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-hdr-sec")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&same_origin_edit).unwrap()))
+            .unwrap();
+        let same_upd_resp = app.clone().oneshot(same_upd_req).await.unwrap();
+        assert_eq!(same_upd_resp.status(), StatusCode::OK);
+        let same_upd_body = String::from_utf8(
+            to_bytes(same_upd_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!same_upd_body.contains(auth_marker));
+        assert!(!same_upd_body.contains(apikey_marker));
+        let same_upd_wf: WorkflowDefinition = serde_json::from_str(&same_upd_body).unwrap();
+        assert!(same_upd_wf.webhook_token.is_empty());
+        assert_eq!(same_upd_wf.nodes[1].config["headers"]["authorization"], "");
+        assert_eq!(same_upd_wf.nodes[1].config["headers"]["x-api-key"], "");
+        assert_eq!(
+            same_upd_wf.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        let stored_same_origin = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_same_origin.nodes[1].config["headers"]["authorization"],
+            auth_marker
+        );
+        assert_eq!(
+            stored_same_origin.nodes[1].config["headers"]["x-api-key"],
+            apikey_marker
+        );
+
+        // 4. POST /api/workflows/:id/rotate-token returns new webhook_token while redacting sensitive headers
+        let rot_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-hdr-sec/rotate-token")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let rot_resp = app.clone().oneshot(rot_req).await.unwrap();
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rot_body = String::from_utf8(
+            to_bytes(rot_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!rot_body.contains(auth_marker));
+        assert!(!rot_body.contains(apikey_marker));
+        let rotated: WorkflowDefinition = serde_json::from_str(&rot_body).unwrap();
+        assert!(!rotated.webhook_token.is_empty());
+        assert_ne!(rotated.webhook_token, webhook_token_marker);
+        assert_eq!(rotated.nodes[1].config["headers"]["authorization"], "");
+        assert_eq!(rotated.nodes[1].config["headers"]["x-api-key"], "");
+        assert_eq!(
+            rotated.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // 5. PUT /api/workflows/:id with a CHANGED origin (different host) must NOT preserve stored secrets
+        let mut cross_origin_edit = rotated.clone();
+        cross_origin_edit.webhook_token.clear();
+        cross_origin_edit.nodes[1].config = json!({
+            "url": "https://attacker.example.net/v2/notify",
+            "method": "POST",
+            "headers": {
+                "Authorization": "",
+                "X-Api-Key": "",
+                "Content-Type": "application/json"
+            }
+        });
+        let cross_upd_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-hdr-sec")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&cross_origin_edit).unwrap()))
+            .unwrap();
+        let cross_upd_resp = app.clone().oneshot(cross_upd_req).await.unwrap();
+        assert_eq!(cross_upd_resp.status(), StatusCode::OK);
+
+        let stored_cross_origin = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["Authorization"],
+            ""
+        );
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["X-Api-Key"],
+            ""
+        );
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+    }
+
     #[tokio::test]
     async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
         use tower::ServiceExt;
@@ -10424,6 +11255,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: tmp.path().to_path_buf(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -10515,6 +11350,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: data_dir.clone(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -10688,6 +11527,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: rel_data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -10767,6 +11610,10 @@ mod tests {
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11920,6 +12767,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12057,6 +12908,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12158,6 +13013,10 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -13838,5 +14697,295 @@ mod tests {
         assert_eq!(png_preview_json["preview_kind"], "image");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_login_rate_limiter_per_ip_backoff_and_reset() {
+        let mut limiter = LoginRateLimiter::with_limits(
+            Duration::from_secs(300),
+            3,
+            15,
+            120,
+            Duration::from_secs(60),
+            50,
+            30,
+            16,
+            Duration::from_secs(60),
+        );
+        let base = Instant::now();
+        let ip_a = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+        let ip_b = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 11));
+
+        // First two failures do not trigger lockout.
+        assert_eq!(limiter.check_throttled(ip_a, base), None);
+        limiter.record_failure(ip_a, base);
+        assert_eq!(limiter.check_throttled(ip_a, base), None);
+        limiter.record_failure(ip_a, base + Duration::from_secs(1));
+        assert_eq!(
+            limiter.check_throttled(ip_a, base + Duration::from_secs(1)),
+            None
+        );
+
+        // 3rd failure triggers 15s lockout.
+        let t_lock = base + Duration::from_secs(2);
+        limiter.record_failure(ip_a, t_lock);
+        assert_eq!(limiter.check_throttled(ip_a, t_lock), Some(15));
+        assert_eq!(
+            limiter.check_throttled(ip_a, t_lock + Duration::from_millis(9_500)),
+            Some(6)
+        );
+        // Other IP is unaffected.
+        assert_eq!(limiter.check_throttled(ip_b, t_lock), None);
+
+        // After 15s lockout expires, a 4th failure within the sliding window doubles lockout to 30s.
+        let t_after_first = t_lock + Duration::from_secs(15);
+        assert_eq!(limiter.check_throttled(ip_a, t_after_first), None);
+        limiter.record_failure(ip_a, t_after_first);
+        assert_eq!(limiter.check_throttled(ip_a, t_after_first), Some(30));
+
+        // Recording a failure for ip_b, then success for ip_a only clears ip_a.
+        limiter.record_failure(ip_b, t_after_first);
+        limiter.record_success(ip_a);
+        assert_eq!(limiter.check_throttled(ip_a, t_after_first), None);
+        assert!(limiter.per_ip.contains_key(&ip_b));
+    }
+
+    #[test]
+    fn test_login_rate_limiter_global_limit_and_memory_bounds() {
+        let mut limiter = LoginRateLimiter::with_limits(
+            Duration::from_secs(30),
+            5,
+            15,
+            120,
+            Duration::from_secs(60),
+            4,
+            25,
+            3,
+            Duration::from_secs(10),
+        );
+        let base = Instant::now();
+
+        // Distributed failures across 6 distinct IPs must respect max_entries = 3 and trigger global lockout at 4.
+        for idx in 1..=6u8 {
+            let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, idx));
+            limiter.record_failure(ip, base + Duration::from_millis(u64::from(idx) * 10));
+            assert!(
+                limiter.per_ip.len() <= 3,
+                "per_ip map exceeded max_entries cap: {}",
+                limiter.per_ip.len()
+            );
+        }
+
+        let unseen_ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 99));
+        let wait = limiter.check_throttled(unseen_ip, base + Duration::from_secs(1));
+        assert!(
+            wait.is_some_and(|secs| secs >= 24 && secs <= 25),
+            "expected global lockout Retry-After near 25s, got {:?}",
+            wait
+        );
+
+        // Advancing past both per-IP window, global window, and prune interval clears all expired entries.
+        let t_expired = base + Duration::from_secs(65);
+        assert_eq!(limiter.check_throttled(unseen_ip, t_expired), None);
+        assert!(limiter.per_ip.is_empty());
+        assert!(limiter.global_failures.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_rate_limit_429_retry_after_and_ignores_xff() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("RateLimitSecret-001!");
+        cfg.auth.api_token = "rate-limit-token-001".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let peer_a = SocketAddr::from(([203, 0, 113, 10], 40000));
+        for attempt in 0..LOGIN_PER_IP_MAX_FAILURES {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                // Spoof a different X-Forwarded-For on every attempt; must be ignored.
+                .header("x-forwarded-for", format!("10.0.0.{}", attempt + 1))
+                .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer_a));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "attempt {} should return 401 before lockout",
+                attempt + 1
+            );
+        }
+
+        // Next attempt from the same peer IP (even with a new X-Forwarded-For) must be rejected with 429 + Retry-After.
+        let mut throttled_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "10.0.0.250")
+            .body(Body::from(
+                r#"{"username":"admin","password":"RateLimitSecret-001!"}"#,
+            ))
+            .unwrap();
+        throttled_req.extensions_mut().insert(ConnectInfo(peer_a));
+        let throttled_resp = app.clone().oneshot(throttled_req).await.unwrap();
+        assert_eq!(throttled_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_after: u64 = throttled_resp
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse().ok())
+            .expect("429 response must include numeric Retry-After header");
+        assert!(retry_after >= 1);
+
+        // A different peer IP is not blocked by peer_a's per-IP lockout.
+        let peer_b = SocketAddr::from(([198, 51, 100, 20], 40001));
+        let mut other_ip_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"RateLimitSecret-001!"}"#,
+            ))
+            .unwrap();
+        other_ip_req.extensions_mut().insert(ConnectInfo(peer_b));
+        let other_resp = app.clone().oneshot(other_ip_req).await.unwrap();
+        assert_eq!(other_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_valid_login_resets_failure_counter() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("ResetCounterSecret-002!");
+        cfg.auth.api_token = "reset-counter-token-002".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let peer = SocketAddr::from(([203, 0, 113, 11], 41000));
+        // Fail (max - 1) times -> still allowed to authenticate.
+        for _ in 0..(LOGIN_PER_IP_MAX_FAILURES - 1) {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // Valid login succeeds and resets the peer's failure counter.
+        let mut ok_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"ResetCounterSecret-002!"}"#,
+            ))
+            .unwrap();
+        ok_req.extensions_mut().insert(ConnectInfo(peer));
+        let ok_resp = app.clone().oneshot(ok_req).await.unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert!(ok_resp.headers().contains_key(header::SET_COOKIE));
+
+        // Peer gets a fresh window of failures before hitting 429.
+        for attempt in 0..LOGIN_PER_IP_MAX_FAILURES {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer));
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "post-reset failure {} should return 401",
+                attempt + 1
+            );
+        }
+
+        let mut locked_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"username":"admin","password":"wrong"}"#))
+            .unwrap();
+        locked_req.extensions_mut().insert(ConnectInfo(peer));
+        let locked_resp = app.clone().oneshot(locked_req).await.unwrap();
+        assert_eq!(locked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(locked_resp.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_saturated_concurrency_returns_429_without_blocking() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("SemaphoreSecret-003!");
+        cfg.auth.api_token = "semaphore-token-003".to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let sem = Arc::clone(&state.login_verify_semaphore);
+        let app = build_router(state);
+
+        // Saturate all login verification permits.
+        let held_permits = sem
+            .acquire_many_owned(LOGIN_VERIFY_CONCURRENCY as u32)
+            .await
+            .expect("acquire all login_verify_semaphore permits");
+
+        let peer = SocketAddr::from(([203, 0, 113, 12], 42000));
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"SemaphoreSecret-003!"}"#,
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+
+        let resp = tokio::time::timeout(Duration::from_secs(2), app.clone().oneshot(req))
+            .await
+            .expect("saturated login must return 429 immediately without blocking")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+
+        // Releasing permits allows login to proceed normally.
+        drop(held_permits);
+        let mut retry_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"username":"admin","password":"SemaphoreSecret-003!"}"#,
+            ))
+            .unwrap();
+        retry_req.extensions_mut().insert(ConnectInfo(peer));
+        let retry_resp = app.oneshot(retry_req).await.unwrap();
+        assert_eq!(retry_resp.status(), StatusCode::OK);
     }
 }
