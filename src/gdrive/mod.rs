@@ -244,8 +244,6 @@ impl GoogleDriveHub {
         Ok(())
     }
 
-    /// Per-account independent QPS rate slot (so N accounts in a pool scale throughput cleanly).
-
     pub fn invalidate_account_cache(&self, account_id: &str) {
         let mut guard = self.state.lock();
         guard.tokens.remove(account_id);
@@ -1572,25 +1570,25 @@ mod tests {
         assert!(dl_err.to_string().contains("号池内无可用账号"));
 
         let trash_err = hub
-            .trash_file_pooled(&[ro.clone()], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
+            .trash_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
             .await
             .expect_err("read-only account must be skipped for trash_file_pooled");
         assert!(trash_err.to_string().contains("无可用可写账号执行回收操作"));
 
         let rename_err = hub
-            .rename_file_pooled(&[ro.clone()], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "n")
+            .rename_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "n")
             .await
             .expect_err("read-only account must be skipped for rename_file_pooled");
         assert!(rename_err.to_string().contains("无可用可写账号执行改名操作"));
 
         let move_err = hub
-            .move_file_parent_pooled(&[ro.clone()], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "p0", "p1")
+            .move_file_parent_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "p0", "p1")
             .await
             .expect_err("read-only account must be skipped for move_file_parent_pooled");
         assert!(move_err.to_string().contains("无可用可写账号执行移动操作"));
 
         let upload_err = hub
-            .upload_metadata_file_pooled(&[ro], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "p0", None, "a.nfo", b"hi")
+            .upload_metadata_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "p0", None, "a.nfo", b"hi")
             .await
             .expect_err("read-only account must be skipped for upload_metadata_file_pooled");
         assert!(upload_err.to_string().contains("无可用可写账号执行元数据上传"));

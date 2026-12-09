@@ -521,6 +521,7 @@ impl GoogleDriveHub {
     /// Decouples stream count from carrier size: even a single-account Shared Drive carrier
     /// can execute multi-stream sharded pulls (recommended cap 16 streams, override up to 36),
     /// while multi-account pools scale cleanly up to `min(N*8, P*200, 512)` streams.
+    #[allow(clippy::too_many_arguments)]
     pub async fn pull_full_drive_tree_pooled<F, L>(
         &self,
         primary_acc: &GoogleAccount,
@@ -551,7 +552,6 @@ impl GoogleDriveHub {
         } else {
             recommended_tree_stream_cap(n_accounts, n_projects)
         };
-
         let effective_initial = if plan.calibrate {
             plan.fixed_workers.max(2).min(stream_cap).max(1)
         } else {
@@ -565,19 +565,16 @@ impl GoogleDriveHub {
             || drive_id == "root"
         {
             let acc = active_pool.first().unwrap_or(primary_acc);
-            let ctrl_ref = control.as_deref();
-            let res = self
-                .pull_full_drive_tree_controlled(acc, drive_id, is_team_drive, ctrl_ref, |p, n| {
-                    on_progress(p, n, 1, false);
-                })
-                .await?;
-            return Ok(res.map(|(tok, nodes)| PooledPullResult {
-                start_token: tok,
-                nodes,
-                used_workers: 1,
-                calibrated_workers: if plan.calibrate { Some(1) } else { None },
-                calibration_finalized: true,
-            }));
+            return self
+                .pull_single_stream_fallback(
+                    acc,
+                    drive_id,
+                    is_team_drive,
+                    control.as_deref(),
+                    plan.calibrate,
+                    on_progress,
+                )
+                .await;
         }
 
         if let Some(ref ctrl) = control {
@@ -586,17 +583,124 @@ impl GoogleDriveHub {
             }
         }
 
-        // Capture startPageToken via healthy carrier account (preferring active pool with failover so
-        // an expired primary OAuth token never blocks a drive backed by healthy SA pool accounts).
+        let (start_token, probe_acc) = self
+            .probe_start_page_token_pooled(
+                primary_acc,
+                &active_pool,
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                is_team_drive,
+            )
+            .await?;
+
+        let Some((lo, shards)) = self
+            .init_sharded_pull_shards(
+                &probe_acc,
+                drive_id,
+                is_team_drive,
+                plan.calibrate,
+                effective_initial,
+            )
+            .await
+        else {
+            return self
+                .pull_single_stream_fallback(
+                    &probe_acc,
+                    drive_id,
+                    is_team_drive,
+                    control.as_deref(),
+                    plan.calibrate,
+                    on_progress,
+                )
+                .await;
+        };
+
+        let runtime = Arc::new(ShardedPullRuntime::new(
+            self.clone(),
+            active_pool,
+            shards,
+            effective_initial,
+            plan.calibrate,
+            pool_key.to_string(),
+            drive_id.to_string(),
+            is_team_drive,
+            strategy,
+            cooldown_base_secs,
+            lo,
+            control,
+            Arc::new(on_progress),
+            Arc::new(on_calibration_log),
+        ));
+
+        let pull_started = Instant::now();
+        for idx in 0..effective_initial {
+            runtime.spawn_worker(idx);
+        }
+
+        let calibrator_state = Arc::new(Mutex::new(RampUpCalibrator::new_with_start(
+            effective_initial,
+            stream_cap,
+        )));
+        let supervisor_handle = if plan.calibrate && stream_cap > effective_initial {
+            Some(runtime.spawn_calibration_supervisor(calibrator_state.clone(), effective_initial))
+        } else {
+            None
+        };
+
+        runtime.drain_workers(supervisor_handle).await;
+        runtime.finalize_pull_result(start_token, &calibrator_state, plan.calibrate, pull_started)
+    }
+
+    async fn pull_single_stream_fallback<F>(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        control: Option<&crate::engine::JobControl>,
+        calibrate: bool,
+        on_progress: F,
+    ) -> Result<Option<PooledPullResult>>
+    where
+        F: Fn(usize, usize, usize, bool) + Send + Sync + 'static,
+    {
+        let res = self
+            .pull_full_drive_tree_controlled(acc, drive_id, is_team_drive, control, |p, n| {
+                on_progress(p, n, 1, false);
+            })
+            .await?;
+        Ok(res.map(|(tok, nodes)| PooledPullResult {
+            start_token: tok,
+            nodes,
+            used_workers: 1,
+            calibrated_workers: if calibrate { Some(1) } else { None },
+            calibration_finalized: true,
+        }))
+    }
+
+    /// Captures `startPageToken` via a healthy carrier account, preferring the active pool with failover
+    /// so an expired primary OAuth token never blocks a drive backed by healthy SA pool accounts.
+    #[allow(clippy::too_many_arguments)]
+    async fn probe_start_page_token_pooled(
+        &self,
+        primary_acc: &GoogleAccount,
+        active_pool: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        is_team_drive: bool,
+    ) -> Result<(String, GoogleAccount)> {
         let mut tried_probe_ids = HashSet::new();
-        let mut start_token_opt: Option<(String, GoogleAccount)> = None;
         let mut last_probe_err: Option<anyhow::Error> = None;
         let max_probe_attempts = active_pool.len().clamp(1, 8);
+
         for _ in 0..max_probe_attempts {
             let Some(cand) = self.select_from_pool(
                 pool_key,
                 strategy,
-                &active_pool,
+                active_pool,
                 drive_id,
                 &tried_probe_ids,
                 false,
@@ -611,8 +715,7 @@ impl GoogleDriveHub {
             {
                 Ok(tok) => {
                     call_guard.mark_success();
-                    start_token_opt = Some((tok, cand));
-                    break;
+                    return Ok((tok, cand));
                 }
                 Err(e) => {
                     let msg = e.to_string();
@@ -623,463 +726,461 @@ impl GoogleDriveHub {
                 }
             }
         }
-        let (start_token, probe_acc) = match start_token_opt {
-            Some(pair) => pair,
-            None => {
-                // Final fallback to primary_acc if it wasn't already tried in active_pool
-                if !tried_probe_ids.contains(&primary_acc.id) {
-                    let tok = self
-                        .get_start_page_token(primary_acc, drive_id, is_team_drive)
-                        .await?;
-                    (tok, primary_acc.clone())
-                } else {
-                    return Err(last_probe_err.unwrap_or_else(|| {
-                        anyhow!("号池内暂无可用账号获取 startPageToken，请检查账号授权状态")
-                    }));
-                }
-            }
-        };
 
-        // Probe oldest & newest modifiedTime using the verified healthy carrier account
-        let min_ts = self
-            .probe_drive_modified_time(&probe_acc, drive_id, is_team_drive, true)
-            .await
-            .ok()
-            .flatten();
-        let max_ts = self
-            .probe_drive_modified_time(&probe_acc, drive_id, is_team_drive, false)
-            .await
-            .ok()
-            .flatten();
-
-        let (Some(lo), Some(hi)) = (min_ts, max_ts) else {
-            let ctrl_ref = control.as_deref();
-            let res = self
-                .pull_full_drive_tree_controlled(
-                    &probe_acc,
-                    drive_id,
-                    is_team_drive,
-                    ctrl_ref,
-                    |p, n| on_progress(p, n, 1, false),
-                )
+        if !tried_probe_ids.contains(&primary_acc.id) {
+            let tok = self
+                .get_start_page_token(primary_acc, drive_id, is_team_drive)
                 .await?;
-            return Ok(res.map(|(tok, nodes)| PooledPullResult {
-                start_token: tok,
-                nodes,
-                used_workers: 1,
-                calibrated_workers: if plan.calibrate { Some(1) } else { None },
-                calibration_finalized: true,
-            }));
-        };
+            return Ok((tok, primary_acc.clone()));
+        }
+        Err(last_probe_err.unwrap_or_else(|| {
+            anyhow!("号池内暂无可用账号获取 startPageToken，请检查账号授权状态")
+        }))
+    }
 
-        let init_shard_count = if plan.calibrate {
+    async fn init_sharded_pull_shards(
+        &self,
+        probe_acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        calibrate: bool,
+        effective_initial: usize,
+    ) -> Option<(i64, Vec<TimeShard>)> {
+        let min_ts = self
+            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, true)
+            .await
+            .ok()
+            .flatten()?;
+        let max_ts = self
+            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, false)
+            .await
+            .ok()
+            .flatten()?;
+        let init_shard_count = if calibrate {
             (effective_initial * 3).clamp(6, 64)
         } else {
             (effective_initial * 2).clamp(2, 512)
         };
-        let shards = Self::build_time_shards(lo, hi, init_shard_count);
+        let shards = Self::build_time_shards(min_ts, max_ts, init_shard_count);
         if shards.len() <= 1 {
-            let ctrl_ref = control.as_deref();
-            let res = self
-                .pull_full_drive_tree_controlled(
-                    &probe_acc,
-                    drive_id,
-                    is_team_drive,
-                    ctrl_ref,
-                    |p, n| on_progress(p, n, 1, false),
-                )
-                .await?;
-            return Ok(res.map(|(tok, nodes)| PooledPullResult {
-                start_token: tok,
-                nodes,
-                used_workers: 1,
-                calibrated_workers: if plan.calibrate { Some(1) } else { None },
-                calibration_finalized: true,
-            }));
+            return None;
         }
+        Some((min_ts, shards))
+    }
+}
 
+type ShardedProgressCb = Arc<dyn Fn(usize, usize, usize, bool) + Send + Sync>;
+type CalibrationLogCb = Arc<dyn Fn(String) + Send + Sync>;
+
+struct ShardedPullRuntime {
+    hub: GoogleDriveHub,
+    queue: Arc<Mutex<VecDeque<TimeShard>>>,
+    active_workers: Arc<AtomicUsize>,
+    target_workers: Arc<AtomicUsize>,
+    calibrating_flag: Arc<AtomicBool>,
+    done_flag: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+    done_notify: Arc<tokio::sync::Notify>,
+    collected: Arc<Mutex<HashMap<String, CloudNode>>>,
+    pages_counter: Arc<AtomicUsize>,
+    nodes_counter: Arc<AtomicUsize>,
+    rate_limit_counter: Arc<AtomicUsize>,
+    progress_cb: ShardedProgressCb,
+    log_cb: CalibrationLogCb,
+    pool_accounts: Vec<GoogleAccount>,
+    control: Option<Arc<crate::engine::JobControl>>,
+    first_err: Mutex<Option<anyhow::Error>>,
+    cancelled_flag: AtomicBool,
+    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pool_key: String,
+    drive_id: String,
+    is_team_drive: bool,
+    strategy: PoolScheduleStrategy,
+    cooldown_base_secs: u64,
+    lo_hint: i64,
+}
+
+impl ShardedPullRuntime {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        hub: GoogleDriveHub,
+        pool_accounts: Vec<GoogleAccount>,
+        shards: Vec<TimeShard>,
+        effective_initial: usize,
+        calibrate: bool,
+        pool_key: String,
+        drive_id: String,
+        is_team_drive: bool,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        lo_hint: i64,
+        control: Option<Arc<crate::engine::JobControl>>,
+        progress_cb: ShardedProgressCb,
+        log_cb: CalibrationLogCb,
+    ) -> Self {
         // Load newest shards first so workers hit dense recent regions immediately and
         // can work-steal/bisect while sparse older shards finish in parallel.
-        let queue = Arc::new(Mutex::new(VecDeque::from(
-            shards.into_iter().rev().collect::<Vec<_>>(),
-        )));
-        let active_workers = Arc::new(AtomicUsize::new(0));
-        let target_workers = Arc::new(AtomicUsize::new(effective_initial));
-        let calibrating_flag = Arc::new(std::sync::atomic::AtomicBool::new(plan.calibrate));
-        let done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let notify = Arc::new(tokio::sync::Notify::new());
-        let done_notify = Arc::new(tokio::sync::Notify::new());
-        let collected = Arc::new(Mutex::new(HashMap::<String, CloudNode>::new()));
-        let pages_counter = Arc::new(AtomicUsize::new(0));
-        let nodes_counter = Arc::new(AtomicUsize::new(0));
-        let rate_limit_counter = Arc::new(AtomicUsize::new(0));
-        let progress_cb: Arc<dyn Fn(usize, usize, usize, bool) + Send + Sync> = Arc::new(on_progress);
-        let log_cb: Arc<dyn Fn(String) + Send + Sync> = Arc::new(on_calibration_log);
-        let pool_accounts_arc = Arc::new(active_pool);
-        let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
-        let cancelled_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let handles: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let queue = VecDeque::from(shards.into_iter().rev().collect::<Vec<_>>());
+        Self {
+            hub,
+            queue: Arc::new(Mutex::new(queue)),
+            active_workers: Arc::new(AtomicUsize::new(0)),
+            target_workers: Arc::new(AtomicUsize::new(effective_initial)),
+            calibrating_flag: Arc::new(AtomicBool::new(calibrate)),
+            done_flag: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            done_notify: Arc::new(tokio::sync::Notify::new()),
+            collected: Arc::new(Mutex::new(HashMap::new())),
+            pages_counter: Arc::new(AtomicUsize::new(0)),
+            nodes_counter: Arc::new(AtomicUsize::new(0)),
+            rate_limit_counter: Arc::new(AtomicUsize::new(0)),
+            progress_cb,
+            log_cb,
+            pool_accounts,
+            control,
+            first_err: Mutex::new(None),
+            cancelled_flag: AtomicBool::new(false),
+            handles: Mutex::new(Vec::new()),
+            pool_key,
+            drive_id,
+            is_team_drive,
+            strategy,
+            cooldown_base_secs,
+            lo_hint,
+        }
+    }
 
-        let spawn_worker = {
-            let hub = self.clone();
-            let q = queue.clone();
-            let active_w = active_workers.clone();
-            let target_w = target_workers.clone();
-            let cal_f = calibrating_flag.clone();
-            let done_f = done_flag.clone();
-            let nfy = notify.clone();
-            let dnfy = done_notify.clone();
-            let coll = collected.clone();
-            let pc = pages_counter.clone();
-            let nc = nodes_counter.clone();
-            let rlc = rate_limit_counter.clone();
-            let cb = progress_cb.clone();
-            let accts = pool_accounts_arc.clone();
-            let ctrl = control.clone();
-            let err_slot = first_err.clone();
-            let canc = cancelled_flag.clone();
-            let pkey = pool_key.to_string();
-            let did = drive_id.to_string();
-            let handles_ref = handles.clone();
+    fn is_stopping(&self) -> bool {
+        self.done_flag.load(Ordering::SeqCst)
+            || self.cancelled_flag.load(Ordering::Relaxed)
+            || self.first_err.lock().is_some()
+    }
 
-            Arc::new(move |worker_idx: usize| {
-                let hub = hub.clone();
-                let q = q.clone();
-                let active_w = active_w.clone();
-                let target_w = target_w.clone();
-                let cal_f = cal_f.clone();
-                let done_f = done_f.clone();
-                let nfy = nfy.clone();
-                let dnfy = dnfy.clone();
-                let coll = coll.clone();
-                let pc = pc.clone();
-                let nc = nc.clone();
-                let rlc = rlc.clone();
-                let cb = cb.clone();
-                let accts = accts.clone();
-                let ctrl = ctrl.clone();
-                let err_slot = err_slot.clone();
-                let canc = canc.clone();
-                let pkey = pkey.clone();
-                let did = did.clone();
+    fn signal_done(&self) {
+        self.done_flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+        self.done_notify.notify_waiters();
+    }
 
-                let jh = tokio::spawn(async move {
-                    let split_ctx = ShardSplitCtx {
-                        queue: q.clone(),
-                        active_workers: active_w.clone(),
-                        target_workers: target_w.clone(),
-                        lo_hint: lo,
-                    };
-                    let shard_progress = {
-                        let cb_i = cb.clone();
-                        let tw_i = target_w.clone();
-                        let cf_i = cal_f.clone();
-                        move |p: usize, n: usize| {
-                            cb_i(p, n, tw_i.load(Ordering::Relaxed), cf_i.load(Ordering::Relaxed));
-                        }
-                    };
+    fn signal_cancelled(&self) {
+        self.cancelled_flag.store(true, Ordering::Relaxed);
+        self.signal_done();
+    }
 
-                    loop {
-                        let shard = loop {
-                            if done_f.load(Ordering::SeqCst)
-                                || canc.load(Ordering::Relaxed)
-                                || err_slot.lock().is_some()
-                            {
-                                return;
-                            }
-                            // Graceful scale-down: workers above target_workers exit cleanly between shards
-                            if worker_idx >= target_w.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            if let Some(ref c) = ctrl {
-                                if c.wait_if_paused_or_cancelled().await {
-                                    canc.store(true, Ordering::Relaxed);
-                                    done_f.store(true, Ordering::SeqCst);
-                                    nfy.notify_waiters();
-                                    dnfy.notify_waiters();
-                                    return;
-                                }
-                            }
-                            let popped = {
-                                let mut ql = q.lock();
-                                if let Some(s) = ql.pop_front() {
-                                    active_w.fetch_add(1, Ordering::SeqCst);
-                                    Some(s)
-                                } else {
-                                    None
-                                }
-                            };
-                            if let Some(s) = popped {
-                                break s;
-                            }
-                            if active_w.load(Ordering::SeqCst) == 0 {
-                                done_f.store(true, Ordering::SeqCst);
-                                nfy.notify_waiters();
-                                dnfy.notify_waiters();
-                                return;
-                            }
-                            let _ = tokio::time::timeout(Duration::from_millis(200), nfy.notified())
-                                .await;
-                        };
+    fn spawn_worker(self: &Arc<Self>, worker_idx: usize) {
+        let rt = self.clone();
+        let jh = tokio::spawn(async move {
+            rt.run_worker_loop(worker_idx).await;
+        });
+        self.handles.lock().push(jh);
+    }
 
-                        let _worker_guard = ActiveWorkerGuard(active_w.clone(), nfy.clone());
-
-                        let mut tried = HashSet::new();
-                        let max_try = accts.len().clamp(1, 5);
-                        let mut shard_ok = false;
-                        let mut last_e = anyhow!("号池内无可用账号");
-
-                        for _ in 0..max_try {
-                            if let Some(ref c) = ctrl {
-                                if c.wait_if_paused_or_cancelled().await {
-                                    canc.store(true, Ordering::Relaxed);
-                                    done_f.store(true, Ordering::SeqCst);
-                                    nfy.notify_waiters();
-                                    dnfy.notify_waiters();
-                                    return;
-                                }
-                            }
-                            if done_f.load(Ordering::SeqCst)
-                                || canc.load(Ordering::Relaxed)
-                                || err_slot.lock().is_some()
-                            {
-                                return;
-                            }
-                            let Some(acc) = hub.select_from_pool(
-                                &pkey,
-                                strategy,
-                                &accts,
-                                &did,
-                                &tried,
-                                false,
-                            ) else {
-                                break;
-                            };
-                            tried.insert(acc.id.clone());
-                            let call_guard = hub.begin_account_call(&acc.id);
-                            match hub
-                                .pull_single_time_shard(
-                                    &acc,
-                                    &did,
-                                    is_team_drive,
-                                    &shard,
-                                    ctrl.as_deref(),
-                                    Some(done_f.as_ref()),
-                                    Some(dnfy.as_ref()),
-                                    &pc,
-                                    &nc,
-                                    Some(&split_ctx),
-                                    &shard_progress,
-                                )
-                                .await
-                            {
-                                Ok(ShardPullOutcome::Completed(batch, split_subs)) => {
-                                    call_guard.mark_success();
-                                    {
-                                        let mut map = coll.lock();
-                                        for n in batch {
-                                            map.insert(n.id.clone(), n);
-                                        }
-                                    }
-                                    if let Some(subs) = split_subs {
-                                        {
-                                            let mut ql = q.lock();
-                                            for sub in subs {
-                                                ql.push_back(sub);
-                                            }
-                                        }
-                                        nfy.notify_waiters();
-                                    }
-                                    shard_ok = true;
-                                    break;
-                                }
-                                Ok(ShardPullOutcome::Cancelled) => {
-                                    call_guard.mark_success();
-                                    canc.store(true, Ordering::Relaxed);
-                                    done_f.store(true, Ordering::SeqCst);
-                                    nfy.notify_waiters();
-                                    dnfy.notify_waiters();
-                                    return;
-                                }
-                                Ok(ShardPullOutcome::PeerAborted) => {
-                                    drop(call_guard);
-                                    return;
-                                }
-                                Err(e) => {
-                                    let msg = e.to_string();
-                                    let kind = GoogleDriveHub::classify_error(&msg);
-                                    if kind == PoolErrorKind::RateLimited {
-                                        rlc.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                    call_guard.mark_error();
-                                    hub.record_pool_error(
-                                        &acc.id,
-                                        &did,
-                                        kind,
-                                        cooldown_base_secs,
-                                        &msg,
-                                    );
-                                    last_e = e;
-                                    if kind == PoolErrorKind::Fatal {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        if !shard_ok {
-                            let mut slot = err_slot.lock();
-                            if slot.is_none() {
-                                *slot = Some(last_e);
-                            }
-                            done_f.store(true, Ordering::SeqCst);
-                            nfy.notify_waiters();
-                            dnfy.notify_waiters();
-                            break;
-                        }
-                    }
-                });
-                handles_ref.lock().push(jh);
-            })
+    async fn run_worker_loop(self: Arc<Self>, worker_idx: usize) {
+        let split_ctx = ShardSplitCtx {
+            queue: self.queue.clone(),
+            active_workers: self.active_workers.clone(),
+            target_workers: self.target_workers.clone(),
+            lo_hint: self.lo_hint,
+        };
+        let shard_progress = {
+            let cb = self.progress_cb.clone();
+            let tw = self.target_workers.clone();
+            let cf = self.calibrating_flag.clone();
+            move |p: usize, n: usize| {
+                cb(p, n, tw.load(Ordering::Relaxed), cf.load(Ordering::Relaxed));
+            }
         };
 
-        let pull_started = Instant::now();
-        for idx in 0..effective_initial {
-            spawn_worker(idx);
+        while let Some(shard) = self.pop_next_shard(worker_idx).await {
+            let _worker_guard = ActiveWorkerGuard(self.active_workers.clone(), self.notify.clone());
+            if !self
+                .execute_shard_with_failover(&shard, &split_ctx, &shard_progress)
+                .await
+            {
+                break;
+            }
+        }
+    }
+
+    async fn pop_next_shard(&self, worker_idx: usize) -> Option<TimeShard> {
+        loop {
+            if self.is_stopping() {
+                return None;
+            }
+            // Graceful scale-down: workers above target_workers exit cleanly between shards
+            if worker_idx >= self.target_workers.load(Ordering::SeqCst) {
+                return None;
+            }
+            if let Some(ref c) = self.control {
+                if c.wait_if_paused_or_cancelled().await {
+                    self.signal_cancelled();
+                    return None;
+                }
+            }
+            let popped = {
+                let mut ql = self.queue.lock();
+                if let Some(s) = ql.pop_front() {
+                    self.active_workers.fetch_add(1, Ordering::SeqCst);
+                    Some(s)
+                } else {
+                    None
+                }
+            };
+            if popped.is_some() {
+                return popped;
+            }
+            if self.active_workers.load(Ordering::SeqCst) == 0 {
+                self.signal_done();
+                return None;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), self.notify.notified()).await;
+        }
+    }
+
+    /// Executes one shard with account-pool failover. Returns `true` to keep processing shards,
+    /// or `false` if the worker should exit (cancellation, peer abort, or shard failure).
+    async fn execute_shard_with_failover(
+        &self,
+        shard: &TimeShard,
+        split_ctx: &ShardSplitCtx,
+        shard_progress: &(dyn Fn(usize, usize) + Send + Sync),
+    ) -> bool {
+        let mut tried = HashSet::new();
+        let max_try = self.pool_accounts.len().clamp(1, 5);
+        let mut last_e = anyhow!("号池内无可用账号");
+
+        for _ in 0..max_try {
+            if let Some(ref c) = self.control {
+                if c.wait_if_paused_or_cancelled().await {
+                    self.signal_cancelled();
+                    return false;
+                }
+            }
+            if self.is_stopping() {
+                return false;
+            }
+            let Some(acc) = self.hub.select_from_pool(
+                &self.pool_key,
+                self.strategy,
+                &self.pool_accounts,
+                &self.drive_id,
+                &tried,
+                false,
+            ) else {
+                break;
+            };
+            tried.insert(acc.id.clone());
+            let call_guard = self.hub.begin_account_call(&acc.id);
+            let res = self
+                .hub
+                .pull_single_time_shard(
+                    &acc,
+                    &self.drive_id,
+                    self.is_team_drive,
+                    shard,
+                    self.control.as_deref(),
+                    Some(self.done_flag.as_ref()),
+                    Some(self.done_notify.as_ref()),
+                    &self.pages_counter,
+                    &self.nodes_counter,
+                    Some(split_ctx),
+                    shard_progress,
+                )
+                .await;
+
+            match res {
+                Ok(ShardPullOutcome::Completed(batch, split_subs)) => {
+                    call_guard.mark_success();
+                    self.merge_shard_results(batch, split_subs);
+                    return true;
+                }
+                Ok(ShardPullOutcome::Cancelled) => {
+                    call_guard.mark_success();
+                    self.signal_cancelled();
+                    return false;
+                }
+                Ok(ShardPullOutcome::PeerAborted) => {
+                    drop(call_guard);
+                    return false;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let kind = GoogleDriveHub::classify_error(&msg);
+                    if kind == PoolErrorKind::RateLimited {
+                        self.rate_limit_counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                    call_guard.mark_error();
+                    self.hub.record_pool_error(
+                        &acc.id,
+                        &self.drive_id,
+                        kind,
+                        self.cooldown_base_secs,
+                        &msg,
+                    );
+                    last_e = e;
+                    if kind == PoolErrorKind::Fatal {
+                        break;
+                    }
+                }
+            }
         }
 
-        // Optional live ramp-up calibration supervisor (runs every 4s when plan.calibrate == true)
-        let calibrator_state = Arc::new(Mutex::new(RampUpCalibrator::new_with_start(
-            effective_initial,
-            stream_cap,
-        )));
-        let supervisor_handle = if plan.calibrate && stream_cap > effective_initial {
-            let cal_arc = calibrator_state.clone();
-            let done_f = done_flag.clone();
-            let dnfy = done_notify.clone();
-            let nfy = notify.clone();
-            let target_w = target_workers.clone();
-            let cal_f = calibrating_flag.clone();
-            let nc = nodes_counter.clone();
-            let pc = pages_counter.clone();
-            let rlc = rate_limit_counter.clone();
-            let spawn_fn = spawn_worker.clone();
-            let log_fn = log_cb.clone();
-            let ctrl = control.clone();
-            let mut spawned_max = effective_initial;
+        let mut slot = self.first_err.lock();
+        if slot.is_none() {
+            *slot = Some(last_e);
+        }
+        drop(slot);
+        self.signal_done();
+        false
+    }
 
-            Some(tokio::spawn(async move {
-                let mut prev_nodes = nc.load(Ordering::Relaxed);
-                let mut prev_pages = pc.load(Ordering::Relaxed);
-                let mut prev_rl = rlc.load(Ordering::Relaxed);
-                let mut last_tick = Instant::now();
-
-                loop {
-                    if done_f.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let _ = tokio::time::timeout(Duration::from_secs(4), dnfy.notified()).await;
-                    if done_f.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    // Skip sampling window if user paused the job
-                    if ctrl.as_deref().map(|c| c.is_paused()).unwrap_or(false) {
-                        last_tick = Instant::now();
-                        prev_nodes = nc.load(Ordering::Relaxed);
-                        prev_pages = pc.load(Ordering::Relaxed);
-                        prev_rl = rlc.load(Ordering::Relaxed);
-                        continue;
-                    }
-
-                    let elapsed = last_tick.elapsed().as_secs_f64();
-                    last_tick = Instant::now();
-                    let cur_nodes = nc.load(Ordering::Relaxed);
-                    let cur_pages = pc.load(Ordering::Relaxed);
-                    let cur_rl = rlc.load(Ordering::Relaxed);
-                    let d_nodes = cur_nodes.saturating_sub(prev_nodes);
-                    let d_pages = cur_pages.saturating_sub(prev_pages);
-                    let d_rl = cur_rl.saturating_sub(prev_rl);
-                    prev_nodes = cur_nodes;
-                    prev_pages = cur_pages;
-                    prev_rl = cur_rl;
-
-                    // Ignore empty warm-up window if zero pages completed yet
-                    if d_pages == 0 && d_rl == 0 {
-                        continue;
-                    }
-
-                    let (decision, prev_w_log, window_nps) = {
-                        let mut cal = cal_arc.lock();
-                        let cur_w = cal.current_workers;
-                        let nps = d_nodes as f64 / elapsed.max(0.1);
-                        let dec = cal.evaluate_window(d_nodes, d_pages, elapsed, d_rl);
-                        (dec, cur_w, nps)
-                    };
-
-                    match decision {
-                        RampDecision::ScaleUp(new_w) => {
-                            target_w.store(new_w, Ordering::SeqCst);
-                            for idx in spawned_max..new_w {
-                                if done_f.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                                spawn_fn(idx);
-                            }
-                            if new_w > spawned_max {
-                                spawned_max = new_w;
-                            }
-                            nfy.notify_waiters();
-                            log_fn(format!(
-                                "[探顶校对] {} 流窗口吞吐 {:.0} 节点/s → 实时扩容至 {} 流",
-                                prev_w_log, window_nps, new_w
-                            ));
-                        }
-                        RampDecision::BackoffAndLock(locked_w) => {
-                            target_w.store(locked_w, Ordering::SeqCst);
-                            cal_f.store(false, Ordering::SeqCst);
-                            nfy.notify_waiters();
-                            log_fn(format!(
-                                "[探顶校对] {} 流触发限流，已回退并锁定最优流数：{} 流",
-                                prev_w_log, locked_w
-                            ));
-                            break;
-                        }
-                        RampDecision::PlateauLock(locked_w) => {
-                            target_w.store(locked_w, Ordering::SeqCst);
-                            cal_f.store(false, Ordering::SeqCst);
-                            nfy.notify_waiters();
-                            log_fn(format!(
-                                "[探顶校对] 吞吐已达平台甜点（本窗口 {:.0} 节点/s），锁定最优流数：{} 流",
-                                window_nps, locked_w
-                            ));
-                            break;
-                        }
-                        RampDecision::KeepMeasuring => {}
-                    }
+    fn merge_shard_results(&self, batch: Vec<CloudNode>, split_subs: Option<Vec<TimeShard>>) {
+        {
+            let mut map = self.collected.lock();
+            for n in batch {
+                map.insert(n.id.clone(), n);
+            }
+        }
+        if let Some(subs) = split_subs {
+            {
+                let mut ql = self.queue.lock();
+                for sub in subs {
+                    ql.push_back(sub);
                 }
-            }))
-        } else {
-            None
-        };
+            }
+            self.notify.notify_waiters();
+        }
+    }
 
-        // Drain all worker handles (loop in case supervisor spawned more while earlier ones finished)
-        loop {
-            let batch: Vec<tokio::task::JoinHandle<()>> = {
-                let mut h = handles.lock();
-                h.drain(..).collect()
-            };
-            if batch.is_empty() {
-                if done_flag.load(Ordering::SeqCst)
-                    || cancelled_flag.load(Ordering::Relaxed)
-                    || first_err.lock().is_some()
-                {
+    /// Optional live ramp-up calibration supervisor (samples every 4s when `plan.calibrate == true`).
+    fn spawn_calibration_supervisor(
+        self: &Arc<Self>,
+        calibrator_state: Arc<Mutex<RampUpCalibrator>>,
+        effective_initial: usize,
+    ) -> tokio::task::JoinHandle<()> {
+        let rt = self.clone();
+        tokio::spawn(async move {
+            let mut spawned_max = effective_initial;
+            let mut prev_nodes = rt.nodes_counter.load(Ordering::Relaxed);
+            let mut prev_pages = rt.pages_counter.load(Ordering::Relaxed);
+            let mut prev_rl = rt.rate_limit_counter.load(Ordering::Relaxed);
+            let mut last_tick = Instant::now();
+
+            loop {
+                if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(100), done_notify.notified()).await;
-                let still_empty = handles.lock().is_empty();
-                if still_empty && active_workers.load(Ordering::SeqCst) == 0 && queue.lock().is_empty() {
-                    done_flag.store(true, Ordering::SeqCst);
-                    done_notify.notify_waiters();
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(4), rt.done_notify.notified()).await;
+                if rt.done_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                if rt.control.as_deref().map(|c| c.is_paused()).unwrap_or(false) {
+                    last_tick = Instant::now();
+                    prev_nodes = rt.nodes_counter.load(Ordering::Relaxed);
+                    prev_pages = rt.pages_counter.load(Ordering::Relaxed);
+                    prev_rl = rt.rate_limit_counter.load(Ordering::Relaxed);
+                    continue;
+                }
+
+                let elapsed = last_tick.elapsed().as_secs_f64();
+                last_tick = Instant::now();
+                let cur_nodes = rt.nodes_counter.load(Ordering::Relaxed);
+                let cur_pages = rt.pages_counter.load(Ordering::Relaxed);
+                let cur_rl = rt.rate_limit_counter.load(Ordering::Relaxed);
+                let d_nodes = cur_nodes.saturating_sub(prev_nodes);
+                let d_pages = cur_pages.saturating_sub(prev_pages);
+                let d_rl = cur_rl.saturating_sub(prev_rl);
+                prev_nodes = cur_nodes;
+                prev_pages = cur_pages;
+                prev_rl = cur_rl;
+
+                // Ignore empty warm-up window if zero pages completed yet
+                if d_pages == 0 && d_rl == 0 {
+                    continue;
+                }
+
+                let (decision, prev_w_log, window_nps) = {
+                    let mut cal = calibrator_state.lock();
+                    let cur_w = cal.current_workers;
+                    let nps = d_nodes as f64 / elapsed.max(0.1);
+                    let dec = cal.evaluate_window(d_nodes, d_pages, elapsed, d_rl);
+                    (dec, cur_w, nps)
+                };
+
+                if rt.apply_ramp_decision(decision, prev_w_log, window_nps, &mut spawned_max) {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn apply_ramp_decision(
+        self: &Arc<Self>,
+        decision: RampDecision,
+        prev_w_log: usize,
+        window_nps: f64,
+        spawned_max: &mut usize,
+    ) -> bool {
+        match decision {
+            RampDecision::ScaleUp(new_w) => {
+                self.target_workers.store(new_w, Ordering::SeqCst);
+                for idx in *spawned_max..new_w {
+                    if self.done_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    self.spawn_worker(idx);
+                }
+                if new_w > *spawned_max {
+                    *spawned_max = new_w;
+                }
+                self.notify.notify_waiters();
+                (self.log_cb)(format!(
+                    "[探顶校对] {} 流窗口吞吐 {:.0} 节点/s → 实时扩容至 {} 流",
+                    prev_w_log, window_nps, new_w
+                ));
+                false
+            }
+            RampDecision::BackoffAndLock(locked_w) => {
+                self.target_workers.store(locked_w, Ordering::SeqCst);
+                self.calibrating_flag.store(false, Ordering::SeqCst);
+                self.notify.notify_waiters();
+                (self.log_cb)(format!(
+                    "[探顶校对] {} 流触发限流，已回退并锁定最优流数：{} 流",
+                    prev_w_log, locked_w
+                ));
+                true
+            }
+            RampDecision::PlateauLock(locked_w) => {
+                self.target_workers.store(locked_w, Ordering::SeqCst);
+                self.calibrating_flag.store(false, Ordering::SeqCst);
+                self.notify.notify_waiters();
+                (self.log_cb)(format!(
+                    "[探顶校对] 吞吐已达平台甜点（本窗口 {:.0} 节点/s），锁定最优流数：{} 流",
+                    window_nps, locked_w
+                ));
+                true
+            }
+            RampDecision::KeepMeasuring => false,
+        }
+    }
+
+    async fn drain_workers(&self, supervisor_handle: Option<tokio::task::JoinHandle<()>>) {
+        loop {
+            let batch: Vec<tokio::task::JoinHandle<()>> = self.handles.lock().drain(..).collect();
+            if batch.is_empty() {
+                if self.is_stopping() {
+                    break;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(100), self.done_notify.notified())
+                    .await;
+                let still_empty = self.handles.lock().is_empty();
+                if still_empty
+                    && self.active_workers.load(Ordering::SeqCst) == 0
+                    && self.queue.lock().is_empty()
+                {
+                    self.done_flag.store(true, Ordering::SeqCst);
+                    self.done_notify.notify_waiters();
                     break;
                 }
                 continue;
@@ -1087,39 +1188,50 @@ impl GoogleDriveHub {
             for jh in batch {
                 let _ = jh.await;
             }
-            if active_workers.load(Ordering::SeqCst) == 0 && queue.lock().is_empty() {
-                done_flag.store(true, Ordering::SeqCst);
-                done_notify.notify_waiters();
+            if self.active_workers.load(Ordering::SeqCst) == 0 && self.queue.lock().is_empty() {
+                self.done_flag.store(true, Ordering::SeqCst);
+                self.done_notify.notify_waiters();
                 break;
             }
         }
 
         if let Some(sup) = supervisor_handle {
-            done_flag.store(true, Ordering::SeqCst);
-            done_notify.notify_waiters();
+            self.done_flag.store(true, Ordering::SeqCst);
+            self.done_notify.notify_waiters();
             let _ = sup.await;
         }
         // Await any straggler worker handle spawned right before done_flag
-        let leftovers: Vec<_> = handles.lock().drain(..).collect();
+        let leftovers: Vec<_> = self.handles.lock().drain(..).collect();
         for jh in leftovers {
             let _ = jh.await;
         }
+    }
 
-        if cancelled_flag.load(Ordering::Relaxed)
-            || control.as_deref().map(|c| c.is_cancelled()).unwrap_or(false)
+    fn finalize_pull_result(
+        self: Arc<Self>,
+        start_token: String,
+        calibrator_state: &Mutex<RampUpCalibrator>,
+        calibrate: bool,
+        pull_started: Instant,
+    ) -> Result<Option<PooledPullResult>> {
+        if self.cancelled_flag.load(Ordering::Relaxed)
+            || self
+                .control
+                .as_deref()
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false)
         {
             return Ok(None);
         }
-        if let Some(err) = first_err.lock().take() {
+        if let Some(err) = self.first_err.lock().take() {
             return Err(err);
         }
 
-        let map = Arc::try_unwrap(collected)
-            .map(|m| m.into_inner())
-            .unwrap_or_else(|arc| arc.lock().clone());
-        let nodes: Vec<CloudNode> = map.into_values().collect();
+        let nodes: Vec<CloudNode> = std::mem::take(&mut *self.collected.lock())
+            .into_values()
+            .collect();
         let pull_elapsed = pull_started.elapsed().as_secs_f64();
-        let (final_calibrated, calibration_finalized) = if plan.calibrate {
+        let (final_calibrated, calibration_finalized) = if calibrate {
             let (w, fin) = calibrator_state
                 .lock()
                 .finalize_calibration(nodes.len(), pull_elapsed);
@@ -1127,7 +1239,8 @@ impl GoogleDriveHub {
         } else {
             (None, true)
         };
-        let used_workers = final_calibrated.unwrap_or_else(|| target_workers.load(Ordering::Relaxed));
+        let used_workers =
+            final_calibrated.unwrap_or_else(|| self.target_workers.load(Ordering::Relaxed));
         Ok(Some(PooledPullResult {
             start_token,
             nodes,

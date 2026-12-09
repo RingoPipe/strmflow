@@ -93,8 +93,6 @@ impl GoogleDriveHub {
             .ok_or_else(|| anyhow!("Missing startPageToken"))
     }
 
-    /// Controlled Single-Stream Full Tree Pull supporting cooperative pause/resume & safe cancel.
-
     pub(crate) fn check_incomplete_search(
         val: &serde_json::Value,
         ctx_label: &str,
