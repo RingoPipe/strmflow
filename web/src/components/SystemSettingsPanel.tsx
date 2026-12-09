@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Download, Save, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Download, Save, Trash2, Upload } from 'lucide-react';
 import type { AppConfig, CloudLinkType, StrmDefaultsConfig, StrmMode } from '../types';
 import { api } from '../api';
 import {
@@ -229,7 +229,10 @@ export function SystemSettingsPanel({
 
           {sec === 'network' && (
             <div className="max-w-2xl space-y-1">
-              <FormRow label="代理服务器" tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram">
+              <FormRow
+                label="代理服务器"
+                tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram；已保存的代理密码不会回显，未修改地址时将自动保留，清空则移除代理"
+              >
                 <FieldInput
                   value={draft.google.proxy_url}
                   onChange={(e) =>
@@ -367,6 +370,7 @@ export function SystemSettingsPanel({
                       server: { ...draft.server, gd_webhook_secret: v },
                     })
                   }
+                  placeholder="留空保持不变"
                 />
               </FormRow>
               <FormRow label="完整回调 URL">
@@ -625,6 +629,16 @@ export function SystemSettingsPanel({
 
           {sec === 'backup' && (
             <div className="max-w-xl space-y-3">
+              <div className="flex items-start gap-2.5 rounded-md border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <div className="font-medium mb-0.5">安全提示：导出配置不包含敏感密钥</div>
+                  <div>
+                    出于安全考虑，导出的 JSON 配置文件会自动移除所有密码、API Key、Bot
+                    Token、Webhook 密钥及敏感请求头。在当前实例导入恢复时，留空的密钥字段会自动保留现有配置；若恢复到全新实例，请在导入后手动重新填写相关凭证。
+                  </div>
+                </div>
+              </div>
               <input
                 ref={fileRef}
                 type="file"
