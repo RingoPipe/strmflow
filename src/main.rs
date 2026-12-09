@@ -47,6 +47,10 @@ struct CliArgs {
     /// Log level (`debug`, `info`, `warn`, `error`)
     #[arg(long, env = "STRMFLOW_LOG_LEVEL", default_value = "info")]
     log_level: String,
+
+    /// Comma-separated base directories allowed to be added as local file manager roots
+    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
+    allowed_local_roots: Vec<PathBuf>,
 }
 
 #[tokio::main]
@@ -70,7 +74,8 @@ async fn main() -> Result<()> {
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+        .with_allowed_local_roots(args.allowed_local_roots.clone());
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     spawn_background_schedulers(coord.clone());
@@ -79,6 +84,8 @@ async fn main() -> Result<()> {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: args.allowed_local_roots,
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
