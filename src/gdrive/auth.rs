@@ -209,8 +209,9 @@ impl GoogleDriveHub {
         code: &str,
     ) -> Result<(String, String, String)> {
         let client = self.get_client();
+        let token_url = self.oauth_url("/token");
         let resp = client
-            .post("https://oauth2.googleapis.com/token")
+            .post(&token_url)
             .form(&[
                 ("client_id", client_id.trim()),
                 ("client_secret", client_secret.trim()),
@@ -353,8 +354,9 @@ impl GoogleDriveHub {
                 .await
                 .context("Failed to connect to Google SA token endpoint")?
         } else {
+            let token_url = self.oauth_url("/token");
             client
-                .post("https://oauth2.googleapis.com/token")
+                .post(&token_url)
                 .form(&[
                     ("client_id", acc.client_id.as_str()),
                     ("client_secret", acc.client_secret.as_str()),
@@ -389,10 +391,11 @@ impl GoogleDriveHub {
     }
 
     pub async fn fetch_account_email(&self, acc: &GoogleAccount) -> Result<String> {
+        let about_url = self.api_url("/drive/v3/about");
         if let Ok(val) = self
             .get_json_with_retry(
                 acc,
-                "https://www.googleapis.com/drive/v3/about",
+                &about_url,
                 &[("fields", "user(emailAddress,displayName)".to_string())],
             )
             .await
@@ -407,9 +410,8 @@ impl GoogleDriveHub {
             }
         }
         // Fallback for non-Drive scopes (e.g. gcp_sa_builder / org_group_admin with userinfo.email)
-        let val = self
-            .get_json_with_retry(acc, "https://www.googleapis.com/oauth2/v2/userinfo", &[])
-            .await?;
+        let userinfo_url = self.api_url("/oauth2/v2/userinfo");
+        let val = self.get_json_with_retry(acc, &userinfo_url, &[]).await?;
         Ok(val
             .get("email")
             .and_then(|v| v.as_str())

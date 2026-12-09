@@ -33,6 +33,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub const DEFAULT_API_BASE_URL: &str = "https://www.googleapis.com";
+pub const DEFAULT_OAUTH_BASE_URL: &str = "https://oauth2.googleapis.com";
+
 #[derive(Clone)]
 pub struct GoogleDriveHub {
     state: Arc<Mutex<HubInner>>,
@@ -58,6 +61,8 @@ struct CachedSigningKey {
 struct HubInner {
     proxy_url: String,
     qps_limit: f64,
+    api_base_url: String,
+    oauth_base_url: String,
     account_slots: HashMap<String, Instant>,
     client: Client,
     tokens: HashMap<String, CachedToken>,
@@ -200,11 +205,37 @@ struct CachedToken {
 
 impl GoogleDriveHub {
     pub fn new(proxy_url: &str, qps_limit: f64) -> Result<Self> {
+        Self::new_with_base_urls(
+            proxy_url,
+            qps_limit,
+            DEFAULT_API_BASE_URL,
+            DEFAULT_OAUTH_BASE_URL,
+        )
+    }
+
+    pub fn new_with_base_urls(
+        proxy_url: &str,
+        qps_limit: f64,
+        api_base_url: &str,
+        oauth_base_url: &str,
+    ) -> Result<Self> {
         let client = Self::build_http_client(proxy_url)?;
+        let api_base = api_base_url.trim().trim_end_matches('/');
+        let oauth_base = oauth_base_url.trim().trim_end_matches('/');
         Ok(Self {
             state: Arc::new(Mutex::new(HubInner {
                 proxy_url: proxy_url.to_string(),
                 qps_limit: qps_limit.max(0.5),
+                api_base_url: if api_base.is_empty() {
+                    DEFAULT_API_BASE_URL.to_string()
+                } else {
+                    api_base.to_string()
+                },
+                oauth_base_url: if oauth_base.is_empty() {
+                    DEFAULT_OAUTH_BASE_URL.to_string()
+                } else {
+                    oauth_base.to_string()
+                },
                 account_slots: HashMap::new(),
                 client,
                 tokens: HashMap::new(),
@@ -216,6 +247,36 @@ impl GoogleDriveHub {
                 retry_backoff_override_ms: None,
             })),
         })
+    }
+
+    pub(super) fn api_url(&self, path: &str) -> String {
+        let base = self.state.lock().api_base_url.clone();
+        if path.starts_with('/') {
+            format!("{}{}", base, path)
+        } else {
+            format!("{}/{}", base, path)
+        }
+    }
+
+    pub(super) fn oauth_url(&self, path: &str) -> String {
+        let base = self.state.lock().oauth_base_url.clone();
+        if path.starts_with('/') {
+            format!("{}{}", base, path)
+        } else {
+            format!("{}/{}", base, path)
+        }
+    }
+
+    /// Pre-seeds a cached OAuth access token for an account so integration tests can exercise
+    /// Drive HTTP serialization, pagination, and retry paths without external OAuth signing.
+    pub fn seed_access_token(&self, account_id: &str, access_token: &str) {
+        self.state.lock().tokens.insert(
+            account_id.to_string(),
+            CachedToken {
+                access_token: access_token.to_string(),
+                obtained_at: Instant::now(),
+            },
+        );
     }
 
     fn build_http_client(proxy_url: &str) -> Result<Client> {
@@ -1808,6 +1869,46 @@ mod tests {
             dq_tried.lock().len(),
             2,
             "DownloadQuota threshold must stop after 2 accounts without trying 3rd"
+        );
+    }
+
+    #[test]
+    fn test_injectable_base_urls_default_and_override() {
+        let default_hub = GoogleDriveHub::new("", 10.0).unwrap();
+        assert_eq!(
+            default_hub.api_url("/drive/v3/changes"),
+            "https://www.googleapis.com/drive/v3/changes"
+        );
+        assert_eq!(
+            default_hub.oauth_url("/token"),
+            "https://oauth2.googleapis.com/token"
+        );
+
+        let custom_hub = GoogleDriveHub::new_with_base_urls(
+            "",
+            10.0,
+            "http://127.0.0.1:9999/",
+            "http://127.0.0.1:8888/",
+        )
+        .unwrap();
+        assert_eq!(
+            custom_hub.api_url("/drive/v3/files"),
+            "http://127.0.0.1:9999/drive/v3/files"
+        );
+        assert_eq!(
+            custom_hub.oauth_url("/token"),
+            "http://127.0.0.1:8888/token"
+        );
+
+        // Empty overrides fall back to production defaults.
+        let fallback_hub = GoogleDriveHub::new_with_base_urls("", 10.0, "  ", "").unwrap();
+        assert_eq!(
+            fallback_hub.api_url("/drive/v3/changes"),
+            "https://www.googleapis.com/drive/v3/changes"
+        );
+        assert_eq!(
+            fallback_hub.oauth_url("/token"),
+            "https://oauth2.googleapis.com/token"
         );
     }
 }
