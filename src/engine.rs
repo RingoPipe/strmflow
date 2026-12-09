@@ -557,25 +557,120 @@ struct PendingTaskDownstream {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct StagedTreeOverlay {
     pub(crate) upserted: HashMap<String, CloudNode>,
+    upserted_by_parent_name: HashMap<(String, String, String), HashSet<String>>,
+    resolved_paths: HashMap<String, Option<String>>,
     pub(crate) deleted_dir_ids: Vec<String>,
     pub(crate) deleted_file_ids: Vec<String>,
     pub(crate) deleted_id_set: HashSet<String>,
 }
 
 impl StagedTreeOverlay {
+    fn index_upserted_node(&mut self, node: &CloudNode) {
+        if node.trashed || node.parent_id.is_empty() || node.name.is_empty() {
+            return;
+        }
+        self.upserted_by_parent_name
+            .entry((
+                node.drive_id.clone(),
+                node.parent_id.clone(),
+                node.name.clone(),
+            ))
+            .or_default()
+            .insert(node.id.clone());
+    }
+
+    fn unindex_upserted_node(&mut self, node: &CloudNode) {
+        if node.parent_id.is_empty() || node.name.is_empty() {
+            return;
+        }
+        let key = (
+            node.drive_id.clone(),
+            node.parent_id.clone(),
+            node.name.clone(),
+        );
+        if let Some(bucket) = self.upserted_by_parent_name.get_mut(&key) {
+            bucket.remove(&node.id);
+            if bucket.is_empty() {
+                self.upserted_by_parent_name.remove(&key);
+            }
+        }
+    }
+
     pub(crate) fn upsert(&mut self, node: CloudNode) {
         self.deleted_id_set.remove(&node.id);
-        self.upserted.insert(node.id.clone(), node);
+        let id = node.id.clone();
+        let is_dir = node.is_dir;
+        self.index_upserted_node(&node);
+        let prev = self.upserted.insert(id.clone(), node);
+        let prev_was_dir = prev.as_ref().map(|p| p.is_dir).unwrap_or(false);
+        if let Some(old) = prev {
+            // Re-index if key changed or node became trashed
+            if old.drive_id != self.upserted[&id].drive_id
+                || old.parent_id != self.upserted[&id].parent_id
+                || old.name != self.upserted[&id].name
+                || self.upserted[&id].trashed
+            {
+                self.unindex_upserted_node(&old);
+            }
+        }
+        if !self.resolved_paths.is_empty() {
+            if is_dir || prev_was_dir {
+                self.resolved_paths.clear();
+            } else {
+                self.resolved_paths.remove(&id);
+            }
+        }
+    }
+
+    /// Inserts a missing ancestor directory fetched during Pass 2 orphan backfill.
+    /// Because the ancestor was previously absent from both SQLite and the overlay, no
+    /// already-resolved `Some(...)` path can depend on it; only `None` (unresolved orphan)
+    /// cache entries need to be invalidated.
+    pub(crate) fn upsert_backfilled_ancestor(&mut self, node: CloudNode) {
+        self.deleted_id_set.remove(&node.id);
+        let id = node.id.clone();
+        self.index_upserted_node(&node);
+        if let Some(old) = self.upserted.insert(id.clone(), node) {
+            if old.drive_id != self.upserted[&id].drive_id
+                || old.parent_id != self.upserted[&id].parent_id
+                || old.name != self.upserted[&id].name
+                || self.upserted[&id].trashed
+            {
+                self.unindex_upserted_node(&old);
+            }
+        }
+        if !self.resolved_paths.is_empty() {
+            self.resolved_paths.retain(|_, v| v.is_some());
+        }
     }
 
     pub(crate) fn mark_deleted_file(&mut self, file_id: String) {
-        self.upserted.remove(&file_id);
+        if let Some(old) = self.upserted.remove(&file_id) {
+            self.unindex_upserted_node(&old);
+        }
+        self.resolved_paths.remove(&file_id);
         self.deleted_id_set.insert(file_id.clone());
         self.deleted_file_ids.push(file_id);
     }
 
     pub(crate) fn mark_deleted_dir(&mut self, folder_id: String) {
-        self.upserted.remove(&folder_id);
+        if let Some(old) = self.upserted.remove(&folder_id) {
+            self.unindex_upserted_node(&old);
+        }
+        if !self.resolved_paths.is_empty() {
+            match self.resolved_paths.remove(&folder_id) {
+                Some(Some(dir_path)) => {
+                    let prefix = format!("{}/", dir_path);
+                    self.resolved_paths.retain(|_, v| match v {
+                        Some(p) => p != &dir_path && !p.starts_with(&prefix),
+                        None => true,
+                    });
+                }
+                _ => {
+                    self.resolved_paths.clear();
+                }
+            }
+        }
         self.deleted_id_set.insert(folder_id.clone());
         self.deleted_dir_ids.push(folder_id);
     }
@@ -594,10 +689,23 @@ impl StagedTreeOverlay {
     }
 
     pub(crate) fn resolve_node_path(&self, db: &BlockingReadDb, id: &str) -> Result<Option<String>> {
+        if let Some(cached) = self.resolved_paths.get(id) {
+            return Ok(cached.clone());
+        }
         let mut parts = Vec::new();
         let mut cur = id.to_string();
         let mut visited = HashSet::new();
         while !cur.is_empty() {
+            if let Some(cached) = self.resolved_paths.get(&cur) {
+                return Ok(cached.as_ref().map(|base| {
+                    if parts.is_empty() {
+                        base.clone()
+                    } else {
+                        parts.reverse();
+                        format!("{}/{}", base, parts.join("/"))
+                    }
+                }));
+            }
             if !visited.insert(cur.clone()) {
                 return Ok(None);
             }
@@ -614,15 +722,67 @@ impl StagedTreeOverlay {
         Ok(None)
     }
 
-    pub(crate) fn resolve_node_paths_batch(
-        &self,
+    pub(crate) fn resolve_node_path_cached(
+        &mut self,
+        db: &BlockingReadDb,
+        id: &str,
+    ) -> Result<Option<String>> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        if let Some(cached) = self.resolved_paths.get(id) {
+            return Ok(cached.clone());
+        }
+        let mut chain: Vec<(String, String)> = Vec::new();
+        let mut cur = id.to_string();
+        let mut visited = HashSet::new();
+        let base_path: Option<String> = loop {
+            if let Some(cached) = self.resolved_paths.get(&cur) {
+                break cached.clone();
+            }
+            if !visited.insert(cur.clone()) {
+                break None;
+            }
+            let Some(node) = self.get_effective_node(db, &cur)? else {
+                self.resolved_paths.insert(cur, None);
+                break None;
+            };
+            let seg = Database::sanitize_drive_segment(&node.name);
+            if node.parent_id.is_empty() || node.id == node.drive_id {
+                let root_path = format!("/{}", seg);
+                self.resolved_paths.insert(node.id, Some(root_path.clone()));
+                break Some(root_path);
+            }
+            chain.push((node.id, seg));
+            cur = node.parent_id;
+        };
+
+        match base_path {
+            Some(mut acc) => {
+                for (nid, seg) in chain.into_iter().rev() {
+                    acc = format!("{}/{}", acc, seg);
+                    self.resolved_paths.insert(nid, Some(acc.clone()));
+                }
+                Ok(Some(acc))
+            }
+            None => {
+                for (nid, _) in chain {
+                    self.resolved_paths.insert(nid, None);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    pub(crate) fn resolve_node_paths_batch_cached(
+        &mut self,
         db: &BlockingReadDb,
         ids: &[Option<String>],
     ) -> Result<Vec<Option<String>>> {
         let mut out = Vec::with_capacity(ids.len());
         for maybe_id in ids {
             let path = match maybe_id {
-                Some(id) => self.resolve_node_path(db, id)?,
+                Some(id) => self.resolve_node_path_cached(db, id)?,
                 None => None,
             };
             out.push(path);
@@ -673,16 +833,21 @@ impl StagedTreeOverlay {
         if parent_id.is_empty() || name.is_empty() {
             return Ok(false);
         }
-        // Check newly upserted/moved-in alive siblings first
-        for n in self.upserted.values() {
-            if n.drive_id == drive_id
-                && n.parent_id == parent_id
-                && n.name == name
-                && n.id != excluded_id
-                && !n.trashed
-                && !self.deleted_id_set.contains(&n.id)
-            {
-                return Ok(true);
+        // Check newly upserted/moved-in alive siblings first via O(1) secondary index
+        let key = (
+            drive_id.to_string(),
+            parent_id.to_string(),
+            name.to_string(),
+        );
+        if let Some(candidates) = self.upserted_by_parent_name.get(&key) {
+            for id in candidates {
+                if id != excluded_id && !self.deleted_id_set.contains(id) {
+                    if let Some(n) = self.upserted.get(id) {
+                        if !n.trashed {
+                            return Ok(true);
+                        }
+                    }
+                }
             }
         }
         // Check existing DB siblings that were NOT deleted or moved/renamed away in this batch
@@ -2902,9 +3067,14 @@ impl SyncCoordinator {
         let mut alive: Vec<(DriveChangeEntry, Option<String>, bool, String, i64)> = Vec::new();
         let mut deleted: Vec<(DriveChangeEntry, Option<String>, bool)> = Vec::new();
 
+        let coalesced_ids: Vec<&str> = coalesced.iter().map(|ch| ch.file_id.as_str()).collect();
+        let mut old_snapshots = db.get_nodes_with_paths_batch(&coalesced_ids)?;
+
         for ch in coalesced {
-            let old_node = db.get_node(&ch.file_id)?;
-            let old_path = db.resolve_node_path(&ch.file_id)?;
+            let (old_node, old_path) = match old_snapshots.remove(&ch.file_id) {
+                Some((n, p)) => (Some(n), p),
+                None => (None, None),
+            };
             let is_dir = ch
                 .node
                 .as_ref()
@@ -2929,7 +3099,7 @@ impl SyncCoordinator {
         }
         for (ch, old_path, is_dir, old_md5, old_size) in alive {
             let new_path = if let Some(ref node) = ch.node {
-                overlay.resolve_node_path(db, &node.id)?
+                overlay.resolve_node_path_cached(db, &node.id)?
             } else {
                 None
             };
@@ -3688,11 +3858,22 @@ impl SyncCoordinator {
                         if cur_token != base_token_owned {
                             return Ok((0usize, Vec::new(), Vec::new(), false));
                         }
+                        let self_upload_ids: Vec<&str> = raw_changes
+                            .iter()
+                            .filter_map(|ch| ch.node.as_ref().map(|n| n.id.as_str()))
+                            .collect();
+                        let self_uploads = db
+                            .get_self_upload_md5s_batch(&self_upload_ids)
+                            .unwrap_or_default();
                         let filtered_raw: Vec<DriveChangeEntry> = raw_changes
                             .into_iter()
                             .filter(|ch| {
                                 if let Some(ref n) = ch.node {
-                                    !db.is_self_upload(&n.id, &n.md5_checksum).unwrap_or(false)
+                                    !BlockingReadDb::is_self_upload_match(
+                                        &self_uploads,
+                                        &n.id,
+                                        &n.md5_checksum,
+                                    )
                                 } else {
                                     true
                                 }
@@ -3700,11 +3881,16 @@ impl SyncCoordinator {
                             .collect();
                         let coalesced = Self::coalesce_raw_changes(filtered_raw);
                         let coalesced_len = coalesced.len();
+                        let coalesced_ids: Vec<&str> =
+                            coalesced.iter().map(|ch| ch.file_id.as_str()).collect();
+                        let mut old_snapshots = db.get_nodes_with_paths_batch(&coalesced_ids)?;
                         let mut staged_alive: Vec<StagedChange> = Vec::new();
                         let mut staged_deleted: Vec<StagedChange> = Vec::new();
                         for ch in coalesced {
-                            let old_node = db.get_node(&ch.file_id)?;
-                            let old_path = db.resolve_node_path(&ch.file_id)?;
+                            let (old_node, old_path) = match old_snapshots.remove(&ch.file_id) {
+                                Some((n, p)) => (Some(n), p),
+                                None => (None, None),
+                            };
                             let is_dir = ch
                                 .node
                                 .as_ref()
@@ -3784,11 +3970,13 @@ impl SyncCoordinator {
                 .iter()
                 .map(|sc| sc.entry.node.as_ref().map(|n| n.id.clone()))
                 .collect();
-            let initial_paths = {
-                let ov = overlay.clone();
+            let (mut overlay, initial_paths) = {
                 let ids = initial_node_ids.clone();
                 self.db
-                    .run_blocking(move |bdb| ov.resolve_node_paths_batch(&bdb, &ids))
+                    .run_blocking(move |bdb| {
+                        let paths = overlay.resolve_node_paths_batch_cached(&bdb, &ids)?;
+                        Ok((overlay, paths))
+                    })
                     .await?
             };
 
@@ -3806,23 +3994,24 @@ impl SyncCoordinator {
                     && hops < MAX_BACKFILL_HOPS_PER_NODE
                     && backfill_calls < MAX_BACKFILL_CALLS_PER_BATCH
                 {
-                    let ov = overlay.clone();
                     let drive_id_q = drive.drive_id.clone();
                     let cur_pid_q = cur_pid.clone();
                     let failed_q = failed_parent_ids.clone();
                     let remaining_hops = MAX_BACKFILL_HOPS_PER_NODE - hops;
-                    let (missing_pid, walked_hops) = self
+                    let (ov_back, missing_pid, walked_hops) = self
                         .db
                         .run_blocking(move |bdb| {
-                            ov.find_first_missing_ancestor(
+                            let (missing, walked) = overlay.find_first_missing_ancestor(
                                 &bdb,
                                 &drive_id_q,
                                 &cur_pid_q,
                                 remaining_hops,
                                 &failed_q,
-                            )
+                            )?;
+                            Ok((overlay, missing, walked))
                         })
                         .await?;
+                    overlay = ov_back;
                     hops += walked_hops;
                     let Some(fetch_pid) = missing_pid else {
                         break;
@@ -3835,7 +4024,7 @@ impl SyncCoordinator {
                     {
                         Ok(Some(parent_node)) => {
                             let next_pid = parent_node.parent_id.clone();
-                            overlay.upsert(parent_node);
+                            overlay.upsert_backfilled_ancestor(parent_node);
                             backfilled_ancestors += 1;
                             cur_pid = next_pid;
                             hops += 1;
@@ -3891,8 +4080,7 @@ impl SyncCoordinator {
                 }
                 let drive_id_owned = drive_id.to_string();
                 let base_token_owned = base_token.clone();
-                let ov = overlay.clone();
-                let (cas_ok, final_paths, deleted_subtree_counts) = self
+                let (ov_back, cas_ok, final_paths, deleted_subtree_counts) = self
                     .db
                     .run_blocking(move |bdb| {
                         let cur_token = bdb
@@ -3900,17 +4088,19 @@ impl SyncCoordinator {
                             .map(|d| d.start_page_token)
                             .unwrap_or_default();
                         if cur_token != base_token_owned {
-                            return Ok((false, Vec::new(), HashMap::new()));
+                            return Ok((overlay, false, Vec::new(), HashMap::new()));
                         }
-                        let final_paths = ov.resolve_node_paths_batch(&bdb, &initial_node_ids)?;
+                        let final_paths =
+                            overlay.resolve_node_paths_batch_cached(&bdb, &initial_node_ids)?;
                         let mut counts = HashMap::with_capacity(deleted_dir_ids_to_count.len());
                         for fid in deleted_dir_ids_to_count {
                             let c = bdb.count_subtree_files(&fid).unwrap_or(0);
                             counts.insert(fid, c);
                         }
-                        Ok((true, final_paths, counts))
+                        Ok((overlay, true, final_paths, counts))
                     })
                     .await?;
+                overlay = ov_back;
                 if !cas_ok {
                     (Vec::new(), 0usize, false)
                 } else {
@@ -16813,5 +17003,224 @@ mod tests {
 
         run_scenario(false).await;
         run_scenario(true).await;
+    }
+
+    #[test]
+    fn test_staged_overlay_secondary_index_surviving_sibling_parity() {
+        let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_idx_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("ov_idx.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "a1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "gd".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let bdb = db.blocking();
+        bdb.upsert_drive(&drive).unwrap();
+        let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        };
+        bdb.replace_drive_tree(
+            &drive,
+            &[
+                make_node("dir_a", "drv1", "DirA", true, false),
+                make_node("dir_b", "drv1", "DirB", true, false),
+                make_node("db_orig", "dir_a", "E01.mkv", false, false),
+            ],
+        )
+        .unwrap();
+
+        let mut overlay = StagedTreeOverlay::default();
+        // 1. Upsert a new sibling in dir_a with same name E01.mkv
+        overlay.upsert(make_node("ov_sib", "dir_a", "E01.mkv", false, false));
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E01.mkv", "db_orig")
+            .unwrap());
+        // Different drive/parent/name must not match
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv_other", "dir_a", "E01.mkv", "db_orig")
+            .unwrap());
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E01.mkv", "db_orig")
+            .unwrap());
+
+        // 2. Rename ov_sib -> E02.mkv: old (dir_a, E01.mkv) must no longer match via overlay
+        overlay.upsert(make_node("ov_sib", "dir_a", "E02.mkv", false, false));
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E01.mkv", "db_orig")
+            .unwrap());
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E02.mkv", "other")
+            .unwrap());
+
+        // 3. Move ov_sib to dir_b: old (dir_a, E02.mkv) removed, new (dir_b, E02.mkv) present
+        overlay.upsert(make_node("ov_sib", "dir_b", "E02.mkv", false, false));
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E02.mkv", "other")
+            .unwrap());
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+
+        // 4. Mark ov_sib as trashed via upsert: must no longer count as surviving sibling
+        overlay.upsert(make_node("ov_sib", "dir_b", "E02.mkv", false, true));
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+
+        // 5. Upsert alive again, then mark_deleted_file
+        overlay.upsert(make_node("ov_sib", "dir_b", "E02.mkv", false, false));
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+        overlay.mark_deleted_file("ov_sib".into());
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+
+        // 6. Directory upsert + mark_deleted_dir
+        overlay.upsert(make_node("sub_dir", "dir_a", "Season 1", true, false));
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "Season 1", "other_dir")
+            .unwrap());
+        overlay.mark_deleted_dir("sub_dir".into());
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "Season 1", "other_dir")
+            .unwrap());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
+        let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_memo_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("ov_memo.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "a1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "gd".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let bdb = db.blocking();
+        bdb.upsert_drive(&drive).unwrap();
+        let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        bdb.replace_drive_tree(&drive, &[make_node("dir_a", "drv1", "DirA", true)])
+            .unwrap();
+
+        let mut overlay = StagedTreeOverlay::default();
+        overlay.upsert(make_node("file_1", "dir_a", "file1.mkv", false));
+        overlay.upsert(make_node("file_orphan", "dir_missing", "orphan.mkv", false));
+
+        let ids = vec![
+            Some("file_1".to_string()),
+            Some("file_orphan".to_string()),
+            None,
+        ];
+        let initial = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
+        assert_eq!(
+            initial,
+            vec![Some("/gd/DirA/file1.mkv".to_string()), None, None]
+        );
+        assert_eq!(
+            overlay.resolved_paths.get("file_1"),
+            Some(&Some("/gd/DirA/file1.mkv".to_string()))
+        );
+        assert_eq!(overlay.resolved_paths.get("file_orphan"), Some(&None));
+
+        // Backfill missing ancestor: preserves Some entries while clearing None orphan entries
+        overlay.upsert_backfilled_ancestor(make_node("dir_missing", "drv1", "MissingDir", true));
+        assert_eq!(
+            overlay.resolved_paths.get("file_1"),
+            Some(&Some("/gd/DirA/file1.mkv".to_string())),
+            "already-resolved Some paths must stay cached across backfill"
+        );
+        assert!(
+            !overlay.resolved_paths.contains_key("file_orphan"),
+            "previously unresolved None orphan entries must be invalidated on backfill"
+        );
+
+        let after_backfill = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
+        assert_eq!(
+            after_backfill,
+            vec![
+                Some("/gd/DirA/file1.mkv".to_string()),
+                Some("/gd/MissingDir/orphan.mkv".to_string()),
+                None
+            ]
+        );
+
+        // Deleting dir_a invalidates file_1 while preserving file_orphan
+        overlay.mark_deleted_dir("dir_a".into());
+        let after_delete = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
+        assert_eq!(
+            after_delete,
+            vec![None, Some("/gd/MissingDir/orphan.mkv".to_string()), None]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
