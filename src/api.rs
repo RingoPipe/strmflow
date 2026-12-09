@@ -4417,7 +4417,11 @@ fn validate_task_local_roots(
     }
     for m in &task.folder_mappings {
         let sub = m.strm_sub_dir.trim();
-        if !sub.is_empty() && (Path::new(sub).is_absolute() || sub.contains(':')) {
+        if !sub.is_empty()
+            && (Path::new(sub).is_absolute()
+                || Path::new(sub).has_root()
+                || sub.contains(':'))
+        {
             filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
         }
     }
