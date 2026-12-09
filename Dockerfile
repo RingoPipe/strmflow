@@ -1,31 +1,55 @@
+# syntax=docker/dockerfile:1
+
 # =============================================================================
-# Stage 1: Build SaaS Frontend (Node 22 + Vite + Tailwind)
+# Stage 1: Build SaaS Frontend (Node 22 + pnpm + Vite + Tailwind)
 # =============================================================================
 FROM node:22-alpine AS web-builder
 WORKDIR /build/web
-COPY web/package.json ./
-RUN npm install --no-audit --no-fund
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir=/pnpm/store
 COPY web/ ./
-RUN npm run build
+RUN pnpm run build
 
 # =============================================================================
 # Stage 2: Build Single-Binary Rust Backend with Embedded UI (`rust-embed`)
 # =============================================================================
 FROM rust:bookworm AS rust-builder
+ARG TARGETARCH
 WORKDIR /build
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY vendor ./vendor
+
+# Pre-compile third-party crates and bundled SQLite against Cargo.lock
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/build/target \
+    mkdir -p src && printf 'fn main() {}\n' > src/main.rs \
+    && cargo build --release --locked \
+    && rm -rf src /build/target/release/strmflow /build/target/release/deps/strmflow*
+
 COPY src ./src
 COPY --from=web-builder /build/web/dist ./web/dist
-RUN cargo build --release
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/build/target \
+    rm -rf /build/target/release/.fingerprint/strmflow-* /build/target/release/strmflow /build/target/release/deps/strmflow* \
+    && touch src/main.rs \
+    && cargo build --release --locked \
+    && cp /build/target/release/strmflow /build/strmflow
 
 # =============================================================================
-# Stage 3: Minimal Production Runtime (< 35MB Debian Slim + CA Certs)
+# Stage 3: Production Runtime (~150MB Debian Bookworm Slim + CA Certs & TZData)
 # =============================================================================
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates tzdata \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 strmflow \
+    && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /app --shell /usr/sbin/nologin strmflow \
+    && mkdir -p /app/data /Media \
+    && chown -R strmflow:strmflow /app /Media
 
 ENV TZ=Asia/Shanghai \
     STRMFLOW_LISTEN=0.0.0.0:8686 \
@@ -33,9 +57,11 @@ ENV TZ=Asia/Shanghai \
     STRMFLOW_LOG_LEVEL=info
 
 WORKDIR /app
-COPY --from=rust-builder /build/target/release/strmflow /usr/local/bin/strmflow
+COPY --from=rust-builder /build/strmflow /usr/local/bin/strmflow
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app/data", "/Media"]
 EXPOSE 8686
 
-ENTRYPOINT ["/usr/local/bin/strmflow"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["/usr/local/bin/strmflow"]
