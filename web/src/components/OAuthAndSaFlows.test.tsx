@@ -287,6 +287,7 @@ describe('SaAutoProvisionTab GCP provisioning flow', () => {
         accounts={[gcpAdmin]}
         pools={[]}
         drives={[drive]}
+        onOpenAddOAuth={vi.fn()}
         onRefreshAll={onRefreshAll}
         notify={notify}
       />

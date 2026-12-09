@@ -128,7 +128,7 @@ describe('previewStrmLine', () => {
 
     const custom = makeTask({
       strm_mode: 'cloud',
-      cloud_link_type: 'openlist',
+      cloud_link_type: 'custom',
       cloud_base_url: 'https://cdn.example.com',
       cloud_url_suffix: '?token=1',
       folder_mappings: [

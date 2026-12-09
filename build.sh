@@ -7,6 +7,7 @@ cd "$ROOT_DIR/web"
 corepack enable >/dev/null 2>&1 || true
 pnpm install
 pnpm run build
+pnpm run typecheck:test
 pnpm test
 
 echo "==> [2/3] Running Rust Unit Tests..."

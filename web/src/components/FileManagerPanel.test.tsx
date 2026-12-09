@@ -24,19 +24,20 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
     const localMedium = makeMedium({
       id: 'local:/data/strm',
       medium: 'local',
+      group: 'local',
       drive_id: '',
       label: '本地 STRM',
+      subtitle: '/data/strm',
       root_path: '/data/strm',
-      root_id: '/data/strm',
     });
     const gdMedium = makeMedium({
       id: 'gdrive:drv-1',
       medium: 'gdrive',
+      group: 'gdrive',
       drive_id: 'drv-1',
       label: 'Media Drive',
+      subtitle: 'Media Drive',
       root_path: '/',
-      root_id: 'drv-1',
-      category: 'gdrive',
     });
 
     const entryA = makeFmEntry({
@@ -253,6 +254,7 @@ describe('FileManagerModals destructive gates', () => {
     render(
       <CompareStrmModal
         driveId="drv-1"
+        folderId="folder-1"
         cloudPath="/Movies"
         tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' })]}
         onClose={vi.fn()}
