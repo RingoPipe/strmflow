@@ -704,32 +704,88 @@ struct OAuthCallbackQuery {
     error: String,
 }
 
+const OAUTH_CALLBACK_CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
+
+fn escape_html(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#x27;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn oauth_callback_html_response(status: StatusCode, body: impl Into<String>) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_SECURITY_POLICY, OAUTH_CALLBACK_CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Html(body.into()),
+    )
+        .into_response()
+}
+
+fn render_oauth_success_html(is_reauth: bool, name: &str, email: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv=\"refresh\" content=\"2;url=/\"><title>授权成功</title></head>
+            <body style='font-family:system-ui;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>
+              <div style='background:#18181b;border:1px solid #27272a;padding:32px;border-radius:16px;max-width:440px;text-align:center'>
+                <div style='font-size:38px;margin-bottom:12px'>🎉</div>
+                <h2 style='margin:0 0 8px;font-size:18px'>{}</h2>
+                <p style='color:#a1a1aa;font-size:13px;margin:0 0 20px'>{}：<b>{}</b> ({})</p>
+                <a href='/' style='display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 24px;border-radius:8px;font-size:13px'>正在自动返回 StrmFlow 控制台...</a>
+              </div>
+            </body></html>",
+        if is_reauth {
+            "Google 重新授权成功！"
+        } else {
+            "Google 在线授权成功！"
+        },
+        if is_reauth {
+            "已原位更新账号权限与令牌"
+        } else {
+            "已保存账号"
+        },
+        escape_html(name),
+        escape_html(email)
+    )
+}
+
 async fn handle_oauth_callback(
     State(st): State<ApiState>,
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Response {
     if !q.error.is_empty() {
-        return Html(format!(
-            "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
-            q.error
-        ))
-        .into_response();
+        return oauth_callback_html_response(
+            StatusCode::OK,
+            format!(
+                "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
+                escape_html(&q.error)
+            ),
+        );
     }
     if q.code.is_empty() {
-        return (
+        return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
-            Html("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>"),
-        )
-            .into_response();
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>",
+        );
     }
 
     let state_key = q.state.trim();
     if state_key.is_empty() {
-        return (
+        return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
-            Html("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 无效或缺少 OAuth state 参数</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>"),
-        )
-            .into_response();
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 无效或缺少 OAuth state 参数</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
+        );
     }
 
     let now = Utc::now();
@@ -740,46 +796,26 @@ async fn handle_oauth_callback(
     };
 
     let Some(pending) = pending else {
-        return (
+        return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
-            Html("<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 授权状态无效、已过期或已被使用</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>"),
-        )
-            .into_response();
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 授权状态无效、已过期或已被使用</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
+        );
     };
     let draft = pending.draft;
 
     let is_reauth = !draft.target_account_id.trim().is_empty();
     match finish_oauth_exchange(&st, &draft, &q.code).await {
-        Ok(acc) => Html(format!(
-            "<!doctype html><html><head><meta charset='utf-8'><title>授权成功</title></head>
-            <body style='font-family:system-ui;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>
-              <div style='background:#18181b;border:1px solid #27272a;padding:32px;border-radius:16px;max-width:440px;text-align:center'>
-                <div style='font-size:38px;margin-bottom:12px'>🎉</div>
-                <h2 style='margin:0 0 8px;font-size:18px'>{}</h2>
-                <p style='color:#a1a1aa;font-size:13px;margin:0 0 20px'>{}：<b>{}</b> ({})</p>
-                <a href='/' style='display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 24px;border-radius:8px;font-size:13px'>正在自动返回 StrmFlow 控制台...</a>
-              </div>
-              <script>setTimeout(()=>location.replace('/'), 1500);</script>
-            </body></html>",
-            if is_reauth {
-                "Google 重新授权成功！"
-            } else {
-                "Google 在线授权成功！"
-            },
-            if is_reauth {
-                "已原位更新账号权限与令牌"
-            } else {
-                "已保存账号"
-            },
-            acc.name,
-            acc.email
-        ))
-        .into_response(),
-        Err(e) => Html(format!(
-            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
-            e
-        ))
-        .into_response(),
+        Ok(acc) => oauth_callback_html_response(
+            StatusCode::OK,
+            render_oauth_success_html(is_reauth, &acc.name, &acc.email),
+        ),
+        Err(e) => oauth_callback_html_response(
+            StatusCode::OK,
+            format!(
+                "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
+                escape_html(&e.to_string())
+            ),
+        ),
     }
 }
 
@@ -5594,6 +5630,223 @@ mod tests {
         assert!(
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
+        );
+    }
+
+    #[test]
+    fn test_escape_html_encodes_special_characters() {
+        assert_eq!(escape_html(""), "");
+        assert_eq!(escape_html("plain text 123"), "plain text 123");
+        assert_eq!(
+            escape_html("&<>\"'"),
+            "&amp;&lt;&gt;&quot;&#x27;"
+        );
+        assert_eq!(
+            escape_html(r#"<b data-marker="inert">probe</b>"#),
+            "&lt;b data-marker=&quot;inert&quot;&gt;probe&lt;/b&gt;"
+        );
+        assert_eq!(
+            escape_html("<script>alert('xss' & \"1\")</script>"),
+            "&lt;script&gt;alert(&#x27;xss&#x27; &amp; &quot;1&quot;)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn test_render_oauth_success_html_escapes_fields_and_uses_meta_refresh() {
+        let html = render_oauth_success_html(
+            false,
+            r#"Alice <img src=x onerror="alert(1)">"#,
+            "alice&bob@example.com'<>",
+        );
+        assert!(html.contains(r#"<meta http-equiv="refresh" content="2;url=/">"#));
+        assert!(!html.contains("<script"));
+        assert!(html.contains("Alice &lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
+        assert!(html.contains("alice&amp;bob@example.com&#x27;&lt;&gt;"));
+        assert!(!html.contains(r#"<img src=x onerror="alert(1)">"#));
+    }
+
+    #[test]
+    fn test_oauth_callback_html_response_preserves_status_and_security_headers() {
+        let resp = oauth_callback_html_response(
+            StatusCode::BAD_REQUEST,
+            "<html><body>bad request</body></html>",
+        );
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+        let app = build_router(state.clone());
+
+        // 1. Reflected error query parameter must be HTML-escaped with CSP and nosniff headers
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?error=%3Cb%20data-marker%3D%22inert%22%3Eprobe%3C%2Fb%3E")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let body = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            body.contains("&lt;b data-marker=&quot;inert&quot;&gt;probe&lt;/b&gt;"),
+            "expected escaped markup in response body, got: {}",
+            body
+        );
+        assert!(
+            !body.contains(r#"<b data-marker="inert">probe</b>"#),
+            "raw HTML markup must not appear in response body"
+        );
+
+        // 2. Missing code branch must return 400 BAD_REQUEST with CSP and nosniff headers
+        let missing_code_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_code_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            missing_code_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            missing_code_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // 3. Missing state branch must return 400 BAD_REQUEST with CSP and nosniff headers
+        let missing_state_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=test-code")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_state_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            missing_state_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            missing_state_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // 4. Unknown/invalid state branch must return 400 BAD_REQUEST with CSP and nosniff headers
+        let invalid_state_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=test-code&state=nonexistent-state")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_state_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            invalid_state_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            invalid_state_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // 5. Token exchange error branch (valid state with missing OAuth draft credentials) must carry security headers
+        state.oauth_states.lock().insert(
+            "valid-missing-creds-state".to_string(),
+            PendingOAuthState {
+                draft: OAuthAppDraft::default(),
+                created_at: Utc::now(),
+            },
+        );
+        let exchange_err_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=test-code&state=valid-missing-creds-state")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exchange_err_resp.status(), StatusCode::OK);
+        assert_eq!(
+            exchange_err_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            exchange_err_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
         );
     }
 
