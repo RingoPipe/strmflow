@@ -47,7 +47,7 @@ export class ErrorBoundary extends React.Component<
               <h1 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                 界面发生意外错误
               </h1>
-              <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+              <p className="mt-1 text-xs text-ink-muted leading-relaxed">
                 StrmFlow 渲染过程中遇到异常。您可以尝试恢复界面或刷新页面。
               </p>
             </div>

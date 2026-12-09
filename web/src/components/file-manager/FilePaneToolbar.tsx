@@ -135,7 +135,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 title="移除该自定义快捷目录"
                 aria-label="移除该自定义快捷目录"
                 onClick={() => void handleRemoveCustomRoot()}
-                className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700 text-slate-400 hover:text-red-500 hover:border-red-200 dark:hover:border-red-800 transition-colors shrink-0"
+                className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700 text-ink-muted hover:text-red-500 hover:border-red-200 dark:hover:border-red-800 transition-colors shrink-0"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -201,7 +201,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
             />
             主账号：{listing?.account_name || activeMedium.account_name || '未绑定'}
           </span>
-          <span className="text-slate-300 dark:text-zinc-700">|</span>
+          <span className="text-ink-subtle">|</span>
           <span className="inline-flex items-center gap-1 rounded bg-indigo-100/80 dark:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-800/60 px-1.5 py-0.5 text-indigo-700 dark:text-indigo-300">
             {listing?.read_stream_summary || activeMedium.read_stream_summary || '读流：单账号'}
           </span>
@@ -258,7 +258,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 const isDropOver = dropHighlight?.targetKey === bcKey;
                 return (
                   <React.Fragment key={`${b.id}-${idx}`}>
-                    {idx > 0 && <ChevronRight className="h-3 w-3 text-slate-400 shrink-0" />}
+                    {idx > 0 && <ChevronRight className="h-3 w-3 text-ink-muted shrink-0" />}
                     <button
                       type="button"
                       onClick={() =>
@@ -275,7 +275,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                           ? 'ring-2 ring-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
                           : idx === arr.length - 1
                             ? 'font-semibold text-slate-800 dark:text-zinc-100 bg-slate-100 dark:bg-zinc-800'
-                            : 'text-slate-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-50 dark:hover:bg-zinc-800/60'
+                            : 'text-ink-muted hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-50 dark:hover:bg-zinc-800/60'
                       }`}
                       title={b.path}
                     >
@@ -297,7 +297,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 setEditingPath((v) => !v);
               }}
               title="手动输入路径跳转"
-              className="h-11 lg:h-7 px-2.5 lg:px-2 rounded text-xs lg:text-[11px] text-slate-500 hover:text-blue-600 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              className="h-11 lg:h-7 px-2.5 lg:px-2 rounded text-xs lg:text-[11px] text-ink-muted hover:text-blue-600 hover:bg-slate-50 dark:hover:bg-zinc-800"
             >
               跳转路径
             </button>
@@ -365,7 +365,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 : '过滤当前目录...'
             }
             className="flex-1 min-w-[140px]"
-            inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-9 lg:pr-6 text-xs text-slate-800 dark:text-zinc-100 placeholder-slate-400 focus:border-blue-500 focus:outline-none"
+            inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-9 lg:pr-6 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500 focus:outline-none"
           />
 
           {searchMode === 'global' && (

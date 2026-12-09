@@ -141,7 +141,7 @@ export function TaskReportModal({
                 className={`text-[11px] ${
                   x.warn
                     ? 'text-amber-700 dark:text-amber-300 font-medium'
-                    : 'text-slate-500'
+                    : 'text-ink-muted'
                 }`}
               >
                 {x.k}
@@ -168,7 +168,7 @@ export function TaskReportModal({
                     : `已强制生成 ${dupConflicts.length} 个存在重名冲突的 STRM`}
                 </span>
               </div>
-              <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0 font-mono">
+              <span className="text-[11px] text-ink-muted shrink-0 font-mono">
                 {groupedConflicts.length} 组
               </span>
             </div>
@@ -190,7 +190,7 @@ export function TaskReportModal({
                         {g.conflict_target}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">
+                    <span className="text-[11px] text-ink-muted shrink-0">
                       影响 {g.items.length} 个 STRM
                     </span>
                   </div>
@@ -203,7 +203,7 @@ export function TaskReportModal({
                         <span className="truncate" title={item.rel_path}>
                           {item.rel_path}
                         </span>
-                        <span className="shrink-0 text-[10px] font-sans text-slate-500 dark:text-zinc-400">
+                        <span className="shrink-0 text-[10px] font-sans text-ink-muted">
                           {item.skipped ? '已跳过' : '已强制生成'}
                         </span>
                       </div>
@@ -219,7 +219,7 @@ export function TaskReportModal({
           {report.sample_actions.length ? (
             report.sample_actions.map((s, i) => <div key={i}>{s}</div>)
           ) : (
-            <div className="text-zinc-500">无变更</div>
+            <div className="text-zinc-400">无变更</div>
           )}
         </div>
       </div>
