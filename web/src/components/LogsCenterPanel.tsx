@@ -23,7 +23,7 @@ import type {
   RealtimeLogEvent,
   SyncExecutionStats,
 } from '../types';
-import { api, withAuthToken } from '../api';
+import { api } from '../api';
 import { clearSseLogs, useSseLogs } from '../stores/sseLogStore';
 import {
   Modal,
@@ -694,7 +694,7 @@ function ExecutionRecordsView({
                     const isAdd = rec.action === 'added' || rec.action === 'updated';
                     const isSpared = rec.action === 'spared';
                     const isFolderDel = rec.action === 'folder_deleted';
-                    const posterSrc = withAuthToken(rec.poster_url);
+                    const posterSrc = rec.poster_url || undefined;
                     const t = formatCompactTime(rec.created_at);
                     return (
                       <div

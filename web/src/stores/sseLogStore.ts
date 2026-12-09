@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { getStoredToken } from '../api';
 import type { RealtimeLogEvent } from '../types';
 
 const MAX_LOG_ENTRIES = 500;
@@ -58,8 +57,7 @@ export function syncSseConnection(enabled: boolean) {
     return;
   }
 
-  const token = getStoredToken();
-  const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
+  const url = '/api/events';
 
   if (
     activeEventSource &&

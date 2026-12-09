@@ -25,7 +25,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
-import { api, setStoredToken } from './api';
+import { api } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
 import { syncSseConnection } from './stores/sseLogStore';
 import {
@@ -315,12 +315,23 @@ export function App() {
     e.preventDefault();
     setLoginErr('');
     try {
-      const res = await api.login(loginUser, loginPass);
-      setStoredToken(res.token);
+      await api.login(loginUser, loginPass);
+      setLoginPass('');
       setAuthRequired(false);
       await loadBootstrap();
     } catch (err: any) {
       setLoginErr(err.message || '登录失败');
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear client auth state even if the session was already invalidated
+    } finally {
+      syncSseConnection(false);
+      setAuthRequired(true);
     }
   };
 
@@ -570,8 +581,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setStoredToken('');
-                  setAuthRequired(true);
+                  void handleLogout();
                 }}
                 className="inline-flex items-center gap-1.5 h-8 rounded-md border border-slate-200 dark:border-zinc-700 px-3 text-xs leading-none text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
               >

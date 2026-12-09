@@ -44,6 +44,22 @@ pub struct DriveDebounceState {
 }
 
 const OAUTH_STATE_TTL_SECS: i64 = 10 * 60;
+const SESSION_COOKIE_NAME: &str = "strmflow_session";
+const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+const MAX_ACTIVE_SESSIONS: usize = 128;
+
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub auth_fingerprint: [u8; 32],
+    pub created_at: chrono::DateTime<Utc>,
+    pub expires_at: chrono::DateTime<Utc>,
+}
+
+impl AuthSession {
+    fn is_expired(&self, now: chrono::DateTime<Utc>) -> bool {
+        now >= self.expires_at
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PendingOAuthState {
@@ -62,6 +78,7 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
+    pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
     pub import_root: PathBuf,
 }
 
@@ -198,6 +215,7 @@ pub fn build_router(state: ApiState) -> Router {
 
     Router::new()
         .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/status", get(auth_status))
         .route("/api/oauth/callback", get(handle_oauth_callback))
         .route("/api/webhook/emby", post(handle_emby_inbound_webhook))
@@ -206,6 +224,209 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/gd-webhook", post(handle_gd_webhook))
         .fallback(fallback_router)
         .with_state(state)
+}
+
+fn generate_session_token() -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use rand::{rngs::OsRng, RngCore};
+
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn auth_credentials_fingerprint(auth: &AuthConfig) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    for field in [&auth.username, &auth.password, &auth.api_token] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn is_https_request(headers: &HeaderMap, uri: &Uri, ssl_enabled: bool) -> bool {
+    if ssl_enabled {
+        return true;
+    }
+    if uri
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    if let Some(proto) = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+    {
+        if proto
+            .split(',')
+            .next()
+            .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
+        {
+            return true;
+        }
+    }
+    if let Some(forwarded) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok()) {
+        for part in forwarded.split(';').flat_map(|s| s.split(',')) {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim().eq_ignore_ascii_case("proto")
+                    && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn build_session_cookie(value: &str, max_age_secs: i64, secure: bool) -> header::HeaderValue {
+    let mut cookie = format!(
+        "{}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+        SESSION_COOKIE_NAME, value, max_age_secs
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    header::HeaderValue::from_str(&cookie).expect("valid Set-Cookie header value")
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    for raw in headers.get_all(header::COOKIE) {
+        let Ok(cookie_str) = raw.to_str() else {
+            continue;
+        };
+        for pair in cookie_str.split(';') {
+            let Some((name, val)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            if name.trim() == SESSION_COOKIE_NAME {
+                let token = val.trim();
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_state_changing_method(method: &axum::http::Method) -> bool {
+    matches!(
+        *method,
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::DELETE
+            | axum::http::Method::PATCH
+    )
+}
+
+fn normalize_host_for_scheme(host: &str, scheme: &str) -> String {
+    let trimmed = host.trim();
+    if scheme.eq_ignore_ascii_case("http") {
+        trimmed
+            .strip_suffix(":80")
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase()
+    } else if scheme.eq_ignore_ascii_case("https") {
+        trimmed
+            .strip_suffix(":443")
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn url_authority_matches_host(raw_url: &str, request_host: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let scheme = parsed.scheme();
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let origin_authority = match parsed.port() {
+        Some(port) => format!("{}:{}", host, port),
+        None => host.to_string(),
+    };
+    normalize_host_for_scheme(&origin_authority, scheme)
+        == normalize_host_for_scheme(request_host, scheme)
+}
+
+fn effective_request_host(headers: &HeaderMap) -> Option<&str> {
+    if let Some(xfh) = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(xfh);
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn validate_csrf_same_origin(headers: &HeaderMap) -> bool {
+    let sec_fetch_site = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    if let Some(site) = sec_fetch_site {
+        if !site.eq_ignore_ascii_case("same-origin") && !site.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let Some(host) = effective_request_host(headers) else {
+            return false;
+        };
+        return url_authority_matches_host(origin, host);
+    }
+
+    if sec_fetch_site.is_some() {
+        return true;
+    }
+
+    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+        let Some(host) = effective_request_host(headers) else {
+            return false;
+        };
+        return url_authority_matches_host(referer, host);
+    }
+
+    true
+}
+
+fn verify_session_cookie(
+    st: &ApiState,
+    headers: &HeaderMap,
+    auth_cfg: &AuthConfig,
+) -> bool {
+    let Some(token) = extract_session_cookie(headers) else {
+        return false;
+    };
+    let expected_fp = auth_credentials_fingerprint(auth_cfg);
+    let now = Utc::now();
+    let mut sessions = st.auth_sessions.lock();
+    let Some(session) = sessions.get(&token) else {
+        return false;
+    };
+    if session.is_expired(now) || !constant_time_eq(&session.auth_fingerprint, &expected_fp) {
+        sessions.remove(&token);
+        return false;
+    }
+    true
 }
 
 async fn auth_guard_middleware(
@@ -242,20 +463,19 @@ async fn auth_guard_middleware(
         .map(|t| constant_time_eq(t.as_bytes(), expected_token))
         .unwrap_or(false);
 
-    let query_ok = req
-        .uri()
-        .query()
-        .map(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .any(|(k, v)| k == "token" && constant_time_eq(v.as_bytes(), expected_token))
-        })
-        .unwrap_or(false);
-
-    if header_ok || query_ok {
-        next.run(req).await
-    } else {
-        err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
+    if header_ok {
+        return next.run(req).await;
     }
+
+    let cookie_ok = verify_session_cookie(&st, req.headers(), &cfg.auth);
+    if cookie_ok {
+        if is_state_changing_method(req.method()) && !validate_csrf_same_origin(req.headers()) {
+            return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
+        }
+        return next.run(req).await;
+    }
+
+    err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
 }
 
 #[derive(Deserialize)]
@@ -279,8 +499,10 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
 
 async fn auth_login(
     State(st): State<ApiState>,
+    headers: HeaderMap,
+    uri: Uri,
     Json(req): Json<LoginReq>,
-) -> ApiResult<serde_json::Value> {
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let cfg = st.coord.db.load_config().map_err(|err| {
         tracing::error!("Failed to load configuration in auth_login: {}", err);
         err_resp(
@@ -293,13 +515,65 @@ async fn auth_login(
         && constant_time_eq(req.username.as_bytes(), cfg.auth.username.as_bytes());
     let password_ok = verify_password(&req.password, &cfg.auth.password);
     if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
-        Ok(Json(json!({
-            "token": cfg.auth.api_token,
+        let session_token = generate_session_token();
+        let now = Utc::now();
+        let session = AuthSession {
+            auth_fingerprint: auth_credentials_fingerprint(&cfg.auth),
+            created_at: now,
+            expires_at: now + chrono::Duration::seconds(SESSION_TTL_SECS),
+        };
+        {
+            let mut sessions = st.auth_sessions.lock();
+            sessions.retain(|_, existing| !existing.is_expired(now));
+            if sessions.len() >= MAX_ACTIVE_SESSIONS {
+                if let Some(oldest_key) = sessions
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    sessions.remove(&oldest_key);
+                }
+            }
+            sessions.insert(session_token.clone(), session);
+        }
+        let secure = is_https_request(&headers, &uri, cfg.server.ssl_enabled);
+        let mut resp = Json(json!({
+            "ok": true,
             "username": cfg.auth.username
-        })))
+        }))
+        .into_response();
+        resp.headers_mut().append(
+            header::SET_COOKIE,
+            build_session_cookie(&session_token, SESSION_TTL_SECS, secure),
+        );
+        Ok(resp)
     } else {
         Err(err_resp(StatusCode::UNAUTHORIZED, "用户名或密码错误"))
     }
+}
+
+async fn auth_logout(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Some(token) = extract_session_cookie(&headers) {
+        if !validate_csrf_same_origin(&headers) {
+            return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
+        }
+        st.auth_sessions.lock().remove(&token);
+    }
+    let ssl_enabled = st
+        .coord
+        .db
+        .load_config()
+        .map(|cfg| cfg.server.ssl_enabled)
+        .unwrap_or(false);
+    let secure = is_https_request(&headers, &uri, ssl_enabled);
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    resp.headers_mut()
+        .append(header::SET_COOKIE, build_session_cookie("", 0, secure));
+    resp
 }
 
 #[derive(Serialize)]
@@ -621,6 +895,13 @@ async fn put_config(
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
         .map_err(internal_err)?;
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
+    if cfg.auth.api_token != existing.auth.api_token
+        || cfg.auth.password != existing.auth.password
+        || cfg.auth.username != existing.auth.username
+        || (!existing.auth.enabled && cfg.auth.enabled)
+    {
+        st.auth_sessions.lock().clear();
+    }
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");
     Ok(Json(redact_config(cfg)))
@@ -4874,6 +5155,7 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: std::fs::canonicalize(tmp.path())
                 .unwrap_or_else(|_| tmp.path().to_path_buf()),
         };
@@ -4972,8 +5254,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(valid_resp.status(), StatusCode::OK);
+        let set_cookie = valid_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header should be present")
+            .to_string();
+        assert!(set_cookie.contains("strmflow_session="));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("Path=/"));
         let body = read_json_body(valid_resp).await;
-        assert_eq!(body["token"], cfg.auth.api_token);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["username"], "admin");
+        assert!(body.get("token").is_none());
     }
 
     #[tokio::test]
@@ -5082,7 +5376,7 @@ mod tests {
             .unwrap();
         assert_eq!(old_tok_resp.status(), StatusCode::UNAUTHORIZED);
 
-        // Re-login to get the rotated token
+        // Re-login to verify session cookie works and api_token was rotated
         let login1 = app
             .clone()
             .oneshot(
@@ -5098,13 +5392,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login1.status(), StatusCode::OK);
-        let token_v2 = read_json_body(login1).await["token"]
-            .as_str()
+        let cookie_v1 = login1
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
             .unwrap()
             .to_string();
+        let body1 = read_json_body(login1).await;
+        assert!(body1.get("token").is_none());
+        let token_v2 = db.load_config().unwrap().auth.api_token;
         assert_ne!(token_v2, old_token);
 
-        // 2. Change password via PUT /api/config -> must rotate token_v2
+        // 2. Change password via PUT /api/config -> must rotate token_v2 and invalidate cookie_v1
         let mut pwd_payload = redact_config(db.load_config().unwrap());
         pwd_payload.auth.password = "UpdatedSecret2!".to_string();
         let put_pwd_resp = app
@@ -5135,6 +5437,19 @@ mod tests {
             .unwrap();
         assert_eq!(stale_v2_resp.status(), StatusCode::UNAUTHORIZED);
 
+        let stale_cookie_v1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::COOKIE, &cookie_v1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_cookie_v1.status(), StatusCode::UNAUTHORIZED);
+
         let login2 = app
             .clone()
             .oneshot(
@@ -5150,13 +5465,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login2.status(), StatusCode::OK);
-        let token_v3 = read_json_body(login2).await["token"]
-            .as_str()
+        let cookie_v2 = login2
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
             .unwrap()
             .to_string();
+        let token_v3 = db.load_config().unwrap().auth.api_token;
         assert_ne!(token_v3, token_v2);
 
-        // 3. Change username via PUT /api/config -> must rotate token_v3
+        // 3. Change username via PUT /api/config -> must rotate token_v3 and invalidate cookie_v2
         let mut user_payload = redact_config(db.load_config().unwrap());
         user_payload.auth.username = "superadmin".to_string();
         let put_user_resp = app
@@ -5187,6 +5508,19 @@ mod tests {
             .unwrap();
         assert_eq!(stale_v3_resp.status(), StatusCode::UNAUTHORIZED);
 
+        let stale_cookie_v2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::COOKIE, &cookie_v2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_cookie_v2.status(), StatusCode::UNAUTHORIZED);
+
         let login3 = app
             .clone()
             .oneshot(
@@ -5202,13 +5536,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login3.status(), StatusCode::OK);
-        let token_v4 = read_json_body(login3).await["token"]
-            .as_str()
+        let cookie_v3 = login3
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
             .unwrap()
             .to_string();
+        let token_v4 = db.load_config().unwrap().auth.api_token;
         assert_ne!(token_v4, token_v3);
 
-        // 4. Unrelated config update preserves token_v4
+        // 4. Unrelated config update preserves token_v4 and cookie_v3
         let mut unrelated_payload = redact_config(db.load_config().unwrap());
         unrelated_payload.google.qps_limit = 6.0;
         let put_unrelated_resp = app
@@ -5229,6 +5569,7 @@ mod tests {
         assert_eq!(put_unrelated_resp.status(), StatusCode::OK);
 
         let still_valid_resp = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/config")
@@ -5239,6 +5580,352 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(still_valid_resp.status(), StatusCode::OK);
+
+        let still_valid_cookie = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::COOKIE, &cookie_v3)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(still_valid_cookie.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_session_cookie_login_logout_bearer_compat_and_query_token_rejection() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("TestPass-001!");
+        cfg.auth.api_token = "inert-verify-token-001".to_string();
+        db.save_config(&cfg).unwrap();
+
+        // 1. Unauthenticated /api/overview -> 401
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Query-string ?token= must be rejected with 401 on protected routes
+        for uri in [
+            "/api/overview?token=inert-verify-token-001",
+            "/api/config?token=inert-verify-token-001",
+            "/api/events?token=inert-verify-token-001",
+            "/api/fm/raw?medium=local&item_id=test&token=inert-verify-token-001",
+            "/api/emby/poster/srv1/item1?token=inert-verify-token-001",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "query token should be rejected on {}",
+                uri
+            );
+        }
+
+        // 3. Authorization: Bearer <api_token> continues to succeed
+        let bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::AUTHORIZATION, "Bearer inert-verify-token-001")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_resp.status(), StatusCode::OK);
+
+        // 4. POST /api/auth/login sets HttpOnly, SameSite=Lax cookie and omits api_token
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let set_cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header expected")
+            .to_string();
+        assert!(set_cookie.contains("strmflow_session="));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("Path=/"));
+        assert!(!set_cookie.contains("Secure"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+        let login_body = read_json_body(login_resp).await;
+        assert_eq!(login_body["ok"], true);
+        assert_eq!(login_body["username"], "admin");
+        assert!(login_body.get("token").is_none());
+
+        // 5. HTTPS / X-Forwarded-Proto sets Secure attribute on Set-Cookie
+        let https_login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(https_login_resp.status(), StatusCode::OK);
+        let https_cookie = https_login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(https_cookie.contains("Secure"));
+
+        // 6. Session cookie authenticates /api/overview, /api/events, /api/fm/raw, /api/emby/poster/*
+        let overview_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(overview_cookie.status(), StatusCode::OK);
+
+        let events_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events_cookie.status(), StatusCode::OK);
+
+        // /api/fm/raw and /api/emby/poster/* pass auth middleware (not 401)
+        let fm_raw_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/fm/raw?medium=local&item_id=nonexistent")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(fm_raw_cookie.status(), StatusCode::UNAUTHORIZED);
+
+        let poster_cookie = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/emby/poster/srv1/item1")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(poster_cookie.status(), StatusCode::UNAUTHORIZED);
+
+        // 7. POST /api/auth/logout clears cookie (Max-Age=0) and invalidates session
+        let logout_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "http://127.0.0.1:8686")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(logout_resp.status(), StatusCode::OK);
+        let clear_cookie = logout_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("clearing Set-Cookie header expected");
+        assert!(clear_cookie.contains("strmflow_session="));
+        assert!(clear_cookie.contains("Max-Age=0"));
+        assert!(clear_cookie.contains("HttpOnly"));
+        assert!(clear_cookie.contains("SameSite=Lax"));
+
+        // Subsequent request with logged-out cookie must be rejected with 401
+        let after_logout = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/overview")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_csrf_protection_for_cookie_authenticated_mutations() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.password = hash_password("CsrfTestPass-001!");
+        cfg.auth.api_token = "csrf-bearer-token-001".to_string();
+        db.save_config(&cfg).unwrap();
+
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"CsrfTestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let cookie_pair = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Cross-origin POST with cookie -> 403 Forbidden
+        let cross_origin_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_origin_post.status(), StatusCode::FORBIDDEN);
+
+        // Sec-Fetch-Site: cross-site POST with cookie -> 403 Forbidden
+        let cross_site_fetch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header("sec-fetch-site", "cross-site")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site_fetch.status(), StatusCode::FORBIDDEN);
+
+        // Cross-origin POST /api/auth/logout with cookie -> 403 Forbidden (session stays intact)
+        let cross_origin_logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_origin_logout.status(), StatusCode::FORBIDDEN);
+
+        // Same-origin POST with cookie -> 200 OK
+        let same_origin_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "http://127.0.0.1:8686")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(same_origin_post.status(), StatusCode::OK);
+
+        // Bearer-authenticated POST is not blocked by cookie CSRF checks
+        let bearer_post = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://api-client.example")
+                    .header(header::AUTHORIZATION, "Bearer csrf-bearer-token-001")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_post.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -5277,6 +5964,7 @@ mod tests {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
         }
     }

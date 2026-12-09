@@ -75,6 +75,7 @@ async fn main() -> Result<()> {
         coord,
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         import_root,
     };
 
