@@ -53,6 +53,7 @@ pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
 #[allow(dead_code)]
 pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
     crate::engine::DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY;
+pub const BLOCKING_FS_CONCURRENCY: usize = 8;
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_ACTIVE_SESSIONS: usize = 128;
@@ -445,6 +446,7 @@ pub struct ApiState {
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
+    pub blocking_fs_semaphore: Arc<tokio::sync::Semaphore>,
     pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -1023,7 +1025,10 @@ struct LoginReq {
     password: String,
 }
 
-async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
+async fn auth_status(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(|err| {
         tracing::error!("Failed to load configuration in auth_status: {}", err);
         err_resp(
@@ -1031,9 +1036,28 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
             "Authentication configuration unavailable",
         )
     })?;
-    Ok(Json(
-        json!({ "auth_enabled": cfg.auth.enabled, "username": cfg.auth.username }),
-    ))
+    let include_username = if !cfg.auth.enabled {
+        true
+    } else if cfg.auth.api_token.is_empty() {
+        false
+    } else {
+        let expected_token = cfg.auth.api_token.as_bytes();
+        let header_ok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|t| constant_time_eq(t.as_bytes(), expected_token))
+            .unwrap_or(false);
+        header_ok || verify_session_cookie(&st, &headers, &cfg.auth)
+    };
+    if include_username {
+        Ok(Json(json!({
+            "auth_enabled": cfg.auth.enabled,
+            "username": cfg.auth.username
+        })))
+    } else {
+        Ok(Json(json!({ "auth_enabled": cfg.auth.enabled })))
+    }
 }
 
 async fn auth_login(
@@ -1448,8 +1472,85 @@ fn merge_preserved_proxy_url(incoming: &str, existing: &str) -> String {
     incoming.to_string()
 }
 
+fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
+    for node in &mut wf.nodes {
+        if let Some(headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut()) {
+            for (k, v) in headers.iter_mut() {
+                if is_sensitive_header_name(k) {
+                    *v = serde_json::Value::String(String::new());
+                }
+            }
+        }
+    }
+}
+
+fn normalized_url_origin(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+fn workflow_node_same_origin(
+    incoming_cfg: &serde_json::Value,
+    existing_cfg: &serde_json::Value,
+) -> bool {
+    let Some(inc_url) = incoming_cfg.get("url").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(prev_url) = existing_cfg.get("url").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    match (normalized_url_origin(inc_url), normalized_url_origin(prev_url)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn merge_preserved_workflow_node_headers(
+    incoming: &mut WorkflowDefinition,
+    existing: &WorkflowDefinition,
+) {
+    for node in &mut incoming.nodes {
+        let Some(prev) = existing.nodes.iter().find(|n| n.id == node.id) else {
+            continue;
+        };
+        if !workflow_node_same_origin(&node.config, &prev.config) {
+            continue;
+        }
+        let Some(prev_headers) = prev.config.get("headers").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(inc_headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut())
+        else {
+            continue;
+        };
+        for (k, v) in inc_headers.iter_mut() {
+            if is_sensitive_header_name(k) && v.as_str().is_some_and(|s| s.trim().is_empty()) {
+                if let Some(prev_val) = prev_headers
+                    .get(k)
+                    .and_then(|ev| ev.as_str())
+                    .or_else(|| {
+                        prev_headers
+                            .iter()
+                            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                            .and_then(|(_, ev)| ev.as_str())
+                    })
+                {
+                    *v = serde_json::Value::String(prev_val.to_string());
+                }
+            }
+        }
+    }
+}
+
 fn redact_workflow(mut wf: WorkflowDefinition) -> WorkflowDefinition {
     wf.webhook_token.clear();
+    redact_workflow_node_headers(&mut wf);
     wf
 }
 
@@ -1559,6 +1660,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     incoming.oauth_draft = merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft);
     if incoming.server.gd_webhook_secret.trim().is_empty() {
         incoming.server.gd_webhook_secret = existing.server.gd_webhook_secret.clone();
+    }
+    if incoming.server.gd_webhook_secret.trim().is_empty() {
+        incoming.server.gd_webhook_secret = Uuid::new_v4().simple().to_string();
     }
     incoming.google.proxy_url =
         merge_preserved_proxy_url(&incoming.google.proxy_url, &existing.google.proxy_url);
@@ -4804,8 +4908,19 @@ async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
-    let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
-        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let raw_sqlite_path = req.sqlite_path.clone();
+    let import_root = st.import_root.clone();
+    let fs_permit = Arc::clone(&st.blocking_fs_semaphore)
+        .acquire_owned()
+        .await
+        .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "blocking fs semaphore closed"))?;
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        let _permit = fs_permit;
+        resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("sqlite import path check failed: {}", e)))?
+    .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
 
     let account_id = req.account_id.clone();
     let (prepared, total_imported) = tokio::task::spawn_blocking(
@@ -5310,18 +5425,41 @@ async fn handle_emby_inbound_webhook(
                 .unwrap_or(false);
             if is_strm_candidate {
                 let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
-                let allowed_roots = collect_canonical_strm_roots(&cfg, &tasks);
-                if let Some((matched_root, canonical_strm)) =
-                    resolve_confined_strm_path(&pb, &allowed_roots)
-                {
-                    if std::fs::remove_file(&canonical_strm).is_ok() {
-                        let _ = gc_after_strm_deleted(
-                            &matched_root,
-                            &canonical_strm,
-                            false,
-                            false,
-                            false,
-                        );
+                let Ok(fs_permit) = Arc::clone(&st.blocking_fs_semaphore).acquire_owned().await
+                else {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                };
+                enum EmbyDeleteOutcome {
+                    Deleted(PathBuf),
+                    NotFound,
+                    Rejected,
+                }
+                let cfg_bg = cfg.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let _permit = fs_permit;
+                    let allowed_roots = collect_canonical_strm_roots(&cfg_bg, &tasks);
+                    if let Some((matched_root, canonical_strm)) =
+                        resolve_confined_strm_path(&pb, &allowed_roots)
+                    {
+                        if std::fs::remove_file(&canonical_strm).is_ok() {
+                            let _ = gc_after_strm_deleted(
+                                &matched_root,
+                                &canonical_strm,
+                                false,
+                                false,
+                                false,
+                            );
+                            EmbyDeleteOutcome::Deleted(canonical_strm)
+                        } else {
+                            EmbyDeleteOutcome::NotFound
+                        }
+                    } else {
+                        EmbyDeleteOutcome::Rejected
+                    }
+                })
+                .await;
+                match outcome {
+                    Ok(EmbyDeleteOutcome::Deleted(canonical_strm)) => {
                         st.coord.emit_log(
                             "INFO",
                             "EmbyDeleteSync",
@@ -5331,12 +5469,14 @@ async fn handle_emby_inbound_webhook(
                             ),
                         );
                     }
-                } else {
-                    st.coord.emit_log(
-                        "WARN",
-                        "EmbyDeleteSync",
-                        format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
-                    );
+                    Ok(EmbyDeleteOutcome::Rejected) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
+                        );
+                    }
+                    Ok(EmbyDeleteOutcome::NotFound) | Err(_) => {}
                 }
             }
         }
@@ -5684,8 +5824,9 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
         }
     };
     let expected_secret = cfg.server.gd_webhook_secret.trim();
-    if !expected_secret.is_empty()
-        && !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
+    if expected_secret.is_empty()
+        || channel_token.trim().is_empty()
+        || !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
     {
         return StatusCode::FORBIDDEN;
     }
@@ -5888,6 +6029,7 @@ async fn create_workflow(
     wf.updated_at = now;
     st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     st.coord.emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
+    redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
 
@@ -5897,16 +6039,16 @@ async fn update_workflow(
     Json(mut wf): Json<WorkflowDefinition>,
 ) -> ApiResult<WorkflowDefinition> {
     wf.id = id.clone();
+    let existing = st.coord.db.get_workflow(&id).await.map_err(internal_err)?;
     if wf.webhook_token.trim().is_empty() {
-        wf.webhook_token = st
-            .coord
-            .db
-            .get_workflow(&id)
-            .await
-            .map_err(internal_err)?
-            .map(|e| e.webhook_token)
+        wf.webhook_token = existing
+            .as_ref()
+            .map(|e| e.webhook_token.clone())
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    }
+    if let Some(prev_wf) = existing.as_ref() {
+        merge_preserved_workflow_node_headers(&mut wf, prev_wf);
     }
     wf.name = wf.name.trim().to_string();
     if wf.name.is_empty() {
@@ -5937,6 +6079,7 @@ async fn rotate_workflow_token(
         "Workflow",
         format!("已重置工作流 '{}' 的 Webhook 密钥", wf.name),
     );
+    redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
 
@@ -6030,7 +6173,8 @@ async fn trigger_workflow_webhook(
     } else {
         hdr_tok
     };
-    if wf.webhook_token.trim().is_empty() || provided != wf.webhook_token.trim() {
+    let expected = wf.webhook_token.trim();
+    if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err(err_resp(StatusCode::FORBIDDEN, "Invalid workflow webhook token"));
     }
 
@@ -6099,12 +6243,17 @@ async fn fm_add_root(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmAddRootReq>,
 ) -> ApiResult<FileManagerRoot> {
-    let raw_path = req.path.trim();
+    let raw_path = req.path.trim().to_string();
     if raw_path.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    let canon = filemanager::validate_configured_local_root(&st.coord, raw_path, true)
-        .map_err(fm_err)?;
+    let coord = st.coord.clone();
+    let canon = tokio::task::spawn_blocking(move || {
+        filemanager::validate_configured_local_root(&coord, &raw_path, true)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("校验本地根目录任务异常: {}", e)))?
+    .map_err(fm_err)?;
 
     let norm_path = filemanager::path_to_display_slash(&canon);
     let label = if req.name.trim().is_empty() {
@@ -6287,8 +6436,8 @@ async fn fm_raw_file(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmPreviewQuery>,
 ) -> Response {
-    match filemanager::read_raw_bytes(&st.coord, &q).await {
-        Ok((bytes, ctype)) => {
+    match filemanager::open_raw_stream(&st.coord, &q).await {
+        Ok((body, ctype)) => {
             let is_raster = is_safe_raster_image_content_type(&ctype);
             let mut resp = (
                 [
@@ -6297,7 +6446,7 @@ async fn fm_raw_file(
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                     (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
                 ],
-                bytes,
+                body,
             )
                 .into_response();
             if !is_raster {
@@ -6665,6 +6814,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -7164,6 +7316,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
             shutdown_rx,
         };
         let app = build_router(state);
@@ -7358,6 +7513,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
             shutdown_rx: shutdown_rx2,
         });
         let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -7436,6 +7594,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -8459,6 +8620,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         }
@@ -9775,6 +9939,413 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_redact_workflow_node_headers_and_non_object_edge_cases() {
+        let now = Utc::now();
+        let wf = WorkflowDefinition {
+            id: "wf-unit-redact".into(),
+            name: "Unit Redact".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: "INERT_UNIT_WEBHOOK_TOKEN".into(),
+            nodes: vec![
+                WorkflowNode {
+                    id: "n-http".into(),
+                    kind: "http_request".into(),
+                    label: "HTTP".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    config: json!({
+                        "url": "https://api.example.com/hook",
+                        "method": "POST",
+                        "headers": {
+                            "Authorization": "Bearer inert-secret-marker",
+                            "X-Api-Key": "inert-apikey-marker",
+                            "Content-Type": "application/json",
+                            "X-Custom-Token": 12345
+                        }
+                    }),
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+                WorkflowNode {
+                    id: "n-non-obj-headers".into(),
+                    kind: "http_request".into(),
+                    label: "Malformed Headers".into(),
+                    x: 100.0,
+                    y: 0.0,
+                    config: json!({
+                        "url": "https://api.example.com/other",
+                        "headers": "not-an-object"
+                    }),
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+                WorkflowNode {
+                    id: "n-non-obj-config".into(),
+                    kind: "trigger_manual".into(),
+                    label: "Manual".into(),
+                    x: 200.0,
+                    y: 0.0,
+                    config: serde_json::Value::Null,
+                    on_error: WorkflowErrorPolicy::Stop,
+                },
+            ],
+            edges: vec![],
+            created_at: now,
+            updated_at: now,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let redacted = redact_workflow(wf);
+        assert!(redacted.webhook_token.is_empty());
+        let hdrs = redacted.nodes[0].config["headers"].as_object().unwrap();
+        assert_eq!(hdrs.get("Authorization").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(hdrs.get("X-Api-Key").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(
+            hdrs.get("X-Custom-Token").and_then(|v| v.as_str()),
+            Some("")
+        );
+        assert_eq!(
+            hdrs.get("Content-Type").and_then(|v| v.as_str()),
+            Some("application/json")
+        );
+        assert_eq!(
+            redacted.nodes[1].config["headers"].as_str(),
+            Some("not-an-object")
+        );
+        assert!(redacted.nodes[2].config.is_null());
+    }
+
+    #[test]
+    fn test_merge_preserved_workflow_node_headers_origin_boundaries() {
+        let now = Utc::now();
+        let make_wf = |url: &str, headers: serde_json::Value| WorkflowDefinition {
+            id: "wf-origin-test".into(),
+            name: "Origin Test".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![WorkflowNode {
+                id: "n-http".into(),
+                kind: "http_request".into(),
+                label: "HTTP".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({ "url": url, "headers": headers }),
+                on_error: WorkflowErrorPolicy::Stop,
+            }],
+            edges: vec![],
+            created_at: now,
+            updated_at: now,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let existing = make_wf(
+            "https://api.example.com/v1/hook",
+            json!({
+                "Authorization": "Bearer inert-secret",
+                "X-Api-Key": "inert-key",
+                "Content-Type": "application/json"
+            }),
+        );
+
+        // Scheme change (https -> http) must NOT preserve
+        let mut scheme_changed = make_wf(
+            "http://api.example.com/v1/hook",
+            json!({ "Authorization": "", "X-Api-Key": "" }),
+        );
+        merge_preserved_workflow_node_headers(&mut scheme_changed, &existing);
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["Authorization"], "");
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+        // Port change (:443 -> :8443) must NOT preserve
+        let mut port_changed = make_wf(
+            "https://api.example.com:8443/v1/hook",
+            json!({ "Authorization": "", "X-Api-Key": "" }),
+        );
+        merge_preserved_workflow_node_headers(&mut port_changed, &existing);
+        assert_eq!(port_changed.nodes[0].config["headers"]["Authorization"], "");
+        assert_eq!(port_changed.nodes[0].config["headers"]["X-Api-Key"], "");
+
+        // Same origin with explicit overwrite keeps the new value and ignores non-string values
+        let mut overwritten = make_wf(
+            "https://api.example.com:443/v2/hook",
+            json!({
+                "Authorization": "Bearer new-secret",
+                "x-api-key": "",
+                "X-Secret-Num": 42
+            }),
+        );
+        merge_preserved_workflow_node_headers(&mut overwritten, &existing);
+        assert_eq!(
+            overwritten.nodes[0].config["headers"]["Authorization"],
+            "Bearer new-secret"
+        );
+        assert_eq!(
+            overwritten.nodes[0].config["headers"]["x-api-key"],
+            "inert-key"
+        );
+        assert_eq!(overwritten.nodes[0].config["headers"]["X-Secret-Num"], 42);
+    }
+
+    #[tokio::test]
+    async fn test_workflow_http_headers_redaction_and_same_origin_preservation() {
+        use axum::body::to_bytes;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut init_cfg = AppConfig::default();
+        init_cfg.auth.enabled = true;
+        init_cfg.auth.api_token = "test-admin-token".into();
+        let state = build_test_api_state(tmp.path(), &init_cfg);
+        let app = build_router(state.clone());
+
+        let auth_marker = "Bearer inert-secret-marker";
+        let apikey_marker = "inert-apikey-marker";
+        let webhook_token_marker = "INERT_WF_HTTP_TOKEN_MARKER";
+
+        let wf_payload = json!({
+            "id": "wf-hdr-sec",
+            "name": "HTTP Header Redaction Workflow",
+            "description": "",
+            "enabled": true,
+            "webhook_token": webhook_token_marker,
+            "nodes": [
+                {
+                    "id": "n-trigger",
+                    "kind": "trigger_webhook",
+                    "label": "Webhook",
+                    "x": 0.0,
+                    "y": 0.0,
+                    "config": {},
+                    "on_error": "stop"
+                },
+                {
+                    "id": "n-http",
+                    "kind": "http_request",
+                    "label": "Call API",
+                    "x": 200.0,
+                    "y": 0.0,
+                    "config": {
+                        "url": "https://api.example.com/v1/notify",
+                        "method": "POST",
+                        "headers": {
+                            "Authorization": auth_marker,
+                            "X-Api-Key": apikey_marker,
+                            "Content-Type": "application/json"
+                        }
+                    },
+                    "on_error": "stop"
+                }
+            ],
+            "edges": [{
+                "id": "e1",
+                "source": "n-trigger",
+                "source_port": "out",
+                "target": "n-http"
+            }]
+        });
+
+        // 1. POST /api/workflows returns one-time webhook_token but redacts sensitive HTTP headers
+        let create_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&wf_payload).unwrap()))
+            .unwrap();
+        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_body = String::from_utf8(
+            to_bytes(create_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!create_body.contains(auth_marker));
+        assert!(!create_body.contains(apikey_marker));
+        let created: WorkflowDefinition = serde_json::from_str(&create_body).unwrap();
+        assert_eq!(created.webhook_token, webhook_token_marker);
+        assert_eq!(created.nodes[1].config["headers"]["Authorization"], "");
+        assert_eq!(created.nodes[1].config["headers"]["X-Api-Key"], "");
+        assert_eq!(
+            created.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // Verify persisted workflow in DB still stores full secrets
+        let stored_after_create = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_after_create.nodes[1].config["headers"]["Authorization"],
+            auth_marker
+        );
+        assert_eq!(
+            stored_after_create.nodes[1].config["headers"]["X-Api-Key"],
+            apikey_marker
+        );
+
+        // 2. GET /api/workflows redacts webhook_token and sensitive HTTP headers while keeping Content-Type
+        let list_req = Request::builder()
+            .method("GET")
+            .uri("/api/workflows")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let list_resp = app.clone().oneshot(list_req).await.unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_body = String::from_utf8(
+            to_bytes(list_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!list_body.contains(auth_marker));
+        assert!(!list_body.contains(apikey_marker));
+        assert!(!list_body.contains(webhook_token_marker));
+        let listed: Vec<WorkflowDefinition> = serde_json::from_str(&list_body).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].nodes[1].config["headers"]["Authorization"], "");
+        assert_eq!(listed[0].nodes[1].config["headers"]["X-Api-Key"], "");
+        assert_eq!(
+            listed[0].nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // 3. PUT /api/workflows/:id on the SAME normalized origin (explicit :443, different path,
+        //    mixed-case header keys) preserves blank sensitive headers in DB and redacts response
+        let mut same_origin_edit = listed[0].clone();
+        same_origin_edit.nodes[1].config = json!({
+            "url": "HTTPS://API.EXAMPLE.COM:443/v2/notify?ok=1",
+            "method": "POST",
+            "headers": {
+                "authorization": "",
+                "x-api-key": "   ",
+                "Content-Type": "application/json"
+            }
+        });
+        let same_upd_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-hdr-sec")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&same_origin_edit).unwrap()))
+            .unwrap();
+        let same_upd_resp = app.clone().oneshot(same_upd_req).await.unwrap();
+        assert_eq!(same_upd_resp.status(), StatusCode::OK);
+        let same_upd_body = String::from_utf8(
+            to_bytes(same_upd_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!same_upd_body.contains(auth_marker));
+        assert!(!same_upd_body.contains(apikey_marker));
+        let same_upd_wf: WorkflowDefinition = serde_json::from_str(&same_upd_body).unwrap();
+        assert!(same_upd_wf.webhook_token.is_empty());
+        assert_eq!(same_upd_wf.nodes[1].config["headers"]["authorization"], "");
+        assert_eq!(same_upd_wf.nodes[1].config["headers"]["x-api-key"], "");
+        assert_eq!(
+            same_upd_wf.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        let stored_same_origin = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_same_origin.nodes[1].config["headers"]["authorization"],
+            auth_marker
+        );
+        assert_eq!(
+            stored_same_origin.nodes[1].config["headers"]["x-api-key"],
+            apikey_marker
+        );
+
+        // 4. POST /api/workflows/:id/rotate-token returns new webhook_token while redacting sensitive headers
+        let rot_req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-hdr-sec/rotate-token")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::empty())
+            .unwrap();
+        let rot_resp = app.clone().oneshot(rot_req).await.unwrap();
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rot_body = String::from_utf8(
+            to_bytes(rot_resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!rot_body.contains(auth_marker));
+        assert!(!rot_body.contains(apikey_marker));
+        let rotated: WorkflowDefinition = serde_json::from_str(&rot_body).unwrap();
+        assert!(!rotated.webhook_token.is_empty());
+        assert_ne!(rotated.webhook_token, webhook_token_marker);
+        assert_eq!(rotated.nodes[1].config["headers"]["authorization"], "");
+        assert_eq!(rotated.nodes[1].config["headers"]["x-api-key"], "");
+        assert_eq!(
+            rotated.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+
+        // 5. PUT /api/workflows/:id with a CHANGED origin (different host) must NOT preserve stored secrets
+        let mut cross_origin_edit = rotated.clone();
+        cross_origin_edit.webhook_token.clear();
+        cross_origin_edit.nodes[1].config = json!({
+            "url": "https://attacker.example.net/v2/notify",
+            "method": "POST",
+            "headers": {
+                "Authorization": "",
+                "X-Api-Key": "",
+                "Content-Type": "application/json"
+            }
+        });
+        let cross_upd_req = Request::builder()
+            .method("PUT")
+            .uri("/api/workflows/wf-hdr-sec")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-admin-token")
+            .body(Body::from(serde_json::to_vec(&cross_origin_edit).unwrap()))
+            .unwrap();
+        let cross_upd_resp = app.clone().oneshot(cross_upd_req).await.unwrap();
+        assert_eq!(cross_upd_resp.status(), StatusCode::OK);
+
+        let stored_cross_origin = state
+            .coord
+            .db
+            .get_workflow("wf-hdr-sec")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["Authorization"],
+            ""
+        );
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["X-Api-Key"],
+            ""
+        );
+        assert_eq!(
+            stored_cross_origin.nodes[1].config["headers"]["Content-Type"],
+            "application/json"
+        );
+    }
+
     #[tokio::test]
     async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
         use tower::ServiceExt;
@@ -10799,6 +11370,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
             shutdown_rx,
         };
 
@@ -10894,6 +11468,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
             shutdown_rx,
         };
 
@@ -11071,6 +11646,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
             shutdown_rx: rel_rx,
         };
         let mut back_to_default = db_rel.load_config().unwrap();
@@ -11154,6 +11730,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
             shutdown_rx,
         };
 
@@ -11748,6 +12325,222 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_workflow_webhook_token_validation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let make_wf = |id: &str, token: &str| WorkflowDefinition {
+            id: id.into(),
+            name: format!("Webhook Token Test ({id})"),
+            description: String::new(),
+            enabled: true,
+            webhook_token: token.into(),
+            nodes: vec![],
+            edges: vec![],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        for wf in [
+            make_wf("wf-tok-normal", "wf-secret-token"),
+            make_wf("wf-tok-padded", "  wf-padded-secret \t "),
+            make_wf("wf-tok-empty", ""),
+            make_wf("wf-tok-ws", "   \t\n  "),
+        ] {
+            state
+                .coord
+                .db
+                .upsert_workflow(&wf)
+                .await
+                .expect("insert workflow");
+        }
+
+        let mut app = build_router(state.clone());
+
+        async fn send(app: &mut Router, uri: &str, header_tok: Option<&str>) -> StatusCode {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(tok) = header_tok {
+                builder = builder.header("x-workflow-token", tok);
+            }
+            let req = builder
+                .body(Body::from("{}"))
+                .expect("build workflow webhook request");
+            tower::Service::call(app, req)
+                .await
+                .expect("workflow webhook call")
+                .status()
+        }
+
+        // 1. Valid token via ?token= query parameter
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret-token&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 2. Valid token via x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 3. Empty/whitespace ?token= falls back to x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=%20%20&async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 4. Non-empty wrong ?token= takes precedence over valid x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wrong-token-val&async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 5. Wrong token (same length and different length) via query and header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret-tokeN&async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret&async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("wf-secret-tokeN"),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 6. Missing / empty token
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=&async=true",
+                Some(""),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 7. Whitespace-padded provided token (query & header) and whitespace-padded stored token
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=%20%20wf-secret-token%20%20&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("  wf-secret-token  "),
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-padded/trigger?token=%20wf-padded-secret%20&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-padded/trigger?async=true",
+                Some("  wf-padded-secret  "),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 8. Empty and whitespace-only stored webhook_token must fail closed (403 Forbidden)
+        for wf_id in ["wf-tok-empty", "wf-tok-ws"] {
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?async=true"),
+                    None,
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?token=&async=true"),
+                    Some("   "),
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?token=any-token&async=true"),
+                    None,
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_sync_all_semaphore_bounds_concurrent_fanout() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12310,6 +13103,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
             shutdown_rx,
         };
         let mut app = build_router(state);
@@ -12451,6 +13247,9 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
             shutdown_rx,
         };
         let mut app = build_router(state);
@@ -12555,6 +13354,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -12971,6 +13773,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_auth_status_omits_username_for_unauthenticated_callers() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "ops-admin-canary".to_string();
+        cfg.auth.password = hash_password("StatusCheckPass1!");
+        db.save_config(&cfg).await.unwrap();
+        let token = cfg.auth.api_token.clone();
+
+        // 1. Unauthenticated caller receives auth_enabled: true without username
+        let unauth_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::OK);
+        let unauth_body = read_json_body(unauth_resp).await;
+        assert_eq!(unauth_body["auth_enabled"], true);
+        assert!(
+            unauth_body.get("username").is_none(),
+            "unauthenticated /api/auth/status must omit username, got: {}",
+            unauth_body
+        );
+
+        // 2. Invalid Bearer token and invalid session cookie still omit username
+        let bad_bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer wrong-token")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_bearer_resp.status(), StatusCode::OK);
+        let bad_bearer_body = read_json_body(bad_bearer_resp).await;
+        assert_eq!(bad_bearer_body["auth_enabled"], true);
+        assert!(bad_bearer_body.get("username").is_none());
+
+        // 3. Valid Bearer token receives username
+        let bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_resp.status(), StatusCode::OK);
+        let bearer_body = read_json_body(bearer_resp).await;
+        assert_eq!(bearer_body["auth_enabled"], true);
+        assert_eq!(bearer_body["username"], "ops-admin-canary");
+
+        // 4. Valid session cookie receives username
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"ops-admin-canary","password":"StatusCheckPass1!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let cookie_pair = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header expected")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let cookie_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cookie_resp.status(), StatusCode::OK);
+        let cookie_body = read_json_body(cookie_resp).await;
+        assert_eq!(cookie_body["auth_enabled"], true);
+        assert_eq!(cookie_body["username"], "ops-admin-canary");
+
+        // 5. Empty configured api_token fails closed and omits username
+        let mut empty_tok_cfg = cfg.clone();
+        empty_tok_cfg.auth.api_token.clear();
+        db.save_config(&empty_tok_cfg).await.unwrap();
+        let empty_tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_tok_resp.status(), StatusCode::OK);
+        let empty_tok_body = read_json_body(empty_tok_resp).await;
+        assert_eq!(empty_tok_body["auth_enabled"], true);
+        assert!(empty_tok_body.get("username").is_none());
+
+        // 6. When auth.enabled is false, username is included without credentials
+        let mut disabled_cfg = cfg;
+        disabled_cfg.auth.enabled = false;
+        db.save_config(&disabled_cfg).await.unwrap();
+        let disabled_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disabled_resp.status(), StatusCode::OK);
+        let disabled_body = read_json_body(disabled_resp).await;
+        assert_eq!(disabled_body["auth_enabled"], false);
+        assert_eq!(disabled_body["username"], "ops-admin-canary");
+    }
+
+    #[tokio::test]
     async fn test_http_query_token_rejected_and_session_cookie_for_browser_routes() {
         use tower::ServiceExt;
 
@@ -13190,6 +14140,51 @@ mod tests {
             .unwrap();
         assert_eq!(gd_403.status(), StatusCode::FORBIDDEN);
 
+        // Missing or whitespace-only channel token must fail closed with 403
+        for bad_token in [None, Some(""), Some("   ")] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Id", "chan-1")
+                .header("X-Goog-Resource-State", "sync");
+            if let Some(tok) = bad_token {
+                req = req.header("X-Goog-Channel-Token", tok);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+
+        // Empty or whitespace-only configured gd_webhook_secret must fail closed with 403
+        for empty_secret in ["", "   "] {
+            let mut empty_cfg = valid_cfg.clone();
+            empty_cfg.server.gd_webhook_secret = empty_secret.to_string();
+            db.save_config(&empty_cfg).await.unwrap();
+
+            for token_header in [None, Some(""), Some("   "), Some("any-token")] {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Id", "chan-1")
+                    .header("X-Goog-Resource-State", "sync");
+                if let Some(tok) = token_header {
+                    req = req.header("X-Goog-Channel-Token", tok);
+                }
+                let resp = app
+                    .clone()
+                    .oneshot(req.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+        }
+
+        // Restore valid config: matching secret still succeeds with 204 for unknown channel
+        db.save_config(&valid_cfg).await.unwrap();
+
         let gd_204 = app
             .oneshot(
                 Request::builder()
@@ -13203,6 +14198,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[test]
+    fn test_merge_preserved_config_secrets_regenerates_empty_gd_webhook_secret() {
+        let mut existing = AppConfig::default();
+        existing.server.gd_webhook_secret.clear();
+        let mut incoming = AppConfig::default();
+        incoming.server.gd_webhook_secret.clear();
+
+        let merged = merge_preserved_config_secrets(incoming, &existing);
+        assert!(
+            !merged.server.gd_webhook_secret.trim().is_empty(),
+            "empty gd_webhook_secret in both incoming and existing must be regenerated"
+        );
+        assert_eq!(merged.server.gd_webhook_secret.len(), 32);
+
+        // Whitespace-only secrets must also be regenerated
+        let mut existing_ws = AppConfig::default();
+        existing_ws.server.gd_webhook_secret = "   ".to_string();
+        let mut incoming_ws = AppConfig::default();
+        incoming_ws.server.gd_webhook_secret = " \t ".to_string();
+
+        let merged_ws = merge_preserved_config_secrets(incoming_ws, &existing_ws);
+        assert!(
+            !merged_ws.server.gd_webhook_secret.trim().is_empty(),
+            "whitespace-only gd_webhook_secret must be regenerated"
+        );
+        assert_eq!(merged_ws.server.gd_webhook_secret.len(), 32);
     }
 
     #[tokio::test]
@@ -13636,6 +14659,160 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_emby_delete_webhook_respects_blocking_fs_semaphore_and_confinement() {
+        use tower::ServiceExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm_root");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let confined_strm = strm_root.join("Movie.strm");
+        let outside_strm = outside_dir.join("Secret.strm");
+        std::fs::write(&confined_strm, "/mnt/media/Movie.mkv").unwrap();
+        std::fs::write(&outside_strm, "/mnt/media/Secret.mkv").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_webhook.callback_secret = "sem_secret".into();
+        cfg.emby_webhook.sync_delete_enabled = true;
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby1".into(),
+            name: "Emby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![PathRule {
+                from_prefix: strm_root.to_string_lossy().to_string(),
+                to_prefix: "/emby_strm".into(),
+            }],
+        });
+
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let task = sample_sync_task("t_emby_sem", &strm_root.to_string_lossy());
+        state.coord.db.upsert_task(&task).await.unwrap();
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        // Hold the sole semaphore permit so the webhook must wait before running blocking FS ops.
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let app = build_router(state);
+
+        let confined_payload = json!({
+            "Event": "library.deleted",
+            "Item": {
+                "Name": "Movie",
+                "Path": "/emby_strm/Movie.strm"
+            }
+        });
+        let app_req = app.clone();
+        let mut handle = tokio::spawn(async move {
+            app_req
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/webhook/emby?token=sem_secret")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(confined_payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut handle)
+                .await
+                .is_err(),
+            "Emby delete webhook must wait when blocking_fs_semaphore is exhausted"
+        );
+        assert!(confined_strm.exists());
+
+        drop(held_permit);
+        let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Emby delete webhook must complete once permit is released")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!confined_strm.exists());
+
+        // Confinement check: outside STRM must remain untouched.
+        let outside_payload = json!({
+            "Event": "library.deleted",
+            "Item": {
+                "Name": "Secret",
+                "Path": outside_strm.to_string_lossy().to_string()
+            }
+        });
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby?token=sem_secret")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(outside_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert!(
+            outside_strm.exists(),
+            "Emby delete webhook must preserve STRM root confinement"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_respects_blocking_fs_semaphore() {
+        use tower::ServiceExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let app = build_router(state);
+
+        let payload = json!({
+            "sqlite_path": "../escape.db",
+            "account_id": "acc1"
+        });
+        let mut handle = tokio::spawn(async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drives/import-bench-db")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut handle)
+                .await
+                .is_err(),
+            "import_existing_sqlite_tree must wait when blocking_fs_semaphore is exhausted"
+        );
+
+        drop(held_permit);
+        let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("import_existing_sqlite_tree must complete once permit is released")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
