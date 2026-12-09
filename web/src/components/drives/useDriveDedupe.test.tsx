@@ -1,0 +1,443 @@
+import type { ReactNode } from 'react';
+import { act, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ActiveJob, DriveDedupeReport, DriveDuplicatesSummary } from '../../types';
+import { api } from '../../api';
+import { ConfirmProvider } from '../UiPrimitives';
+import { useDriveDedupe } from './useDriveDedupe';
+
+function makeSummary(overrides: Partial<DriveDuplicatesSummary> = {}): DriveDuplicatesSummary {
+  return {
+    groups: [
+      {
+        drive_id: 'drv-1',
+        parent_id: 'root',
+        parent_path: '/Media',
+        name: 'Movies',
+        is_dir: true,
+        count: 2,
+        node_ids: ['d1', 'd2'],
+        conflict_kind: 'dir_duplicate',
+        nodes: [],
+      },
+      {
+        drive_id: 'drv-1',
+        parent_id: 'd1',
+        parent_path: '/Media/Movies',
+        name: 'Film.mkv',
+        is_dir: false,
+        count: 2,
+        node_ids: ['f1', 'f2'],
+        conflict_kind: 'file_size_mismatch',
+        nodes: [],
+      },
+      {
+        drive_id: 'drv-1',
+        parent_id: 'd1',
+        parent_path: '/Media/Movies',
+        name: 'Empty.nfo',
+        is_dir: false,
+        count: 2,
+        node_ids: ['z1', 'z2'],
+        conflict_kind: 'file_has_zero_byte',
+        nodes: [],
+      },
+      {
+        drive_id: 'drv-1',
+        parent_id: 'd1',
+        parent_path: '/Media/Movies',
+        name: 'Poster.jpg',
+        is_dir: false,
+        count: 2,
+        node_ids: ['i1', 'i2'],
+        conflict_kind: 'file_identical',
+        nodes: [],
+      },
+    ],
+    total_duplicate_groups: 4,
+    duplicate_dir_groups: 1,
+    duplicate_file_identical_groups: 1,
+    duplicate_file_mismatch_groups: 1,
+    duplicate_file_zero_groups: 1,
+    standalone_zero_byte_files: 0,
+    empty_dirs: 0,
+    account_read_only: false,
+    ...overrides,
+  };
+}
+
+function makeReport(overrides: Partial<DriveDedupeReport> = {}): DriveDedupeReport {
+  return {
+    drive_id: 'drv-1',
+    drive_name: 'Media Drive',
+    dry_run: true,
+    duration_ms: 85,
+    dirs_merged: 1,
+    children_moved: 3,
+    duplicate_dirs_trashed: 1,
+    identical_files_trashed: 1,
+    mismatch_files_trashed: 0,
+    mismatch_files_renamed: 0,
+    mismatch_groups_skipped: 1,
+    zero_byte_files_trashed: 1,
+    empty_dirs_trashed: 0,
+    remaining_duplicate_groups: 1,
+    actions: [],
+    errors: [],
+    ...overrides,
+  };
+}
+
+function makeDedupeJob(targetId: string): ActiveJob {
+  return {
+    id: `job-${targetId}`,
+    kind: 'drive_dedupe',
+    target_id: targetId,
+    target_name: `Drive ${targetId}`,
+    action_label: '一键整合',
+    phase: '合并中',
+    processed: 5,
+    total: 10,
+    started_at: '2026-01-01T00:00:00Z',
+    elapsed_seconds: 3,
+    state: 'running',
+    can_pause: false,
+    can_cancel: true,
+  };
+}
+
+function wrapper({ children }: { children: ReactNode }) {
+  return <ConfirmProvider>{children}</ConfirmProvider>;
+}
+
+describe('useDriveDedupe', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('loads duplicates, switches tab, filters groups by conflict_kind, and ignores empty drive ID', async () => {
+    const summary = makeSummary();
+    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockResolvedValue(summary);
+    const onSwitchToDuplicatesTab = vi.fn();
+    const notify = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab,
+          onRefreshAll: vi.fn().mockResolvedValue(undefined),
+          triggerJobPoll: vi.fn(),
+          notify,
+        }),
+      { wrapper }
+    );
+
+    // Empty drive ID is a no-op
+    await act(async () => {
+      await result.current.loadDuplicates('');
+    });
+    expect(inspectSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.loadDuplicates('drv-2');
+    });
+
+    expect(inspectSpy).toHaveBeenCalledWith(
+      'drv-2',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(onSwitchToDuplicatesTab).toHaveBeenCalledTimes(1);
+    expect(result.current.dupDriveId).toBe('drv-2');
+    expect(result.current.dupSummary).toEqual(summary);
+    expect(result.current.loadingDup).toBe(false);
+    expect(result.current.filteredDuplicates).toHaveLength(4);
+
+    act(() => result.current.setDupFilter('dir_duplicate'));
+    expect(result.current.filteredDuplicates.map((g) => g.name)).toEqual(['Movies']);
+
+    act(() => result.current.setDupFilter('file_size_mismatch'));
+    expect(result.current.filteredDuplicates.map((g) => g.name)).toEqual(['Film.mkv']);
+
+    act(() => result.current.setDupFilter('file_has_zero_byte'));
+    expect(result.current.filteredDuplicates.map((g) => g.name)).toEqual(['Empty.nfo']);
+
+    act(() => result.current.setDupFilter('file_identical'));
+    expect(result.current.filteredDuplicates.map((g) => g.name)).toEqual(['Poster.jpg']);
+  });
+
+  it('aborts superseded inspectDuplicates requests, ignores AbortError, and aborts on unmount', async () => {
+    const signals: AbortSignal[] = [];
+    let resolveSecond!: (value: DriveDuplicatesSummary) => void;
+    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockImplementation((did, opts) => {
+      if (opts?.signal) signals.push(opts.signal);
+      if (did === 'drv-1') {
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const notify = vi.fn();
+
+    const { result, unmount } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+          onRefreshAll: vi.fn().mockResolvedValue(undefined),
+          triggerJobPoll: vi.fn(),
+          notify,
+        }),
+      { wrapper }
+    );
+
+    act(() => {
+      void result.current.loadDuplicates('drv-1');
+    });
+    expect(result.current.loadingDup).toBe(true);
+
+    // Start second request before first finishes -> first signal should abort
+    act(() => {
+      void result.current.loadDuplicates('drv-2');
+    });
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+
+    // Resolve second request
+    const secondSummary = makeSummary({ total_duplicate_groups: 1 });
+    await act(async () => {
+      resolveSecond(secondSummary);
+    });
+    expect(result.current.dupSummary).toEqual(secondSummary);
+    expect(result.current.loadingDup).toBe(false);
+
+    // Start a third request and unmount before completion -> signal aborts cleanly
+    inspectSpy.mockImplementationOnce((_did, opts) => {
+      if (opts?.signal) signals.push(opts.signal);
+      return new Promise(() => {});
+    });
+    act(() => {
+      void result.current.loadDuplicates('drv-3');
+    });
+    expect(signals).toHaveLength(3);
+    unmount();
+    expect(signals[2].aborted).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('notifies error when inspectDuplicates fails with non-abort error', async () => {
+    vi.spyOn(api, 'inspectDuplicates').mockRejectedValue(new Error('目录树损坏'));
+    const notify = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+          onRefreshAll: vi.fn().mockResolvedValue(undefined),
+          triggerJobPoll: vi.fn(),
+          notify,
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await result.current.loadDuplicates('drv-1');
+    });
+
+    expect(notify).toHaveBeenCalledWith('error', '目录树损坏');
+    expect(result.current.loadingDup).toBe(false);
+  });
+
+  it('auto-loads presetDupDriveId and clears it via onClearPresetDupDriveId', async () => {
+    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockResolvedValue(makeSummary());
+    const onClearPresetDupDriveId = vi.fn();
+    const onSwitchToDuplicatesTab = vi.fn();
+
+    renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          presetDupDriveId: 'drv-preset',
+          onClearPresetDupDriveId,
+          onSwitchToDuplicatesTab,
+          onRefreshAll: vi.fn().mockResolvedValue(undefined),
+          triggerJobPoll: vi.fn(),
+          notify: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(inspectSpy).toHaveBeenCalledWith(
+        'drv-preset',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+    });
+    expect(onClearPresetDupDriveId).toHaveBeenCalledTimes(1);
+    expect(onSwitchToDuplicatesTab).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes all and reloads duplicates when a drive_dedupe job finishes for the current drive', async () => {
+    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockResolvedValue(makeSummary());
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = renderHook(
+      ({ activeJobs }: { activeJobs: ActiveJob[] }) =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs,
+          onSwitchToDuplicatesTab: vi.fn(),
+          onRefreshAll,
+          triggerJobPoll: vi.fn(),
+          notify: vi.fn(),
+        }),
+      {
+        initialProps: { activeJobs: [makeDedupeJob('drv-1'), makeDedupeJob('drv-other')] },
+        wrapper,
+      }
+    );
+
+    // Other drive's dedupe finishes -> refreshes all, does not reload drv-1 duplicates
+    rerender({ activeJobs: [makeDedupeJob('drv-1')] });
+    await waitFor(() => {
+      expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    });
+    expect(inspectSpy).not.toHaveBeenCalled();
+
+    // Current drive's dedupe finishes -> refreshes all AND reloads drv-1 duplicates
+    rerender({ activeJobs: [] });
+    await waitFor(() => {
+      expect(onRefreshAll).toHaveBeenCalledTimes(2);
+      expect(inspectSpy).toHaveBeenCalledWith(
+        'drv-1',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      );
+    });
+  });
+
+  it('runs dry-run preview without confirmation and handles dry-run API errors', async () => {
+    const report = makeReport({ remaining_duplicate_groups: 2 });
+    const runSpy = vi.spyOn(api, 'runDriveDedupe').mockResolvedValueOnce(report);
+    const notify = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+          onRefreshAll: vi.fn().mockResolvedValue(undefined),
+          triggerJobPoll: vi.fn(),
+          notify,
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await result.current.runDedupeAction(true);
+    });
+
+    expect(runSpy).toHaveBeenCalledWith('drv-1', expect.objectContaining({ dry_run: true }));
+    expect(result.current.dedupeReport).toEqual(report);
+    expect(notify).toHaveBeenCalledWith('info', '预览完成，预计剩余重名组：2');
+    expect(result.current.runningDedupe).toBe(false);
+
+    // Error path
+    runSpy.mockRejectedValueOnce(new Error('预览超时'));
+    await act(async () => {
+      await result.current.runDedupeAction(true);
+    });
+    expect(notify).toHaveBeenCalledWith('error', '预览超时');
+    expect(result.current.runningDedupe).toBe(false);
+  });
+
+  it('guards live dedupe execution with confirmation dialog, supports path prefix scope, and handles started=false', async () => {
+    const user = userEvent.setup();
+    const startSpy = vi
+      .spyOn(api, 'startDriveDedupe')
+      .mockResolvedValueOnce({ started: true, message: '已启动后台整合' })
+      .mockResolvedValueOnce({ started: false, message: '已有运行中的整合任务' });
+    const triggerJobPoll = vi.fn();
+    const notify = vi.fn();
+
+    const { result } = renderHook(
+      () =>
+        useDriveDedupe({
+          initialDriveId: 'drv-1',
+          activeJobs: [],
+          onSwitchToDuplicatesTab: vi.fn(),
+          onRefreshAll: vi.fn().mockResolvedValue(undefined),
+          triggerJobPoll,
+          notify,
+        }),
+      { wrapper }
+    );
+
+    act(() => {
+      result.current.setShowDedupeModal(true);
+      result.current.setDedupeOpts({
+        ...result.current.dedupeOpts,
+        path_prefix: ' /Movies ',
+      });
+    });
+
+    // Cancel confirmation -> no API call
+    let actionPromise: Promise<void>;
+    act(() => {
+      actionPromise = result.current.runDedupeAction(false);
+    });
+    expect(await screen.findByText(/目录「\/Movies」/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await act(async () => {
+      await actionPromise!;
+    });
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(result.current.showDedupeModal).toBe(true);
+
+    // Confirm -> calls startDriveDedupe(dry_run: false), notifies success, polls jobs, closes modal
+    act(() => {
+      actionPromise = result.current.runDedupeAction(false);
+    });
+    await user.click(await screen.findByRole('button', { name: '开始整合' }));
+    await act(async () => {
+      await actionPromise!;
+    });
+
+    expect(startSpy).toHaveBeenCalledWith(
+      'drv-1',
+      expect.objectContaining({ dry_run: false, path_prefix: ' /Movies ' })
+    );
+    expect(notify).toHaveBeenCalledWith('success', '已启动后台整合');
+    expect(triggerJobPoll).toHaveBeenCalledTimes(1);
+    expect(result.current.showDedupeModal).toBe(false);
+
+    // Second run with empty path_prefix and started: false -> notifies 'info'
+    act(() => {
+      result.current.setDedupeOpts({ ...result.current.dedupeOpts, path_prefix: '' });
+    });
+    act(() => {
+      actionPromise = result.current.runDedupeAction(false);
+    });
+    expect(await screen.findByText(/整个网盘/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '开始整合' }));
+    await act(async () => {
+      await actionPromise!;
+    });
+
+    expect(notify).toHaveBeenCalledWith('info', '已有运行中的整合任务');
+    expect(triggerJobPoll).toHaveBeenCalledTimes(2);
+  });
+});
