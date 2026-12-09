@@ -5,9 +5,8 @@
 # =============================================================================
 FROM node:22-alpine AS web-builder
 WORKDIR /build/web
-RUN corepack enable
+RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-RUN corepack prepare --activate
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir=/pnpm/store
 COPY web/ ./
