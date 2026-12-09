@@ -334,6 +334,7 @@ pub struct SyncCoordinator {
 
 pub struct ActiveJobGuard {
     id: String,
+    kind: String,
     state: Arc<Mutex<ActiveJobsState>>,
     control: Arc<JobControl>,
 }
@@ -350,9 +351,12 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
-        let mut state = self.state.lock();
-        state.jobs.retain(|j| j.id != self.id);
-        state.controls.remove(&self.id);
+        {
+            let mut state = self.state.lock();
+            state.jobs.retain(|j| j.id != self.id);
+            state.controls.remove(&self.id);
+        }
+        crate::metrics::dec_active_job(&self.kind);
     }
 }
 
@@ -702,8 +706,10 @@ impl SyncCoordinator {
             state.jobs.push(job);
             state.controls.insert(id.clone(), control.clone());
         }
+        crate::metrics::inc_active_job(kind);
         ActiveJobGuard {
             id,
+            kind: kind.to_string(),
             state: self.active_jobs.clone(),
             control,
         }
@@ -2394,6 +2400,7 @@ impl SyncCoordinator {
             let (new_token, raw_changes) = match fetch_res {
                 Ok(pair) => pair,
                 Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
+                    crate::metrics::record_sync_incremental_overflow();
                     if trigger_source == "PreTreeSyncCatchup" {
                         return Err(e);
                     }
@@ -2828,6 +2835,16 @@ impl SyncCoordinator {
                     );
                     let _ = self.db.upsert_task(&task);
                     let _ = self.db.append_history(&rep);
+                    let outcome = if !rep.errors.is_empty() {
+                        "error"
+                    } else {
+                        "success"
+                    };
+                    crate::metrics::record_sync_run(
+                        "incremental",
+                        outcome,
+                        rep.duration_ms as f64 / 1000.0,
+                    );
                 }
                 all_reports.push(rep);
             }
@@ -5397,6 +5414,22 @@ impl SyncCoordinator {
                 };
                 let _ = self.db.upsert_task(&task);
                 let _ = self.db.append_history(&stats);
+                let sync_mode = match mode {
+                    SyncTriggerMode::FullTree => "full_tree",
+                    SyncTriggerMode::FullLocal => "full_local",
+                    SyncTriggerMode::IncrementalApi => "incremental",
+                    SyncTriggerMode::RealtimeWebhook => "realtime_webhook",
+                };
+                let outcome = if !stats.errors.is_empty() {
+                    "error"
+                } else {
+                    "success"
+                };
+                crate::metrics::record_sync_run(
+                    sync_mode,
+                    outcome,
+                    stats.duration_ms as f64 / 1000.0,
+                );
                 self.emit_log(
                     "SUCCESS",
                     "TaskSync",
@@ -5629,6 +5662,7 @@ impl SyncCoordinator {
     }
 
     pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
+        let t0 = Instant::now();
         let batch = self
             .db
             .take_pending_approval(batch_id)?
@@ -5698,7 +5732,18 @@ impl SyncCoordinator {
             }
         }
         drop(drive_guard);
+        stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats)?;
+        let outcome = if !stats.errors.is_empty() {
+            "error"
+        } else {
+            "success"
+        };
+        crate::metrics::record_sync_run(
+            "approval_execute",
+            outcome,
+            stats.duration_ms as f64 / 1000.0,
+        );
         self.emit_log(
             "SUCCESS",
             "DeleteGuard",

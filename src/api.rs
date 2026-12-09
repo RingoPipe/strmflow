@@ -3,10 +3,11 @@ use crate::filemanager;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::{EmbyTestResult, IntegrationDispatcher};
 use crate::metadata::gc_after_strm_deleted;
+use crate::metrics::MetricsRuntimeOverrides;
 use crate::models::*;
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, Query, State},
+    extract::{ConnectInfo, MatchedPath, Path as AxumPath, Query, State},
     http::{header, HeaderMap, Request, StatusCode, Uri},
     middleware::{self, Next},
     response::{
@@ -17,12 +18,14 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
+use metrics_exporter_prometheus::PrometheusHandle;
 use parking_lot::Mutex;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -158,6 +161,8 @@ pub struct ApiState {
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
+    pub metrics_handle: PrometheusHandle,
+    pub metrics_overrides: MetricsRuntimeOverrides,
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
@@ -308,6 +313,7 @@ pub fn build_router(mut state: ApiState) -> Router {
         ));
 
     Router::new()
+        .route("/metrics", get(get_metrics))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/status", get(auth_status))
@@ -316,8 +322,120 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route("/api/workflows/:id/trigger", post(trigger_workflow_webhook))
         .nest("/api", protected_api)
         .route("/gd-webhook", post(handle_gd_webhook))
+        .route_layer(middleware::from_fn(http_metrics_middleware))
         .fallback(fallback_router)
         .with_state(state)
+}
+
+async fn http_metrics_middleware(req: Request<Body>, next: Next) -> Response {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+
+    // Exclude Prometheus self-scrapes from HTTP request metrics to avoid feedback loops.
+    if route == "/metrics" {
+        return next.run(req).await;
+    }
+
+    let method = crate::metrics::normalize_http_method(req.method().as_str());
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status_class = crate::metrics::http_status_class(resp.status().as_u16());
+    crate::metrics::record_http_request(method, route, status_class, started.elapsed());
+    resp
+}
+
+async fn get_metrics(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
+    // Non-blocking read from in-memory RwLock config cache (never touches SQLite writer Mutex).
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Metrics endpoint failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+
+    let enabled = st
+        .metrics_overrides
+        .enabled
+        .unwrap_or(cfg.server.metrics_enabled);
+    if !enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let is_loopback = connect_info
+        .map(|ConnectInfo(addr)| match addr.ip() {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        })
+        .unwrap_or(false);
+
+    let loopback_only = st
+        .metrics_overrides
+        .loopback_only
+        .unwrap_or(cfg.server.metrics_loopback_only);
+    if loopback_only && !is_loopback {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let configured_metrics_token = st
+        .metrics_overrides
+        .token
+        .as_deref()
+        .unwrap_or(cfg.server.metrics_token.as_str())
+        .trim();
+    let required_token: Option<&str> = if !configured_metrics_token.is_empty() {
+        Some(configured_metrics_token)
+    } else if cfg.auth.enabled {
+        // When no dedicated metrics_token is configured and auth is enabled,
+        // require auth.api_token on all interfaces including loopback so local
+        // reverse proxies (127.0.0.1/::1) cannot expose /metrics unauthenticated
+        // (fails closed if auth.api_token is empty).
+        Some(cfg.auth.api_token.as_str())
+    } else {
+        None
+    };
+
+    if let Some(expected_token) = required_token {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if expected_token.is_empty()
+            || !constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+        {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Unauthorized",
+            )
+                .into_response();
+        }
+    }
+
+    crate::metrics::refresh_scrape_gauges(st.coord.started_at, st.coord.db.wal_size_bytes());
+    let body = st.metrics_handle.render();
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 fn generate_session_token() -> String {
@@ -972,6 +1090,7 @@ fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.auth.api_token.clear();
     cfg.oauth_draft.client_id.clear();
     cfg.oauth_draft.client_secret.clear();
+    cfg.server.metrics_token.clear();
     cfg.server.gd_webhook_secret.clear();
     cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
     cfg.emby_webhook.callback_secret.clear();
@@ -1080,6 +1199,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     }
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
+    }
+    if incoming.server.metrics_token.trim().is_empty() {
+        incoming.server.metrics_token = existing.server.metrics_token.clone();
     }
     if incoming.telegram.bot_token.trim().is_empty() {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
@@ -5686,6 +5808,9 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
@@ -6172,6 +6297,9 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
@@ -6356,6 +6484,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: import_root2,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
@@ -6424,6 +6555,8 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
                 .unwrap_or_else(|_| tmp.path().to_path_buf()),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -7432,6 +7565,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
             import_root,
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -7792,6 +7928,472 @@ mod tests {
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
         );
+    }
+
+    async fn call_router(
+        state: ApiState,
+        req: Request<Body>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut app = build_router(state);
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("router call");
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("read response body");
+        (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn parse_prom_metric_value(body: &str, line_prefix: &str) -> Option<f64> {
+        body.lines()
+            .find(|l| !l.starts_with('#') && l.starts_with(line_prefix))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok())
+    }
+
+    #[tokio::test]
+    async fn test_metrics_endpoint_auth_loopback_and_overrides() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        // Enable UI auth with a DIFFERENT token to verify /metrics is decoupled from auth_guard_middleware.
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "ui-only-token".to_string();
+        cfg.server.metrics_enabled = true;
+        cfg.server.metrics_token = "prom-scrape-secret".to_string();
+        cfg.server.metrics_loopback_only = false;
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Missing bearer token -> 401
+        let req_no_auth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, hdrs, _) = call_router(state.clone(), req_no_auth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        // 2. UI token (wrong for /metrics) -> 401
+        let req_ui_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer ui-only-token")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_ui_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Matching metrics bearer token -> 200 with Prometheus content-type
+        let req_ok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (st, hdrs, body) = call_router(state.clone(), req_ok).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/plain; version=0.0.4; charset=utf-8")
+        );
+        assert!(body.contains("strmflow_process_uptime_seconds"));
+
+        // 4. Loopback-only restriction: non-loopback rejected with 401, loopback accepted with 200
+        let mut loopback_state = state.clone();
+        loopback_state.metrics_overrides.loopback_only = Some(true);
+
+        let mut req_remote = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        req_remote
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 45678))));
+        let (st, _, _) = call_router(loopback_state.clone(), req_remote).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let mut req_local = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        req_local
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45678))));
+        let (st, _, _) = call_router(loopback_state, req_local).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 5. Disabled via CLI override -> 404
+        let mut disabled_state = state.clone();
+        disabled_state.metrics_overrides.enabled = Some(false);
+        let req_disabled = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(disabled_state, req_disabled).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 6. Secret redaction & preservation on blank update
+        let redacted = redact_config(cfg.clone());
+        assert!(redacted.server.metrics_token.is_empty());
+        let preserved = merge_preserved_config_secrets(redacted, &cfg);
+        assert_eq!(preserved.server.metrics_token, "prom-scrape-secret");
+    }
+
+    #[tokio::test]
+    async fn test_metrics_endpoint_fail_closed_defaults() {
+        // Legacy serialized ServerConfig without metrics_* fields must deserialize fail-closed.
+        let legacy_server: ServerConfig = serde_json::from_value(json!({
+            "public_url": "",
+            "gd_webhook_path": "/gd-webhook",
+            "gd_webhook_secret": "sec"
+        }))
+        .unwrap();
+        assert!(legacy_server.metrics_enabled);
+        assert!(legacy_server.metrics_loopback_only);
+        assert!(legacy_server.metrics_token.is_empty());
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        assert!(cfg.auth.enabled);
+        assert!(cfg.server.metrics_loopback_only);
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Unauthenticated scrape with no ConnectInfo -> 401
+        let req_no_ci = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_no_ci).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 2. Unauthenticated scrape from remote IP -> 401
+        let mut req_remote_unauth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_remote_unauth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55555))));
+        let (st, _, _) = call_router(state.clone(), req_remote_unauth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Default config (metrics_loopback_only = true, metrics_token = "", auth.enabled = true):
+        //    unauthenticated loopback clients (IPv4, IPv6, and IPv4-mapped IPv6) are rejected with
+        //    401 + WWW-Authenticate (preventing local reverse proxy bypass), while loopback clients
+        //    with Bearer auth.api_token succeed with 200.
+        let v4_mapped_loopback = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        for peer in [
+            SocketAddr::from(([127, 0, 0, 1], 55556)),
+            SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 55559)),
+            SocketAddr::new(std::net::IpAddr::V6(v4_mapped_loopback), 55560),
+        ] {
+            let mut req_unauth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_unauth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(state.clone(), req_unauth).await;
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "expected 401 for unauthenticated loopback peer {}",
+                peer
+            );
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+
+            let mut req_auth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", cfg.auth.api_token),
+                )
+                .body(Body::empty())
+                .unwrap();
+            req_auth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, _, body) = call_router(state.clone(), req_auth).await;
+            assert_eq!(
+                st,
+                StatusCode::OK,
+                "expected 200 for authenticated loopback peer {}",
+                peer
+            );
+            assert!(body.contains("strmflow_process_uptime_seconds"));
+        }
+
+        // 4. Authenticated with auth.api_token from remote IP -> still 401 due to default loopback_only
+        let mut req_remote_auth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_remote_auth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55557))));
+        let (st, _, _) = call_router(state.clone(), req_remote_auth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 5. Explicit metrics_loopback_only = false + empty metrics_token + auth.enabled = true:
+        //    unauthenticated requests (remote, missing ConnectInfo, and loopback) are rejected with
+        //    401 + WWW-Authenticate, while valid auth.api_token succeeds.
+        let mut non_loopback_state = state.clone();
+        non_loopback_state.metrics_overrides.loopback_only = Some(false);
+        let mut req_remote_no_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_remote_no_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55562))));
+        let (st, hdrs, _) = call_router(non_loopback_state.clone(), req_remote_no_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        let req_no_ci_unauth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(non_loopback_state.clone(), req_no_ci_unauth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let mut req_remote_api_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_remote_api_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55563))));
+        let (st, _, _) = call_router(non_loopback_state.clone(), req_remote_api_tok).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let mut req_loopback_no_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_loopback_no_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 55564))));
+        let (st, hdrs, _) = call_router(non_loopback_state, req_loopback_no_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        // 6. Auth enabled with empty api_token and empty metrics_token ->
+        //    fail closed (401) for both remote and loopback clients.
+        let tmp_empty = tempfile::TempDir::new().unwrap();
+        let mut empty_tok_cfg = AppConfig::default();
+        empty_tok_cfg.auth.enabled = true;
+        empty_tok_cfg.auth.api_token.clear();
+        empty_tok_cfg.server.metrics_loopback_only = false;
+        let empty_tok_state = build_test_api_state(tmp_empty.path(), &empty_tok_cfg);
+        for peer in [
+            SocketAddr::from(([203, 0, 113, 10], 55561)),
+            SocketAddr::from(([127, 0, 0, 1], 55565)),
+        ] {
+            let mut req_empty = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_empty.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(empty_tok_state.clone(), req_empty).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+        }
+
+        // 7. Explicit opt-out: auth disabled + loopback_only disabled + no metrics_token -> 200
+        let tmp_open = tempfile::TempDir::new().unwrap();
+        let mut open_cfg = AppConfig::default();
+        open_cfg.auth.enabled = false;
+        open_cfg.server.metrics_loopback_only = false;
+        let open_state = build_test_api_state(tmp_open.path(), &open_cfg);
+        let req_open = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(open_state, req_open).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Trigger HTTP middleware on both outer and nested routes
+        let req_auth_status = Request::builder()
+            .method("GET")
+            .uri("/api/auth/status")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_auth_status).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let req_sys_status = Request::builder()
+            .method("GET")
+            .uri("/api/system/status")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_sys_status).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 2. Trigger Google Drive metrics (AccountCallGuard, rate slot wait, retries, pool error)
+        let call_ok = state.coord.gdrive.begin_account_call("acc_metrics_1");
+        call_ok.mark_success();
+        let call_err = state.coord.gdrive.begin_account_call("acc_metrics_1");
+        call_err.mark_error();
+        state.coord.gdrive.record_pool_error(
+            "acc_metrics_1",
+            "drv_metrics_1",
+            crate::gdrive::PoolErrorKind::RateLimited,
+            10,
+            "429 rateLimitExceeded",
+        );
+        crate::metrics::record_gdrive_rate_slot_wait(Duration::from_millis(25));
+        crate::metrics::record_gdrive_retry("GET", "429");
+        crate::metrics::record_gdrive_retry("POST", "403_rate_limit");
+        crate::metrics::record_gdrive_retry("PATCH", "5xx");
+
+        // 3. Trigger Sync & Workflow metrics
+        crate::metrics::record_sync_run("full_tree", "success", 1.25);
+        crate::metrics::record_workflow_run("success", 0.42);
+
+        // 4. Trigger SQLite reader, writer, and pending approval batch gauge
+        let _ = state.coord.db.list_drives().unwrap();
+        let batch = PendingApprovalBatch {
+            id: "batch-metrics-test".into(),
+            task_id: "task-1".into(),
+            task_name: "Task 1".into(),
+            created_at: Utc::now(),
+            reason: "test".into(),
+            delete_strm_paths: vec!["/tmp/a.strm".into()],
+            delete_folder_paths: vec![],
+        };
+        state.coord.db.save_pending_approval(&batch).unwrap();
+
+        // Scrape /metrics (default config requires loopback peer + auth.api_token when metrics_token is unset)
+        let mut req_metrics = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_metrics
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45679))));
+        let (st, _, body) = call_router(state.clone(), req_metrics).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Clean up pending approval batch
+        let _ = state.coord.db.take_pending_approval("batch-metrics-test");
+
+        // Verify all expected metric families appear in Prometheus output
+        for expected in [
+            "strmflow_http_requests_total",
+            "strmflow_http_request_duration_seconds_bucket",
+            "strmflow_gdrive_api_calls_total",
+            "strmflow_gdrive_api_call_duration_seconds_bucket",
+            "strmflow_gdrive_rate_slot_wait_seconds_bucket",
+            "strmflow_gdrive_retries_total",
+            "strmflow_gdrive_pool_errors_total",
+            "strmflow_sync_runs_total",
+            "strmflow_sync_duration_seconds_bucket",
+            "strmflow_workflow_runs_total",
+            "strmflow_workflow_duration_seconds_bucket",
+            "strmflow_pending_approval_batches",
+            "strmflow_sqlite_reader_wait_seconds_bucket",
+            "strmflow_sqlite_active_readers",
+            "strmflow_sqlite_writer_wait_seconds_bucket",
+            "strmflow_sqlite_wal_size_bytes",
+            "strmflow_process_uptime_seconds",
+        ] {
+            assert!(
+                body.contains(expected),
+                "expected metric `{}` in /metrics output:\n{}",
+                expected,
+                body
+            );
+        }
+
+        // Verify matched route patterns are recorded and /metrics self-scrapes are excluded
+        assert!(body.contains("route=\"/api/auth/status\""));
+        assert!(body.contains("route=\"/api/system/status\""));
+        assert!(!body.contains("route=\"/metrics\""));
+
+        // Verify every exported sample line uses `strmflow_` prefix and snake_case naming
+        for line in body.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let metric_name = line
+                .split(|c| c == '{' || c == ' ')
+                .next()
+                .unwrap_or("");
+            assert!(
+                metric_name.starts_with("strmflow_"),
+                "metric `{}` must start with strmflow_",
+                metric_name
+            );
+            assert!(
+                metric_name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "metric `{}` must be snake_case",
+                metric_name
+            );
+        }
     }
 
     #[test]
@@ -8974,6 +9576,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_active_job_guard_gauge_tracks_lifecycle_to_zero() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let kind = "metrics_test_job";
+        let prefix = format!("strmflow_active_jobs{{kind=\"{}\"}}", kind);
+
+        let guard = state
+            .coord
+            .begin_job(kind, "t1", "Target 1", "Testing", "running");
+        let body_active = state.metrics_handle.render();
+        assert_eq!(
+            parse_prom_metric_value(&body_active, &prefix),
+            Some(1.0),
+            "active job gauge should be 1 while ActiveJobGuard is alive"
+        );
+
+        drop(guard);
+        let body_after = state.metrics_handle.render();
+        assert_eq!(
+            parse_prom_metric_value(&body_after, &prefix),
+            Some(0.0),
+            "active job gauge should return to 0 when ActiveJobGuard is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_incremental_overflow_counter_monotonic_beyond_500_history_cap() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Fill sync_history beyond the 500-row cap
+        for i in 0..505usize {
+            let stats = SyncExecutionStats {
+                task_id: format!("task-{}", i),
+                task_name: "CapTest".into(),
+                mode: "incremental".into(),
+                ..Default::default()
+            };
+            state.coord.db.append_history(&stats).unwrap();
+        }
+        let (_, hist_total) = state.coord.db.count_completed_runs().unwrap();
+        assert_eq!(hist_total, 500, "sync_history should remain capped at 500");
+
+        let before = parse_prom_metric_value(
+            &state.metrics_handle.render(),
+            "strmflow_sync_incremental_overflow_total",
+        )
+        .unwrap_or(0.0);
+
+        // Simulate INCREMENTAL_BACKLOG_OVERFLOW fallback after history cap is reached
+        crate::metrics::record_sync_incremental_overflow();
+
+        let after = parse_prom_metric_value(
+            &state.metrics_handle.render(),
+            "strmflow_sync_incremental_overflow_total",
+        )
+        .unwrap_or(0.0);
+        assert_eq!(
+            after,
+            before + 1.0,
+            "strmflow_sync_incremental_overflow_total must increment monotonically beyond 500-row history cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Hold an active SQLite write transaction on Database.writer
+        let writer_guard = state.coord.db.lock_writer_raw();
+        writer_guard.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let mut req = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45680))));
+        let scrape_fut = call_router(state.clone(), req);
+        let (st, _, body) = tokio::time::timeout(Duration::from_millis(500), scrape_fut)
+            .await
+            .expect("GET /metrics must not block on held SQLite writer Mutex");
+
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("strmflow_sqlite_wal_size_bytes"));
+        assert!(body.contains("strmflow_process_uptime_seconds"));
+
+        writer_guard.execute_batch("ROLLBACK").unwrap();
+        drop(writer_guard);
+    }
+
+    #[tokio::test]
     async fn test_import_bench_db_confinement_readonly_and_name_validation() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let data_dir = tmp.path().join("data");
@@ -9184,6 +9887,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             allowed_local_roots: Vec::new(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,

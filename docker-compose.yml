@@ -11,6 +11,10 @@ services:
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_LEVEL=info
+      # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
+      # - STRMFLOW_METRICS_ENABLED=true
+      # - STRMFLOW_METRICS_LOOPBACK_ONLY=true
+      # - STRMFLOW_METRICS_TOKEN=
       # （可选）限制文件管理与同步任务可访问的本地根目录白名单（逗号分隔）；留空时仅拦截系统目录与数据目录
       # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
       # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
