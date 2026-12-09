@@ -177,7 +177,8 @@ async fn exec_task_sync_incremental(
 ) -> Result<NodeExecOutput> {
     let task = coord
         .db
-        .get_task(task_id)?
+        .get_task(task_id)
+        .await?
         .ok_or_else(|| anyhow!("任务 '{}' 不存在", task_id))?;
     if task.drive_id.is_empty() {
         bail!("该任务未绑定网盘，无法执行增量同步");
