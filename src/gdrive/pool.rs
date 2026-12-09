@@ -135,6 +135,8 @@ impl GoogleDriveHub {
             || low.contains("incomplete")
             || low.contains("reset by peer")
             || low.contains("broken pipe")
+            || low.contains("network error")
+            || low.contains("error sending request")
         {
             return PoolErrorKind::Transient;
         }

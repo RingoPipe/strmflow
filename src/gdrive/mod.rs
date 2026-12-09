@@ -2228,6 +2228,83 @@ mod tests {
             ),
             PoolErrorKind::Transient
         );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "Download file f1 network error: error sending request for url (https://www.googleapis.com/drive/v3/files/f1)"
+            ),
+            PoolErrorKind::Transient
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(
+                "error sending request for url (https://www.googleapis.com/upload/drive/v3/files)"
+            ),
+            PoolErrorKind::Transient
+        );
+    }
+
+    #[tokio::test]
+    async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_auth_dead() {
+        // 1. Transport error against a closed loopback port preserves reqwest::Error source chain
+        //    and classifies as Transient rather than Fatal.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        hub.set_test_retry_backoff_ms(1);
+        let acc = make_acc("acc-net-err", true);
+        hub.seed_test_access_token(&acc.id, "tok");
+
+        let net_err = hub
+            .download_file_stream_from_url(&acc, &format!("http://{}/file", closed_addr), "f-net")
+            .await
+            .expect_err("closed port must fail with transport error");
+        assert!(
+            net_err.source().is_some(),
+            "transport error must preserve underlying reqwest::Error source"
+        );
+        assert!(
+            net_err.chain().any(|cause| cause.is::<reqwest::Error>()),
+            "error chain must retain reqwest::Error"
+        );
+        let formatted = format!("{:#}", net_err);
+        assert_eq!(
+            GoogleDriveHub::classify_error(&formatted),
+            PoolErrorKind::Transient,
+            "transport error must classify as Transient, got: {}",
+            formatted
+        );
+
+        // 2. Final-attempt 401 (after 3 transient 503s) must return 401 -> AuthDead
+        //    instead of continuing past the loop to "max retries exceeded" -> Fatal.
+        let attempt_counter = Arc::new(AtomicUsize::new(0));
+        let attempt_counter_srv = attempt_counter.clone();
+        let base_url = spawn_mock_http_server(move |_| {
+            let n = attempt_counter_srv.fetch_add(1, Ordering::SeqCst);
+            if n < 3 {
+                (503, "service unavailable".to_string(), 0)
+            } else {
+                (401, r#"{"error":"unauthorized"}"#.to_string(), 0)
+            }
+        })
+        .await;
+
+        let auth_err = hub
+            .download_file_stream_from_url(&acc, &format!("{}/files/f-401", base_url), "f-401")
+            .await
+            .expect_err("final-attempt 401 must fail");
+        let auth_msg = format!("{:#}", auth_err);
+        assert!(
+            !auth_msg.contains("max retries exceeded"),
+            "final-attempt 401 must not fall through to max retries exceeded: {}",
+            auth_msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(&auth_msg),
+            PoolErrorKind::AuthDead,
+            "final-attempt 401 must classify as AuthDead, got: {}",
+            auth_msg
+        );
     }
 
     #[tokio::test]

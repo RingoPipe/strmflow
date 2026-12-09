@@ -601,7 +601,10 @@ impl GoogleDriveHub {
                         return Ok(resp);
                     }
                     let txt = resp.text().await.unwrap_or_default();
-                    if status == reqwest::StatusCode::UNAUTHORIZED && !refreshed_auth {
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        && !refreshed_auth
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
                         refreshed_auth = true;
                         crate::metrics::record_gdrive_retry("GET", "401");
                         self.get_access_token(acc, true).await?;
@@ -629,7 +632,8 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(anyhow!("Download file {} network error: {}", file_id, e));
+                    return Err(anyhow::Error::new(e)
+                        .context(format!("Download file {} network error", file_id)));
                 }
             }
         }
@@ -698,11 +702,10 @@ impl GoogleDriveHub {
                             total_bytes += chunk.len() as u64;
                         }
                         Err(e) => {
-                            stream_err = Some(anyhow!(
-                                "Streaming download interrupted for file {}: {}",
-                                file_id,
-                                e
-                            ));
+                            stream_err = Some(anyhow::Error::new(e).context(format!(
+                                "Streaming download interrupted for file {}",
+                                file_id
+                            )));
                             break;
                         }
                     }
@@ -902,7 +905,10 @@ impl GoogleDriveHub {
                         break;
                     }
                     let txt = init_resp.text().await.unwrap_or_default();
-                    if init_status == reqwest::StatusCode::UNAUTHORIZED && !init_refreshed_auth {
+                    if init_status == reqwest::StatusCode::UNAUTHORIZED
+                        && !init_refreshed_auth
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
                         init_refreshed_auth = true;
                         crate::metrics::record_gdrive_retry(init_method_label, "401");
                         token = self.get_access_token(acc, true).await?;
@@ -934,10 +940,8 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(anyhow!(
-                        "Resumable upload initiation network error: {}",
-                        e
-                    ));
+                    return Err(anyhow::Error::new(e)
+                        .context("Resumable upload initiation network error"));
                 }
             }
         }
@@ -965,7 +969,10 @@ impl GoogleDriveHub {
                             return Self::parse_file_json(&val, drive_id)
                                 .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
                         }
-                        if status == reqwest::StatusCode::UNAUTHORIZED && !empty_refreshed_auth {
+                        if status == reqwest::StatusCode::UNAUTHORIZED
+                            && !empty_refreshed_auth
+                            && attempt + 1 < RESUMABLE_CHUNK_MAX_RETRIES
+                        {
                             empty_refreshed_auth = true;
                             crate::metrics::record_gdrive_retry("PUT", "401");
                             token = self.get_access_token(acc, true).await?;
@@ -986,10 +993,8 @@ impl GoogleDriveHub {
                             tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                             continue;
                         }
-                        return Err(anyhow!(
-                            "Resumable empty file upload network error: {}",
-                            e
-                        ));
+                        return Err(anyhow::Error::new(e)
+                            .context("Resumable empty file upload network error"));
                     }
                 }
             }
@@ -1152,11 +1157,10 @@ impl GoogleDriveHub {
                     }
                     Err(e) => {
                         if chunk_attempt + 1 >= RESUMABLE_CHUNK_MAX_RETRIES {
-                            return Err(anyhow!(
-                                "Resumable upload chunk ({}) network error: {}",
-                                content_range,
-                                e
-                            ));
+                            return Err(anyhow::Error::new(e).context(format!(
+                                "Resumable upload chunk ({}) network error",
+                                content_range
+                            )));
                         }
                         crate::metrics::record_gdrive_retry("PUT", "network");
                         tokio::time::sleep(self.transfer_backoff_duration(chunk_attempt)).await;
