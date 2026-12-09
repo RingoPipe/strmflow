@@ -657,6 +657,34 @@ fn resolve_best_effort_canonical(p: &Path) -> PathBuf {
     norm
 }
 
+pub fn is_protected_system_path_lexical(p: &Path) -> bool {
+    let s = path_to_display_slash(p);
+    let norm_str = s.trim().trim_end_matches('/');
+    if norm_str.is_empty() || norm_str == "/" {
+        return true;
+    }
+    if is_windows_drive_root_str(norm_str) {
+        return true;
+    }
+
+    let clean_p = strip_windows_verbatim_prefix(p);
+    let lex = lexical_normalize(&clean_p);
+    let cs = path_to_display_slash(&lex);
+    let ctrim = cs.trim().trim_end_matches('/');
+    if ctrim.is_empty() || ctrim == "/" {
+        return true;
+    }
+    if is_windows_drive_root_str(ctrim) {
+        return true;
+    }
+    for sys in PROTECTED_UNIX_ROOTS {
+        if lex.starts_with(Path::new(sys)) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn is_protected_system_path(p: &Path) -> bool {
     let s = path_to_display_slash(p);
     let norm_str = s.trim().trim_end_matches('/');
@@ -696,6 +724,15 @@ pub fn is_protected_system_path(p: &Path) -> bool {
     false
 }
 
+fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
+    let Some(data_dir) = data_dir else {
+        return false;
+    };
+    let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
+    let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
+    clean_p == clean_dd || clean_p.starts_with(&clean_dd)
+}
+
 fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
     let Some(data_dir) = data_dir else {
         return false;
@@ -724,9 +761,12 @@ pub fn has_operator_allowed_local_roots(coord: &SyncCoordinator) -> bool {
         .any(|p| !p.to_string_lossy().trim().is_empty())
 }
 
-pub fn resolve_operator_allowed_local_bases(coord: &SyncCoordinator) -> Vec<PathBuf> {
+fn resolve_operator_allowed_local_bases_for_policy(
+    data_dir: Option<&Path>,
+    allowed_local_roots: &[PathBuf],
+) -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = Vec::new();
-    for raw in &coord.allowed_local_roots {
+    for raw in allowed_local_roots {
         let raw_s = raw.to_string_lossy();
         let trimmed = raw_s.trim();
         if trimmed.is_empty() {
@@ -738,7 +778,7 @@ pub fn resolve_operator_allowed_local_bases(coord: &SyncCoordinator) -> Vec<Path
         if !canon.is_dir() {
             continue;
         }
-        if is_protected_system_path(&canon) || is_in_data_dir(coord, &canon) {
+        if is_protected_system_path(&canon) || is_in_data_dir_path(data_dir, &canon) {
             continue;
         }
         if !bases.contains(&canon) {
@@ -748,8 +788,19 @@ pub fn resolve_operator_allowed_local_bases(coord: &SyncCoordinator) -> Vec<Path
     bases
 }
 
-fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, PathBuf)> {
-    let path = Path::new(trimmed);
+pub fn resolve_operator_allowed_local_bases(coord: &SyncCoordinator) -> Vec<PathBuf> {
+    resolve_operator_allowed_local_bases_for_policy(
+        coord.db.data_dir(),
+        &coord.allowed_local_roots,
+    )
+}
+
+fn resolve_nonexistent_path_from_ancestor_inner(
+    trimmed: &str,
+    require_ancestor_dir: bool,
+) -> Result<(PathBuf, PathBuf)> {
+    let stripped = strip_trailing_separators(Path::new(trimmed));
+    let path = stripped.as_path();
     let mut suffix: Vec<OsString> = Vec::new();
     let mut cur = path;
     loop {
@@ -809,7 +860,7 @@ fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, Pat
             trimmed
         )
     })?;
-    if !canon_ancestor.is_dir() {
+    if require_ancestor_dir && !canon_ancestor.is_dir() {
         bail!("父路径 '{}' 不是目录", path_to_display_slash(&canon_ancestor));
     }
 
@@ -818,6 +869,10 @@ fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, Pat
         resolved.push(seg);
     }
     Ok((canon_ancestor, resolved))
+}
+
+fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, PathBuf)> {
+    resolve_nonexistent_path_from_ancestor_inner(trimmed, true)
 }
 
 /// Strips trailing path separators (`/` and `\`) and trailing `/.` / `\.` segments
@@ -1049,10 +1104,181 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
     validate_local_root_inner(coord, trimmed, false, default_log_dir.as_deref())
 }
 
-async fn collect_allowed_local_roots_with_config(
-    coord: &SyncCoordinator,
-    cfg: &crate::models::AppConfig,
-) -> Result<Vec<PathBuf>> {
+/// Snapshot of the mount `sign_file` confinement policy that can be safely moved
+/// into `tokio::task::spawn_blocking` without holding references to `SyncCoordinator`.
+#[derive(Clone, Debug)]
+pub struct MountSignFilePolicy {
+    pub data_dir: Option<PathBuf>,
+    pub allowed_local_roots: Vec<PathBuf>,
+}
+
+impl MountSignFilePolicy {
+    pub fn from_coordinator(coord: &SyncCoordinator) -> Self {
+        Self {
+            data_dir: coord.db.data_dir().map(Path::to_path_buf),
+            allowed_local_roots: coord.allowed_local_roots.clone(),
+        }
+    }
+
+    pub fn has_operator_restrictions(&self) -> bool {
+        self.allowed_local_roots
+            .iter()
+            .any(|p| !p.to_string_lossy().trim().is_empty())
+    }
+}
+
+fn has_parent_dir_component(trimmed: &str) -> bool {
+    let normalized = trimmed.replace('\\', "/");
+    Path::new(trimmed)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+        || Path::new(&normalized)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Purely lexical mount `sign_file` policy check (zero filesystem I/O).
+/// Always rejects empty/control characters, `..` traversal, protected system paths,
+/// and `--data-dir` paths so it is safe to run on Tokio worker threads even when
+/// FUSE mounts are stalled.
+pub fn validate_mount_sign_file_lexical(
+    policy: &MountSignFilePolicy,
+    raw_path: &str,
+) -> Result<()> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        bail!("{}标志文件路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    if has_parent_dir_component(trimmed) {
+        bail!(
+            "{}标志文件路径 '{}' 包含禁止的父目录遍历组件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    let path = Path::new(trimmed);
+    if is_protected_system_path_lexical(path) {
+        bail!(
+            "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    if is_in_data_dir_lexical(policy.data_dir.as_deref(), path) {
+        bail!(
+            "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    Ok(())
+}
+
+/// Full filesystem validation for a mount-check `sign_file`, aligned with
+/// `validate_configured_local_root` / `validate_log_dir`:
+/// - Always blocks protected system paths, `--data-dir`, `..` traversal, and escaping/dangling symlinks
+///   (including trailing-slash symlinks on Unix).
+/// - Enforces `STRMFLOW_ALLOWED_LOCAL_ROOTS` (`policy.allowed_local_roots`) when configured.
+/// - Allows non-system, non-data-dir paths when `STRMFLOW_ALLOWED_LOCAL_ROOTS` is unset.
+/// - Permits non-existent target files within the allowed policy so downstream mount probes
+///   report dropped-mount status (HTTP 400).
+///
+/// NOTE: Performs synchronous filesystem metadata/canonicalization calls; async callers
+/// should execute this inside `spawn_blocking` (e.g. via `IntegrationDispatcher::check_mount_rule_with_policy`).
+pub fn validate_mount_sign_file_with_policy(
+    policy: &MountSignFilePolicy,
+    raw_path: &str,
+) -> Result<PathBuf> {
+    validate_mount_sign_file_lexical(policy, raw_path)?;
+    let trimmed = raw_path.trim();
+    let path = Path::new(trimmed);
+
+    let operator_restricted = policy.has_operator_restrictions();
+    let operator_bases = if operator_restricted {
+        resolve_operator_allowed_local_bases_for_policy(
+            policy.data_dir.as_deref(),
+            &policy.allowed_local_roots,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let stripped = strip_trailing_separators(path);
+    if std::fs::symlink_metadata(&stripped).is_ok() {
+        let canon = canonicalize_clean(&stripped).map_err(|_| {
+            anyhow!(
+                "{}符号链接 '{}' 指向无效或越界目标",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            )
+        })?;
+        if is_protected_system_path(&canon) {
+            bail!(
+                "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        if is_in_data_dir_path(policy.data_dir.as_deref(), &canon) {
+            bail!(
+                "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        if operator_restricted
+            && (operator_bases.is_empty()
+                || !operator_bases.iter().any(|base| canon.starts_with(base)))
+        {
+            bail!(
+                "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
+                ACCESS_DENIED_PREFIX,
+                trimmed
+            );
+        }
+        return Ok(canon);
+    }
+
+    let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor_inner(trimmed, false)?;
+    if is_protected_system_path(&canon_ancestor) || is_protected_system_path(&resolved) {
+        bail!(
+            "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    if is_in_data_dir_path(policy.data_dir.as_deref(), &canon_ancestor)
+        || is_in_data_dir_path(policy.data_dir.as_deref(), &resolved)
+    {
+        bail!(
+            "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    if operator_restricted
+        && (operator_bases.is_empty()
+            || !operator_bases
+                .iter()
+                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
+    {
+        bail!(
+            "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    Ok(resolved)
+}
+
+#[allow(dead_code)]
+pub fn validate_mount_sign_file(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+    let policy = MountSignFilePolicy::from_coordinator(coord);
+    validate_mount_sign_file_with_policy(&policy, raw_path)
+}
+
+pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
+    let cfg = coord.db.load_config()?;
     let tasks = coord.db.list_tasks().await?;
 
     let mut candidates: Vec<String> = Vec::new();
@@ -1087,11 +1313,6 @@ async fn collect_allowed_local_roots_with_config(
         }
     }
     Ok(roots)
-}
-
-pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
-    let cfg = coord.db.load_config()?;
-    collect_allowed_local_roots_with_config(coord, &cfg).await
 }
 
 pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<String> {
@@ -1141,10 +1362,11 @@ fn resolve_allowed_existing_path_with_roots_for_data_dir(
     if trimmed.is_empty() || trimmed.contains('\0') {
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
-    let canon = match canonicalize_clean(Path::new(trimmed)) {
+    let stripped = strip_trailing_separators(Path::new(trimmed));
+    let canon = match canonicalize_clean(&stripped) {
         Ok(c) => c,
         Err(_) => {
-            if std::fs::symlink_metadata(trimmed).is_ok() {
+            if std::fs::symlink_metadata(&stripped).is_ok() {
                 bail!(
                     "{}符号链接 '{}' 指向无效或越界目标",
                     ACCESS_DENIED_PREFIX,
@@ -1200,9 +1422,9 @@ fn resolve_allowed_target_path_with_roots_for_data_dir(
     if trimmed.is_empty() || trimmed.contains('\0') {
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
-    let path = Path::new(trimmed);
-    if std::fs::symlink_metadata(path).is_ok() {
-        let canon = canonicalize_clean(path).map_err(|_| {
+    let stripped = strip_trailing_separators(Path::new(trimmed));
+    if std::fs::symlink_metadata(&stripped).is_ok() {
+        let canon = canonicalize_clean(&stripped).map_err(|_| {
             anyhow!(
                 "{}符号链接 '{}' 指向无效或越界目标",
                 ACCESS_DENIED_PREFIX,
@@ -1219,7 +1441,7 @@ fn resolve_allowed_target_path_with_roots_for_data_dir(
         return Ok(canon);
     }
 
-    let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor(trimmed)?;
+    let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor_inner(trimmed, false)?;
     if is_in_data_dir_path(data_dir, &canon_ancestor) {
         bail!(
             "{}禁止访问应用数据目录 '{}'",
@@ -1232,6 +1454,12 @@ fn resolve_allowed_target_path_with_roots_for_data_dir(
             "{}目标路径 '{}' 不在允许的本地根目录范围内",
             ACCESS_DENIED_PREFIX,
             trimmed
+        );
+    }
+    if !canon_ancestor.is_dir() {
+        bail!(
+            "父路径 '{}' 不是目录",
+            path_to_display_slash(&canon_ancestor)
         );
     }
     Ok(resolved)
@@ -1251,15 +1479,6 @@ fn resolve_allowed_target_path_with_roots(
 
 pub async fn resolve_allowed_target_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
-    resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
-}
-
-pub async fn resolve_allowed_target_path_for_config(
-    coord: &SyncCoordinator,
-    cfg: &crate::models::AppConfig,
-    raw_path: &str,
-) -> Result<PathBuf> {
-    let allowed_roots = collect_allowed_local_roots_with_config(coord, cfg).await?;
     resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
 }
 
@@ -8173,5 +8392,151 @@ mod tests {
             dst_nodes.iter().any(|(n, _)| n.name == "ok.mkv"),
             "already-succeeded copy ok.mkv should be persisted in SQLite before returning error"
         );
+    }
+
+    #[test]
+    fn test_validate_mount_sign_file_policy_and_trailing_slash_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let rclone_dir = tmp.path().join("rclone");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&rclone_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let data_db = data_dir.join("strmflow.db");
+        let outside_secret = outside_dir.join("secret.txt");
+        let outside_missing = outside_dir.join("missing.txt");
+        let allowed_ok = allowed_dir.join(".mount_ok");
+        let rclone_ok = rclone_dir.join(".mount_ok");
+        let rclone_missing = rclone_dir.join(".mount_missing");
+        std::fs::write(&data_db, b"db").unwrap();
+        std::fs::write(&outside_secret, b"secret").unwrap();
+        std::fs::write(&allowed_ok, b"ok").unwrap();
+        std::fs::write(&rclone_ok, b"ok").unwrap();
+
+        // 1. Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir)
+        let restricted = MountSignFilePolicy {
+            data_dir: Some(data_dir.clone()),
+            allowed_local_roots: vec![allowed_dir.clone(), rclone_dir.clone()],
+        };
+        assert!(validate_mount_sign_file_with_policy(
+            &restricted,
+            &rclone_ok.to_string_lossy()
+        )
+        .is_ok());
+        assert!(validate_mount_sign_file_with_policy(
+            &restricted,
+            &rclone_missing.to_string_lossy()
+        )
+        .is_ok());
+        for bad in [
+            outside_secret.to_string_lossy().to_string(),
+            outside_missing.to_string_lossy().to_string(),
+            data_db.to_string_lossy().to_string(),
+            format!("{}/../outside/secret.txt", allowed_dir.to_string_lossy()),
+        ] {
+            let err = validate_mount_sign_file_with_policy(&restricted, &bad).unwrap_err();
+            assert!(
+                is_access_denied_error(&err.to_string()),
+                "expected access denied for '{}', got: {}",
+                bad,
+                err
+            );
+        }
+
+        // 2. Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset)
+        let unrestricted = MountSignFilePolicy {
+            data_dir: Some(data_dir.clone()),
+            allowed_local_roots: Vec::new(),
+        };
+        assert!(validate_mount_sign_file_with_policy(
+            &unrestricted,
+            &outside_secret.to_string_lossy()
+        )
+        .is_ok());
+        assert!(validate_mount_sign_file_with_policy(
+            &unrestricted,
+            &outside_missing.to_string_lossy()
+        )
+        .is_ok());
+        // Still blocks --data-dir and `..` traversal
+        for bad in [
+            data_db.to_string_lossy().to_string(),
+            data_dir.join("missing.db").to_string_lossy().to_string(),
+            format!("{}/../outside/secret.txt", allowed_dir.to_string_lossy()),
+        ] {
+            let err = validate_mount_sign_file_with_policy(&unrestricted, &bad).unwrap_err();
+            assert!(
+                is_access_denied_error(&err.to_string()),
+                "expected access denied in unrestricted mode for '{}', got: {}",
+                bad,
+                err
+            );
+        }
+
+        // 3. Unix trailing-slash symlink confinement bypass regressions
+        #[cfg(unix)]
+        {
+            let escape_link = allowed_dir.join("escape_link");
+            let escape_data = allowed_dir.join("escape_data");
+            let dangling = allowed_dir.join("dangling");
+            std::os::unix::fs::symlink(&outside_secret, &escape_link).unwrap();
+            std::os::unix::fs::symlink(&data_db, &escape_data).unwrap();
+            std::os::unix::fs::symlink(&outside_missing, &dangling).unwrap();
+
+            let canon_allowed = canonicalize_clean(&allowed_dir).unwrap();
+            let allowed_roots = vec![canon_allowed];
+
+            let trailing_cases = [
+                format!("{}/", escape_link.to_string_lossy()),
+                format!("{}///", escape_link.to_string_lossy()),
+                format!("{}/.", escape_link.to_string_lossy()),
+                format!("{}/sub", escape_link.to_string_lossy()),
+                format!("{}/", escape_data.to_string_lossy()),
+                format!("{}/", dangling.to_string_lossy()),
+            ];
+
+            for case in &trailing_cases {
+                let err_target = resolve_allowed_target_path_with_roots_for_data_dir(
+                    Some(&data_dir),
+                    case,
+                    &allowed_roots,
+                )
+                .unwrap_err();
+                assert!(
+                    is_access_denied_error(&err_target.to_string()),
+                    "resolve_allowed_target_path must deny '{}', got: {}",
+                    case,
+                    err_target
+                );
+
+                let err_sign =
+                    validate_mount_sign_file_with_policy(&restricted, case).unwrap_err();
+                assert!(
+                    is_access_denied_error(&err_sign.to_string()),
+                    "validate_mount_sign_file (restricted) must deny '{}', got: {}",
+                    case,
+                    err_sign
+                );
+            }
+
+            // Unrestricted mode must still deny trailing-slash symlinks to --data-dir, /etc/passwd, and dangling symlinks
+            for case in [
+                "/etc/passwd".to_string(),
+                format!("{}/", escape_data.to_string_lossy()),
+                format!("{}/", dangling.to_string_lossy()),
+            ] {
+                let err = validate_mount_sign_file_with_policy(&unrestricted, &case).unwrap_err();
+                assert!(
+                    is_access_denied_error(&err.to_string()),
+                    "validate_mount_sign_file (unrestricted) must deny '{}', got: {}",
+                    case,
+                    err
+                );
+            }
+        }
     }
 }

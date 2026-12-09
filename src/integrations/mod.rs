@@ -120,8 +120,18 @@ impl IntegrationDispatcher {
         mapping::apply_combined_mappings(input, shared_regex, own_regex, prefix_rules)
     }
 
+    #[allow(dead_code)]
     pub async fn check_mount_rule(&self, rule: &CloudStatusRule) -> Result<String> {
         self.check_mount_rule_with_timeout(rule, Duration::from_secs(12))
+            .await
+    }
+
+    pub async fn check_mount_rule_with_policy(
+        &self,
+        rule: &CloudStatusRule,
+        policy: crate::filemanager::MountSignFilePolicy,
+    ) -> Result<String> {
+        self.check_mount_rule_with_policy_and_timeout(rule, policy, Duration::from_secs(12))
             .await
     }
 
@@ -131,6 +141,16 @@ impl IntegrationDispatcher {
         local_timeout: Duration,
     ) -> Result<String> {
         mapping::check_mount_rule_with_timeout(self, rule, local_timeout).await
+    }
+
+    pub(crate) async fn check_mount_rule_with_policy_and_timeout(
+        &self,
+        rule: &CloudStatusRule,
+        policy: crate::filemanager::MountSignFilePolicy,
+        local_timeout: Duration,
+    ) -> Result<String> {
+        mapping::check_mount_rule_with_policy_and_timeout(self, rule, Some(policy), local_timeout)
+            .await
     }
 
     #[allow(dead_code)]

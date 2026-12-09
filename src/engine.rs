@@ -1670,18 +1670,12 @@ impl SyncCoordinator {
             .iter()
             .find(|r| r.id == task.mount_check_group_id && r.enabled)
         {
-            let probe_result = async {
-                let mut checked_rule = rule.clone();
-                let sign_file = checked_rule.sign_file.trim();
-                if !sign_file.is_empty() {
-                    let resolved =
-                        crate::filemanager::resolve_allowed_target_path(self, sign_file).await?;
-                    checked_rule.sign_file = resolved.to_string_lossy().into_owned();
-                }
-                self.dispatcher.check_mount_rule(&checked_rule).await
-            }
-            .await;
-            if let Err(e) = probe_result {
+            let policy = crate::filemanager::MountSignFilePolicy::from_coordinator(self);
+            if let Err(e) = self
+                .dispatcher
+                .check_mount_rule_with_policy(rule, policy)
+                .await
+            {
                 let alert = format!(
                     "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
                     task.name, rule.name, e
@@ -16188,25 +16182,31 @@ mod tests {
             data_err
         );
 
-        // 3. Saved rule pointing to escaping symlink inside allowed root is rejected
+        // 3. Saved rule pointing to escaping/dangling symlinks (with and without trailing `/`) is rejected
         #[cfg(unix)]
         {
             let escape_link = allowed_dir.join("escape_engine_link");
+            let dangling_link = allowed_dir.join("dangling_engine_link");
             std::os::unix::fs::symlink(&outside_existing, &escape_link).unwrap();
-            let esc_err = coord
-                .ensure_task_mount_healthy(
-                    &task,
-                    &make_cfg_with_sign(escape_link.to_string_lossy().to_string()),
-                )
-                .await
-                .unwrap_err();
-            assert!(
-                esc_err
-                    .to_string()
-                    .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
-                "expected access denied error, got: {}",
-                esc_err
-            );
+            std::os::unix::fs::symlink(outside_dir.join("missing.txt"), &dangling_link).unwrap();
+            for bad_link in [
+                escape_link.to_string_lossy().to_string(),
+                format!("{}/", escape_link.to_string_lossy()),
+                format!("{}/", dangling_link.to_string_lossy()),
+            ] {
+                let esc_err = coord
+                    .ensure_task_mount_healthy(&task, &make_cfg_with_sign(bad_link.clone()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    esc_err
+                        .to_string()
+                        .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+                    "expected access denied error for '{}', got: {}",
+                    bad_link,
+                    esc_err
+                );
+            }
         }
 
         // 4. Valid existing sign file inside allowed root succeeds
