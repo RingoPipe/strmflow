@@ -5,7 +5,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -93,6 +93,7 @@ pub struct Database {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<ReaderPool>,
     config_cache: Arc<RwLock<std::result::Result<AppConfig, String>>>,
+    data_dir: Option<PathBuf>,
     fts5_trigram_enabled: bool,
     #[cfg(test)]
     query_stats: Arc<QueryStatsInner>,
@@ -137,10 +138,19 @@ impl Database {
             reader_conns.push(rconn);
         }
 
+        let data_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| {
+                crate::filemanager::canonicalize_clean(p)
+                    .unwrap_or_else(|_| crate::filemanager::strip_windows_verbatim_prefix(p))
+            });
+
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(ReaderPool::new(reader_conns)),
             config_cache: Arc::new(RwLock::new(Ok(initial_config))),
+            data_dir,
             fts5_trigram_enabled,
             #[cfg(test)]
             query_stats: Arc::new(QueryStatsInner::default()),
@@ -174,6 +184,10 @@ impl Database {
                 .get_accounts_by_ids_calls
                 .load(Ordering::Relaxed),
         }
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
     }
 
     fn read_conn(&self) -> ReaderGuard<'_> {
