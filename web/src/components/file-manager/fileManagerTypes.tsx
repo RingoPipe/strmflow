@@ -98,5 +98,6 @@ export interface FilePaneProps {
   onLocationChange: (loc: PaneLocation | null) => void;
   onAnyPaneShouldReload: () => void;
   onMediaChanged: () => Promise<void>;
+  onOpenAddRoot?: () => void;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }

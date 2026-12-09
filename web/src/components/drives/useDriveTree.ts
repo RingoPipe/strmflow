@@ -11,7 +11,7 @@ import type {
   GoogleAccount,
   TaskFolderMapping,
 } from '../../types';
-import { api } from '../../api';
+import { api, isAbortError } from '../../api';
 import type { AppDomainKey } from '../../hooks/useAppDomains';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { confirmAction } from '../../utils/confirmAction';
@@ -101,6 +101,13 @@ export function useDriveTree({
     'all' | 'dir_duplicate' | 'file_size_mismatch' | 'file_has_zero_byte' | 'file_identical'
   >('all');
   const [loadingDup, setLoadingDup] = useState(false);
+  const dupAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dupAbortRef.current?.abort();
+    };
+  }, []);
 
   const [showDedupeModal, setShowDedupeModal] = useState(false);
   const [dedupeOpts, setDedupeOpts] = useState<DriveDedupeOptions>(DEFAULT_DEDUPE_OPTS);
@@ -146,16 +153,23 @@ export function useDriveTree({
 
   const loadDuplicates = async (did: string) => {
     if (!did) return;
+    dupAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    dupAbortRef.current = ctrl;
     setLoadingDup(true);
     setDupDriveId(did);
     setSubTab('duplicates');
     try {
-      const summary = await api.inspectDuplicates(did);
+      const summary = await api.inspectDuplicates(did, { signal: ctrl.signal });
+      if (dupAbortRef.current !== ctrl) return;
       setDupSummary(summary);
     } catch (e: any) {
+      if (isAbortError(e)) return;
       notify('error', e.message);
     } finally {
-      setLoadingDup(false);
+      if (dupAbortRef.current === ctrl) {
+        setLoadingDup(false);
+      }
     }
   };
 
