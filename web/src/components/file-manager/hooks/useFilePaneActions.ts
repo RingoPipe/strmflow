@@ -2,11 +2,11 @@ import React, { useCallback } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { api } from '../../../api';
 import { useConfirm } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function useFilePaneActions({
   activeMedium,
   listing,
-  readOnly,
   selectedItems,
   mkdirName,
   setMkdirName,
@@ -17,7 +17,6 @@ export function useFilePaneActions({
   setRenameTarget,
   setRenameBusy,
   setBusyAction,
-  setSelectedIds,
   refreshCurrent,
   onAnyPaneShouldReload,
   onMediaChanged,
@@ -25,7 +24,6 @@ export function useFilePaneActions({
 }: {
   activeMedium: FmStorageMedium | null;
   listing: FmListResp | null;
-  readOnly: boolean;
   selectedItems: FmEntry[];
   mkdirName: string;
   setMkdirName: React.Dispatch<React.SetStateAction<string>>;
@@ -36,7 +34,6 @@ export function useFilePaneActions({
   setRenameTarget: React.Dispatch<React.SetStateAction<FmEntry | null>>;
   setRenameBusy: React.Dispatch<React.SetStateAction<boolean>>;
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
-  setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   refreshCurrent: (live?: boolean) => Promise<void>;
   onAnyPaneShouldReload: () => void;
   onMediaChanged: () => Promise<void>;
@@ -60,8 +57,8 @@ export function useFilePaneActions({
       setMkdirName('');
       setShowMkdir(false);
       await refreshCurrent(false);
-    } catch (err: any) {
-      notify('error', err.message || '新建文件夹失败');
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err, '新建文件夹失败'));
     } finally {
       setMkdirBusy(false);
     }
@@ -81,8 +78,8 @@ export function useFilePaneActions({
       notify('success', `已重命名为「${renameDraft.trim()}」`);
       setRenameTarget(null);
       await refreshCurrent(false);
-    } catch (err: any) {
-      notify('error', err.message || '重命名失败');
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err, '重命名失败'));
     } finally {
       setRenameBusy(false);
     }
@@ -121,8 +118,8 @@ export function useFilePaneActions({
           notify('success', `已${gd ? '移入回收站' : '删除'} ${res.succeeded} 个项目`);
         }
         await refreshCurrent(false);
-      } catch (err: any) {
-        notify('error', err.message || '删除失败');
+      } catch (err: unknown) {
+        notify('error', getErrorMessage(err, '删除失败'));
       } finally {
         setBusyAction(false);
       }
@@ -158,8 +155,8 @@ export function useFilePaneActions({
           notify('success', `已${action === 'move' ? '移动' : '复制'} ${res.succeeded} 个项目`);
         }
         onAnyPaneShouldReload();
-      } catch (err: any) {
-        notify('error', err.message || `${action === 'move' ? '移动' : '复制'}失败`);
+      } catch (err: unknown) {
+        notify('error', getErrorMessage(err, `${action === 'move' ? '移动' : '复制'}失败`));
       } finally {
         setBusyAction(false);
       }
@@ -205,8 +202,8 @@ export function useFilePaneActions({
         refresh_emby: refreshEmby,
       });
       notify('success', res.messages[0] || '刷新通知已发送');
-    } catch (err: any) {
-      notify('error', err.message || '触发刷新失败');
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err, '触发刷新失败'));
     } finally {
       setBusyAction(false);
     }
@@ -227,8 +224,8 @@ export function useFilePaneActions({
       await api.fmDeleteRoot(activeMedium.id);
       notify('info', `已移除快捷目录「${activeMedium.label}」`);
       await onMediaChanged();
-    } catch (err: any) {
-      notify('error', err.message || '移除失败');
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err, '移除失败'));
     }
   };
 

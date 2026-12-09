@@ -1,12 +1,8 @@
 import {
-  AlertTriangle,
-  Eye,
-  Layers,
   Loader2,
   Pause,
   Pencil,
   Play,
-  RefreshCw,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -20,8 +16,6 @@ import {
   StatusDot,
   btnDangerCls,
   btnGhostCls,
-  btnPrimaryCls,
-  btnSecondaryCls,
   stickyActionTdCls,
   stickyActionThCls,
   tableTdCls,
@@ -30,6 +24,7 @@ import {
 } from '../UiPrimitives';
 import { DriveJobClock } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
+import { getErrorMessage } from '../../utils/error';
 
 export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
   const confirmDialog = useConfirm();
@@ -42,7 +37,6 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
     triggerJobPoll,
     scheduleJobPoll,
     notify,
-    setSubTab,
     pendingJobs,
     setPendingJobs,
     setSelectedMap,
@@ -453,8 +447,8 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                     const res = await api.runDriveIncremental(d.drive_id, false);
                                     notify('success', `增量完成，触发 ${res.length} 个任务`);
                                     await onRefreshAll(['tasks', 'approvals']);
-                                  } catch (e: any) {
-                                    notify('error', e.message);
+                                  } catch (e: unknown) {
+                                    notify('error', getErrorMessage(e));
                                   } finally {
                                     setPendingJobs((prev) => {
                                       const next = { ...prev };
@@ -527,13 +521,13 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                       const res = await api.pullTree(d.drive_id);
                                       notify('info', res.message);
                                       scheduleJobPoll(150, 800);
-                                    } catch (e: any) {
+                                    } catch (e: unknown) {
                                       setPendingJobs((prev) => {
                                         const next = { ...prev };
                                         delete next[d.drive_id];
                                         return next;
                                       });
-                                      notify('error', e.message);
+                                      notify('error', getErrorMessage(e));
                                     }
                                   }}
                                   className={btnGhostCls}
@@ -559,8 +553,8 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                       notify('success', '已注册 Push');
                                     }
                                     await onRefreshAll();
-                                  } catch (e: any) {
-                                    notify('error', e.message);
+                                  } catch (e: unknown) {
+                                    notify('error', getErrorMessage(e));
                                   }
                                 }}
                                 className={btnGhostCls}

@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowsPanel } from './WorkflowsPanel';
 import { ConfirmProvider } from './UiPrimitives';
-import { clipboardWriteTextMock } from '../test/setup';
 import {
   installFetchRouter,
   makeConfig,

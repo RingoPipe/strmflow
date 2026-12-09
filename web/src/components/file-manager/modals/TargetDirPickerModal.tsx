@@ -8,6 +8,7 @@ import {
   btnSecondaryCls,
   selectCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
   action,
@@ -53,8 +54,8 @@ export function TargetDirPickerModal({
         folder_id: m.medium === 'gdrive' ? folderId || '' : '',
       });
       setListing(res);
-    } catch (e: any) {
-      setErr(e.message || '加载目标目录失败');
+    } catch (e: unknown) {
+      setErr(getErrorMessage(e, '加载目标目录失败'));
     } finally {
       setLoading(false);
     }
