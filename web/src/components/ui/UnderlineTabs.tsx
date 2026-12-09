@@ -33,11 +33,7 @@ export function UnderlineTabs<T extends string>({
       activationMode="automatic"
       className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 dark:border-zinc-800/90"
     >
-      <Tabs.List
-        loop
-        aria-label={ariaLabel}
-        className="flex flex-wrap items-center gap-5"
-      >
+      <Tabs.List loop aria-label={ariaLabel} className="flex flex-wrap items-center gap-5">
         {tabs.map((t) => {
           const isAct = active === t.key;
           const tabId = `${resolvedPrefix}-tab-${t.key}`;

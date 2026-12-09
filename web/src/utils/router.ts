@@ -44,15 +44,15 @@ function isKnownPathname(pathname: string): boolean {
   return isModuleTabKey(seg.toLowerCase());
 }
 
-export function shouldUseHashRouting(loc: Pick<Location, 'protocol' | 'pathname' | 'hash'>): boolean {
+export function shouldUseHashRouting(
+  loc: Pick<Location, 'protocol' | 'pathname' | 'hash'>
+): boolean {
   if (loc.protocol === 'file:') return true;
   if (loc.hash.startsWith('#/')) return true;
   return !isKnownPathname(loc.pathname);
 }
 
-export function parseTabFromLocation(
-  loc: Pick<Location, 'pathname' | 'hash'>
-): ModuleTabKey {
+export function parseTabFromLocation(loc: Pick<Location, 'pathname' | 'hash'>): ModuleTabKey {
   if (loc.hash.startsWith('#/')) {
     const hashSeg = normalizeSegment(loc.hash);
     if (!hashSeg) return 'dashboard';
@@ -71,10 +71,7 @@ export function getInitialTab(): ModuleTabKey {
   return parseTabFromLocation(window.location);
 }
 
-export function navigateToTab(
-  tab: ModuleTabKey,
-  options?: { replace?: boolean }
-): void {
+export function navigateToTab(tab: ModuleTabKey, options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') return;
   const replace = Boolean(options?.replace);
   const useHash = shouldUseHashRouting(window.location);

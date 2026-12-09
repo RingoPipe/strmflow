@@ -1,11 +1,4 @@
-import {
-  ArrowLeftRight,
-  Copy,
-  FolderSync,
-  MoveRight,
-  Trash2,
-  Wand2,
-} from 'lucide-react';
+import { ArrowLeftRight, Copy, FolderSync, MoveRight, Trash2, Wand2 } from 'lucide-react';
 import { btnDangerCls, btnGhostCls } from '../UiPrimitives';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
@@ -49,11 +42,7 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {isGdrive && (
-              <button
-                type="button"
-                onClick={() => setShowSyncModal(true)}
-                className={btnGhostCls}
-              >
+              <button type="button" onClick={() => setShowSyncModal(true)} className={btnGhostCls}>
                 <FolderSync className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                 同步
               </button>
@@ -149,7 +138,10 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
           共 {entryCounts.total} 项（文件夹 {entryCounts.folders}，文件 {entryCounts.files}）
           {!compact && ' · Ctrl/Shift 多选 · 双击打开 · 右键菜单 · 支持拖拽'}
         </span>
-        <span className="font-mono truncate max-w-[45%] shrink-0" title={listing?.current_path || ''}>
+        <span
+          className="font-mono truncate max-w-[45%] shrink-0"
+          title={listing?.current_path || ''}
+        >
           {listing?.current_path || '-'}
         </span>
       </div>

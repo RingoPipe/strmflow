@@ -100,9 +100,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
 
     // Enable stage 2 to verify inline warning is visible
     await user.click(screen.getByText(/阶段 2 · 从群组移出所选 SA/));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /Free group API unavailable/
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Free group API unavailable/);
   });
 
   it('ignores stale api.listFreeGroups rejections after unmount', async () => {
@@ -204,10 +202,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
 
       // Wait past 60ms; guard should prevent TypeError
       await new Promise((r) => setTimeout(r, 90));
-      expect(notify).toHaveBeenCalledWith(
-        'info',
-        expect.stringContaining('Dry-Run 预览完成')
-      );
+      expect(notify).toHaveBeenCalledWith('info', expect.stringContaining('Dry-Run 预览完成'));
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }

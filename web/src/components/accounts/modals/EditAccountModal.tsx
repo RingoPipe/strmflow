@@ -22,11 +22,7 @@ import {
   inputCls,
   textareaCls,
 } from '../../UiPrimitives';
-import {
-  filterOAuthAccounts,
-  filterRwAdminAccounts,
-  filterSharedDrives,
-} from '../accountFilters';
+import { filterOAuthAccounts, filterRwAdminAccounts, filterSharedDrives } from '../accountFilters';
 import { DriveRoleBadge } from '../DriveRoleBadge';
 import {
   buildCustomOAuthScopes,
@@ -130,9 +126,9 @@ export function EditAccountModal({
 
   const editPermsChanged = Boolean(
     editingAcc.auth_type === 'oauth' &&
-      (editingAcc.driveScope !== editingAcc.origDriveScope ||
-        editingAcc.gcpSaBuilder !== editingAcc.origGcpSaBuilder ||
-        editingAcc.orgGroupAdmin !== editingAcc.origOrgGroupAdmin)
+    (editingAcc.driveScope !== editingAcc.origDriveScope ||
+      editingAcc.gcpSaBuilder !== editingAcc.origGcpSaBuilder ||
+      editingAcc.orgGroupAdmin !== editingAcc.origOrgGroupAdmin)
   );
 
   const isBusy =
@@ -155,8 +151,7 @@ export function EditAccountModal({
       reuse_account_id: acc.id,
       client_id: acc.client_id.trim(),
       client_secret: acc.client_secret.trim(),
-      redirect_uri:
-        acc.reauthRedirectUri.trim() || `${window.location.origin}/api/oauth/callback`,
+      redirect_uri: acc.reauthRedirectUri.trim() || `${window.location.origin}/api/oauth/callback`,
       scope_mode: scopeMode,
       custom_scopes: customScopes,
     };
@@ -294,12 +289,7 @@ export function EditAccountModal({
       onClose={() => !isBusy && onClose()}
       footer={
         <>
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onClose}
-            className={btnSecondaryCls}
-          >
+          <button type="button" disabled={isBusy} onClick={onClose} className={btnSecondaryCls}>
             {editingAcc.reauthUrl ? '关闭' : '取消'}
           </button>
           {editingAcc.auth_type === 'oauth' && !editPermsChanged && (
@@ -318,9 +308,7 @@ export function EditAccountModal({
             <button
               type="button"
               disabled={
-                busy === 'edit_reauth' ||
-                busy === 'edit_exchange' ||
-                busy === 'edit_drive_roles'
+                busy === 'edit_reauth' || busy === 'edit_exchange' || busy === 'edit_drive_roles'
               }
               onClick={handleSaveAndGenerateReauth}
               className={btnPrimaryCls}
@@ -374,9 +362,7 @@ export function EditAccountModal({
             <FormRow label="Client Secret">
               <SecretInput
                 value={editingAcc.client_secret}
-                onChange={(v) =>
-                  setEditingAcc({ ...editingAcc, client_secret: v, reauthUrl: '' })
-                }
+                onChange={(v) => setEditingAcc({ ...editingAcc, client_secret: v, reauthUrl: '' })}
                 placeholder="留空保持不变"
               />
             </FormRow>
@@ -432,7 +418,8 @@ export function EditAccountModal({
                   OAuth 授权权限范围
                 </div>
                 <div className="text-[11px] text-ink-muted">
-                  开启或关闭任意权限后，点击「保存并生成授权链接」即可通过 Google 重新授权原位生效（保留当前账号 ID 与网盘/号池绑定）
+                  开启或关闭任意权限后，点击「保存并生成授权链接」即可通过 Google
+                  重新授权原位生效（保留当前账号 ID 与网盘/号池绑定）
                 </div>
               </div>
               {editPermsChanged && (
@@ -495,9 +482,7 @@ export function EditAccountModal({
               <Switch
                 checked={editingAcc.gcpSaBuilder}
                 ariaLabel="GCP 自动建 SA 权限"
-                onChange={(v) =>
-                  setEditingAcc({ ...editingAcc, gcpSaBuilder: v, reauthUrl: '' })
-                }
+                onChange={(v) => setEditingAcc({ ...editingAcc, gcpSaBuilder: v, reauthUrl: '' })}
               />
             </div>
 
@@ -515,9 +500,7 @@ export function EditAccountModal({
               <Switch
                 checked={editingAcc.orgGroupAdmin}
                 ariaLabel="域名组织群组管理"
-                onChange={(v) =>
-                  setEditingAcc({ ...editingAcc, orgGroupAdmin: v, reauthUrl: '' })
-                }
+                onChange={(v) => setEditingAcc({ ...editingAcc, orgGroupAdmin: v, reauthUrl: '' })}
               />
             </div>
 
@@ -555,7 +538,8 @@ export function EditAccountModal({
                   {editingAcc.reauthUrl}
                 </div>
                 <div className="text-[11px] text-ink-muted">
-                  打开后确认选中 <b>{editingAcc.email || editingAcc.name}</b> 并同意权限；网页回调成功后页面会自动刷新生效。
+                  打开后确认选中 <b>{editingAcc.email || editingAcc.name}</b>{' '}
+                  并同意权限；网页回调成功后页面会自动刷新生效。
                 </div>
               </div>
             )}
@@ -587,9 +571,7 @@ export function EditAccountModal({
               {editingAcc.showAdvancedReauth && (
                 <div className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-ink-muted">
-                      回调 URI：
-                    </span>
+                    <span className="text-[11px] text-ink-muted">回调 URI：</span>
                     <input
                       value={editingAcc.reauthRedirectUri}
                       onChange={(e) =>
@@ -642,8 +624,8 @@ export function EditAccountModal({
         {/* SA 令牌 Scope 自动联动提示 */}
         {editingAcc.auth_type === 'service_account' && (
           <div className="mt-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400">
-            Service Account 通过本地私钥实时签发 JWT，令牌 Scope 直接联动上方「只读保护」开关（开启 ={' '}
-            <code>drive.readonly</code>，关闭 = <code>drive</code>），无需网页重新授权。
+            Service Account 通过本地私钥实时签发 JWT，令牌 Scope 直接联动上方「只读保护」开关（开启
+            = <code>drive.readonly</code>，关闭 = <code>drive</code>），无需网页重新授权。
           </div>
         )}
 
@@ -743,9 +725,7 @@ export function EditAccountModal({
 
             {/* 目标角色与立即应用 */}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">
-                设为角色：
-              </span>
+              <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">设为角色：</span>
               <select
                 value={editingAcc.roleTarget}
                 onChange={(e) => setEditingAcc({ ...editingAcc, roleTarget: e.target.value })}
@@ -782,14 +762,14 @@ export function EditAccountModal({
                     r.action === 'created'
                       ? '已直加'
                       : r.action === 'updated'
-                      ? '已更新'
-                      : r.action === 'unchanged'
-                      ? '已是目标角色'
-                      : r.action === 'removed'
-                      ? '已移除直加'
-                      : r.action === 'not_direct'
-                      ? '无直加记录'
-                      : '失败';
+                        ? '已更新'
+                        : r.action === 'unchanged'
+                          ? '已是目标角色'
+                          : r.action === 'removed'
+                            ? '已移除直加'
+                            : r.action === 'not_direct'
+                              ? '无直加记录'
+                              : '失败';
                   return (
                     <div key={r.drive_id} className="space-y-0.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">

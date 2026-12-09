@@ -1,9 +1,4 @@
-import type {
-  CloudLinkType,
-  MetaConflictPolicy,
-  MetaDownloadSource,
-  StrmMode,
-} from './config';
+import type { CloudLinkType, MetaConflictPolicy, MetaDownloadSource, StrmMode } from './config';
 
 export interface FmStorageMedium {
   id: string;

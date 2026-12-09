@@ -378,6 +378,21 @@ pub fn write_strm_if_changed(
     })
 }
 
+/// Async wrapper around [`write_strm_if_changed`] that offloads synchronous disk I/O
+/// onto Tokio's blocking thread pool.
+pub async fn write_strm_if_changed_async(
+    strm_path: PathBuf,
+    content: String,
+    force_overwrite: bool,
+    dry_run: bool,
+) -> Result<StrmWriteOutcome> {
+    tokio::task::spawn_blocking(move || {
+        write_strm_if_changed(&strm_path, &content, force_overwrite, dry_run)
+    })
+    .await
+    .map_err(|e| anyhow!("STRM 异步写入任务异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,5 +547,75 @@ mod tests {
         let evil_strm = base.join("movie.strm");
         symlink(&outside_file, &evil_strm).unwrap();
         assert!(target_strm_file_path(&base, "movie.mkv").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_write_strm_if_changed_async_matches_sync_behavior() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_path = tmp.path().join("Show").join("S01E01.strm");
+
+        // Dry run create does not touch disk
+        let dry = write_strm_if_changed_async(
+            strm_path.clone(),
+            "http://example.com/e01.mkv".to_string(),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry, StrmWriteOutcome::Created);
+        assert!(!strm_path.exists());
+
+        // Real create writes file
+        let created = write_strm_if_changed_async(
+            strm_path.clone(),
+            "http://example.com/e01.mkv".to_string(),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(created, StrmWriteOutcome::Created);
+        assert_eq!(
+            std::fs::read_to_string(&strm_path).unwrap(),
+            "http://example.com/e01.mkv"
+        );
+
+        // Identical content without force_overwrite -> Unchanged
+        let unchanged = write_strm_if_changed_async(
+            strm_path.clone(),
+            "http://example.com/e01.mkv".to_string(),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unchanged, StrmWriteOutcome::Unchanged);
+
+        // Identical content with force_overwrite -> Updated
+        let forced = write_strm_if_changed_async(
+            strm_path.clone(),
+            "http://example.com/e01.mkv".to_string(),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(forced, StrmWriteOutcome::Updated);
+
+        // Changed content -> Updated
+        let updated = write_strm_if_changed_async(
+            strm_path.clone(),
+            "http://example.com/e01-v2.mkv".to_string(),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated, StrmWriteOutcome::Updated);
+        assert_eq!(
+            std::fs::read_to_string(&strm_path).unwrap(),
+            "http://example.com/e01-v2.mkv"
+        );
     }
 }

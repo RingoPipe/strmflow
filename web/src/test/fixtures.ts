@@ -24,6 +24,7 @@ export interface RecordedRequest {
   url: string;
   method: string;
   headers: Record<string, string>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed JSON request payload for test assertions
   body: any;
 }
 
@@ -52,6 +53,7 @@ export function installFetchRouter(
         Object.assign(headers, init.headers);
       }
     }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed JSON request payload for test assertions
     let body: any = undefined;
     if (typeof init?.body === 'string' && init.body.length > 0) {
       try {

@@ -238,8 +238,24 @@ describe('WorkflowCanvas drag commit, cursor-anchored zoom, pinch, and post-rend
   it('fits the post-layout bounding box after auto-layout without stale coordinates and includes dark-mode hover styles on node delete button', () => {
     function Harness() {
       const [nodes, setNodes] = useState<WorkflowNode[]>([
-        { id: 'n1', kind: 'trigger_manual', label: 'A', x: 2400, y: 1800, config: {}, on_error: 'stop' },
-        { id: 'n2', kind: 'notify_message', label: 'B', x: 2900, y: 2100, config: {}, on_error: 'stop' },
+        {
+          id: 'n1',
+          kind: 'trigger_manual',
+          label: 'A',
+          x: 2400,
+          y: 1800,
+          config: {},
+          on_error: 'stop',
+        },
+        {
+          id: 'n2',
+          kind: 'notify_message',
+          label: 'B',
+          x: 2900,
+          y: 2100,
+          config: {},
+          on_error: 'stop',
+        },
       ]);
       const edges: WorkflowEdge[] = [{ id: 'e1', source: 'n1', source_port: 'out', target: 'n2' }];
       return (

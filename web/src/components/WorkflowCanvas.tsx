@@ -128,8 +128,7 @@ export function WorkflowCanvas({
         return false;
       }
       const exists = edges.some(
-        (e) =>
-          e.source === sourceId && e.source_port === sourcePort && e.target === targetNode.id
+        (e) => e.source === sourceId && e.source_port === sourcePort && e.target === targetNode.id
       );
       if (exists) {
         announce('该连线已存在');
@@ -173,7 +172,9 @@ export function WorkflowCanvas({
       const srcLabel = edge ? displayNodeById[edge.source]?.label || edge.source : '';
       const dstLabel = edge ? displayNodeById[edge.target]?.label || edge.target : '';
       onDeleteEdge(id);
-      announce(srcLabel && dstLabel ? `已删除「${srcLabel}」到「${dstLabel}」的连线` : '已删除连线');
+      announce(
+        srcLabel && dstLabel ? `已删除「${srcLabel}」到「${dstLabel}」的连线` : '已删除连线'
+      );
       requestAnimationFrame(() => {
         if (nextFocusEdge && edgeRefs.current[nextFocusEdge.id]) {
           edgeRefs.current[nextFocusEdge.id]?.focus();
@@ -244,8 +245,7 @@ export function WorkflowCanvas({
       onWheel={handleWheel}
       className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset"
       style={{
-        backgroundImage:
-          'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',
+        backgroundImage: 'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',
         backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
@@ -276,8 +276,8 @@ export function WorkflowCanvas({
             {pendingConnection.sourcePort === 'true'
               ? ' (True 分支)'
               : pendingConnection.sourcePort === 'false'
-              ? ' (False 分支)'
-              : ''}
+                ? ' (False 分支)'
+                : ''}
             连线 · 请点击目标节点左侧端口或按 Esc 取消
           </span>
           <button

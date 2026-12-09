@@ -49,11 +49,7 @@ export interface DuplicateSiblingGroup {
   count: number;
   node_ids: string[];
   conflict_kind:
-    | 'dir_duplicate'
-    | 'file_identical'
-    | 'file_size_mismatch'
-    | 'file_has_zero_byte'
-    | string;
+    'dir_duplicate' | 'file_identical' | 'file_size_mismatch' | 'file_has_zero_byte' | string;
   nodes: DuplicateNodeBrief[];
 }
 
@@ -70,11 +66,7 @@ export interface DriveDuplicatesSummary {
 }
 
 export type SizeMismatchPolicy =
-  | 'keep_largest'
-  | 'keep_newest_valid'
-  | 'smart_by_type'
-  | 'rename_keep_all'
-  | 'skip';
+  'keep_largest' | 'keep_newest_valid' | 'smart_by_type' | 'rename_keep_all' | 'skip';
 
 export interface DriveDedupeOptions {
   dry_run: boolean;

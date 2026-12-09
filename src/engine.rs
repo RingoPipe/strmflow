@@ -1671,7 +1671,12 @@ impl SyncCoordinator {
             .iter()
             .find(|r| r.id == task.mount_check_group_id && r.enabled)
         {
-            if let Err(e) = self.dispatcher.check_mount_rule(rule).await {
+            let policy = crate::filemanager::MountSignFilePolicy::from_coordinator(self);
+            if let Err(e) = self
+                .dispatcher
+                .check_mount_rule_with_policy(rule, policy)
+                .await
+            {
                 let alert = format!(
                     "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
                     task.name, rule.name, e
@@ -4650,14 +4655,7 @@ impl SyncCoordinator {
                             if strm_exts.contains(&ext) {
                                 match target_strm_file_path(&m_strm_root, &o_rel) {
                                     Ok(sp) => {
-                                        let sp_check = sp.clone();
-                                        let exists =
-                                            tokio::task::spawn_blocking(move || sp_check.exists())
-                                                .await
-                                                .map_err(|e| {
-                                                    anyhow!("检查待删 STRM 状态任务异常: {}", e)
-                                                })?;
-                                        if exists {
+                                        if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
                                             pending_strm_deletes.push((
                                                 sp,
                                                 o_rel,
@@ -4688,18 +4686,13 @@ impl SyncCoordinator {
                                         continue;
                                     }
                                 };
-                                let meta_check = local_meta.clone();
-                                let meta_exists =
-                                    tokio::task::spawn_blocking(move || meta_check.exists())
-                                        .await
-                                        .map_err(|e| {
-                                            anyhow!("检查待删元数据状态任务异常: {}", e)
-                                        })?;
+                                let local_meta_exists =
+                                    tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task,
                                     AliveMetaInput {
                                         cloud_exists: false,
-                                        local_exists: meta_exists,
+                                        local_exists: local_meta_exists,
                                         same_content: false,
                                         cloud_mtime: 0,
                                         local_mtime: 0,
@@ -4707,13 +4700,9 @@ impl SyncCoordinator {
                                         allowed_for_upload: false,
                                     },
                                 );
-                                if dec == AliveMetaDecision::DeleteLocal && meta_exists {
+                                if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
                                     if !dry_run {
-                                        let meta_to_rm = local_meta.clone();
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            std::fs::remove_file(&meta_to_rm)
-                                        })
-                                        .await;
+                                        let _ = tokio::fs::remove_file(&local_meta).await;
                                     }
                                     stats.meta_deleted_or_gc += 1;
                                     stats.sample_actions.push(format!("[-元数据] {}", o_rel));
@@ -4986,11 +4975,7 @@ impl SyncCoordinator {
                                         && node.md5_checksum == ch.old_md5
                                         && node.size == ch.old_size;
                                     let local_exists = if cloud_unchanged {
-                                        tokio::task::spawn_blocking(move || local_meta.exists())
-                                            .await
-                                            .map_err(|e| {
-                                                anyhow!("检查本地元数据状态任务异常: {}", e)
-                                            })?
+                                        tokio::fs::try_exists(&local_meta).await.unwrap_or(false)
                                     } else {
                                         false
                                     };
@@ -5217,14 +5202,14 @@ impl SyncCoordinator {
                     }
                 };
                 let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
-                let strm_path_bg = strm_path.clone();
-                let force_overwrite = scoped_task.force_overwrite_strm;
-                let write_outcome = tokio::task::spawn_blocking(move || {
-                    write_strm_if_changed(&strm_path_bg, &link, force_overwrite, dry_run)
-                })
-                .await
-                .map_err(|e| anyhow!("写入 STRM 文件任务异常: {}", e))??;
-                match write_outcome {
+                match write_strm_if_changed_async(
+                    strm_path.clone(),
+                    link,
+                    scoped_task.force_overwrite_strm,
+                    dry_run,
+                )
+                .await?
+                {
                     StrmWriteOutcome::Created => {
                         stats.strm_created += 1;
                         if stats.sample_actions.len() < 40 {
@@ -5888,10 +5873,7 @@ impl SyncCoordinator {
             None
         };
         if !dry_run {
-            let base_to_create = base_strm_root.clone();
-            tokio::task::spawn_blocking(move || std::fs::create_dir_all(&base_to_create))
-                .await
-                .map_err(|e| anyhow!("创建输出根目录任务异常: {}", e))??;
+            tokio::fs::create_dir_all(&base_strm_root).await?;
         }
 
         let strm_exts = parse_ext_set(&task.strm_exts);
@@ -6731,10 +6713,7 @@ impl SyncCoordinator {
                             let _ = self
                                 .db
                                 .run_blocking_write(move |db| {
-                                    for n in &uploaded_nodes {
-                                        let _ = db.upsert_node(n);
-                                    }
-                                    Ok(())
+                                    db.record_self_uploads_and_upsert_nodes(&uploaded_nodes)
                                 })
                                 .await;
                         }
@@ -7082,10 +7061,7 @@ impl SyncCoordinator {
                         let _ = self
                             .db
                             .run_blocking_write(move |db| {
-                                for n in &uploaded_nodes {
-                                    let _ = db.upsert_node(n);
-                                }
-                                Ok(())
+                                db.record_self_uploads_and_upsert_nodes(&uploaded_nodes)
                             })
                             .await;
                     }
@@ -7508,10 +7484,7 @@ impl SyncCoordinator {
                     stats.meta_uploaded += 1;
                     return None;
                 }
-                let dst_read = dst.clone();
-                if let Ok(Ok(bytes)) =
-                    tokio::task::spawn_blocking(move || std::fs::read(&dst_read)).await
-                {
+                if let Ok(bytes) = tokio::fs::read(&dst).await {
                     match self
                         .gdrive
                         .upload_metadata_file(
@@ -16188,6 +16161,145 @@ mod tests {
             deferred_elapsed < Duration::from_millis(550),
             "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
             deferred_elapsed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ensure_task_mount_healthy_confines_sign_file_to_allowed_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_existing = outside_dir.join("secret.txt");
+        let inside_existing = allowed_dir.join(".mount_ok");
+        let inside_missing = allowed_dir.join(".mount_missing");
+        std::fs::write(&outside_existing, b"secret").unwrap();
+        std::fs::write(&inside_existing, b"ok").unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots = vec![crate::models::FileManagerRoot {
+            id: "r1".into(),
+            name: "Allowed".into(),
+            path: allowed_dir.to_string_lossy().to_string(),
+        }];
+        db.save_config(&cfg).await.unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allowed_dir.clone()]);
+
+        let mut task = make_test_meta_task("drv_mount", &allowed_dir, &allowed_dir);
+        task.id = "t_mount".into();
+        task.name = "MountGuardTask".into();
+        task.mount_check_group_id = "mc1".into();
+
+        let make_cfg_with_sign = |sign_file: String| {
+            let mut c = cfg.clone();
+            c.mount_checks = vec![crate::models::CloudStatusRule {
+                id: "mc1".into(),
+                name: "Mount1".into(),
+                enabled: true,
+                sign_file,
+                sign_file_url: String::new(),
+            }];
+            c
+        };
+
+        // 1. Saved rule pointing to existing file outside allowed roots is rejected
+        let out_err = coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(outside_existing.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            out_err
+                .to_string()
+                .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+            "expected access denied error, got: {}",
+            out_err
+        );
+
+        // 2. Saved rule pointing to --data-dir file is rejected
+        let data_err = coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(data_dir.join("strmflow.db").to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            data_err
+                .to_string()
+                .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+            "expected access denied error, got: {}",
+            data_err
+        );
+
+        // 3. Saved rule pointing to escaping/dangling symlinks (with and without trailing `/`) is rejected
+        #[cfg(unix)]
+        {
+            let escape_link = allowed_dir.join("escape_engine_link");
+            let dangling_link = allowed_dir.join("dangling_engine_link");
+            std::os::unix::fs::symlink(&outside_existing, &escape_link).unwrap();
+            std::os::unix::fs::symlink(outside_dir.join("missing.txt"), &dangling_link).unwrap();
+            for bad_link in [
+                escape_link.to_string_lossy().to_string(),
+                format!("{}/", escape_link.to_string_lossy()),
+                format!("{}/", dangling_link.to_string_lossy()),
+            ] {
+                let esc_err = coord
+                    .ensure_task_mount_healthy(&task, &make_cfg_with_sign(bad_link.clone()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    esc_err
+                        .to_string()
+                        .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+                    "expected access denied error for '{}', got: {}",
+                    bad_link,
+                    esc_err
+                );
+            }
+        }
+
+        // 4. Valid existing sign file inside allowed root succeeds
+        coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(inside_existing.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap();
+
+        // 5. Valid missing sign file inside allowed root reports dropped mount (not access denied)
+        let missing_err = coord
+            .ensure_task_mount_healthy(
+                &task,
+                &make_cfg_with_sign(inside_missing.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !missing_err
+                .to_string()
+                .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+            "missing sign file inside allowed root should not be access denied: {}",
+            missing_err
+        );
+        assert!(
+            missing_err.to_string().contains("不存在"),
+            "expected dropped-mount missing message, got: {}",
+            missing_err
         );
     }
 

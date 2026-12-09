@@ -67,10 +67,7 @@ function flushPendingLogs() {
   pendingLogs = [];
   arrivalCountSnapshot += batch.length;
   const combined = logsSnapshot.concat(batch);
-  logsSnapshot =
-    combined.length > MAX_LOG_ENTRIES
-      ? combined.slice(-MAX_LOG_ENTRIES)
-      : combined;
+  logsSnapshot = combined.length > MAX_LOG_ENTRIES ? combined.slice(-MAX_LOG_ENTRIES) : combined;
   notifyLogListeners();
 }
 
@@ -183,17 +180,9 @@ export function useSseLogs(): DisplayLogEvent[] {
 }
 
 export function useSseLogArrivalCount(): number {
-  return useSyncExternalStore(
-    subscribeLogs,
-    getArrivalCountSnapshot,
-    getArrivalCountSnapshot
-  );
+  return useSyncExternalStore(subscribeLogs, getArrivalCountSnapshot, getArrivalCountSnapshot);
 }
 
 export function useSseConnected(): boolean {
-  return useSyncExternalStore(
-    subscribeConnected,
-    getConnectedSnapshot,
-    getConnectedSnapshot
-  );
+  return useSyncExternalStore(subscribeConnected, getConnectedSnapshot, getConnectedSnapshot);
 }

@@ -1,15 +1,6 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Columns2,
-  FolderPlus,
-  RefreshCw,
-  PanelTop,
-} from 'lucide-react';
-import type {
-  DriveRecord,
-  FmStorageMedium,
-  SyncTask,
-} from '../types';
+import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
+import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
 import { api, isAbortError } from '../api';
 import { Skeleton, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
@@ -111,7 +102,8 @@ export const FileManagerPanel = memo(function FileManagerPanel({
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-zinc-100">文件管理</h2>
           <p className="text-xs text-ink-muted mt-0.5">
-            统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift 多选、拖放传档、批量重命名与完整同步。
+            统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift
+            多选、拖放传档、批量重命名与完整同步。
           </p>
         </div>
 
@@ -185,7 +177,9 @@ export const FileManagerPanel = memo(function FileManagerPanel({
           暂未检测到可用存储介质，请先添加本地目录或接入 Google Drive 网盘。
         </div>
       ) : (
-        <div className={dualPane ? 'grid grid-cols-1 xl:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4'}>
+        <div
+          className={dualPane ? 'grid grid-cols-1 xl:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4'}
+        >
           <FilePaneView
             paneId="left"
             paneLabel={dualPane ? '左侧' : undefined}

@@ -350,6 +350,11 @@ impl GoogleDriveHub {
         self.seed_access_token(account_id, token);
     }
 
+    #[cfg(test)]
+    pub fn has_cached_access_token(&self, account_id: &str) -> bool {
+        self.state.lock().tokens.contains_key(account_id)
+    }
+
     fn build_http_client(
         proxy_url: &str,
         outbound_policy: Arc<RwLock<OutboundPolicy>>,

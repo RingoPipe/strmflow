@@ -42,12 +42,15 @@ export function SecretInput({
       clearTimeout(timerRef.current);
     }
     setCopyStatus(ok ? 'copied' : 'error');
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      if (mountedRef.current) {
-        setCopyStatus('idle');
-      }
-    }, ok ? 1200 : 2000);
+    timerRef.current = setTimeout(
+      () => {
+        timerRef.current = null;
+        if (mountedRef.current) {
+          setCopyStatus('idle');
+        }
+      },
+      ok ? 1200 : 2000
+    );
   };
 
   const copyLabel =

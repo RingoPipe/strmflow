@@ -174,7 +174,8 @@ beforeEach(() => {
   openMock.mockReset().mockReturnValue(null);
   clipboardWriteTextMock.mockReset().mockResolvedValue(undefined);
   fetchMock.mockReset().mockImplementation(async (input) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     throw new Error(`Unexpected unmocked fetch call to ${url}`);
   });
   syncSseConnection(false);

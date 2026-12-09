@@ -101,8 +101,7 @@ function createInitialSyncState({
     cloudBaseUrl: initialTask?.cloud_base_url || '',
     cloudUrlSuffix: initialTask?.cloud_url_suffix || '',
     strmStripPrefix: initialTask?.strm_strip_prefix || '',
-    strmExts:
-      initialTask?.strm_exts || '.mkv,.mp4,.avi,.ts,.m2ts,.iso,.mov,.wmv,.flv,.rmvb,.webm',
+    strmExts: initialTask?.strm_exts || '.mkv,.mp4,.avi,.ts,.m2ts,.iso,.mov,.wmv,.flv,.rmvb,.webm',
     minVideoSizeMb: initialTask?.min_video_size_mb ?? 5,
     excludeKeywords: initialTask?.exclude_keywords || '',
     skipBdmv: initialTask?.skip_bdmv_fragments ?? true,
@@ -112,8 +111,7 @@ function createInitialSyncState({
     metaExts:
       initialTask?.meta_exts || '.nfo,.jpg,.jpeg,.png,.webp,.tbn,.ass,.srt,.ssa,.sup,.sub,.vtt',
     conflictPolicy: initialTask?.conflict_policy || 'keep_local',
-    uploadWhitelist:
-      initialTask?.upload_meta_whitelist || '.nfo,.jpg,.jpeg,.png,.ass,.srt',
+    uploadWhitelist: initialTask?.upload_meta_whitelist || '.nfo,.jpg,.jpeg,.png,.ass,.srt',
     concurrency: initialTask?.num_threads ?? 0,
     notifyEmby: true,
     notifyRclone: false,
@@ -224,9 +222,7 @@ export function useSyncCloudModal({
 
   const applyPreset = (key: SyncPresetKey) => {
     const task =
-      key === 'task'
-        ? driveTasks.find((x) => x.id === state.taskId) || driveTasks[0]
-        : undefined;
+      key === 'task' ? driveTasks.find((x) => x.id === state.taskId) || driveTasks[0] : undefined;
     dispatch({ type: 'APPLY_PRESET', preset: key, task });
   };
 

@@ -55,10 +55,10 @@ export function CanvasNodeCard({
     run?.status === 'success'
       ? 'ring-2 ring-emerald-500/70'
       : run?.status === 'failed'
-      ? 'ring-2 ring-rose-500/80'
-      : run?.status === 'skipped'
-      ? 'opacity-65'
-      : '';
+        ? 'ring-2 ring-rose-500/80'
+        : run?.status === 'skipped'
+          ? 'opacity-65'
+          : '';
 
   const isPendingTarget = Boolean(
     pendingConnection && !isTrigger && pendingConnection.sourceId !== node.id
@@ -237,15 +237,15 @@ export function CanvasNodeCard({
                 run.status === 'success'
                   ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                   : run.status === 'failed'
-                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                  : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
+                    ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                    : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
               }`}
             >
               {run.status === 'success'
                 ? `✓ ${run.duration_ms}ms`
                 : run.status === 'failed'
-                ? '✗ 失败'
-                : '跳过'}
+                  ? '✗ 失败'
+                  : '跳过'}
             </span>
           )}
         </div>

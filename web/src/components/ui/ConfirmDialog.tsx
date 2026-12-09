@@ -150,8 +150,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     }
     triggerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const normalized: ConfirmOptions =
-      typeof options === 'string' ? { message: options } : options;
+    const normalized: ConfirmOptions = typeof options === 'string' ? { message: options } : options;
     setState({ ...normalized, open: true });
     return new Promise<boolean>((resolve) => {
       resolverRef.current = resolve;

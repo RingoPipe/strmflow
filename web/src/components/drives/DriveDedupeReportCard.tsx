@@ -87,9 +87,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
                     <td className="px-2 py-1.5 font-mono text-[11px] text-slate-700 dark:text-zinc-200 break-all">
                       {act.path}
                     </td>
-                    <td className="px-2 py-1.5 text-[11px] text-ink-muted">
-                      {act.detail}
-                    </td>
+                    <td className="px-2 py-1.5 text-[11px] text-ink-muted">{act.detail}</td>
                   </tr>
                 );
               })}

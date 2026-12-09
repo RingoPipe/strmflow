@@ -10,10 +10,7 @@ export function TaskCleanTab({
 }) {
   return (
     <div className="space-y-1">
-      <FormRow
-        label="关联元数据回收"
-        tip="删除 STRM 时自动清理配对孤儿元数据"
-      >
+      <FormRow label="关联元数据回收" tip="删除 STRM 时自动清理配对孤儿元数据">
         <div className="pt-1">
           <Switch
             checked={editing.enable_paired_orphan_gc}
@@ -21,16 +18,11 @@ export function TaskCleanTab({
           />
         </div>
       </FormRow>
-      <FormRow
-        label="整目录合并删除"
-        tip="整目录删除时合并清理并只刷新一次父目录"
-      >
+      <FormRow label="整目录合并删除" tip="整目录删除时合并清理并只刷新一次父目录">
         <div className="pt-1">
           <Switch
             checked={editing.direct_folder_delete_fastpath}
-            onChange={(v) =>
-              onChange({ ...editing, direct_folder_delete_fastpath: v })
-            }
+            onChange={(v) => onChange({ ...editing, direct_folder_delete_fastpath: v })}
           />
         </div>
       </FormRow>
@@ -38,9 +30,7 @@ export function TaskCleanTab({
         <div className="pt-1">
           <Switch
             checked={editing.protect_subtitles_on_delete}
-            onChange={(v) =>
-              onChange({ ...editing, protect_subtitles_on_delete: v })
-            }
+            onChange={(v) => onChange({ ...editing, protect_subtitles_on_delete: v })}
           />
         </div>
       </FormRow>
@@ -52,16 +42,11 @@ export function TaskCleanTab({
           />
         </div>
       </FormRow>
-      <FormRow
-        label="删除阈值拦截"
-        tip="单次删除超阈值时挂起，需人工确认"
-      >
+      <FormRow label="删除阈值拦截" tip="单次删除超阈值时挂起，需人工确认">
         <div className="pt-1">
           <Switch
             checked={editing.circuit_breaker_enabled}
-            onChange={(v) =>
-              onChange({ ...editing, circuit_breaker_enabled: v })
-            }
+            onChange={(v) => onChange({ ...editing, circuit_breaker_enabled: v })}
           />
         </div>
       </FormRow>

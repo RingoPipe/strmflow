@@ -3,11 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { FileManagerPanel } from './FileManagerPanel';
-import {
-  BatchRenameModal,
-  CompareStrmModal,
-  LocalOrganizeModal,
-} from './FileManagerModals';
+import { BatchRenameModal, CompareStrmModal, LocalOrganizeModal } from './FileManagerModals';
 import { FilePaneRow } from './file-manager/FilePaneRow';
 import {
   compareFmEntries,
@@ -15,13 +11,7 @@ import {
   useFilePaneState,
 } from './file-manager/hooks/useFilePaneState';
 import { ConfirmProvider } from './UiPrimitives';
-import {
-  installFetchRouter,
-  makeDrive,
-  makeFmEntry,
-  makeMedium,
-  makeTask,
-} from '../test/fixtures';
+import { installFetchRouter, makeDrive, makeFmEntry, makeMedium, makeTask } from '../test/fixtures';
 
 describe('FileManagerPanel single rename, delete confirmation, and transfer flows', () => {
   it('supports single rename, respects delete confirmation gate, and copies/moves selected files across dual panes', async () => {
@@ -254,9 +244,7 @@ describe('FileManagerModals destructive gates', () => {
       'POST /api/fm/compare-strm': () => ({
         matched_count: 10,
         missing_local: [],
-        orphan_local: [
-          { local_path: '/data/strm/Movies/Orphan.strm', rel_path: 'Orphan.strm' },
-        ],
+        orphan_local: [{ local_path: '/data/strm/Movies/Orphan.strm', rel_path: 'Orphan.strm' }],
         local_strm_dir: '/data/strm/Movies',
       }),
       'POST /api/fm/delete': () => ({ succeeded: 1, failed: 0, errors: [] }),
@@ -268,7 +256,9 @@ describe('FileManagerModals destructive gates', () => {
           driveId="drv-1"
           folderId="folder-1"
           cloudPath="/Movies"
-          tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' })]}
+          tasks={[
+            makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' }),
+          ]}
           onClose={vi.fn()}
           notify={notify}
         />
@@ -314,12 +304,7 @@ describe('FileManagerModals destructive gates', () => {
     });
 
     render(
-      <LocalOrganizeModal
-        rootPath="/data/strm"
-        onClose={vi.fn()}
-        onDone={onDone}
-        notify={notify}
-      />
+      <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} notify={notify} />
     );
 
     // Initial dry-run scan runs automatically
@@ -685,10 +670,14 @@ describe('FilePaneTable virtualization and memoized counts', () => {
         expect(sorted[49].is_dir).toBe(true);
         expect(sorted[50].is_dir).toBe(false);
         for (let i = 1; i < 50; i += 1) {
-          expect(FILE_NAME_COLLATOR.compare(sorted[i - 1].name, sorted[i].name)).toBeLessThanOrEqual(0);
+          expect(
+            FILE_NAME_COLLATOR.compare(sorted[i - 1].name, sorted[i].name)
+          ).toBeLessThanOrEqual(0);
         }
         for (let i = 51; i < sorted.length; i += 1) {
-          expect(FILE_NAME_COLLATOR.compare(sorted[i - 1].name, sorted[i].name)).toBeLessThanOrEqual(0);
+          expect(
+            FILE_NAME_COLLATOR.compare(sorted[i - 1].name, sorted[i].name)
+          ).toBeLessThanOrEqual(0);
         }
         // Sanity check: hoisted collator stays far faster than per-call localeCompare
         expect(elapsedMs).toBeLessThan(500);
@@ -766,7 +755,11 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
     // Scroll down into the .strm entries region and verify visible rows update cleanly
     const scrollContainer = document.querySelector('table')!.parentElement as HTMLDivElement;
-    Object.defineProperty(scrollContainer, 'scrollTop', { value: 12000, writable: true, configurable: true });
+    Object.defineProperty(scrollContainer, 'scrollTop', {
+      value: 12000,
+      writable: true,
+      configurable: true,
+    });
     fireEvent.scroll(scrollContainer);
 
     await waitFor(() => {

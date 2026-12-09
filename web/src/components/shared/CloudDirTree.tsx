@@ -47,8 +47,9 @@ interface CloudDirTreeBaseProps<TNode extends CloudDirTreeNode> {
   breadcrumbClassName?: string;
 }
 
-interface CloudDirTreeListProps<TNode extends CloudDirTreeNode>
-  extends CloudDirTreeBaseProps<TNode> {
+interface CloudDirTreeListProps<
+  TNode extends CloudDirTreeNode,
+> extends CloudDirTreeBaseProps<TNode> {
   variant?: 'list';
   isItemSelected?: (item: TNode) => boolean;
   onToggleSelect?: (item: TNode) => void;
@@ -57,8 +58,9 @@ interface CloudDirTreeListProps<TNode extends CloudDirTreeNode>
   listClassName?: string;
 }
 
-interface CloudDirTreeTableProps<TNode extends CloudDirTreeNode>
-  extends CloudDirTreeBaseProps<TNode> {
+interface CloudDirTreeTableProps<
+  TNode extends CloudDirTreeNode,
+> extends CloudDirTreeBaseProps<TNode> {
   variant: 'table';
   colSpan: number;
   tableHead: ReactNode;
@@ -67,12 +69,9 @@ interface CloudDirTreeTableProps<TNode extends CloudDirTreeNode>
 }
 
 export type CloudDirTreeProps<TNode extends CloudDirTreeNode> =
-  | CloudDirTreeListProps<TNode>
-  | CloudDirTreeTableProps<TNode>;
+  CloudDirTreeListProps<TNode> | CloudDirTreeTableProps<TNode>;
 
-export function CloudDirTree<TNode extends CloudDirTreeNode>(
-  props: CloudDirTreeProps<TNode>
-) {
+export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTreeProps<TNode>) {
   const {
     breadcrumbs,
     onNavigateBreadcrumb,
@@ -173,11 +172,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(
                     <span className="text-[13px] truncate">{dir.name}</span>
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onEnterDir(dir)}
-                  className={btnGhostCls}
-                >
+                <button type="button" onClick={() => onEnterDir(dir)} className={btnGhostCls}>
                   {enterLabel} <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>

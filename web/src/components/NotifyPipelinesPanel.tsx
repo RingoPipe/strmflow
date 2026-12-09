@@ -286,9 +286,7 @@ export function NotifyPipelinesPanel({
               <div className="pt-1">
                 <Switch
                   checked={draft.wechat.enabled}
-                  onChange={(v) =>
-                    setDraft({ ...draft, wechat: { ...draft.wechat, enabled: v } })
-                  }
+                  onChange={(v) => setDraft({ ...draft, wechat: { ...draft.wechat, enabled: v } })}
                 />
               </div>
             </FormRow>

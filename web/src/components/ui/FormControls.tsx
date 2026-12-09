@@ -17,29 +17,28 @@ export function useFormField(): FormFieldContextValue | null {
   return useContext(FormFieldContext);
 }
 
-export const FieldInput = forwardRef<
-  HTMLInputElement,
-  React.InputHTMLAttributes<HTMLInputElement>
->(function FieldInput(
-  { id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest },
-  ref
-) {
-  const field = useFormField();
-  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
-  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
-  const resolvedRequired =
-    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
-  return (
-    <input
-      ref={ref}
-      id={resolvedId}
-      aria-describedby={resolvedDescribedBy}
-      aria-required={resolvedRequired}
-      className={className ?? inputCls}
-      {...rest}
-    />
-  );
-});
+export const FieldInput = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
+  function FieldInput(
+    { id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest },
+    ref
+  ) {
+    const field = useFormField();
+    const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+    const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+    const resolvedRequired =
+      ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+    return (
+      <input
+        ref={ref}
+        id={resolvedId}
+        aria-describedby={resolvedDescribedBy}
+        aria-required={resolvedRequired}
+        className={className ?? inputCls}
+        {...rest}
+      />
+    );
+  }
+);
 
 export const FieldSelect = forwardRef<
   HTMLSelectElement,
@@ -89,8 +88,10 @@ export const FieldTextarea = forwardRef<
   );
 });
 
-export interface FilterSelectProps
-  extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'aria-label'> {
+export interface FilterSelectProps extends Omit<
+  React.SelectHTMLAttributes<HTMLSelectElement>,
+  'aria-label'
+> {
   label: string;
 }
 
@@ -266,12 +267,12 @@ export function Switch({
   const labelledBy = ariaLabel
     ? undefined
     : bindRowControl && label
-    ? `${field!.labelId} ${localLabelId}`
-    : label
-    ? localLabelId
-    : bindRowControl
-    ? field!.labelId
-    : undefined;
+      ? `${field!.labelId} ${localLabelId}`
+      : label
+        ? localLabelId
+        : bindRowControl
+          ? field!.labelId
+          : undefined;
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button

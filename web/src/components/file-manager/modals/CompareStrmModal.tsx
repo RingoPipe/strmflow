@@ -124,7 +124,9 @@ export function CompareStrmModal({
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">关联同步任务</label>
+            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+              关联同步任务
+            </label>
             <select
               value={taskId}
               onChange={(e) => {
@@ -144,7 +146,9 @@ export function CompareStrmModal({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">本地 STRM 目录</label>
+            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+              本地 STRM 目录
+            </label>
             <input
               value={localDir}
               onChange={(e) => setLocalDir(e.target.value)}
@@ -158,7 +162,11 @@ export function CompareStrmModal({
             onClick={() => void runCompare()}
             className={btnPrimaryCls}
           >
-            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+            {loading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
             开始对照
           </button>
         </div>
@@ -201,7 +209,11 @@ export function CompareStrmModal({
                     onClick={() => void handleGenerateMissing()}
                     className={btnPrimaryCls}
                   >
-                    {fixing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                    {fixing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
                     补生成缺失 STRM
                   </button>
                 ) : tab === 'orphan' && result.orphan_local.length > 0 ? (
@@ -221,21 +233,37 @@ export function CompareStrmModal({
             <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
               {tab === 'missing' ? (
                 result.missing_local.length === 0 ? (
-                  <div className="py-10 text-center text-xs text-ink-muted">本地 STRM 完整，没有缺失项</div>
+                  <div className="py-10 text-center text-xs text-ink-muted">
+                    本地 STRM 完整，没有缺失项
+                  </div>
                 ) : (
                   result.missing_local.map((m) => (
-                    <div key={m.node_id} className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
-                      <span className="truncate font-mono text-slate-700 dark:text-zinc-300">{m.rel_path}</span>
-                      <span className="font-mono text-ink-muted shrink-0">{formatBytes(m.size)}</span>
+                    <div
+                      key={m.node_id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                    >
+                      <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
+                        {m.rel_path}
+                      </span>
+                      <span className="font-mono text-ink-muted shrink-0">
+                        {formatBytes(m.size)}
+                      </span>
                     </div>
                   ))
                 )
               ) : result.orphan_local.length === 0 ? (
-                <div className="py-10 text-center text-xs text-ink-muted">没有发现孤儿 STRM 文件</div>
+                <div className="py-10 text-center text-xs text-ink-muted">
+                  没有发现孤儿 STRM 文件
+                </div>
               ) : (
                 result.orphan_local.map((o) => (
-                  <div key={o.local_path} className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
-                    <span className="truncate font-mono text-slate-700 dark:text-zinc-300">{o.rel_path}</span>
+                  <div
+                    key={o.local_path}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                  >
+                    <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
+                      {o.rel_path}
+                    </span>
                     <span className="text-[11px] text-red-500 shrink-0">仅本地存在</span>
                   </div>
                 ))
