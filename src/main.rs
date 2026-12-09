@@ -80,6 +80,12 @@ async fn main() -> Result<()> {
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         import_root,
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());
