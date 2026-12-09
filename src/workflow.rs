@@ -1616,4 +1616,491 @@ mod tests {
         server.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    fn make_test_coord(prefix: &str) -> (std::path::PathBuf, SyncCoordinator) {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_wf_{}_{}", prefix, Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        (tmp_dir, coord)
+    }
+
+    fn make_test_node(id: &str, kind: &str, config: Value) -> WorkflowNode {
+        WorkflowNode {
+            id: id.into(),
+            kind: kind.into(),
+            label: id.into(),
+            x: 0.0,
+            y: 0.0,
+            config,
+            on_error: WorkflowErrorPolicy::Stop,
+        }
+    }
+
+    #[test]
+    fn test_render_template_placeholders_and_defaults() {
+        let empty_ctx = UpstreamContext {
+            ok: true,
+            ..Default::default()
+        };
+        let rendered_empty = render_template(
+            "wf={{workflow_name}}|src={{trigger_source}}|sum={{summary}}|c={{strm_created}}|d={{strm_deleted}}|ch={{changed_count}}|dup={{dedupe_found}}|pl={{payload}}",
+            "Nightly",
+            "CronSchedule",
+            &empty_ctx,
+        );
+        assert_eq!(
+            rendered_empty,
+            "wf=Nightly|src=CronSchedule|sum=上游已完成|c=0|d=0|ch=0|dup=0|pl="
+        );
+
+        let full_ctx = UpstreamContext {
+            ok: true,
+            strm_created: 12,
+            strm_deleted: 3,
+            changed_count: 19,
+            dedupe_found: 4,
+            summaries: vec!["Step1: ok".into(), "Step2: done".into()],
+            trigger_payload: json!({"library": "movies"}),
+        };
+        let rendered_full = render_template(
+            "{{workflow_name}}|{{trigger_source}}|{{summary}}|{{strm_created}}/{{strm_deleted}}/{{changed_count}}/{{dedupe_found}}|{{payload}}",
+            "SyncAll",
+            "Webhook",
+            &full_ctx,
+        );
+        assert_eq!(
+            rendered_full,
+            "SyncAll|Webhook|Step1: ok；Step2: done|12/3/19/4|{\"library\":\"movies\"}"
+        );
+    }
+
+    #[test]
+    fn test_eval_condition_all_rules_and_unknown() {
+        let base_ctx = UpstreamContext {
+            ok: true,
+            strm_created: 5,
+            strm_deleted: 0,
+            changed_count: 5,
+            dedupe_found: 2,
+            summaries: vec![],
+            trigger_payload: json!({"tag": "4K_Anime"}),
+        };
+        let empty_ctx = UpstreamContext {
+            ok: false,
+            ..Default::default()
+        };
+
+        // Default rule (prev_has_changes)
+        let (hit, desc) = eval_condition(&json!({}), &base_ctx);
+        assert!(hit);
+        assert!(desc.contains("True"));
+        assert!(!eval_condition(&json!({"rule": "prev_has_changes"}), &empty_ctx).0);
+
+        // prev_strm_created_gte
+        assert!(eval_condition(&json!({"rule": "prev_strm_created_gte", "threshold": 5}), &base_ctx).0);
+        assert!(!eval_condition(&json!({"rule": "prev_strm_created_gte", "threshold": 6}), &base_ctx).0);
+
+        // prev_errors_empty
+        assert!(eval_condition(&json!({"rule": "prev_errors_empty"}), &base_ctx).0);
+        assert!(!eval_condition(&json!({"rule": "prev_errors_empty"}), &empty_ctx).0);
+
+        // prev_dedupe_found (threshold 0 clamps to 1)
+        assert!(eval_condition(&json!({"rule": "prev_dedupe_found", "threshold": 0}), &base_ctx).0);
+        assert!(eval_condition(&json!({"rule": "prev_dedupe_found", "threshold": 2}), &base_ctx).0);
+        assert!(!eval_condition(&json!({"rule": "prev_dedupe_found", "threshold": 3}), &base_ctx).0);
+
+        // payload_contains (case-insensitive, empty keyword is false)
+        assert!(eval_condition(&json!({"rule": "payload_contains", "keyword": "anime"}), &base_ctx).0);
+        assert!(!eval_condition(&json!({"rule": "payload_contains", "keyword": "missing"}), &base_ctx).0);
+        assert!(!eval_condition(&json!({"rule": "payload_contains", "keyword": "   "}), &base_ctx).0);
+
+        // always_true & always_false
+        assert!(eval_condition(&json!({"rule": "always_true"}), &empty_ctx).0);
+        assert!(!eval_condition(&json!({"rule": "always_false"}), &base_ctx).0);
+
+        // unknown rule
+        let (hit, desc) = eval_condition(&json!({"rule": "custom_unknown"}), &base_ctx);
+        assert!(!hit);
+        assert_eq!(desc, "未知条件规则 'custom_unknown'");
+    }
+
+    #[tokio::test]
+    async fn test_action_drive_nodes_validation_and_error_propagation() {
+        let (tmp_dir, coord) = make_test_coord("drive_nodes");
+        let ctx = UpstreamContext::default();
+
+        for kind in ["drive_pull_tree", "drive_incremental", "drive_dedupe"] {
+            let empty_node = make_test_node("n_empty", kind, json!({}));
+            let res = execute_single_node(
+                coord.clone(),
+                "WF".into(),
+                "Manual".into(),
+                empty_node,
+                ctx.clone(),
+            )
+            .await;
+            assert_eq!(res.run.status, "failed", "kind={} should fail without drive_id", kind);
+            assert!(
+                res.run.error.as_deref().unwrap_or("").contains("未配置目标网盘 drive_id"),
+                "unexpected error for {}: {:?}",
+                kind,
+                res.run.error
+            );
+
+            let missing_cfg = if kind == "drive_dedupe" {
+                json!({
+                    "drive_id": "missing_drive",
+                    "size_mismatch_policy": "smart_by_type",
+                    "dry_run": true
+                })
+            } else {
+                json!({"drive_id": "missing_drive", "dry_run": true})
+            };
+            let missing_node = make_test_node("n_missing", kind, missing_cfg);
+            let res2 = execute_single_node(
+                coord.clone(),
+                "WF".into(),
+                "Manual".into(),
+                missing_node,
+                ctx.clone(),
+            )
+            .await;
+            assert_eq!(res2.run.status, "failed", "kind={} should fail for missing drive", kind);
+            assert!(
+                res2.run.error.as_deref().unwrap_or("").contains("missing_drive"),
+                "unexpected error for {}: {:?}",
+                kind,
+                res2.run.error
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_action_task_sync_validation_and_local_sync() {
+        let (tmp_dir, coord) = make_test_coord("task_sync");
+        let ctx = UpstreamContext::default();
+
+        // Missing task_id
+        let r1 = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("t1", "task_sync", json!({})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r1.run.status, "failed");
+        assert!(r1.run.error.as_deref().unwrap_or("").contains("未配置同步任务 task_id"));
+
+        // Incremental mode with missing task
+        let r2 = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("t2", "task_sync", json!({"task_id": "nope", "mode": "incremental_api"})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r2.run.status, "failed");
+        assert!(r2.run.error.as_deref().unwrap_or("").contains("不存在"));
+
+        // Create local media dir + strm output dir and an unbound local task
+        let mount_dir = tmp_dir.join("mount");
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&mount_dir).unwrap();
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        std::fs::write(mount_dir.join("movie.mkv"), b"fake video data").unwrap();
+
+        let task: SyncTask = serde_json::from_value(json!({
+            "id": "local_task_1",
+            "name": "Local Movies",
+            "enabled": true,
+            "drive_id": "",
+            "cloud_monitor_path": "/",
+            "cloud_monitor_folder_id": "",
+            "local_mount_root": mount_dir.to_string_lossy(),
+            "strm_output_dir": strm_dir.to_string_lossy(),
+            "strm_mode": "local",
+            "cloud_link_type": "custom",
+            "meta_download_source": "local_mount",
+            "conflict_policy": "keep_local",
+            "local_only_policy": "keep_local",
+            "last_run_at": null,
+            "last_status": ""
+        }))
+        .unwrap();
+        coord.db.upsert_task(&task).unwrap();
+
+        // Incremental mode on unbound task fails with clear message
+        let r3 = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("t3", "task_sync", json!({"task_id": "local_task_1", "mode": "incremental_api"})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r3.run.status, "failed");
+        assert!(r3.run.error.as_deref().unwrap_or("").contains("未绑定网盘"));
+
+        // full_local mode succeeds and creates STRM
+        let r4 = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node(
+                "t4",
+                "task_sync",
+                json!({"task_id": "local_task_1", "mode": "full_local", "dry_run": true}),
+            ),
+            ctx,
+        )
+        .await;
+        assert_eq!(r4.run.status, "success", "error: {:?}", r4.run.error);
+        assert!(r4.run.summary.contains("扫本地"));
+        assert!(r4.run.summary.contains("[演练]"));
+        assert_eq!(r4.run.strm_created, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_action_rclone_emby_and_notify_nodes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (tmp_dir, coord) = make_test_coord("integrations");
+        let ctx = UpstreamContext {
+            ok: true,
+            strm_created: 7,
+            summaries: vec!["同步完成".into()],
+            ..Default::default()
+        };
+
+        // 1. rclone_refresh with no configured targets
+        let r_empty = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("rc0", "rclone_refresh", json!({})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r_empty.run.status, "success");
+        assert_eq!(r_empty.run.summary, "未配置已启用的 Rclone 目标");
+
+        // 1b. rclone_refresh against a local TcpListener stub
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"result":{"/":"OK"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let mut app_cfg = coord.db.load_config().unwrap();
+        app_cfg.rclone_targets.push(RcloneTarget {
+            id: "rc1".into(),
+            name: "LocalRC".into(),
+            enabled: true,
+            host: format!("http://127.0.0.1:{}", addr.port()),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 10,
+            wait_sync: true,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        coord.db.save_config(&app_cfg).unwrap();
+
+        let r_ok = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("rc1", "rclone_refresh", json!({})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r_ok.run.status, "success");
+        assert!(r_ok.run.summary.contains("LocalRC"));
+        server.abort();
+
+        // 2. emby_refresh validation (missing target_path, then no enabled servers)
+        let e1 = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("em1", "emby_refresh", json!({})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(e1.run.status, "failed");
+        assert!(e1.run.error.as_deref().unwrap_or("").contains("未配置 Emby 刷新目标路径"));
+
+        let e2 = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("em2", "emby_refresh", json!({"target_path": "/media/movies"})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(e2.run.status, "failed");
+        assert!(e2.run.error.as_deref().unwrap_or("").contains("Emby"));
+
+        // 3. notify_message with template rendering
+        let n1 = execute_single_node(
+            coord.clone(),
+            "DailyFlow".into(),
+            "Cron".into(),
+            make_test_node(
+                "nt1",
+                "notify_message",
+                json!({
+                    "title": "[{{workflow_name}}] +{{strm_created}}",
+                    "body": "{{summary}}"
+                }),
+            ),
+            ctx,
+        )
+        .await;
+        assert_eq!(n1.run.status, "success");
+        assert_eq!(n1.run.summary, "已发送通知（无启用推送渠道）：[DailyFlow] +7");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_action_http_request_methods_headers_templates_and_errors() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (tmp_dir, coord) = make_test_coord("http_req");
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let is_fail = req_text.starts_with("DELETE /fail");
+                captured_srv.lock().unwrap().push(req_text);
+                let resp = if is_fail {
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\n\r\nfail"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let ctx = UpstreamContext {
+            ok: true,
+            strm_created: 3,
+            summaries: vec!["sync ok".into()],
+            trigger_payload: json!({"id": 9}),
+            ..Default::default()
+        };
+
+        // Missing URL
+        let r_empty = execute_single_node(
+            coord.clone(),
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("h0", "http_request", json!({})),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r_empty.run.status, "failed");
+        assert!(r_empty.run.error.as_deref().unwrap_or("").contains("未配置 HTTP 请求 URL"));
+
+        // POST with custom header and template body
+        let post_url = format!("http://127.0.0.1:{}/hook", addr.port());
+        let r_post = execute_single_node(
+            coord.clone(),
+            "MyFlow".into(),
+            "Webhook".into(),
+            make_test_node(
+                "h1",
+                "http_request",
+                json!({
+                    "url": post_url,
+                    "method": "post",
+                    "headers": {"X-Custom-Token": "abc123"},
+                    "body": "{\"wf\":\"{{workflow_name}}\",\"created\":{{strm_created}}}"
+                }),
+            ),
+            ctx.clone(),
+        )
+        .await;
+        assert_eq!(r_post.run.status, "success", "error: {:?}", r_post.run.error);
+        assert!(r_post.run.summary.contains("HTTP POST"));
+        assert!(r_post.run.summary.contains("-> 200"));
+
+        // DELETE non-2xx error
+        let fail_url = format!("http://127.0.0.1:{}/fail", addr.port());
+        let r_fail = execute_single_node(
+            coord.clone(),
+            "MyFlow".into(),
+            "Webhook".into(),
+            make_test_node(
+                "h2",
+                "http_request",
+                json!({"url": fail_url, "method": "DELETE"}),
+            ),
+            ctx,
+        )
+        .await;
+        assert_eq!(r_fail.run.status, "failed");
+        assert!(r_fail.run.error.as_deref().unwrap_or("").contains("500"));
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].starts_with("POST /hook"));
+        assert!(reqs[0].to_lowercase().contains("x-custom-token: abc123"));
+        assert!(reqs[0].to_lowercase().contains("content-type: application/json"));
+        assert!(reqs[0].contains("{\"wf\":\"MyFlow\",\"created\":3}"));
+        assert!(reqs[1].starts_with("DELETE /fail"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_unknown_node_kind_returns_error() {
+        let (tmp_dir, coord) = make_test_coord("unknown_kind");
+        let res = execute_single_node(
+            coord,
+            "WF".into(),
+            "Manual".into(),
+            make_test_node("u1", "nonexistent_kind", json!({})),
+            UpstreamContext::default(),
+        )
+        .await;
+        assert_eq!(res.run.status, "failed");
+        assert!(res.run.error.as_deref().unwrap_or("").contains("不支持的工作流节点类型 'nonexistent_kind'"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }
