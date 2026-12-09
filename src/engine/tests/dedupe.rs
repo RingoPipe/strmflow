@@ -1,0 +1,901 @@
+use super::*;
+use crate::db::Database;
+use crate::gdrive::GoogleDriveHub;
+use crate::integrations::IntegrationDispatcher;
+use crate::models::*;
+use chrono::Utc;
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_dedupe_test_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let acc = GoogleAccount {
+        id: "acc_ro".into(),
+        name: "ReadOnlyTest".into(),
+        email: "ro@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "acc_ro".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "pilipili2".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mk_dir = |id: &str, pid: &str, name: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: pid.into(),
+        name: name.into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let mk_file = |id: &str, pid: &str, name: &str, size: i64, md5: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: pid.into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: md5.into(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let gdoc = CloudNode {
+        id: "gdoc1".into(),
+        drive_id: "drv1".into(),
+        parent_id: "scope".into(),
+        name: "Notes".into(),
+        mime_type: "application/vnd.google-apps.document".into(),
+        is_dir: false,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let nodes = vec![
+        mk_dir("scope", "drv1", "_dedupe_test", 10),
+        // Nested duplicate Show -> duplicate Season 1
+        mk_dir("show_a", "scope", "TestShow", 10),
+        mk_dir("show_b", "scope", "TestShow", 20),
+        mk_dir("s1_a", "show_a", "Season 1", 10),
+        mk_dir("s1_b", "show_b", "Season 1", 20),
+        // Identical file split across two Season 1 folders
+        mk_file("e01_a", "s1_a", "E01.mkv", 1000, "md5_e01", 10),
+        mk_file("e01_b", "s1_b", "E01.mkv", 1000, "md5_e01", 20),
+        // Same filename, DIFFERENT size (1000 vs 400)
+        mk_file("e02_big", "s1_a", "E02.mkv", 1000, "md5_big", 10),
+        mk_file("e02_small", "s1_b", "E02.mkv", 400, "md5_small", 25),
+        // Same filename, one normal + one 0-byte placeholder
+        mk_file("e03_ok", "s1_a", "E03.mkv", 500, "md5_e03", 10),
+        mk_file("e03_zero", "s1_b", "E03.mkv", 0, "", 30),
+        // Standalone 0-byte file
+        mk_file("zero_alone", "scope", "broken.tmp", 0, "", 10),
+        // Google Doc (0-byte virtual file — MUST be spared!)
+        gdoc,
+        // Nested empty dirs (must be cleaned bottom-up)
+        mk_dir("empty_outer", "scope", "EmptyOuter", 10),
+        mk_dir("empty_inner", "empty_outer", "EmptyInner", 10),
+        // Outside scope duplicate (must NOT be touched when scoped to /_dedupe_test)
+        mk_dir("outside_a", "drv1", "OtherShow", 10),
+        mk_dir("outside_b", "drv1", "OtherShow", 20),
+    ];
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+
+    // 1. Live mode MUST fail loudly when account has read_only_lock = true
+    let live_err = coord
+        .reconcile_drive_duplicates(
+            "drv1",
+            &DriveDedupeOptions {
+                dry_run: false,
+                path_prefix: "/_dedupe_test".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(live_err.is_err());
+
+    // 2. Dry-Run with KeepLargest
+    let rep_keep = coord
+        .reconcile_drive_duplicates(
+            "drv1",
+            &DriveDedupeOptions {
+                dry_run: true,
+                path_prefix: "/_dedupe_test".into(),
+                size_mismatch_policy: SizeMismatchPolicy::KeepLargest,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_keep.dirs_merged, 2); // TestShow + cascaded Season 1
+    assert_eq!(rep_keep.duplicate_dirs_trashed, 2);
+    assert_eq!(rep_keep.identical_files_trashed, 1); // E01 duplicate
+    assert_eq!(rep_keep.mismatch_files_trashed, 1); // E02 small
+    assert_eq!(rep_keep.zero_byte_files_trashed, 2); // E03_zero + zero_alone (NOT gdoc1!)
+    assert_eq!(rep_keep.empty_dirs_trashed, 2); // EmptyInner + EmptyOuter (NOT scope!)
+    assert_eq!(rep_keep.remaining_duplicate_groups, 0);
+
+    // 3. Dry-Run with RenameKeepAll
+    let rep_ren = coord
+        .reconcile_drive_duplicates(
+            "drv1",
+            &DriveDedupeOptions {
+                dry_run: true,
+                path_prefix: "/_dedupe_test".into(),
+                size_mismatch_policy: SizeMismatchPolicy::RenameKeepAll,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_ren.mismatch_files_trashed, 0);
+    assert_eq!(rep_ren.mismatch_files_renamed, 1);
+    assert_eq!(rep_ren.remaining_duplicate_groups, 0);
+
+    // 4. Dry-Run with Skip
+    let rep_skip = coord
+        .reconcile_drive_duplicates(
+            "drv1",
+            &DriveDedupeOptions {
+                dry_run: true,
+                path_prefix: "/_dedupe_test".into(),
+                size_mismatch_policy: SizeMismatchPolicy::Skip,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_skip.mismatch_files_trashed, 0);
+    assert_eq!(rep_skip.mismatch_groups_skipped, 1);
+    assert_eq!(rep_skip.remaining_duplicate_groups, 1);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_dedupe_order_test_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let drive = DriveRecord {
+        drive_id: "drv_ord".into(),
+        account_id: "acc".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "OrderDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let mk_dir = |id: &str, pid: &str, name: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_ord".into(),
+        parent_id: pid.into(),
+        name: name.into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let mk_file = |id: &str, pid: &str, name: &str| CloudNode {
+        id: id.into(),
+        drive_id: "drv_ord".into(),
+        parent_id: pid.into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "abc".into(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let nodes = vec![
+        mk_dir("drv_ord", "", "OrderDrive", 0),
+        // Tie-break 1: child_count wins (g1_b has 2 children vs g1_a has 1 child even though g1_a is newer)
+        mk_dir("g1_a", "drv_ord", "GroupCount", 100),
+        mk_dir("g1_b", "drv_ord", "GroupCount", 50),
+        mk_file("f1", "g1_a", "a.mkv"),
+        mk_file("f2", "g1_b", "b1.mkv"),
+        mk_file("f3", "g1_b", "b2.mkv"),
+        // Tie-break 2: equal child_count (1 each) -> newer modified_time wins (g2_new)
+        mk_dir("g2_old", "drv_ord", "GroupMtime", 10),
+        mk_dir("g2_new", "drv_ord", "GroupMtime", 99),
+        mk_file("f4", "g2_old", "x.mkv"),
+        mk_file("f5", "g2_new", "y.mkv"),
+        // Tie-break 3: equal child_count (1 each) & modified_time (50) -> smaller id wins (g3_a)
+        mk_dir("g3_b", "drv_ord", "GroupId", 50),
+        mk_dir("g3_a", "drv_ord", "GroupId", 50),
+        mk_file("f6", "g3_b", "p.mkv"),
+        mk_file("f7", "g3_a", "q.mkv"),
+        // Bottom-up empty dir layer ordering: depth desc, path asc
+        mk_dir("eb", "drv_ord", "EmptyB", 10),
+        mk_dir("ea", "drv_ord", "EmptyA", 10),
+        mk_dir("eb_sub", "eb", "SubZ", 10),
+        mk_dir("ea_sub", "ea", "SubA", 10),
+    ];
+
+    let opts = DriveDedupeOptions {
+        dry_run: true,
+        ..Default::default()
+    };
+    let (rep, _hints) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::RoundRobin,
+            0,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::RoundRobin,
+            0,
+            1,
+            nodes,
+            &opts,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let merged_primaries: Vec<(&str, &str)> = rep
+        .actions
+        .iter()
+        .filter(|a| a.kind == "merge_dir")
+        .map(|a| (a.path.as_str(), a.node_id.as_str()))
+        .collect();
+    assert_eq!(
+        merged_primaries,
+        vec![
+            ("/OrderDrive/GroupCount", "g1_b"),
+            ("/OrderDrive/GroupId", "g3_a"),
+            ("/OrderDrive/GroupMtime", "g2_new"),
+        ]
+    );
+
+    let empty_order: Vec<&str> = rep
+        .actions
+        .iter()
+        .filter(|a| a.kind == "trash_empty_dir")
+        .map(|a| a.path.as_str())
+        .collect();
+    assert_eq!(
+        empty_order,
+        vec![
+            "/OrderDrive/EmptyA/SubA",
+            "/OrderDrive/EmptyB/SubZ",
+            "/OrderDrive/EmptyA",
+            "/OrderDrive/EmptyB",
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_resolve_path_cached_matches_resolve_path_in_map_on_cycles_and_deep_chains() {
+    let mk_node = |id: &str, pid: &str, name: &str, is_dir: bool| CloudNode {
+        id: id.into(),
+        drive_id: "drv_path".into(),
+        parent_id: pid.into(),
+        name: name.into(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".into()
+        } else {
+            "video/x-matroska".into()
+        },
+        is_dir,
+        size: if is_dir { 0 } else { 1024 },
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    // 1. Cycle parity: A <-> B, C -> A, and files under A and B
+    let mut cycle_nodes: HashMap<String, CloudNode> = HashMap::new();
+    for n in [
+        mk_node("A", "B", "A", true),
+        mk_node("B", "A", "B", true),
+        mk_node("C", "A", "C", true),
+        mk_node("F_A", "A", "ep1.mkv", false),
+        mk_node("F_B", "B", "ep2.mkv", false),
+    ] {
+        cycle_nodes.insert(n.id.clone(), n);
+    }
+    let mut cycle_cache: HashMap<String, (String, usize)> = HashMap::new();
+    for id in ["A", "B", "C", "A", "B"] {
+        let cached = SyncCoordinator::resolve_path_cached(&cycle_nodes, &mut cycle_cache, id);
+        let direct = SyncCoordinator::resolve_path_in_map(&cycle_nodes, id);
+        assert_eq!(cached, direct, "cycle mismatch for node {}", id);
+    }
+    assert!(
+        cycle_cache.is_empty(),
+        "cycle fallback must not poison path_cache: {:?}",
+        cycle_cache
+    );
+    for fid in ["F_A", "F_B"] {
+        let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+            &cycle_nodes,
+            &mut cycle_cache,
+            &cycle_nodes[fid],
+        );
+        let direct = SyncCoordinator::resolve_path_in_map(&cycle_nodes, fid);
+        assert_eq!(cached, direct, "cycle file mismatch for node {}", fid);
+    }
+
+    // 2. 66-deep acyclic chain: n0 (root) -> n1 -> ... -> n65, plus files at depth 64/66
+    let mut deep_nodes: HashMap<String, CloudNode> = HashMap::new();
+    for i in 0..66 {
+        let id = format!("n{}", i);
+        let pid = if i == 0 {
+            String::new()
+        } else {
+            format!("n{}", i - 1)
+        };
+        deep_nodes.insert(id.clone(), mk_node(&id, &pid, &id, true));
+    }
+    let f63 = mk_node("f63", "n63", "deep64.mkv", false);
+    let f65 = mk_node("f65", "n65", "deep66.mkv", false);
+    deep_nodes.insert(f63.id.clone(), f63.clone());
+    deep_nodes.insert(f65.id.clone(), f65.clone());
+
+    // 2a. Cold cache, deepest-first (must not poison n2..n63 with truncated paths)
+    let mut cold_cache: HashMap<String, (String, usize)> = HashMap::new();
+    for id in ["n65", "n64", "n2", "n1", "n0", "n63"] {
+        let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut cold_cache, id);
+        let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, id);
+        assert_eq!(cached, direct, "cold deep-chain mismatch for {}", id);
+    }
+    assert_eq!(
+        cold_cache.get("n2"),
+        Some(&("/n0/n1/n2".to_string(), 3)),
+        "n2 must retain full root-anchored path"
+    );
+    assert!(!cold_cache.contains_key("n64"));
+    assert!(!cold_cache.contains_key("n65"));
+    for i in 0..66 {
+        let id = format!("n{}", i);
+        let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut cold_cache, &id);
+        let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &id);
+        assert_eq!(cached, direct, "cold full sweep mismatch for {}", id);
+    }
+    for file_node in [&f63, &f65] {
+        let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+            &deep_nodes,
+            &mut cold_cache,
+            file_node,
+        );
+        let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &file_node.id);
+        assert_eq!(
+            cached, direct,
+            "depth-64+ file mismatch for {}",
+            file_node.id
+        );
+        assert_eq!(cached.1, 64);
+    }
+
+    // 2b. Warm cache, shallow-first (base.1 + chain.len() > 64 fallback path)
+    let mut warm_cache: HashMap<String, (String, usize)> = HashMap::new();
+    for i in 0..66 {
+        let id = format!("n{}", i);
+        let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut warm_cache, &id);
+        let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &id);
+        assert_eq!(cached, direct, "warm shallow-first mismatch for {}", id);
+    }
+    for file_node in [&f63, &f65] {
+        let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+            &deep_nodes,
+            &mut warm_cache,
+            file_node,
+        );
+        let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &file_node.id);
+        assert_eq!(
+            cached, direct,
+            "warm depth-64+ file mismatch for {}",
+            file_node.id
+        );
+        assert_eq!(cached.1, 64);
+    }
+}
+
+#[tokio::test]
+async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_dedupe_bench_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let drive = DriveRecord {
+        drive_id: "drv_bench".into(),
+        account_id: "acc".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "BenchDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+
+    let build_synthetic_tree = |dup_groups: usize, total_target_nodes: usize| -> Vec<CloudNode> {
+        let mut nodes = Vec::with_capacity(total_target_nodes + 16);
+        nodes.push(CloudNode {
+            id: "drv_bench".into(),
+            drive_id: "drv_bench".into(),
+            parent_id: String::new(),
+            name: "BenchDrive".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 0,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        });
+
+        // Duplicate directory groups (each has 2 duplicate show dirs + nested duplicate Season 1)
+        for g in 0..dup_groups {
+            let show_a = format!("show_{}_a", g);
+            let show_b = format!("show_{}_b", g);
+            let s1_a = format!("s1_{}_a", g);
+            let s1_b = format!("s1_{}_b", g);
+            for (id, pid, name, mt) in [
+                (&show_a, "drv_bench", format!("Show_{:04}", g), 10i64),
+                (&show_b, "drv_bench", format!("Show_{:04}", g), 20i64),
+                (&s1_a, show_a.as_str(), "Season 1".to_string(), 10i64),
+                (&s1_b, show_b.as_str(), "Season 1".to_string(), 20i64),
+            ] {
+                nodes.push(CloudNode {
+                    id: id.clone(),
+                    drive_id: "drv_bench".into(),
+                    parent_id: pid.into(),
+                    name,
+                    mime_type: "application/vnd.google-apps.folder".into(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    modified_time: mt,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+            }
+            // One unique file in each Season 1
+            nodes.push(CloudNode {
+                id: format!("f_{}_a", g),
+                drive_id: "drv_bench".into(),
+                parent_id: s1_a,
+                name: "E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: "m1".into(),
+                modified_time: 10,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
+            nodes.push(CloudNode {
+                id: format!("f_{}_b", g),
+                drive_id: "drv_bench".into(),
+                parent_id: s1_b,
+                name: "E02.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: "m2".into(),
+                modified_time: 20,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
+        }
+
+        // Nested empty folder chains (depth 3 each)
+        let empty_chains = dup_groups / 2;
+        for e in 0..empty_chains {
+            let d1 = format!("emp1_{}", e);
+            let d2 = format!("emp2_{}", e);
+            let d3 = format!("emp3_{}", e);
+            for (id, pid, name) in [
+                (&d1, "drv_bench", format!("EmptyRoot_{:04}", e)),
+                (&d2, d1.as_str(), "EmptyMid".to_string()),
+                (&d3, d2.as_str(), "EmptyLeaf".to_string()),
+            ] {
+                nodes.push(CloudNode {
+                    id: id.clone(),
+                    drive_id: "drv_bench".into(),
+                    parent_id: pid.into(),
+                    name,
+                    mime_type: "application/vnd.google-apps.folder".into(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    modified_time: 10,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+            }
+        }
+
+        // Fill remaining nodes with regular media files across healthy folders
+        let mut idx = 0usize;
+        while nodes.len() < total_target_nodes {
+            let bucket = format!("lib_dir_{}", idx / 50);
+            if idx.is_multiple_of(50) {
+                nodes.push(CloudNode {
+                    id: bucket.clone(),
+                    drive_id: "drv_bench".into(),
+                    parent_id: "drv_bench".into(),
+                    name: format!("Library_{:05}", idx / 50),
+                    mime_type: "application/vnd.google-apps.folder".into(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    modified_time: 10,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+            }
+            nodes.push(CloudNode {
+                id: format!("media_{}", idx),
+                drive_id: "drv_bench".into(),
+                parent_id: bucket,
+                name: format!("Episode_{:05}.mkv", idx),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 4096,
+                md5_checksum: "ok".into(),
+                modified_time: 10,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
+            idx += 1;
+        }
+        nodes
+    };
+
+    let opts = DriveDedupeOptions {
+        dry_run: true,
+        ..Default::default()
+    };
+
+    // 10k nodes with 100 duplicate show groups (= 200 merged groups including cascaded Season 1)
+    let nodes_10k = build_synthetic_tree(100, 10_000);
+    let (rep_10k, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::RoundRobin,
+            0,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::RoundRobin,
+            0,
+            1,
+            nodes_10k,
+            &opts,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_10k.dirs_merged, 200);
+    assert_eq!(rep_10k.empty_dirs_trashed, 150);
+    assert_eq!(rep_10k.remaining_duplicate_groups, 0);
+
+    // 50k nodes with 500 duplicate show groups (= 1,000 merged groups including cascaded Season 1)
+    let nodes_50k = build_synthetic_tree(500, 50_000);
+    let (rep_50k, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::RoundRobin,
+            0,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::RoundRobin,
+            0,
+            1,
+            nodes_50k,
+            &opts,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_50k.dirs_merged, 1000);
+    assert_eq!(rep_50k.duplicate_dirs_trashed, 1000);
+    assert_eq!(rep_50k.empty_dirs_trashed, 750);
+    assert_eq!(rep_50k.remaining_duplicate_groups, 0);
+    // Linear indexed implementation finishes 50k nodes + 1,000 merged groups in well under 5s even in debug mode
+    assert!(
+        rep_50k.duration_ms < 5_000,
+        "50k-node dedupe dry-run took too long: {} ms (10k took {} ms)",
+        rep_50k.duration_ms,
+        rep_10k.duration_ms
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_newest_policy_test_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let mk_acc = |id: &str, ro: bool| GoogleAccount {
+        id: id.into(),
+        name: id.into(),
+        email: format!("{}@test.local", id),
+        auth_type: GoogleAuthType::ServiceAccount,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: "proj".into(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: ro,
+        created_at: Utc::now(),
+    };
+    let acc_viewer = mk_acc("sa_viewer", false);
+    let acc_contrib = mk_acc("sa_contrib", false);
+    let acc_cm_locked = mk_acc("sa_cm_locked", true);
+    let acc_cm_ok = mk_acc("sa_cm_ok", false);
+    for a in [&acc_viewer, &acc_contrib, &acc_cm_locked, &acc_cm_ok] {
+        db.upsert_account(a).await.unwrap();
+    }
+    let pool = AccountPool {
+        id: "pool_mix".into(),
+        name: "MixPool".into(),
+        description: String::new(),
+        account_ids: vec![
+            "sa_viewer".into(),
+            "sa_contrib".into(),
+            "sa_cm_locked".into(),
+            "sa_cm_ok".into(),
+        ],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    };
+    db.upsert_pool(&pool).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_smart".into(),
+        account_id: "sa_viewer".into(),
+        watch_account_id: String::new(),
+        pool_id: "pool_mix".into(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "pilipili".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "10".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mk_role = |aid: &str, role: &str, can_up: bool, can_tm: bool| AccountDriveRole {
+        account_id: aid.into(),
+        drive_id: "drv_smart".into(),
+        role: role.into(),
+        can_read: true,
+        can_upload: can_up,
+        can_trash_move: can_tm,
+        error: String::new(),
+        checked_at: Utc::now(),
+    };
+    db.upsert_account_drive_role(&mk_role("sa_viewer", "viewer", false, false))
+        .await
+        .unwrap();
+    db.upsert_account_drive_role(&mk_role("sa_contrib", "contributor", true, false))
+        .await
+        .unwrap();
+    db.upsert_account_drive_role(&mk_role("sa_cm_locked", "content_manager", true, true))
+        .await
+        .unwrap();
+    db.upsert_account_drive_role(&mk_role("sa_cm_ok", "content_manager", true, true))
+        .await
+        .unwrap();
+
+    // 1. Write pool role filtering: trash/move allows ONLY unlocked content_manager; upload allows contributor + unlocked CM
+    let (trash_accts, _, _, _) = coord
+        .resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), true)
+        .await;
+    assert_eq!(trash_accts.len(), 1);
+    assert_eq!(trash_accts[0].id, "sa_cm_ok");
+
+    let (upload_accts, _, _, _) = coord
+        .resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), false)
+        .await;
+    assert_eq!(upload_accts.len(), 2);
+    assert!(upload_accts.iter().any(|a| a.id == "sa_contrib"));
+    assert!(upload_accts.iter().any(|a| a.id == "sa_cm_ok"));
+
+    // 2. Dedupe KeepNewestValid & SmartByType
+    let mk_file = |id: &str, name: &str, size: i64, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_smart".into(),
+        parent_id: "drv_smart".into(),
+        name: name.into(),
+        mime_type: "application/octet-stream".into(),
+        is_dir: false,
+        size,
+        md5_checksum: format!("md5_{}", id),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let nodes = vec![
+        // NFO group: 0B newest (must trash!), 1KB newer (valid newest), 5KB older
+        mk_file("nfo_zero", "tvshow.nfo", 0, 3000),
+        mk_file("nfo_new_small", "tvshow.nfo", 1024, 2000),
+        mk_file("nfo_old_big", "tvshow.nfo", 5120, 1000),
+        // MKV group: 300MB newer vs 800MB older
+        mk_file("vid_new_small", "E01.mkv", 300_000_000, 2000),
+        mk_file("vid_old_big", "E01.mkv", 800_000_000, 1000),
+    ];
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+
+    // KeepNewestValid: trashes nfo_zero + nfo_old_big + vid_old_big (keeps nfo_new_small & vid_new_small)
+    let rep_newest = coord
+        .reconcile_drive_duplicates(
+            "drv_smart",
+            &DriveDedupeOptions {
+                dry_run: true,
+                size_mismatch_policy: SizeMismatchPolicy::KeepNewestValid,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_newest.zero_byte_files_trashed, 1);
+    assert_eq!(rep_newest.mismatch_files_trashed, 2);
+    assert!(rep_newest
+        .actions
+        .iter()
+        .any(|a| a.kind == "trash_older_file" && a.node_id == "nfo_old_big"));
+    assert!(rep_newest
+        .actions
+        .iter()
+        .any(|a| a.kind == "trash_older_file" && a.node_id == "vid_old_big"));
+
+    // SmartByType: NFO keeps newer (trashes nfo_old_big), MKV keeps largest (trashes vid_new_small)!
+    let rep_smart = coord
+        .reconcile_drive_duplicates(
+            "drv_smart",
+            &DriveDedupeOptions {
+                dry_run: true,
+                size_mismatch_policy: SizeMismatchPolicy::SmartByType,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_smart.zero_byte_files_trashed, 1);
+    assert_eq!(rep_smart.mismatch_files_trashed, 2);
+    assert!(rep_smart
+        .actions
+        .iter()
+        .any(|a| a.kind == "trash_older_file" && a.node_id == "nfo_old_big"));
+    assert!(rep_smart
+        .actions
+        .iter()
+        .any(|a| a.kind == "trash_smaller_file" && a.node_id == "vid_new_small"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

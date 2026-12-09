@@ -1,0 +1,1542 @@
+use super::*;
+use crate::db::Database;
+use crate::engine::full_sync::PendingMetaDl;
+use crate::engine::incremental::PendingTaskDownstream;
+use crate::engine::overlay::ResolvedCloudChange;
+use crate::engine::pool::ResolvedReadPool;
+use crate::gdrive::GoogleDriveHub;
+use crate::integrations::{IntegrationDispatcher, RcloneRefreshHint};
+use crate::metadata::*;
+use crate::models::*;
+use chrono::Utc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+#[tokio::test]
+async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_deletes() {
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_lazy_del_guard_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    std::fs::create_dir_all(strm_dir.join("ShowA")).unwrap();
+    // Seed an existing STRM file
+    std::fs::write(
+        strm_dir.join("ShowA/Existing.strm"),
+        b"/mnt/ShowA/Existing.mkv",
+    )
+    .unwrap();
+
+    let db = Database::open(&tmp_dir.join("lazy.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = GoogleAccount {
+        id: "acc_lazy".into(),
+        name: "Acc".into(),
+        email: "lazy@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_lazy".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let mut task = SyncTask {
+        id: "task_lazy".into(),
+        name: "LazyTask".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/MediaDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: true,
+        max_delete_count: 50,
+        max_delete_ratio: 0.3,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    // 1) Addition-only batch (planned_strm_deletes == 0) must NOT call count_surviving_main_strms
+    test_reset_count_surviving_calls_for_dir(&strm_dir);
+    let add_change = ResolvedCloudChange {
+        file_id: "f_new".into(),
+        is_dir: false,
+        old_path: None,
+        new_path: Some("/MediaDrive/ShowA/NewEp.mkv".into()),
+        old_name: String::new(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 0,
+        new_node: Some(CloudNode {
+            id: "f_new".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "p_show".into(),
+            name: "NewEp.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024 * 1024 * 100,
+            md5_checksum: "abc".into(),
+            modified_time: 100,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }),
+        deleted_subtree_files: 0,
+    };
+    let (stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &[add_change],
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats.strm_created, 1);
+    assert!(strm_dir.join("ShowA/NewEp.strm").exists());
+    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+    // 2) Delete in dry_run mode must also skip count_surviving_main_strms
+    let del_change = ResolvedCloudChange {
+        file_id: "f_exist".into(),
+        is_dir: false,
+        old_path: Some("/MediaDrive/ShowA/Existing.mkv".into()),
+        new_path: None,
+        old_name: "Existing.mkv".into(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 100,
+        new_node: None,
+        deleted_subtree_files: 0,
+    };
+    let _ = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            std::slice::from_ref(&del_change),
+            &overlay,
+            &cfg,
+            "inc",
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+    // 3) Real delete with circuit_breaker_enabled=true DOES run lazy count once
+    let (del_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            std::slice::from_ref(&del_change),
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_stats.strm_deleted, 1);
+    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 1);
+
+    // 4) Real delete with circuit_breaker_enabled=false skips count_surviving_main_strms
+    task.circuit_breaker_enabled = false;
+    test_reset_count_surviving_calls_for_dir(&strm_dir);
+    let del_new = ResolvedCloudChange {
+        file_id: "f_new".into(),
+        is_dir: false,
+        old_path: Some("/MediaDrive/ShowA/NewEp.mkv".into()),
+        new_path: None,
+        old_name: "NewEp.mkv".into(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 100,
+        new_node: None,
+        deleted_subtree_files: 0,
+    };
+    let (del_stats2, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &[del_new],
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_stats2.strm_deleted, 1);
+    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_ordering() {
+    use axum::{
+        extract::{Path as AxumPath, State as AxumState},
+        http::{HeaderMap, StatusCode},
+        routing::get,
+        Router,
+    };
+
+    #[derive(Clone)]
+    struct MockDriveState {
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+        tokens_seen: Arc<Mutex<HashSet<String>>>,
+        delay_ms: u64,
+    }
+
+    async fn handle_download(
+        AxumState(st): AxumState<MockDriveState>,
+        AxumPath(file_id): AxumPath<String>,
+        headers: HeaderMap,
+    ) -> (StatusCode, String) {
+        let cur = st.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+        st.max_in_flight.fetch_max(cur, Ordering::AcqRel);
+        if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+            st.tokens_seen.lock().insert(auth.to_string());
+        }
+        tokio::time::sleep(Duration::from_millis(st.delay_ms)).await;
+        st.in_flight.fetch_sub(1, Ordering::AcqRel);
+        (StatusCode::OK, format!("<nfo>{}</nfo>", file_id))
+    }
+
+    let mock_state = MockDriveState {
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        max_in_flight: Arc::new(AtomicUsize::new(0)),
+        tokens_seen: Arc::new(Mutex::new(HashSet::new())),
+        delay_ms: 60,
+    };
+    let app = Router::new()
+        .route("/files/:file_id", get(handle_download))
+        .with_state(mock_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_inc_meta_conc_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    let strm_dir_2 = tmp_dir.join("strm2");
+    let mount_dir = tmp_dir.join("mnt");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&strm_dir_2).unwrap();
+
+    let db = Database::open(&tmp_dir.join("inc_meta.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+    hub.set_test_drive_api_base(format!("http://{}", addr));
+
+    let mut pool_account_ids = Vec::new();
+    for i in 0..4 {
+        let acc = make_test_sa_account(&format!("sa_dl_{}", i), &format!("proj_{}", i), true);
+        hub.seed_test_access_token(&acc.id, &format!("tok_{}", acc.id));
+        db.upsert_account(&acc).await.unwrap();
+        pool_account_ids.push(acc.id);
+    }
+    let primary_acc = db.get_account("sa_dl_0").await.unwrap().unwrap();
+    let pool = AccountPool {
+        id: "pool_dl_4".into(),
+        name: "Download Pool 4".into(),
+        description: String::new(),
+        account_ids: pool_account_ids,
+        strategy: PoolScheduleStrategy::RoundRobin,
+        max_concurrency: 8,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    };
+    db.upsert_pool(&pool).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_inc_meta".into(),
+        account_id: primary_acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: pool.id.clone(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "10".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 20,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let coord = SyncCoordinator::new(db.clone(), hub, IntegrationDispatcher::new().unwrap());
+    let task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    // Build M = 12 metadata files interleaved with 2 STRM videos + 1 new folder.
+    let mut changes: Vec<ResolvedCloudChange> = Vec::new();
+    changes.push(ResolvedCloudChange {
+        file_id: "dir_show".into(),
+        is_dir: true,
+        old_path: None,
+        new_path: Some("/MediaDrive/ShowA".into()),
+        old_name: String::new(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 0,
+        new_node: None,
+        deleted_subtree_files: 0,
+    });
+    let mut expected_event_order: Vec<(&str, String)> = Vec::new();
+    for i in 0..12 {
+        if i == 0 || i == 6 {
+            let ep_name = format!("Ep{:02}.mkv", i);
+            let cp = format!("/MediaDrive/ShowA/{}", ep_name);
+            expected_event_order.push(("strm", cp.clone()));
+            changes.push(ResolvedCloudChange {
+                file_id: format!("vid_{:02}", i),
+                is_dir: false,
+                old_path: None,
+                new_path: Some(cp),
+                old_name: String::new(),
+                old_parent_id: String::new(),
+                old_md5: String::new(),
+                old_size: 0,
+                new_node: Some(CloudNode {
+                    id: format!("vid_{:02}", i),
+                    drive_id: drive.drive_id.clone(),
+                    parent_id: "dir_show".into(),
+                    name: ep_name,
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 1024 * 1024 * 50,
+                    md5_checksum: format!("md5_v_{}", i),
+                    modified_time: 100,
+                    trashed: false,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                }),
+                deleted_subtree_files: 0,
+            });
+        }
+        let nfo_name = format!("Ep{:02}.nfo", i);
+        let cp = format!("/MediaDrive/ShowA/{}", nfo_name);
+        let fid = format!("meta_{:02}", i);
+        expected_event_order.push(("metadata", cp.clone()));
+        changes.push(ResolvedCloudChange {
+            file_id: fid.clone(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some(cp),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: fid,
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir_show".into(),
+                name: nfo_name,
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 64,
+                md5_checksum: format!("md5_m_{}", i),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        });
+    }
+    expected_event_order.push(("folder", "/MediaDrive/ShowA".to_string()));
+
+    db.reset_query_stats();
+    let t0 = Instant::now();
+    let (stats, pd) = coord
+        .apply_changes_to_task(
+            &task,
+            &primary_acc,
+            &drive,
+            &changes,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    let elapsed_ms = t0.elapsed().as_millis();
+
+    assert_eq!(stats.strm_created, 2);
+    assert_eq!(stats.meta_downloaded, 12);
+    assert!(
+        stats.errors.is_empty(),
+        "Unexpected errors: {:?}",
+        stats.errors
+    );
+
+    for i in 0..12 {
+        let p = strm_dir.join(format!("ShowA/Ep{:02}.nfo", i));
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            format!("<nfo>meta_{:02}</nfo>", i)
+        );
+    }
+
+    // Verify O(1) SQLite queries (zero per-file get_drive or get_account loops).
+    let qstats = db.query_stats();
+    assert_eq!(
+        qstats.get_drive_calls, 0,
+        "Incremental metadata downloads must reuse already-loaded DriveRecord"
+    );
+    assert_eq!(qstats.list_drives_calls, 0);
+    assert_eq!(
+        qstats.get_pool_calls, 1,
+        "Read pool must be resolved at most once per sync batch"
+    );
+    assert_eq!(qstats.get_accounts_by_ids_calls, 1);
+    assert_eq!(qstats.get_account_calls, 0);
+
+    // Regression guard: must execute concurrently across multiple pool accounts and beat serial baseline.
+    let peak = mock_state.max_in_flight.load(Ordering::Acquire);
+    assert!(
+        peak >= 4,
+        "Expected concurrent metadata downloads (peak >= 4), observed peak_in_flight = {}",
+        peak
+    );
+    let distinct_tokens = mock_state.tokens_seen.lock().len();
+    assert!(
+        distinct_tokens >= 2,
+        "Expected downloads distributed across multiple pool accounts, saw {}",
+        distinct_tokens
+    );
+    let serial_baseline_ms = 12 * mock_state.delay_ms as u128;
+    assert!(
+        elapsed_ms < serial_baseline_ms,
+        "Concurrent download ({} ms) must be faster than serial baseline ({} ms)",
+        elapsed_ms,
+        serial_baseline_ms
+    );
+
+    // Verify exact DownstreamChangeEvent ordering (interleaved STRM + metadata, then folder).
+    let pd = pd.expect("pending downstream must be present");
+    let actual_order: Vec<(&str, String)> = pd
+        .downstream_events
+        .iter()
+        .map(|e| (e.media_kind.as_str(), e.cloud_rel_path.clone()))
+        .collect();
+    assert_eq!(actual_order, expected_event_order);
+
+    // Verify a shared cached_read_pool across multiple tasks resolves SQLite pool ONLY ONCE.
+    let task2 = make_test_meta_task(&drive.drive_id, &strm_dir_2, &mount_dir);
+    let mut shared_pool: Option<ResolvedReadPool> = None;
+    let overlay_arc = Arc::new(overlay.clone());
+    db.reset_query_stats();
+    let (s1, _, _, _) = coord
+        .apply_changes_to_task_with_pool(
+            &task,
+            &primary_acc,
+            &drive,
+            &changes,
+            &overlay_arc,
+            &cfg,
+            "inc",
+            false,
+            &mut shared_pool,
+        )
+        .await
+        .unwrap();
+    let (s2, _, _, _) = coord
+        .apply_changes_to_task_with_pool(
+            &task2,
+            &primary_acc,
+            &drive,
+            &changes,
+            &overlay_arc,
+            &cfg,
+            "inc",
+            false,
+            &mut shared_pool,
+        )
+        .await
+        .unwrap();
+    assert_eq!(s1.meta_downloaded, 12);
+    assert_eq!(s2.meta_downloaded, 12);
+    let batch_qstats = db.query_stats();
+    assert_eq!(batch_qstats.get_pool_calls, 1);
+    assert_eq!(batch_qstats.get_accounts_by_ids_calls, 1);
+    assert_eq!(batch_qstats.get_drive_calls, 0);
+    assert_eq!(batch_qstats.get_account_calls, 0);
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_inc_meta_modes_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    let mount_dir = tmp_dir.join("mnt");
+    std::fs::create_dir_all(mount_dir.join("ShowB")).unwrap();
+    std::fs::write(mount_dir.join("ShowB/poster.jpg"), b"JPEGDATA").unwrap();
+    std::fs::write(mount_dir.join("ShowB/movie.nfo"), b"<movie/>").unwrap();
+
+    let db = Database::open(&tmp_dir.join("modes.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 100.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = make_test_sa_account("sa_mode", "proj_m", true);
+    let drive = DriveRecord {
+        drive_id: "drv_mode".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: "missing_pool".into(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "m1".into(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some("/MediaDrive/ShowB/poster.jpg".into()),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: "m1".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_b".into(),
+                name: "poster.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                is_dir: false,
+                size: 8,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "m2".into(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some("/MediaDrive/ShowB/movie.nfo".into()),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: "m2".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_b".into(),
+                name: "movie.nfo".into(),
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 8,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        },
+    ];
+
+    // 1. Dry-run mode increments meta_downloaded without writing to disk or querying pool.
+    db.reset_query_stats();
+    let (dry_stats, dry_pd) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+        .await
+        .unwrap();
+    assert_eq!(dry_stats.meta_downloaded, 2);
+    assert!(dry_pd.is_none());
+    assert!(!strm_dir.join("ShowB/poster.jpg").exists());
+    assert_eq!(db.query_stats().get_pool_calls, 0);
+
+    // 2. LocalMount mode copies metadata locally through the shared concurrent runner.
+    task.meta_download_source = MetaDownloadSource::LocalMount;
+    let (lm_stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+    assert_eq!(lm_stats.meta_downloaded, 2);
+    assert!(lm_stats.errors.is_empty(), "{:?}", lm_stats.errors);
+    assert_eq!(
+        std::fs::read(strm_dir.join("ShowB/poster.jpg")).unwrap(),
+        b"JPEGDATA"
+    );
+    assert_eq!(
+        std::fs::read(strm_dir.join("ShowB/movie.nfo")).unwrap(),
+        b"<movie/>"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
+    use axum::{
+        extract::{Path as AxumPath, State as AxumState},
+        http::{HeaderMap, StatusCode},
+        routing::get,
+        Router,
+    };
+
+    #[derive(Clone)]
+    struct RateLimitState {
+        fail_all_429: Arc<AtomicBool>,
+    }
+
+    async fn handle_rl(
+        AxumState(st): AxumState<RateLimitState>,
+        AxumPath(file_id): AxumPath<String>,
+        headers: HeaderMap,
+    ) -> (StatusCode, String) {
+        if st.fail_all_429.load(Ordering::Acquire) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "429 rateLimitExceeded".to_string(),
+            );
+        }
+        let auth = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth.contains("tok_rl_0") {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "429 userRateLimitExceeded".to_string(),
+            );
+        }
+        (StatusCode::OK, format!("ok:{}", file_id))
+    }
+
+    let rl_state = RateLimitState {
+        fail_all_429: Arc::new(AtomicBool::new(false)),
+    };
+    let app = Router::new()
+        .route("/files/:file_id", get(handle_rl))
+        .with_state(rl_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_rl_backoff_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("rl.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+    hub.set_test_drive_api_base(format!("http://{}", addr));
+
+    let mut accts = Vec::new();
+    for i in 0..3 {
+        let acc = make_test_sa_account(&format!("rl_{}", i), &format!("p_{}", i), true);
+        hub.seed_test_access_token(&acc.id, &format!("tok_{}", acc.id));
+        accts.push(acc);
+    }
+    let coord = SyncCoordinator::new(db, hub, IntegrationDispatcher::new().unwrap());
+    let read_pool = ResolvedReadPool {
+        accounts: Arc::new(accts),
+        pool_key: "pool_rl".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+
+    let make_items = |prefix: &str, count: usize| -> Vec<PendingMetaDl> {
+        (0..count)
+            .map(|i| {
+                let fid = format!("{}_{}", prefix, i);
+                PendingMetaDl {
+                    node: CloudNode {
+                        id: fid.clone(),
+                        drive_id: "drv_rl".into(),
+                        parent_id: "p".into(),
+                        name: format!("{}.nfo", fid),
+                        mime_type: "application/xml".into(),
+                        is_dir: false,
+                        size: 16,
+                        md5_checksum: String::new(),
+                        modified_time: 100,
+                        trashed: false,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                    },
+                    full_cp: format!("/MediaDrive/{}.nfo", fid),
+                    rel_path: format!("{}.nfo", fid),
+                    dst: strm_dir.join(format!("{}.nfo", fid)),
+                    local_mount_root: String::new(),
+                    use_local_mount: false,
+                    is_overwrite: false,
+                }
+            })
+            .collect()
+    };
+
+    // 1. Account 0 returns 429; pool rotates to healthy accounts 1 & 2 and finishes all 6 files.
+    let outcome = coord
+        .run_concurrent_meta_downloads(make_items("rot", 6), "drv_rl", &read_pool, 6, 0, None, None)
+        .await;
+    assert_eq!(outcome.downloaded, 6);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+
+    // 2. All accounts return 429; consecutive 429 errors trigger dynamic concurrency halving log.
+    rl_state.fail_all_429.store(true, Ordering::Release);
+    let outcome_rl = coord
+        .run_concurrent_meta_downloads(
+            make_items("all429", 6),
+            "drv_rl",
+            &read_pool,
+            6,
+            0,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(outcome_rl.downloaded, 0);
+    assert_eq!(outcome_rl.errors.len(), 6);
+    let logs = coord.get_buffered_logs();
+    assert!(
+        logs.iter()
+            .any(|l| l.scope == "SyncMeta" && l.message.contains("429")),
+        "Expected dynamic 429 concurrency backoff warning log, got: {:?}",
+        logs.iter().map(|l| &l.message).collect::<Vec<_>>()
+    );
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() {
+    use axum::{
+        extract::{Path as AxumPath, State as AxumState},
+        http::StatusCode,
+        routing::get,
+        Router,
+    };
+
+    #[derive(Clone)]
+    struct DupMockState {
+        download_calls: Arc<AtomicUsize>,
+    }
+
+    async fn handle_dup_dl(
+        AxumState(st): AxumState<DupMockState>,
+        AxumPath(file_id): AxumPath<String>,
+    ) -> (StatusCode, String) {
+        st.download_calls.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        (
+            StatusCode::OK,
+            format!("<movie id=\"{}\">intact</movie>", file_id),
+        )
+    }
+
+    let mock_state = DupMockState {
+        download_calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let app = Router::new()
+        .route("/files/:file_id", get(handle_dup_dl))
+        .with_state(mock_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_dup_meta_dst_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    let mount_dir = tmp_dir.join("mnt");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let db = Database::open(&tmp_dir.join("dup.db")).unwrap();
+    let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+    hub.set_test_drive_api_base(format!("http://{}", addr));
+
+    let acc = make_test_sa_account("sa_dup", "proj_dup", true);
+    db.upsert_account(&acc).await.unwrap();
+    hub.seed_test_access_token(&acc.id, "tok_dup");
+
+    let drive = DriveRecord {
+        drive_id: "drv_dup".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let coord = SyncCoordinator::new(db, hub, IntegrationDispatcher::new().unwrap());
+    let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+    task.num_threads = 4;
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    // Two distinct cloud metadata entries resolving to the exact same local dst path.
+    let mk_dup_change = |fid: &str| ResolvedCloudChange {
+        file_id: fid.into(),
+        is_dir: false,
+        old_path: None,
+        new_path: Some("/MediaDrive/ShowDup/movie.nfo".into()),
+        old_name: String::new(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 0,
+        new_node: Some(CloudNode {
+            id: fid.into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "p_dup".into(),
+            name: "movie.nfo".into(),
+            mime_type: "application/xml".into(),
+            is_dir: false,
+            size: 32,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }),
+        deleted_subtree_files: 0,
+    };
+    let changes = vec![mk_dup_change("meta_dup_1"), mk_dup_change("meta_dup_2")];
+
+    // 1. Dry-run deduplicates duplicate dst candidates too.
+    let (dry_stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+        .await
+        .unwrap();
+    assert_eq!(dry_stats.meta_downloaded, 1);
+    assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Real incremental sync downloads only once, writes atomically, and emits 1 event.
+    let (stats, pd) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+    assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.meta_downloaded, 1);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+
+    let dst_file = strm_dir.join("ShowDup").join("movie.nfo");
+    assert_eq!(
+        std::fs::read_to_string(&dst_file).unwrap(),
+        "<movie id=\"meta_dup_1\">intact</movie>"
+    );
+    // No leftover temp files in dst.parent()
+    let siblings: Vec<String> = std::fs::read_dir(dst_file.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(siblings, vec!["movie.nfo".to_string()]);
+
+    let pd = pd.expect("pending downstream must be present");
+    assert_eq!(pd.downstream_events.len(), 1);
+    assert_eq!(pd.downstream_events[0].media_kind, "metadata");
+    assert_eq!(
+        pd.downstream_events[0].local_path,
+        dst_file.to_string_lossy()
+    );
+
+    // 3. Direct call to run_concurrent_meta_downloads also defensively deduplicates duplicate dsts.
+    mock_state.download_calls.store(0, Ordering::SeqCst);
+    let direct_dst = strm_dir.join("ShowDirect").join("poster.nfo");
+    let read_pool = ResolvedReadPool {
+        accounts: Arc::new(vec![acc.clone()]),
+        pool_key: "pool_dup".into(),
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 5,
+    };
+    let mk_pending = |fid: &str| PendingMetaDl {
+        node: CloudNode {
+            id: fid.into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "p_dup".into(),
+            name: "poster.nfo".into(),
+            mime_type: "application/xml".into(),
+            is_dir: false,
+            size: 32,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        },
+        full_cp: "/MediaDrive/ShowDirect/poster.nfo".into(),
+        rel_path: "ShowDirect/poster.nfo".into(),
+        dst: direct_dst.clone(),
+        local_mount_root: String::new(),
+        use_local_mount: false,
+        is_overwrite: false,
+    };
+    let direct_outcome = coord
+        .run_concurrent_meta_downloads(
+            vec![mk_pending("direct_1"), mk_pending("direct_2")],
+            &drive.drive_id,
+            &read_pool,
+            4,
+            0,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(direct_outcome.downloaded, 1);
+    assert!(
+        direct_outcome.errors.is_empty(),
+        "{:?}",
+        direct_outcome.errors
+    );
+    assert_eq!(direct_outcome.events.len(), 2);
+    assert!(direct_outcome.events[0].is_some());
+    assert!(direct_outcome.events[1].is_none());
+    assert_eq!(
+        std::fs::read_to_string(&direct_dst).unwrap(),
+        "<movie id=\"direct_1\">intact</movie>"
+    );
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
+    use axum::{http::StatusCode, routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let emby_hits = Arc::new(AtomicUsize::new(0));
+    let webhook_hits = Arc::new(AtomicUsize::new(0));
+    let notify_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/emby/Library/Media/Updated",
+            post({
+                let h = emby_hits.clone();
+                move || async move {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/webhook",
+            post({
+                let h = webhook_hits.clone();
+                move || async move {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/notify",
+            post({
+                let h = notify_hits.clone();
+                move || async move {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_dispatch_concurrent_{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "e1".into(),
+        name: "EmbyMain".into(),
+        enabled: true,
+        host: base_url.clone(),
+        public_host: String::new(),
+        api_key: "key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        time_delay: 0,
+        path_mappings: vec![],
+    });
+    cfg.outbound_webhooks.push(OutboundWebhookConfig {
+        id: "w1".into(),
+        name: "HookMain".into(),
+        enabled: true,
+        url: format!("{}/webhook", base_url),
+        format: WebhookFormat::NativeJson,
+        custom_body_template: String::new(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        regex_mappings: vec![],
+        path_mappings: vec![],
+    });
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "NotifyMain".into();
+    cfg.custom_notify.url = format!("{}/notify", base_url);
+
+    let item = PendingTaskDownstream {
+        cfg,
+        task_name: "TaskConcurrent".into(),
+        drive_id: "drv-1".into(),
+        protected_roots: vec!["/strm/Movies".into()],
+        downstream_events: vec![DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Movies/Demo (2026)/Demo.mkv".into(),
+            local_path: "/strm/Movies/Demo (2026)/Demo.strm".into(),
+            file_size: 1024,
+        }],
+        summary_title: "同步完成".into(),
+        broadcast_event: "sync_task".into(),
+        broadcast_title: "StrmFlow 同步报告".into(),
+        stats: SyncExecutionStats {
+            task_id: "t1".into(),
+            task_name: "TaskConcurrent".into(),
+            mode: "incremental".into(),
+            duration_ms: 42,
+            strm_created: 1,
+            ..Default::default()
+        },
+        extra_broadcasts: Vec::new(),
+    };
+
+    let t0 = Instant::now();
+    coord.dispatch_pending_downstream(vec![item]).await;
+    let elapsed = t0.elapsed();
+
+    server_handle.abort();
+
+    assert!(
+        elapsed < Duration::from_millis(380),
+        "post-sync Emby, webhook, and notification stages (180ms each) must run concurrently (<380ms), took {:?}",
+        elapsed
+    );
+    assert_eq!(emby_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(webhook_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(notify_hits.load(Ordering::SeqCst), 1);
+
+    let logs: Vec<_> = coord.log_ring.lock().iter().cloned().collect();
+    let emby_pos = logs
+        .iter()
+        .position(|l| l.scope == "Emby")
+        .expect("Emby log emitted");
+    let webhook_pos = logs
+        .iter()
+        .position(|l| l.scope == "Webhook")
+        .expect("Webhook log emitted");
+    assert!(
+        emby_pos < webhook_pos,
+        "Emby logs must be emitted before Webhook logs"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_incremental_sync_releases_drive_lock_during_fetch_while_holding_inc_lock() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_inc_lock_narrow_test_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let (base_url, entered, release) = spawn_barrier_http_server().await;
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+
+    let acc = make_test_sa_account_with_token_uri("sa_inc_narrow", String::new());
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_inc_narrow".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "IncNarrowDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 1,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 20.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let entered_wait = entered.notified();
+    let coord_bg = coord.clone();
+    let inc_handle = tokio::spawn(async move {
+        coord_bg
+            .run_drive_incremental_sync_with_job(
+                "drv_inc_narrow",
+                "RealtimeWebhook",
+                false,
+                None,
+                None,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), entered_wait)
+        .await
+        .expect("incremental sync must reach cloud fetch network call");
+
+    assert!(
+        coord.lock_for_drive("drv_inc_narrow").try_lock().is_ok(),
+        "drive_locks must NOT be held during fetch_incremental_changes_with_progress"
+    );
+    assert!(
+        coord
+            .incremental_lock_for_drive("drv_inc_narrow")
+            .try_lock()
+            .is_err(),
+        "drive_incremental_locks must be held to serialize overlapping incremental syncs"
+    );
+
+    release.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(45), inc_handle)
+        .await
+        .expect("incremental sync must exit after barrier release")
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_commit() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_defer_batch_test_{}",
+        Uuid::new_v4().simple()
+    ));
+    let strm_dir = tmp_dir.join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::write(strm_dir.join("A.strm"), "/mount/A.mkv").unwrap();
+    std::fs::write(strm_dir.join("B.strm"), "/mount/B.mkv").unwrap();
+
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let cfg = AppConfig::default();
+    let acc = make_test_sa_account("acc_defer", "proj-defer", true);
+    let drive = DriveRecord {
+        drive_id: "drv_defer".into(),
+        drive_name: "DeferDrive".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        remark: String::new(),
+        is_team_drive: false,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 2,
+    };
+    let task = SyncTask {
+        id: "task_defer".into(),
+        name: "DeferTask".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/DeferDrive/Movies".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: tmp_dir.to_string_lossy().to_string(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: true,
+        poll_interval_seconds: 0,
+        full_sync_interval_hours: 0,
+        num_threads: 4,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Cd2,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: ".nfo".into(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: false,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: true,
+        max_delete_count: 1,
+        max_delete_ratio: 0.1,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "f1".into(),
+            is_dir: false,
+            old_path: Some("/DeferDrive/Movies/A.mkv".into()),
+            new_path: None,
+            old_parent_id: "dir_m".into(),
+            old_name: "A.mkv".into(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "f2".into(),
+            is_dir: false,
+            old_path: Some("/DeferDrive/Movies/B.mkv".into()),
+            new_path: None,
+            old_parent_id: "dir_m".into(),
+            old_name: "B.mkv".into(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+    ];
+    let overlay = Arc::new(StagedTreeOverlay::default());
+    let mut cached_pool = None;
+    let (stats, _, maybe_batch, _) = coord
+        .apply_changes_to_task_with_pool(
+            &task,
+            &acc,
+            &drive,
+            &changes,
+            &overlay,
+            &cfg,
+            "RealtimeWebhook",
+            false,
+            &mut cached_pool,
+        )
+        .await
+        .unwrap();
+    assert!(stats.circuit_breaker_triggered);
+    assert!(maybe_batch.is_some());
+    assert!(
+        db.list_pending_approvals().await.unwrap().is_empty(),
+        "apply_changes_to_task_with_pool must NOT persist PendingApprovalBatch before Step 10 CAS check"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths() {
+    use axum::{http::StatusCode, routing::post, Router};
+
+    let _tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&_tmp_dir.path().join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let rclone_hits = Arc::new(AtomicUsize::new(0));
+    let alist_hits = Arc::new(AtomicUsize::new(0));
+    let both_in_flight = Arc::new(AtomicUsize::new(0));
+    let max_combined_in_flight = Arc::new(AtomicUsize::new(0));
+
+    let rc_hits_c = rclone_hits.clone();
+    let rc_cur = both_in_flight.clone();
+    let rc_max = max_combined_in_flight.clone();
+    let rc_app = Router::new().route(
+        "/vfs/refresh",
+        post(move || {
+            let h = rc_hits_c.clone();
+            let cur = rc_cur.clone();
+            let mx = rc_max.clone();
+            async move {
+                let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                mx.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                cur.fetch_sub(1, Ordering::SeqCst);
+                h.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }
+        }),
+    );
+    let rc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rc_addr = rc_listener.local_addr().unwrap();
+    let rc_handle = tokio::spawn(async move {
+        let _ = axum::serve(rc_listener, rc_app).await;
+    });
+
+    let al_hits_c = alist_hits.clone();
+    let al_cur = both_in_flight.clone();
+    let al_max = max_combined_in_flight.clone();
+    let al_app = Router::new().route(
+        "/api/fs/list",
+        post(move || {
+            let h = al_hits_c.clone();
+            let cur = al_cur.clone();
+            let mx = al_max.clone();
+            async move {
+                let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                mx.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                cur.fetch_sub(1, Ordering::SeqCst);
+                h.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }
+        }),
+    );
+    let al_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let al_addr = al_listener.local_addr().unwrap();
+    let al_handle = tokio::spawn(async move {
+        let _ = axum::serve(al_listener, al_app).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.server.rclone_wait_seconds = 1;
+    cfg.rclone_targets.push(RcloneTarget {
+        id: "rc1".into(),
+        name: "RC-Barrier".into(),
+        enabled: true,
+        host: format!("http://{}", rc_addr),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 15,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    });
+    cfg.alist_targets.push(AlistTarget {
+        id: "al1".into(),
+        name: "AL-Barrier".into(),
+        enabled: true,
+        host: format!("http://{}", al_addr),
+        token: String::new(),
+        timeout_seconds: 15,
+        regex_mappings: vec![],
+        mappings: vec![],
+    });
+
+    let hints = vec![RcloneRefreshHint {
+        path: "/Movies/Overlap (2026)/Overlap.mkv".into(),
+        is_dir: false,
+        is_deleted: false,
+    }];
+    let alist_paths = vec![("/Movies/Overlap (2026)/Overlap.mkv".to_string(), false)];
+
+    // 1. Barrier path: hold drive_incremental_locks while drive_locks remains free,
+    //    and verify Rclone (180ms + 1000ms wait) overlaps with AList (350ms).
+    let inc_lock = coord.incremental_lock_for_drive("drv_overlap");
+    let inc_guard = inc_lock.lock().await;
+    assert!(coord
+        .incremental_lock_for_drive("drv_overlap")
+        .try_lock()
+        .is_err());
+    assert!(coord.lock_for_drive("drv_overlap").try_lock().is_ok());
+
+    let t0 = Instant::now();
+    coord
+        .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, true)
+        .await;
+    let barrier_elapsed = t0.elapsed();
+    drop(inc_guard);
+
+    assert_eq!(rclone_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(alist_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        max_combined_in_flight.load(Ordering::SeqCst),
+        2,
+        "barrier path must run notify_rclone and notify_alist concurrently"
+    );
+    assert!(
+        barrier_elapsed < Duration::from_millis(1520),
+        "barrier path must overlap AList (400ms) with Rclone (200ms) + 1s wait (<1.52s vs serial >=1.6s), took {:?}",
+        barrier_elapsed
+    );
+
+    // 2. Deferred path: verify Rclone (200ms) and AList (400ms) overlap without rclone_wait_seconds.
+    max_combined_in_flight.store(0, Ordering::SeqCst);
+    let t1 = Instant::now();
+    coord
+        .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, false)
+        .await;
+    let deferred_elapsed = t1.elapsed();
+
+    rc_handle.abort();
+    al_handle.abort();
+
+    assert_eq!(rclone_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(alist_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        max_combined_in_flight.load(Ordering::SeqCst),
+        2,
+        "deferred path must run notify_rclone and notify_alist concurrently"
+    );
+    assert!(
+        deferred_elapsed < Duration::from_millis(550),
+        "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
+        deferred_elapsed
+    );
+}

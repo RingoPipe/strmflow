@@ -1,0 +1,615 @@
+use super::*;
+use crate::db::Database;
+use crate::gdrive::DriveChangeEntry;
+use crate::integrations::IntegrationDispatcher;
+use crate::models::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[test]
+fn test_four_quadrant_monitor_scope_stripping() {
+    let prefix = SyncCoordinator::normalize_monitor_prefix("pilipili", "/pilipili/连载动漫");
+    assert_eq!(prefix, "/pilipili/连载动漫");
+    assert_eq!(
+        SyncCoordinator::strip_monitor_scope("/pilipili/连载动漫/凡人/S01E01.mkv", &prefix),
+        Some("凡人/S01E01.mkv".to_string())
+    );
+    assert_eq!(
+        SyncCoordinator::strip_monitor_scope("/pilipili/连载动漫2/S01E01.mkv", &prefix),
+        None
+    );
+    assert_eq!(
+        SyncCoordinator::strip_monitor_scope("/pilipili/剧场版/铃芽之旅.mkv", &prefix),
+        None
+    );
+}
+
+#[test]
+fn test_multi_folder_mapping_roots_and_mount_derivation() {
+    let base = Path::new("/Media/strm/Anime");
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, "2026新番"),
+        PathBuf::from("/Media/strm/Anime").join("2026新番")
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_strm_root(base, ""),
+        PathBuf::from("/Media/strm/Anime")
+    );
+
+    let m = TaskFolderMapping {
+        cloud_path: "/pilipili2/2026新番".into(),
+        cloud_folder_id: "f1".into(),
+        strm_sub_dir: "2026新番".into(),
+        local_mount_path: String::new(),
+    };
+    let task = SyncTask {
+        id: "t1".into(),
+        name: "Anime".into(),
+        enabled: true,
+        drive_id: "d1".into(),
+        cloud_monitor_path: "/".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt/rclone/pilipili2".into(),
+        strm_output_dir: "/Media/strm/Anime".into(),
+        folder_mappings: vec![m.clone()],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: true,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 4,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Cd2,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 10,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: true,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: ".nfo".into(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: false,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: true,
+        max_delete_count: 200,
+        max_delete_ratio: 0.15,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &m),
+        "/mnt/rclone/pilipili2/2026新番"
+    );
+}
+
+#[test]
+fn test_parse_media_title_and_episode() {
+    let (title, ep, fname) = parse_media_title_and_episode(
+        "BanG.Dream!.YUME∞MITA (2026)/Season 1/BanG.Dream!.YUME∞MITA S01E13 1080p.WEB-DL.mkv",
+    );
+    assert_eq!(title, "BanG.Dream!.YUME∞MITA");
+    assert_eq!(ep, "S01E13 · 1080p");
+    assert_eq!(fname, "BanG.Dream!.YUME∞MITA S01E13 1080p.WEB-DL.mkv");
+
+    let (t2, ep2, _) =
+        parse_media_title_and_episode("测试番剧 (2026)/Season 1/TestAnime S01E01 2160p.BDRip.mkv");
+    assert_eq!(t2, "测试番剧");
+    assert_eq!(ep2, "S01E01 · 2160p");
+}
+
+#[test]
+fn test_coalesce_raw_changes_keeps_latest_state() {
+    let mk_node = |id: &str, name: &str| CloudNode {
+        id: id.into(),
+        drive_id: "d1".into(),
+        parent_id: "p1".into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 100,
+        md5_checksum: "abc".into(),
+        modified_time: 1,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let raw = vec![
+        // Uploaded then renamed -> keep renamed only
+        DriveChangeEntry {
+            file_id: "f1".into(),
+            removed_or_trashed: false,
+            node: Some(mk_node("f1", "ep1_tmp.mkv")),
+        },
+        // Uploaded then trashed -> keep removed_or_trashed=true only
+        DriveChangeEntry {
+            file_id: "f2".into(),
+            removed_or_trashed: false,
+            node: Some(mk_node("f2", "ep2_tmp.mkv")),
+        },
+        DriveChangeEntry {
+            file_id: "f1".into(),
+            removed_or_trashed: false,
+            node: Some(mk_node("f1", "ep1_final.mkv")),
+        },
+        DriveChangeEntry {
+            file_id: "f2".into(),
+            removed_or_trashed: true,
+            node: None,
+        },
+    ];
+    let out = SyncCoordinator::coalesce_raw_changes(raw);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].file_id, "f1");
+    assert!(!out[0].removed_or_trashed);
+    assert_eq!(out[0].node.as_ref().unwrap().name, "ep1_final.mkv");
+    assert_eq!(out[1].file_id, "f2");
+    assert!(out[1].removed_or_trashed);
+}
+
+#[test]
+fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
+    // 1. Deleting 9 or 12 episodes in a 40-file sandbox must NOT trigger
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 9, 0, 40).is_none());
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 12, 0, 40).is_none());
+
+    // 2. Deleting a 24-episode anime in a 150-file library must NOT trigger (< 50 ratio floor)
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 24, 0, 150).is_none());
+
+    // 3. Moving/renaming a 300-episode show (+300 / -300, net=0) must NOT trigger
+    assert!(
+        SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 300, 300, 500).is_none()
+    );
+
+    // 4. Genuine large wipeout: net 80 / 300 = 26.7% (> 15% and >= 50 floor and >= 100 base) MUST trigger
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 80, 0, 300).is_some());
+
+    // 5. Exceeding absolute max_delete_count (201 > 200) MUST trigger
+    assert!(
+        SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 201, 0, 5000).is_some()
+    );
+
+    // 6. 100% library wipeout on a 40-file library (40/40) MUST trigger
+    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 40, 0, 40).is_some());
+
+    // 7. Disabled circuit breaker never triggers
+    assert!(
+        SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500).is_none()
+    );
+}
+
+#[test]
+fn test_slash_in_drive_node_name_sanitized_like_rclone() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_slash_test_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "acc1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "pilipili2".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "10".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let bdb = db.blocking();
+    bdb.upsert_drive(&drive).unwrap();
+    let nodes = vec![
+        CloudNode {
+            id: "show1".into(),
+            drive_id: "drv1".into(),
+            parent_id: "drv1".into(),
+            name: "《星球大战：愿景》/第九位绝地武士 (2026)".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "ep1".into(),
+            drive_id: "drv1".into(),
+            parent_id: "show1".into(),
+            name: "《星球大战：愿景》/第九位绝地武士 S01E01.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1000,
+            md5_checksum: "m1".into(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+    ];
+    bdb.replace_drive_tree(&drive, &nodes).unwrap();
+
+    let p = bdb.resolve_node_path("ep1").unwrap().unwrap();
+    assert_eq!(
+        p,
+        "/pilipili2/《星球大战：愿景》／第九位绝地武士 (2026)/《星球大战：愿景》／第九位绝地武士 S01E01.mkv"
+    );
+
+    let sub = bdb
+        .list_subtree_files_with_rel_path("drv1", "drv1")
+        .unwrap();
+    let (_, rel) = sub.iter().find(|(n, _)| n.id == "ep1").unwrap();
+    assert_eq!(
+        rel,
+        "《星球大战：愿景》／第九位绝地武士 (2026)/《星球大战：愿景》／第九位绝地武士 S01E01.mkv"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_auto_meta_download_and_upload_concurrency_sizing() {
+    // Drive API auto mode follows empirically calibrated Stream x Carrier sizing
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 1, false, 200),
+        16
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 3, false, 200),
+        18
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 5, false, 200),
+        30
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 10, false, 200),
+        48
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 200),
+        80
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 40, false, 200),
+        96
+    );
+    // Never exceeds pending item count
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 20, false, 3),
+        3
+    );
+    // Local mount auto mode stays gentle at 4 to avoid saturating Rclone VFS
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(0, 20, true, 100),
+        4
+    );
+    // Explicit manual override honored up to recommended cap, and overridable via cap_override
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_concurrency(12, 20, false, 100),
+        12
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 0, false, 200),
+        24
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_streams(40, 1, 1, 48, false, 200),
+        40
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_download_streams(200, 50, 2, 0, false, 300),
+        200
+    );
+    // Upload / cloud-write streams: single auto=4 (cap 6), 2..3 auto=6, 4+ auto=8 (cap 12), override cap 16
+    assert_eq!(
+        SyncCoordinator::resolve_meta_upload_concurrency(0, 1, 50),
+        4
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_upload_concurrency(0, 2, 50),
+        6
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_upload_concurrency(0, 20, 50),
+        8
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_upload_concurrency(16, 20, 50),
+        12
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_meta_upload_streams(16, 20, 16, 50),
+        16
+    );
+    assert_eq!(SyncCoordinator::resolve_cloud_write_streams(0, 1, false), 4);
+    assert_eq!(
+        SyncCoordinator::resolve_cloud_write_streams(10, 1, false),
+        6
+    );
+    assert_eq!(SyncCoordinator::resolve_cloud_write_streams(10, 1, true), 8);
+    assert_eq!(
+        SyncCoordinator::resolve_cloud_write_streams(16, 10, false),
+        12
+    );
+    assert_eq!(
+        SyncCoordinator::resolve_cloud_write_streams(16, 10, true),
+        16
+    );
+}
+
+#[test]
+fn test_pure_attribute_touch_and_sync_rclone_barrier_rules() {
+    let mk_node = |md5: &str, size: i64| CloudNode {
+        id: "f1".into(),
+        drive_id: "d1".into(),
+        parent_id: "p1".into(),
+        name: "Ep01.mkv".into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: md5.into(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    // Same path + same md5 + same size => pure permission/attribute touch
+    let n_same = mk_node("abc", 1024);
+    assert!(is_pure_attribute_touch(
+        false,
+        Some("/d/Anime/Ep01.mkv"),
+        Some("/d/Anime/Ep01.mkv"),
+        "abc",
+        1024,
+        Some(&n_same)
+    ));
+    // Same path + changed md5 => wash upgrade, NOT pure attribute touch
+    let n_wash = mk_node("xyz", 2048);
+    assert!(!is_pure_attribute_touch(
+        false,
+        Some("/d/Anime/Ep01.mkv"),
+        Some("/d/Anime/Ep01.mkv"),
+        "abc",
+        1024,
+        Some(&n_wash)
+    ));
+    // Same path directory touch => skip recursive refresh
+    assert!(is_pure_attribute_touch(
+        true,
+        Some("/d/Anime"),
+        Some("/d/Anime"),
+        "",
+        0,
+        None
+    ));
+    // Moved directory => NOT pure touch
+    assert!(!is_pure_attribute_touch(
+        true,
+        Some("/d/Aniup/Show"),
+        Some("/d/Anime/Show"),
+        "",
+        0,
+        None
+    ));
+
+    // Outbound webhook + Rclone target should enable sync Rclone barrier even in DirectUrl mode
+    let mut cfg = AppConfig::default();
+    cfg.rclone_targets.push(RcloneTarget {
+        id: "r1".into(),
+        name: "r1".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5572".into(),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 30,
+        wait_sync: false,
+        regex_mappings: vec![],
+        mappings: vec![],
+    });
+    assert!(!should_use_sync_rclone_barrier(&[], &cfg));
+    cfg.outbound_webhooks.push(OutboundWebhookConfig {
+        id: "w1".into(),
+        name: "symedia".into(),
+        enabled: true,
+        url: "http://127.0.0.1:8095/webhook".into(),
+        format: WebhookFormat::Clouddrive2Compat,
+        secret: String::new(),
+        clear_secret: false,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        headers: HashMap::new(),
+        custom_body_template: String::new(),
+        timeout_seconds: 60,
+        path_mappings: vec![],
+        regex_mappings: vec![],
+    });
+    assert!(should_use_sync_rclone_barrier(&[], &cfg));
+}
+
+#[test]
+fn test_sync_coordinator_join_rel_enforces_root_containment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_root");
+    std::fs::create_dir_all(&base).unwrap();
+
+    for bad in [
+        r"..\canary.mkv",
+        "../canary.mkv",
+        "..",
+        ".",
+        "a/../../b.mkv",
+        "/abs/escape.mkv",
+        "foo\0bar.mkv",
+    ] {
+        assert!(
+            SyncCoordinator::join_rel(&base, bad).is_err(),
+            "SyncCoordinator::join_rel must reject '{}'",
+            bad
+        );
+    }
+
+    let ok = SyncCoordinator::join_rel(&base, "Anime/Season 1/poster.jpg").unwrap();
+    assert_eq!(ok, base.join("Anime").join("Season 1").join("poster.jpg"));
+    assert!(ok.starts_with(&base));
+}
+
+#[tokio::test]
+async fn test_ensure_task_mount_healthy_confines_sign_file_to_allowed_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed_dir = tmp.path().join("allowed");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let outside_existing = outside_dir.join("secret.txt");
+    let inside_existing = allowed_dir.join(".mount_ok");
+    let inside_missing = allowed_dir.join(".mount_missing");
+    std::fs::write(&outside_existing, b"secret").unwrap();
+    std::fs::write(&inside_existing, b"ok").unwrap();
+
+    let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots = vec![crate::models::FileManagerRoot {
+        id: "r1".into(),
+        name: "Allowed".into(),
+        path: allowed_dir.to_string_lossy().to_string(),
+    }];
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_allowed_local_roots(vec![allowed_dir.clone()]);
+
+    let mut task = make_test_meta_task("drv_mount", &allowed_dir, &allowed_dir);
+    task.id = "t_mount".into();
+    task.name = "MountGuardTask".into();
+    task.mount_check_group_id = "mc1".into();
+
+    let make_cfg_with_sign = |sign_file: String| {
+        let mut c = cfg.clone();
+        c.mount_checks = vec![crate::models::CloudStatusRule {
+            id: "mc1".into(),
+            name: "Mount1".into(),
+            enabled: true,
+            sign_file,
+            sign_file_url: String::new(),
+        }];
+        c
+    };
+
+    // 1. Saved rule pointing to existing file outside allowed roots is rejected
+    let out_err = coord
+        .ensure_task_mount_healthy(
+            &task,
+            &make_cfg_with_sign(outside_existing.to_string_lossy().to_string()),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        out_err
+            .to_string()
+            .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+        "expected access denied error, got: {}",
+        out_err
+    );
+
+    // 2. Saved rule pointing to --data-dir file is rejected
+    let data_err = coord
+        .ensure_task_mount_healthy(
+            &task,
+            &make_cfg_with_sign(data_dir.join("strmflow.db").to_string_lossy().to_string()),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        data_err
+            .to_string()
+            .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+        "expected access denied error, got: {}",
+        data_err
+    );
+
+    // 3. Saved rule pointing to escaping/dangling symlinks (with and without trailing `/`) is rejected
+    #[cfg(unix)]
+    {
+        let escape_link = allowed_dir.join("escape_engine_link");
+        let dangling_link = allowed_dir.join("dangling_engine_link");
+        std::os::unix::fs::symlink(&outside_existing, &escape_link).unwrap();
+        std::os::unix::fs::symlink(outside_dir.join("missing.txt"), &dangling_link).unwrap();
+        for bad_link in [
+            escape_link.to_string_lossy().to_string(),
+            format!("{}/", escape_link.to_string_lossy()),
+            format!("{}/", dangling_link.to_string_lossy()),
+        ] {
+            let esc_err = coord
+                .ensure_task_mount_healthy(&task, &make_cfg_with_sign(bad_link.clone()))
+                .await
+                .unwrap_err();
+            assert!(
+                esc_err
+                    .to_string()
+                    .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+                "expected access denied error for '{}', got: {}",
+                bad_link,
+                esc_err
+            );
+        }
+    }
+
+    // 4. Valid existing sign file inside allowed root succeeds
+    coord
+        .ensure_task_mount_healthy(
+            &task,
+            &make_cfg_with_sign(inside_existing.to_string_lossy().to_string()),
+        )
+        .await
+        .unwrap();
+
+    // 5. Valid missing sign file inside allowed root reports dropped mount (not access denied)
+    let missing_err = coord
+        .ensure_task_mount_healthy(
+            &task,
+            &make_cfg_with_sign(inside_missing.to_string_lossy().to_string()),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        !missing_err
+            .to_string()
+            .contains(crate::filemanager::ACCESS_DENIED_PREFIX),
+        "missing sign file inside allowed root should not be access denied: {}",
+        missing_err
+    );
+    assert!(
+        missing_err.to_string().contains("不存在"),
+        "expected dropped-mount missing message, got: {}",
+        missing_err
+    );
+}
