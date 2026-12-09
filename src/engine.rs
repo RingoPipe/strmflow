@@ -123,6 +123,7 @@ pub struct SyncCoordinator {
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
     job_controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
@@ -169,11 +170,13 @@ struct ResolvedCloudChange {
 
 struct TreeRebuildOutcome {
     drive: DriveRecord,
+    token_before: String,
     window_change_count: usize,
     rclone_hints: Vec<RcloneRefreshHint>,
     changed_paths: Vec<String>,
     has_unresolved_delete: bool,
     pending_window_token: Option<String>,
+    deferred_window_changes: Vec<DriveChangeEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -437,6 +440,7 @@ impl SyncCoordinator {
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
+            drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(Vec::new())),
             job_controls: Arc::new(Mutex::new(HashMap::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
@@ -690,9 +694,23 @@ impl SyncCoordinator {
 
     /// Per-drive maintenance lock serializing heavy full-tree pulls and cloud dedupe runs
     /// without blocking `drive_locks` for real-time webhooks or incremental syncs.
-    /// Lock ordering invariant: ALWAYS acquire `drive_maintenance_locks` BEFORE `drive_locks`.
+    /// Lock ordering invariant: ALWAYS acquire `drive_maintenance_locks` BEFORE `drive_locks`,
+    /// and NEVER nest `drive_maintenance_locks` with `drive_incremental_locks`.
     fn maintenance_lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.drive_maintenance_locks.lock();
+        map.entry(drive_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Per-drive incremental lock serializing overlapping incremental sync runs (e.g. bursty
+    /// Google Push webhooks during an unlocked Rclone barrier wait) so they do not duplicate
+    /// the same `[T0 -> T1]` fetch/notify cycle, while keeping `drive_locks` free for other
+    /// drive operations.
+    /// Lock ordering invariant: ALWAYS acquire `drive_incremental_locks` BEFORE `drive_locks`,
+    /// and NEVER nest `drive_incremental_locks` with `drive_maintenance_locks`.
+    fn incremental_lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self.drive_incremental_locks.lock();
         map.entry(drive_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
@@ -977,82 +995,110 @@ impl SyncCoordinator {
                     }
                 }
 
-                // Reacquire `drive_locks` ONLY for local SQLite/STRM reconcile and window token commit.
-                {
-                    let lock = self.lock_for_drive(drive_id);
-                    let _guard = lock.lock().await;
-                    for t in healthy_tasks {
-                        match Box::pin(self.run_task_full_sync_body_locked(
-                            t.clone(),
-                            cfg.clone(),
-                            SyncTriggerMode::FullTree,
-                            false,
-                            DuplicateStrmPolicy::Skip,
-                            Some("TreeRebuildReconcile"),
-                            true,
-                            None,
-                            None,
-                        ))
-                        .await
-                        {
-                            Ok((rep, pd)) => {
-                                if let Some(pd) = pd {
-                                    pending_downstream.push(pd);
-                                }
-                                if rep.strm_created > 0
-                                    || rep.strm_deleted > 0
-                                    || rep.meta_downloaded > 0
-                                    || rep.meta_deleted_or_gc > 0
-                                {
-                                    self.emit_log(
-                                        "SUCCESS",
-                                        "TreeRebuildReconcile",
-                                        format!(
-                                            "任务 '{}' 建树并发对账完成：+{} / -{} STRM，元数据 +{}/-{}",
-                                            rep.task_name,
-                                            rep.strm_created,
-                                            rep.strm_deleted,
-                                            rep.meta_downloaded,
-                                            rep.meta_deleted_or_gc
-                                        ),
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                reconcile_all_ok = false;
-                                self.emit_log(
-                                    "ERROR",
-                                    "TreeRebuildReconcile",
-                                    format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
-                                );
-                            }
-                        }
-                    }
-
-                    if reconcile_all_ok {
-                        if let Some(ref wtok) = outcome.pending_window_token {
-                            let _ = self.db.refresh_drive_stats_and_token(drive_id, wtok);
-                        }
-                    } else if outcome.pending_window_token.is_some() {
+                // Reacquire `drive_locks` ONLY for atomic deferred window commit + local SQLite/STRM reconcile.
+                if !reconcile_all_ok {
+                    if !outcome.deferred_window_changes.is_empty()
+                        || outcome.pending_window_token.is_some()
+                    {
                         self.emit_log(
                             "WARN",
                             "TreeRebuildReconcile",
                             format!(
-                                "网盘 '{}' 建树窗口期部分任务对账失败，暂缓推进窗口游标，待下轮增量自动补齐",
+                                "网盘 '{}' 建树窗口期部分任务挂载校验失败，暂缓应用窗口变更与推进游标，待下轮增量自动补齐",
                                 outcome.drive.drive_name
                             ),
                         );
                     }
+                } else {
+                    let lock = self.lock_for_drive(drive_id);
+                    let _guard = lock.lock().await;
+                    let applied = self
+                        .commit_deferred_window_changes_cas_locked(
+                            drive_id,
+                            &outcome.drive.drive_name,
+                            &outcome.token_before,
+                            outcome.deferred_window_changes,
+                            outcome.pending_window_token.as_deref(),
+                        )
+                        .await?;
+                    if applied {
+                        for t in healthy_tasks {
+                            match Box::pin(self.run_task_full_sync_body_locked(
+                                t.clone(),
+                                cfg.clone(),
+                                SyncTriggerMode::FullTree,
+                                false,
+                                DuplicateStrmPolicy::Skip,
+                                Some("TreeRebuildReconcile"),
+                                true,
+                                None,
+                                None,
+                            ))
+                            .await
+                            {
+                                Ok((rep, pd)) => {
+                                    if let Some(pd) = pd {
+                                        pending_downstream.push(pd);
+                                    }
+                                    if rep.strm_created > 0
+                                        || rep.strm_deleted > 0
+                                        || rep.meta_downloaded > 0
+                                        || rep.meta_deleted_or_gc > 0
+                                    {
+                                        self.emit_log(
+                                            "SUCCESS",
+                                            "TreeRebuildReconcile",
+                                            format!(
+                                                "任务 '{}' 建树并发对账完成：+{} / -{} STRM，元数据 +{}/-{}",
+                                                rep.task_name,
+                                                rep.strm_created,
+                                                rep.strm_deleted,
+                                                rep.meta_downloaded,
+                                                rep.meta_deleted_or_gc
+                                            ),
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    self.emit_log(
+                                        "ERROR",
+                                        "TreeRebuildReconcile",
+                                        format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
-            } else if let Some(ref wtok) = outcome.pending_window_token {
+            } else if !outcome.deferred_window_changes.is_empty()
+                || outcome.pending_window_token.is_some()
+            {
                 let lock = self.lock_for_drive(drive_id);
                 let _guard = lock.lock().await;
-                let _ = self.db.refresh_drive_stats_and_token(drive_id, wtok);
+                let _ = self
+                    .commit_deferred_window_changes_cas_locked(
+                        drive_id,
+                        &outcome.drive.drive_name,
+                        &outcome.token_before,
+                        outcome.deferred_window_changes,
+                        outcome.pending_window_token.as_deref(),
+                    )
+                    .await?;
             }
-        } else if let Some(ref wtok) = outcome.pending_window_token {
+        } else if !outcome.deferred_window_changes.is_empty()
+            || outcome.pending_window_token.is_some()
+        {
             let lock = self.lock_for_drive(drive_id);
             let _guard = lock.lock().await;
-            let _ = self.db.refresh_drive_stats_and_token(drive_id, wtok);
+            let _ = self
+                .commit_deferred_window_changes_cas_locked(
+                    drive_id,
+                    &outcome.drive.drive_name,
+                    &outcome.token_before,
+                    outcome.deferred_window_changes,
+                    outcome.pending_window_token.as_deref(),
+                )
+                .await?;
         }
 
         drop(_maint_guard);
@@ -1520,9 +1566,19 @@ impl SyncCoordinator {
                 );
                 return Ok(None);
             }
+            // Re-fetch DriveRecord & GoogleAccount under `drive_locks` in case the drive was
+            // edited or deleted during Phase 1 (prevents overwriting edits or resurrecting a deleted drive).
+            let latest_drive = self
+                .db
+                .get_drive(drive_id)?
+                .ok_or_else(|| anyhow!("Drive '{}' was deleted during full-tree pull", drive_id))?;
+            let latest_acc = self
+                .db
+                .get_account(&latest_drive.account_id)?
+                .ok_or_else(|| anyhow!("Google account '{}' not found", latest_drive.account_id))?;
             self.commit_tree_pull_locked(
-                drive,
-                &acc,
+                latest_drive,
+                &latest_acc,
                 &job_id,
                 t0,
                 token_before,
@@ -1565,6 +1621,7 @@ impl SyncCoordinator {
         let mut changed_paths: Vec<String> = Vec::new();
         let mut has_unresolved_delete = false;
         let mut pending_window_token: Option<String> = None;
+        let mut deferred_window_changes: Vec<DriveChangeEntry> = Vec::new();
 
         let watch_acc = if drive.effective_watch_account_id() != drive.account_id {
             self.db
@@ -1588,31 +1645,44 @@ impl SyncCoordinator {
                 if !raw_window_changes.is_empty() {
                     let coalesced = Self::coalesce_raw_changes(raw_window_changes);
                     window_change_count = coalesced.len();
-                    let token_to_commit_owned = if !defer_window_token
-                        && !new_token.is_empty()
-                        && new_token != token_before
-                    {
-                        Some(new_token.clone())
+                    if defer_window_token {
+                        // Stage read-only without mutating `gd_nodes` so `gd_nodes` and
+                        // `gd_drives.start_page_token` remain consistently at `token_before`
+                        // across the unlocked Rclone/mount-check gap (no split-brain).
+                        let preview_input = coalesced.clone();
+                        let (_overlay, hints, paths, unresolved_del) = self
+                            .db
+                            .run_blocking(move |db| Self::stage_window_changes(&db, preview_input))
+                            .await?;
+                        rclone_hints = hints;
+                        changed_paths = paths;
+                        has_unresolved_delete = unresolved_del;
+                        deferred_window_changes = coalesced;
+                        if !new_token.is_empty() && new_token != token_before {
+                            pending_window_token = Some(new_token);
+                        }
                     } else {
-                        None
-                    };
-                    let drive_id_owned = drive.drive_id.clone();
-                    let (hints, paths, unresolved_del) = self
-                        .db
-                        .run_blocking(move |db| {
-                            Self::apply_window_changes_to_db(
-                                &db,
-                                &drive_id_owned,
-                                coalesced,
-                                token_to_commit_owned.as_deref(),
-                            )
-                        })
-                        .await?;
-                    rclone_hints = hints;
-                    changed_paths = paths;
-                    has_unresolved_delete = unresolved_del;
-                    if defer_window_token && !new_token.is_empty() && new_token != token_before {
-                        pending_window_token = Some(new_token);
+                        let token_to_commit_owned =
+                            if !new_token.is_empty() && new_token != token_before {
+                                Some(new_token.clone())
+                            } else {
+                                None
+                            };
+                        let drive_id_owned = drive.drive_id.clone();
+                        let (hints, paths, unresolved_del) = self
+                            .db
+                            .run_blocking(move |db| {
+                                Self::apply_window_changes_to_db(
+                                    &db,
+                                    &drive_id_owned,
+                                    coalesced,
+                                    token_to_commit_owned.as_deref(),
+                                )
+                            })
+                            .await?;
+                        rclone_hints = hints;
+                        changed_paths = paths;
+                        has_unresolved_delete = unresolved_del;
                     }
                 } else if !new_token.is_empty() && new_token != token_before {
                     self.db.refresh_drive_stats_and_token(&drive.drive_id, &new_token)?;
@@ -1650,20 +1720,21 @@ impl SyncCoordinator {
 
         Ok(TreeRebuildOutcome {
             drive: updated,
+            token_before,
             window_change_count,
             rclone_hints,
             changed_paths,
             has_unresolved_delete,
             pending_window_token,
+            deferred_window_changes,
         })
     }
 
-    fn apply_window_changes_to_db(
+    /// Read-only staging of window changes against `db` without mutating SQLite.
+    fn stage_window_changes(
         db: &Database,
-        drive_id: &str,
         coalesced: Vec<DriveChangeEntry>,
-        token_to_commit: Option<&str>,
-    ) -> Result<(Vec<RcloneRefreshHint>, Vec<String>, bool)> {
+    ) -> Result<(StagedTreeOverlay, Vec<RcloneRefreshHint>, Vec<String>, bool)> {
         let mut rclone_hints = Vec::new();
         let mut changed_paths = Vec::new();
         let mut has_unresolved_delete = false;
@@ -1751,6 +1822,64 @@ impl SyncCoordinator {
             }
         }
 
+        Ok((overlay, rclone_hints, changed_paths, has_unresolved_delete))
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(drive_id)`!
+    /// Compares current `gd_drives.start_page_token` against `expected_token_before`; if a
+    /// concurrent incremental sync already advanced the cursor, skips applying stale deferred
+    /// window changes and prevents overwriting `start_page_token` backwards.
+    /// Returns `Ok(true)` if the cursor matched (and deferred changes/token were committed),
+    /// or `Ok(false)` if another sync already advanced the cursor.
+    async fn commit_deferred_window_changes_cas_locked(
+        &self,
+        drive_id: &str,
+        drive_name: &str,
+        expected_token_before: &str,
+        deferred_window_changes: Vec<DriveChangeEntry>,
+        pending_window_token: Option<&str>,
+    ) -> Result<bool> {
+        let cur_token = self
+            .db
+            .get_drive(drive_id)?
+            .map(|d| d.start_page_token)
+            .unwrap_or_default();
+        if cur_token != expected_token_before {
+            self.emit_log(
+                "INFO",
+                "TreeRebuildReconcile",
+                format!(
+                    "网盘 '{}' 建树窗口期已有并发增量同步将游标推进至 {}（原基准 {}），跳过重复应用窗口变更与回退游标",
+                    drive_name, cur_token, expected_token_before
+                ),
+            );
+            return Ok(false);
+        }
+        if !deferred_window_changes.is_empty() || pending_window_token.is_some() {
+            let drive_id_owned = drive_id.to_string();
+            let wtok_owned = pending_window_token.map(|s| s.to_string());
+            self.db
+                .run_blocking(move |db| {
+                    Self::apply_window_changes_to_db(
+                        &db,
+                        &drive_id_owned,
+                        deferred_window_changes,
+                        wtok_owned.as_deref(),
+                    )
+                })
+                .await?;
+        }
+        Ok(true)
+    }
+
+    fn apply_window_changes_to_db(
+        db: &Database,
+        drive_id: &str,
+        coalesced: Vec<DriveChangeEntry>,
+        token_to_commit: Option<&str>,
+    ) -> Result<(Vec<RcloneRefreshHint>, Vec<String>, bool)> {
+        let (overlay, rclone_hints, changed_paths, has_unresolved_delete) =
+            Self::stage_window_changes(db, coalesced)?;
         let ordered = overlay.ordered_upserts();
         db.commit_incremental_batch(
             drive_id,
@@ -1874,9 +2003,15 @@ impl SyncCoordinator {
             self.update_job_progress(jid, "正在拉取云端增量变更...".to_string(), 0, None);
         }
 
+        // Serialize overlapping incremental runs on the same drive so dropping `drive_locks`
+        // across an Rclone barrier wait never causes a thundering herd of duplicate `[T0 -> T1]`
+        // fetches/refreshes, while still keeping `drive_locks` free for other drive operations.
+        let inc_lock = self.incremental_lock_for_drive(drive_id);
+        let mut inc_guard = Some(inc_lock.lock().await);
         let lock = self.lock_for_drive(drive_id);
 
-        for _attempt in 0..3 {
+        const MAX_CAS_ATTEMPTS: usize = 3;
+        for _attempt in 0..MAX_CAS_ATTEMPTS {
             let mut drive_guard = Some(lock.lock().await);
 
             let drive = self
@@ -1953,8 +2088,10 @@ impl SyncCoordinator {
                             None,
                         );
                     }
-                    // Release `drive_locks` BEFORE two-phase lockless full-tree pull!
+                    // Release BOTH `drive_locks` and `drive_incremental_locks` BEFORE two-phase
+                    // lockless full-tree pull (preserves lock ordering with `drive_maintenance_locks`)!
                     drop(drive_guard.take());
+                    drop(inc_guard.take());
                     let _ = self
                         .pull_drive_full_tree_two_phase(
                             drive_id,
@@ -2426,8 +2563,10 @@ impl SyncCoordinator {
                 }
             }
 
-            // Release `drive_locks` BEFORE deferred Rclone/Alist and downstream Emby/webhook/broadcast dispatch!
+            // Release `drive_locks` and `drive_incremental_locks` BEFORE deferred Rclone/Alist
+            // and downstream Emby/webhook/broadcast dispatch!
             drop(drive_guard.take());
+            drop(inc_guard.take());
 
             if deferred_rclone_alist {
                 let rc_logs = self
@@ -2458,6 +2597,15 @@ impl SyncCoordinator {
             return Ok(all_reports);
         }
 
+        drop(inc_guard.take());
+        self.emit_log(
+            "WARN",
+            trigger_source,
+            format!(
+                "网盘 '{}' 增量同步因并发游标更新连续重试 {} 次仍未提交，本次暂缓退出，待下轮同步自动追平",
+                initial_drive.drive_name, MAX_CAS_ATTEMPTS
+            ),
+        );
         Ok(Vec::new())
     }
 
@@ -5286,11 +5434,6 @@ impl SyncCoordinator {
             .await?;
 
         if !opts.dry_run {
-            {
-                let lock = self.lock_for_drive(drive_id);
-                let _guard = lock.lock().await;
-                let _ = self.db.refresh_drive_node_count(drive_id);
-            }
             let total_ops = report.dirs_merged
                 + report.children_moved
                 + report.duplicate_dirs_trashed
@@ -5330,7 +5473,8 @@ impl SyncCoordinator {
                 .as_deref()
                 .map(|c| c.is_cancelled())
                 .unwrap_or(false);
-            if total_ops >= 500 && drive.is_team_drive && !dedupe_cancelled {
+            let did_bulk_tree_refresh = total_ops >= 500 && drive.is_team_drive && !dedupe_cancelled;
+            if did_bulk_tree_refresh {
                 if let Some(ref jid) = dedupe_job_id {
                     self.update_job_progress(
                         jid,
@@ -5384,6 +5528,38 @@ impl SyncCoordinator {
                 }
             }
             drop(_maint_guard);
+            // For smaller dedupe runs (<500 ops or non-team-drive), trigger a locked incremental
+            // catchup so SQLite `gd_nodes`, `start_page_token`, and local STRM files stay
+            // atomically in sync without ever mutating `gd_nodes` unlocked during cloud writes.
+            if !did_bulk_tree_refresh && total_ops > 0 {
+                let has_token = self
+                    .db
+                    .get_drive(drive_id)
+                    .ok()
+                    .flatten()
+                    .map(|d| !d.start_page_token.trim().is_empty())
+                    .unwrap_or(false);
+                if has_token {
+                    if let Err(e) = self
+                        .run_drive_incremental_sync_with_job(
+                            drive_id,
+                            "DedupeCatchup",
+                            false,
+                            dedupe_job_id.as_deref(),
+                        )
+                        .await
+                    {
+                        self.emit_log(
+                            "WARN",
+                            "Dedupe",
+                            format!(
+                                "网盘 '{}' 整合后增量同步追平未完成（将在下轮增量自动补齐）: {}",
+                                drive.drive_name, e
+                            ),
+                        );
+                    }
+                }
+            }
             if total_ops > 0 && !rclone_hints.is_empty() {
                 if let Ok(cfg) = self.db.load_config() {
                     let rc_logs = self
@@ -5574,7 +5750,6 @@ impl SyncCoordinator {
                                 }
                             }
                             let hub = self.gdrive.clone();
-                            let db = self.db.clone();
                             let w_accts = write_accts.clone();
                             let w_pk = write_pkey.clone();
                             let did = drive.drive_id.clone();
@@ -5596,9 +5771,6 @@ impl SyncCoordinator {
                                         &p_id,
                                     )
                                     .await;
-                                if res.is_ok() {
-                                    let _ = db.update_node_parent(&child.id, &p_id);
-                                }
                                 (child.id, child_path, res)
                             }));
                         }
@@ -5688,7 +5860,6 @@ impl SyncCoordinator {
                             ));
                             continue;
                         }
-                        let _ = self.db.delete_single_node(&sec_id);
                     }
 
                     nodes_map.remove(&sec_id);
@@ -6148,7 +6319,6 @@ impl SyncCoordinator {
                         }
                     }
                     let hub = self.gdrive.clone();
-                    let db = self.db.clone();
                     let w_accts = write_accts.clone();
                     let w_pk = write_pkey.clone();
                     let did = drive.drive_id.clone();
@@ -6160,39 +6330,29 @@ impl SyncCoordinator {
                         let _permit = permit;
                         let res = match &op {
                             PlannedFileOp::Trash { node_id, .. } => {
-                                let r = hub
-                                    .trash_file_pooled(
-                                        &w_accts,
-                                        &w_pk,
-                                        write_strat,
-                                        write_cd,
-                                        &did,
-                                        node_id,
-                                    )
-                                    .await;
-                                if r.is_ok() {
-                                    let _ = db.delete_single_node(node_id);
-                                }
-                                r
+                                hub.trash_file_pooled(
+                                    &w_accts,
+                                    &w_pk,
+                                    write_strat,
+                                    write_cd,
+                                    &did,
+                                    node_id,
+                                )
+                                .await
                             }
                             PlannedFileOp::Rename {
                                 node_id, new_name, ..
                             } => {
-                                let r = hub
-                                    .rename_file_pooled(
-                                        &w_accts,
-                                        &w_pk,
-                                        write_strat,
-                                        write_cd,
-                                        &did,
-                                        node_id,
-                                        new_name,
-                                    )
-                                    .await;
-                                if r.is_ok() {
-                                    let _ = db.update_node_name(node_id, new_name);
-                                }
-                                r
+                                hub.rename_file_pooled(
+                                    &w_accts,
+                                    &w_pk,
+                                    write_strat,
+                                    write_cd,
+                                    &did,
+                                    node_id,
+                                    new_name,
+                                )
+                                .await
                             }
                         };
                         let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
@@ -6364,7 +6524,6 @@ impl SyncCoordinator {
                             }
                         }
                         let hub = self.gdrive.clone();
-                        let db = self.db.clone();
                         let r_accts = read_accts.clone();
                         let r_pk = read_pkey.clone();
                         let w_accts = write_accts.clone();
@@ -6396,10 +6555,7 @@ impl SyncCoordinator {
                                         )
                                         .await
                                     {
-                                        Ok(()) => {
-                                            let _ = db.delete_single_node(&did);
-                                            (did, dpath, Ok(()))
-                                        }
+                                        Ok(()) => (did, dpath, Ok(())),
                                         Err(e) => (did, dpath, Err(format!("回收失败: {}", e))),
                                     }
                                 }
@@ -10962,5 +11118,192 @@ mod tests {
             .expect("cancel() must wake JobControl::cancelled() promptly")
             .expect("waiter task should not panic");
         assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    #[tokio::test]
+    async fn test_stage_window_changes_is_read_only_and_cas_prevents_backwards_token_overwrite() {
+        let tmp_dir = std::env::temp_dir().join(format!("sf_window_cas_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv_win".into(),
+            drive_name: "WinDrive".into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_100".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let initial_nodes = vec![
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_win".into(),
+                parent_id: "drv_win".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_old".into(),
+                drive_id: "drv_win".into(),
+                parent_id: "dir_movies".into(),
+                name: "Old.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1000,
+                md5_checksum: "md5old".into(),
+                modified_time: 1000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+
+        let deferred = vec![
+            DriveChangeEntry {
+                file_id: "file_new".into(),
+                removed_or_trashed: false,
+                node: Some(CloudNode {
+                    id: "file_new".into(),
+                    drive_id: "drv_win".into(),
+                    parent_id: "dir_movies".into(),
+                    name: "New.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 2000,
+                    md5_checksum: "md5new".into(),
+                    modified_time: 2000,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                }),
+            },
+            DriveChangeEntry {
+                file_id: "file_old".into(),
+                removed_or_trashed: true,
+                node: None,
+            },
+        ];
+
+        // 1. Read-only staging must compute hints/paths WITHOUT mutating `gd_nodes` or `start_page_token`
+        let (_overlay, hints, changed_paths, unresolved_del) =
+            SyncCoordinator::stage_window_changes(&db, deferred.clone()).unwrap();
+        assert!(!unresolved_del);
+        assert_eq!(hints.len(), 2);
+        assert!(changed_paths.iter().any(|p| p.ends_with("/Movies/New.mkv")));
+        assert!(changed_paths.iter().any(|p| p.ends_with("/Movies/Old.mkv")));
+        assert!(db.get_node("file_new").unwrap().is_none());
+        assert!(db.get_node("file_old").unwrap().is_some());
+        assert_eq!(
+            db.get_drive("drv_win").unwrap().unwrap().start_page_token,
+            "tok_100"
+        );
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        // 2. If a concurrent incremental sync advanced cursor to `tok_200` during the unlocked gap,
+        //    CAS commit must refuse to overwrite `start_page_token` backwards to `tok_150` or re-apply stale changes.
+        db.refresh_drive_stats_and_token("drv_win", "tok_200")
+            .unwrap();
+        let applied_when_advanced = coord
+            .commit_deferred_window_changes_cas_locked(
+                "drv_win",
+                "WinDrive",
+                "tok_100",
+                deferred.clone(),
+                Some("tok_150"),
+            )
+            .await
+            .unwrap();
+        assert!(!applied_when_advanced);
+        assert_eq!(
+            db.get_drive("drv_win").unwrap().unwrap().start_page_token,
+            "tok_200"
+        );
+        assert!(db.get_node("file_new").unwrap().is_none());
+
+        // 3. When cursor still matches `token_before`, CAS commit atomically applies `gd_nodes` + `tok_150`.
+        db.refresh_drive_stats_and_token("drv_win", "tok_100")
+            .unwrap();
+        let applied_when_matching = coord
+            .commit_deferred_window_changes_cas_locked(
+                "drv_win",
+                "WinDrive",
+                "tok_100",
+                deferred,
+                Some("tok_150"),
+            )
+            .await
+            .unwrap();
+        assert!(applied_when_matching);
+        assert_eq!(
+            db.get_drive("drv_win").unwrap().unwrap().start_page_token,
+            "tok_150"
+        );
+        assert!(db.get_node("file_new").unwrap().is_some());
+        assert!(db.get_node("file_old").unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_incremental_lock_serializes_concurrent_syncs_without_blocking_drive_lock() {
+        let tmp_dir = std::env::temp_dir().join(format!("sf_inc_lock_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let inc_lock = coord.incremental_lock_for_drive("drv_inc1");
+        let inc_guard = inc_lock.lock().await;
+
+        // A second overlapping incremental sync on the same drive must wait on `drive_incremental_locks`
+        // instead of duplicating the `[T0 -> T1]` fetch/Rclone barrier.
+        let inc_lock_2 = coord.incremental_lock_for_drive("drv_inc1");
+        assert!(
+            inc_lock_2.try_lock().is_err(),
+            "overlapping incremental syncs on the same drive must serialize on drive_incremental_locks"
+        );
+
+        // Meanwhile, `drive_locks` remains free during the unlocked Rclone barrier wait.
+        let drive_lock = coord.lock_for_drive("drv_inc1");
+        let drive_guard = drive_lock.try_lock();
+        assert!(
+            drive_guard.is_ok(),
+            "drive_locks must remain free while drive_incremental_locks is held across Rclone waits"
+        );
+        drop(drive_guard);
+
+        drop(inc_guard);
+        assert!(inc_lock_2.try_lock().is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
