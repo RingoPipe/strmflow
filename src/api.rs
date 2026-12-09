@@ -199,16 +199,33 @@ async fn auth_guard_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let cfg = st.coord.db.load_config().unwrap_or_default();
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Authentication guard failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Authentication configuration unavailable",
+            )
+            .into_response();
+        }
+    };
     if !cfg.auth.enabled {
         return next.run(req).await;
     }
+    if cfg.auth.api_token.is_empty() {
+        return err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let expected_token = cfg.auth.api_token.as_bytes();
     let header_ok = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|t| t == cfg.auth.api_token)
+        .map(|t| constant_time_eq(t.as_bytes(), expected_token))
         .unwrap_or(false);
 
     let query_ok = req
@@ -216,7 +233,7 @@ async fn auth_guard_middleware(
         .query()
         .map(|q| {
             url::form_urlencoded::parse(q.as_bytes())
-                .any(|(k, v)| k == "token" && v == cfg.auth.api_token)
+                .any(|(k, v)| k == "token" && constant_time_eq(v.as_bytes(), expected_token))
         })
         .unwrap_or(false);
 
@@ -234,7 +251,13 @@ struct LoginReq {
 }
 
 async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let cfg = st.coord.db.load_config().map_err(|err| {
+        tracing::error!("Failed to load configuration in auth_status: {}", err);
+        err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authentication configuration unavailable",
+        )
+    })?;
     Ok(Json(
         json!({ "auth_enabled": cfg.auth.enabled, "username": cfg.auth.username }),
     ))
@@ -244,10 +267,18 @@ async fn auth_login(
     State(st): State<ApiState>,
     Json(req): Json<LoginReq>,
 ) -> ApiResult<serde_json::Value> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if !cfg.auth.enabled
-        || (req.username == cfg.auth.username && req.password == cfg.auth.password)
-    {
+    let cfg = st.coord.db.load_config().map_err(|err| {
+        tracing::error!("Failed to load configuration in auth_login: {}", err);
+        err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authentication configuration unavailable",
+        )
+    })?;
+    let username_ok = !req.username.is_empty()
+        && !cfg.auth.username.is_empty()
+        && constant_time_eq(req.username.as_bytes(), cfg.auth.username.as_bytes());
+    let password_ok = verify_password(&req.password, &cfg.auth.password);
+    if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
         Ok(Json(json!({
             "token": cfg.auth.api_token,
             "username": cfg.auth.username
@@ -520,14 +551,34 @@ fn resolve_oauth_draft_secrets(
 }
 
 fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig) -> AppConfig {
-    if incoming.auth.password.trim().is_empty() {
+    let auth_enabled_transition = !existing.auth.enabled && incoming.auth.enabled;
+    let username_changed = incoming.auth.username != existing.auth.username;
+    let password_changed = if incoming.auth.password.trim().is_empty() {
         incoming.auth.password = existing.auth.password.clone();
-    }
-    if incoming.auth.api_token.trim().is_empty() {
-        incoming.auth.api_token = existing.auth.api_token.clone();
-    }
-    if incoming.auth.api_token.trim().is_empty() {
-        incoming.auth.api_token = Uuid::new_v4().to_string();
+        false
+    } else if is_password_hashed(&incoming.auth.password)
+        && incoming.auth.password == existing.auth.password
+    {
+        false
+    } else {
+        incoming.auth.password = hash_password(&incoming.auth.password);
+        true
+    };
+
+    let should_rotate_token = auth_enabled_transition || username_changed || password_changed;
+    if should_rotate_token {
+        if incoming.auth.api_token.trim().is_empty()
+            || incoming.auth.api_token == existing.auth.api_token
+        {
+            incoming.auth.api_token = Uuid::new_v4().to_string();
+        }
+    } else {
+        if incoming.auth.api_token.trim().is_empty() {
+            incoming.auth.api_token = existing.auth.api_token.clone();
+        }
+        if incoming.auth.api_token.trim().is_empty() {
+            incoming.auth.api_token = Uuid::new_v4().to_string();
+        }
     }
     incoming.oauth_draft = merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft);
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
@@ -2953,7 +3004,15 @@ async fn register_drive_watch(
     drive.watch_channel_id = reg.channel_id;
     drive.watch_resource_id = reg.resource_id;
     drive.watch_expiration = Some(reg.expiration_ms);
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord
+        .db
+        .update_drive_watch_channel(
+            &drive.drive_id,
+            &drive.watch_channel_id,
+            &drive.watch_resource_id,
+            drive.watch_expiration,
+        )
+        .map_err(internal_err)?;
 
     // Stop previous watch channel ONLY AFTER the new channel is registered and persisted
     if !old_channel_id.is_empty()
@@ -2975,6 +3034,12 @@ async fn register_drive_watch(
             drive.drive_name, acc.name
         ),
     );
+    let drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .map_err(internal_err)?
+        .unwrap_or(drive);
     Ok(Json(drive))
 }
 
@@ -2999,7 +3064,16 @@ async fn stop_drive_watch(
     drive.watch_channel_id.clear();
     drive.watch_resource_id.clear();
     drive.watch_expiration = None;
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord
+        .db
+        .update_drive_watch_channel(&drive.drive_id, "", "", None)
+        .map_err(internal_err)?;
+    let drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .map_err(internal_err)?
+        .unwrap_or(drive);
     Ok(Json(drive))
 }
 
@@ -3467,17 +3541,6 @@ async fn emby_force_refresh(
 struct EmbyWebhookQuery {
     #[serde(default)]
     token: String,
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    let max_len = a.len().max(b.len());
-    for i in 0..max_len {
-        let x = *a.get(i).unwrap_or(&0);
-        let y = *b.get(i).unwrap_or(&0);
-        diff |= (x ^ y) as usize;
-    }
-    diff == 0
 }
 
 fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> bool {
@@ -4533,12 +4596,15 @@ mod tests {
         assert_eq!(merged.oauth_draft.client_id, "cid-abc");
         assert_eq!(merged.oauth_draft.client_secret, "csec-xyz");
 
-        // Providing a new password overwrites only that field while keeping others
+        // Providing a new password hashes it and rotates api_token while keeping unrelated secrets
         let mut partial = redact_config(cfg.clone());
         partial.auth.password = "NewPwd999".into();
         let merged2 = merge_preserved_config_secrets(partial, &cfg);
-        assert_eq!(merged2.auth.password, "NewPwd999");
-        assert_eq!(merged2.auth.api_token, "tok-12345");
+        assert!(is_password_hashed(&merged2.auth.password));
+        assert_ne!(merged2.auth.password, "NewPwd999");
+        assert!(verify_password("NewPwd999", &merged2.auth.password));
+        assert_ne!(merged2.auth.api_token, "tok-12345");
+        assert!(!merged2.auth.api_token.is_empty());
         assert_eq!(merged2.oauth_draft.client_secret, "csec-xyz");
     }
 
@@ -4680,6 +4746,405 @@ mod tests {
             "Google OAuth HTTP 503 Service Unavailable",
         );
         assert_eq!(st4, "transient_error");
+    }
+
+    fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let app = build_router(state);
+        (tmp, db, app)
+    }
+
+    async fn read_json_body(resp: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_fresh_install_requires_auth_and_rejects_blank_login() {
+        use tower::ServiceExt;
+
+        let (_tmp, _db, app) = build_test_app();
+
+        let cfg_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let blank_login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"","password":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blank_login_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let default_pwd_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"admin123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_pwd_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_never_issues_token_on_mismatch_even_when_auth_disabled() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.auth.password = hash_password("CorrectHorseBatteryStaple!");
+        db.save_config(&cfg).unwrap();
+
+        let blank_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"","password":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blank_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let valid_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"CorrectHorseBatteryStaple!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(valid_resp.status(), StatusCode::OK);
+        let body = read_json_body(valid_resp).await;
+        assert_eq!(body["token"], cfg.auth.api_token);
+    }
+
+    #[tokio::test]
+    async fn test_auth_guard_middleware_returns_503_on_config_load_error() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        // Even if auth was previously disabled, corrupting config must fail closed with 503.
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        let token = cfg.auth.api_token.clone();
+        db.save_config(&cfg).unwrap();
+
+        db.set_kv("config", "{corrupt-json").unwrap();
+
+        let resp_unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_unauth.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let resp_with_token = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_with_token.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"any"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let status_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn test_token_rotation_on_auth_enable_password_and_username_change() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.auth.password = hash_password("InitialSecret1!");
+        let old_token = cfg.auth.api_token.clone();
+        db.save_config(&cfg).unwrap();
+
+        // 1. Transition auth.enabled from false -> true via PUT /api/config
+        let mut enable_payload = redact_config(cfg.clone());
+        enable_payload.auth.enabled = true;
+        let put_enable_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_string(&enable_payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_enable_resp.status(), StatusCode::OK);
+
+        // Old token must immediately be rejected
+        let old_tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", old_token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(old_tok_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Re-login to get the rotated token
+        let login1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"InitialSecret1!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login1.status(), StatusCode::OK);
+        let token_v2 = read_json_body(login1).await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(token_v2, old_token);
+
+        // 2. Change password via PUT /api/config -> must rotate token_v2
+        let mut pwd_payload = redact_config(db.load_config().unwrap());
+        pwd_payload.auth.password = "UpdatedSecret2!".to_string();
+        let put_pwd_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v2))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_string(&pwd_payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_pwd_resp.status(), StatusCode::OK);
+
+        let stale_v2_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v2))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_v2_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let login2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"UpdatedSecret2!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login2.status(), StatusCode::OK);
+        let token_v3 = read_json_body(login2).await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(token_v3, token_v2);
+
+        // 3. Change username via PUT /api/config -> must rotate token_v3
+        let mut user_payload = redact_config(db.load_config().unwrap());
+        user_payload.auth.username = "superadmin".to_string();
+        let put_user_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v3))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_string(&user_payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_user_resp.status(), StatusCode::OK);
+
+        let stale_v3_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v3))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_v3_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let login3 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"superadmin","password":"UpdatedSecret2!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login3.status(), StatusCode::OK);
+        let token_v4 = read_json_body(login3).await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(token_v4, token_v3);
+
+        // 4. Unrelated config update preserves token_v4
+        let mut unrelated_payload = redact_config(db.load_config().unwrap());
+        unrelated_payload.google.qps_limit = 6.0;
+        let put_unrelated_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v4))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_string(&unrelated_payload).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_unrelated_resp.status(), StatusCode::OK);
+
+        let still_valid_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v4))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(still_valid_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_webhook_routes_remain_reachable_without_api_token() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let cfg = db.load_config().unwrap();
+        assert!(cfg.auth.enabled);
+
+        // /gd-webhook uses its own X-Goog-Channel-Token secret check, not API Bearer auth.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", &cfg.server.gd_webhook_secret)
+                    .header("X-Goog-Resource-State", "sync")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
