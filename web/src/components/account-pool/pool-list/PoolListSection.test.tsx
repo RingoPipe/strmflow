@@ -1,0 +1,372 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
+import type { AccountDriveRole, AccountHealthSnapshot, GoogleAccount } from '../../../types';
+import { PoolListSection } from '../PoolListSection';
+import type { AccountPoolsController } from '../useAccountPools';
+
+function createMockController(
+  overrides: Partial<AccountPoolsController> = {}
+): AccountPoolsController {
+  const accounts = overrides.accounts ?? [];
+  const accountMap =
+    overrides.accountMap ??
+    new Map<string, GoogleAccount>(accounts.map((account) => [account.id, account]));
+
+  return {
+    accounts,
+    pools: [],
+    drives: [],
+    onRefreshAll: vi.fn().mockResolvedValue(undefined),
+    notify: vi.fn(),
+    healthMap: new Map<string, AccountHealthSnapshot>(),
+    roleMap: new Map<string, AccountDriveRole>(),
+    accountMap,
+    editingPool: null,
+    setEditingPool: vi.fn(),
+    saving: false,
+    testingPoolId: '',
+    auditingPool: null,
+    setAuditingPool: vi.fn(),
+    probingRolesPoolId: '',
+    selectedRoleDriveByPool: {},
+    setSelectedRoleDriveByPool: vi.fn(),
+    collapsedPools: {},
+    togglePoolCollapsed: vi.fn(),
+    allCollapsed: false,
+    toggleAllPoolsCollapsed: vi.fn(),
+    copyEmailsModal: null,
+    setCopyEmailsModal: vi.fn(),
+    loadingCopyPoolId: '',
+    deletingPool: null,
+    setDeletingPool: vi.fn(),
+    deletePoolIncludeLocalSas: false,
+    setDeletePoolIncludeLocalSas: vi.fn(),
+    deletingPoolBusy: false,
+    handleOpenCopyEmails: vi.fn().mockResolvedValue(undefined),
+    handleConfirmDeletePool: vi.fn().mockResolvedValue(undefined),
+    testReports: {},
+    openNewPool: vi.fn(),
+    handleSavePool: vi.fn().mockResolvedValue(undefined),
+    handleTestPool: vi.fn().mockResolvedValue(undefined),
+    handleResetPoolHealth: vi.fn().mockResolvedValue(undefined),
+    handleProbePoolRoles: vi.fn().mockResolvedValue(undefined),
+    toggleMember: vi.fn(),
+    authModalState: null,
+    setAuthModalState: vi.fn(),
+    handleOpenAuthModal: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('PoolListSection', () => {
+  it('renders empty state and triggers openNewPool on CTA click', async () => {
+    const user = userEvent.setup();
+    const ctrl = createMockController({ pools: [] });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    expect(screen.getByText('暂未配置号池分组')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /创建第一个号池/ }));
+    expect(ctrl.openNewPool).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders pool header summary, bound drive badge, member rows, and collapse state', async () => {
+    const user = userEvent.setup();
+    const sa = makeAccount({
+      id: 'sa-1',
+      name: 'SA Worker 1',
+      email: 'sa-1@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      qps_limit: 8,
+    });
+    const oauth = makeAccount({
+      id: 'oa-1',
+      name: 'OAuth Main',
+      email: 'owner@example.com',
+      auth_type: 'oauth',
+      qps_limit: null,
+    });
+    const pool = makePool({
+      id: 'pool-1',
+      name: '主力号池',
+      description: '用于大盘并发拉树',
+      account_ids: ['sa-1', 'oa-1'],
+      strategy: 'least_inflight',
+      cooldown_base_secs: 30,
+    });
+    const drive = makeDrive({
+      drive_id: 'drv-1',
+      drive_name: 'Movies Drive',
+      pool_id: 'pool-1',
+      total_nodes: 120_000,
+    });
+    const healthMap = new Map<string, AccountHealthSnapshot>([
+      [
+        'sa-1',
+        {
+          account_id: 'sa-1',
+          status: 'healthy',
+          inflight: 3,
+          total_requests: 150,
+          total_errors: 0,
+          avg_latency_ms: 85,
+          consecutive_failures: 0,
+          cooldown_remaining_secs: 0,
+          denied_drives: [],
+        },
+      ],
+      [
+        'oa-1',
+        {
+          account_id: 'oa-1',
+          status: 'cooling',
+          inflight: 0,
+          total_requests: 40,
+          total_errors: 2,
+          avg_latency_ms: 210,
+          consecutive_failures: 1,
+          cooldown_remaining_secs: 18,
+          denied_drives: [],
+        },
+      ],
+    ]);
+
+    const ctrl = createMockController({
+      accounts: [sa, oauth],
+      pools: [pool],
+      drives: [drive],
+      healthMap,
+    });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    const collapseBtn = screen.getByRole('button', { name: '主力号池' });
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('最小并发 + 健康度优先')).toBeInTheDocument();
+    expect(screen.getByText(/可用 1\/2 · 冷却基准 30s/)).toBeInTheDocument();
+    expect(screen.getByText(/已绑 1 盘/)).toBeInTheDocument();
+    expect(screen.getByText('用于大盘并发拉树')).toBeInTheDocument();
+
+    // Member table content
+    expect(screen.getByText('SA Worker 1')).toBeInTheDocument();
+    expect(screen.getByText('8 QPS')).toBeInTheDocument();
+    expect(screen.getByText('OAuth Main')).toBeInTheDocument();
+    expect(screen.getByText('全局 QPS')).toBeInTheDocument();
+    expect(screen.getByText('冷却中 18s')).toBeInTheDocument();
+    expect(screen.getByText('2 错')).toBeInTheDocument();
+
+    await user.click(collapseBtn);
+    expect(ctrl.togglePoolCollapsed).toHaveBeenCalledWith('pool-1');
+  });
+
+  it('shows collapsed indicator and hides description when pool is collapsed', () => {
+    const pool = makePool({
+      id: 'pool-1',
+      name: '折叠池',
+      description: '展开时才显示',
+      account_ids: [],
+    });
+    const ctrl = createMockController({
+      pools: [pool],
+      collapsedPools: { 'pool-1': true },
+    });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    expect(screen.getByRole('button', { name: '折叠池' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(screen.getByText('已折叠')).toBeInTheDocument();
+    expect(screen.queryByText('展开时才显示')).not.toBeInTheDocument();
+  });
+
+  it('handles drive role selector change and displays writability status variants', async () => {
+    const user = userEvent.setup();
+    const sa1 = makeAccount({ id: 'sa-1', read_only_lock: false });
+    const sa2 = makeAccount({ id: 'sa-2', read_only_lock: true });
+    const pool = makePool({ id: 'pool-1', account_ids: ['sa-1', 'sa-2'] });
+    const d1 = makeDrive({ drive_id: 'd1', drive_name: 'Drive A', pool_id: 'pool-1' });
+    const d2 = makeDrive({ drive_id: 'd2', drive_name: 'Drive B', pool_id: 'pool-1' });
+    const roleMap = new Map<string, AccountDriveRole>([
+      [
+        'sa-1::d1',
+        {
+          account_id: 'sa-1',
+          drive_id: 'd1',
+          role: 'content_manager',
+          can_read: true,
+          can_upload: true,
+          can_trash_move: true,
+          error: '',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      [
+        'sa-2::d1',
+        {
+          account_id: 'sa-2',
+          drive_id: 'd1',
+          role: 'viewer',
+          can_read: true,
+          can_upload: false,
+          can_trash_move: false,
+          error: '',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      [
+        'sa-2::d2',
+        {
+          account_id: 'sa-2',
+          drive_id: 'd2',
+          role: 'content_manager',
+          can_read: true,
+          can_upload: true,
+          can_trash_move: true,
+          error: '',
+          checked_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    ]);
+
+    const ctrl = createMockController({
+      accounts: [sa1, sa2],
+      pools: [pool],
+      drives: [d1, d2],
+      roleMap,
+    });
+
+    const { rerender } = render(<PoolListSection ctrl={ctrl} />);
+
+    expect(
+      screen.getByText(/1 个可写账号就绪（支持拉树 \/ 拉元数据 \/ 云端去重与回传）/)
+    ).toBeInTheDocument();
+
+    const select = screen.getByRole('combobox');
+    await user.selectOptions(select, 'd2');
+    expect(ctrl.setSelectedRoleDriveByPool).toHaveBeenCalledTimes(1);
+    const updater = vi.mocked(ctrl.setSelectedRoleDriveByPool).mock.calls[0][0];
+    expect(typeof updater === 'function' ? updater({}) : updater).toEqual({ 'pool-1': 'd2' });
+
+    // Re-render with d2 selected -> cloudWritableLocked state
+    const lockedCtrl = createMockController({
+      accounts: [sa1, sa2],
+      pools: [pool],
+      drives: [d1, d2],
+      roleMap,
+      selectedRoleDriveByPool: { 'pool-1': 'd2' },
+    });
+    rerender(<PoolListSection ctrl={lockedCtrl} />);
+    expect(screen.getByText(/有 1 个云端内容管理员，但均开启了本地只读锁/)).toBeInTheDocument();
+  });
+
+  it('renders recent test report banner when testReports has an entry for the pool', () => {
+    const sa = makeAccount({ id: 'sa-1', name: 'SA-1' });
+    const pool = makePool({ id: 'pool-1', account_ids: ['sa-1'] });
+    const ctrl = createMockController({
+      accounts: [sa],
+      pools: [pool],
+      testReports: {
+        'pool-1': {
+          total: 2,
+          ok_count: 1,
+          results: [
+            {
+              account_id: 'sa-1',
+              name: 'SA-1',
+              email: 'sa-1@example.com',
+              ok: true,
+              latency_ms: 120,
+              message: 'token ok',
+            },
+            {
+              account_id: 'sa-2',
+              name: 'SA-2',
+              email: 'sa-2@example.com',
+              ok: false,
+              latency_ms: 450,
+              message: 'invalid_grant',
+            },
+          ],
+        },
+      },
+    });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    expect(screen.getByText('最近测活结果：正常 1 / 2')).toBeInTheDocument();
+    expect(screen.getByText('120ms')).toBeInTheDocument();
+    expect(screen.getByText('450ms')).toBeInTheDocument();
+    expect(screen.getByTitle('invalid_grant')).toBeInTheDocument();
+  });
+
+  it('wires all header action buttons and respects disabled conditions', async () => {
+    const user = userEvent.setup();
+    const sa = makeAccount({ id: 'sa-1' });
+    const pool = makePool({ id: 'pool-1', name: 'Action Pool', account_ids: ['sa-1'] });
+    const drive = makeDrive({ drive_id: 'd1', pool_id: 'pool-1' });
+    const ctrl = createMockController({
+      accounts: [sa],
+      pools: [pool],
+      drives: [drive],
+    });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    await user.click(screen.getByRole('button', { name: /检测网盘权限/ }));
+    expect(ctrl.handleProbePoolRoles).toHaveBeenCalledWith(pool);
+
+    await user.click(screen.getByRole('button', { name: /授权与清理/ }));
+    expect(ctrl.handleOpenAuthModal).toHaveBeenCalledWith(pool, 'grant');
+
+    await user.click(screen.getByRole('button', { name: /复制 SA 邮箱/ }));
+    expect(ctrl.handleOpenCopyEmails).toHaveBeenCalledWith(pool);
+
+    await user.click(screen.getByRole('button', { name: /批量测活/ }));
+    expect(ctrl.handleTestPool).toHaveBeenCalledWith('pool-1');
+
+    await user.click(screen.getByRole('button', { name: /清理无效号/ }));
+    expect(ctrl.setAuditingPool).toHaveBeenCalledWith(pool);
+
+    await user.click(screen.getByRole('button', { name: /重置冷却/ }));
+    expect(ctrl.handleResetPoolHealth).toHaveBeenCalledWith(pool);
+
+    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    expect(ctrl.setEditingPool).toHaveBeenCalledWith({
+      id: pool.id,
+      name: pool.name,
+      description: pool.description,
+      account_ids: ['sa-1'],
+      strategy: pool.strategy,
+      cooldown_base_secs: pool.cooldown_base_secs,
+    });
+
+    await user.click(screen.getByTitle('删除号池（可选同步删除本地 SA 或前往全链路云端清理）'));
+    expect(ctrl.setDeletingPool).toHaveBeenCalledWith(pool);
+    expect(ctrl.setDeletePoolIncludeLocalSas).toHaveBeenCalledWith(false);
+  });
+
+  it('keeps 清理无效号 enabled for dangling account_ids while disabling member-dependent actions', () => {
+    const pool = makePool({ id: 'pool-dangling', account_ids: ['deleted-acc-id'] });
+    const ctrl = createMockController({
+      accounts: [],
+      pools: [pool],
+      drives: [makeDrive()],
+    });
+
+    render(<PoolListSection ctrl={ctrl} />);
+
+    const table = screen.getByRole('table');
+    expect(
+      within(table).getByText('该号池尚未勾选成员账号，请点击「编辑」添加')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /检测网盘权限/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /授权与清理/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /复制 SA 邮箱/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /批量测活/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /清理无效号/ })).toBeEnabled();
+  });
+});

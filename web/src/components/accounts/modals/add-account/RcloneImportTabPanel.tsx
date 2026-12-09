@@ -1,0 +1,60 @@
+import { FieldTextarea, FormRow, Switch, btnPrimaryCls, textareaCls } from '../../../UiPrimitives';
+
+interface RcloneImportTabPanelProps {
+  rcloneConf: string;
+  onRcloneConfChange: (value: string) => void;
+  rcloneReadonly: boolean;
+  onRcloneReadonlyChange: (value: boolean) => void;
+  rcloneAutoDrives: boolean;
+  onRcloneAutoDrivesChange: (value: boolean) => void;
+  isBusy: boolean;
+  onSubmit: () => void;
+}
+
+export function RcloneImportTabPanel({
+  rcloneConf,
+  onRcloneConfChange,
+  rcloneReadonly,
+  onRcloneReadonlyChange,
+  rcloneAutoDrives,
+  onRcloneAutoDrivesChange,
+  isBusy,
+  onSubmit,
+}: RcloneImportTabPanelProps) {
+  return (
+    <div className="space-y-3">
+      <FormRow
+        label="配置内容"
+        required
+        tip="支持粘贴完整 rclone.conf，自动提取密钥、Token 与共享盘"
+      >
+        <FieldTextarea
+          rows={6}
+          value={rcloneConf}
+          onChange={(e) => onRcloneConfChange(e.target.value)}
+          placeholder={`[gd]\ntype = drive\nclient_id = ...\nclient_secret = ...\ntoken = {"refresh_token":"..."}\nteam_drive = 0A...`}
+          className={`${textareaCls} font-mono text-xs`}
+        />
+      </FormRow>
+      <FormRow label="导入选项" group>
+        <div className="flex flex-wrap gap-6 pt-1">
+          <Switch
+            checked={rcloneReadonly}
+            onChange={onRcloneReadonlyChange}
+            label="启用只读安全锁"
+          />
+          <Switch
+            checked={rcloneAutoDrives}
+            onChange={onRcloneAutoDrivesChange}
+            label="自动添加配置的 team_drive"
+          />
+        </div>
+      </FormRow>
+      <div className="flex justify-end pt-2">
+        <button type="button" disabled={isBusy} onClick={onSubmit} className={btnPrimaryCls}>
+          解析并导入
+        </button>
+      </div>
+    </div>
+  );
+}
