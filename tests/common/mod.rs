@@ -420,7 +420,8 @@ impl TestHarness {
         let gdrive = GoogleDriveHub::new_with_base_urls("", 100.0, &mock.base_url, &mock.base_url)
             .expect("create GoogleDriveHub");
         let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
-        let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher);
+        let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher)
+            .with_internal_event_sink(strmflow::workflow_internal_event_sink());
 
         Self {
             temp_dir,

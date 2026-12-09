@@ -141,8 +141,6 @@ pub(crate) async fn exec_http_request(
     if url.is_empty() {
         bail!("未配置 HTTP 请求 URL");
     }
-    coord.dispatcher.validate_outbound_url(url)?;
-
     let method = cfg
         .get("method")
         .and_then(|v| v.as_str())
@@ -150,29 +148,20 @@ pub(crate) async fn exec_http_request(
         .to_uppercase();
     let raw_body = cfg.get("body").and_then(|v| v.as_str()).unwrap_or("");
     let rendered_body = render_template(raw_body, wf_name, trigger_source, ctx);
-    let client = &coord.dispatcher.lan_client;
-    let mut req = match method.as_str() {
-        "GET" => client.get(url),
-        "PUT" => client.put(url),
-        "DELETE" => client.delete(url),
-        _ => client.post(url),
-    };
-    if let Some(hdrs) = cfg.get("headers").and_then(|v| v.as_object()) {
-        for (k, v) in hdrs {
-            if let Some(vs) = v.as_str() {
-                req = req.header(k.as_str(), vs);
-            }
-        }
-    }
-    if method != "GET" && !rendered_body.trim().is_empty() {
-        req = req
-            .header("Content-Type", "application/json")
-            .body(rendered_body);
-    }
+    let headers: Vec<(&str, &str)> = cfg
+        .get("headers")
+        .and_then(|v| v.as_object())
+        .map(|hdrs| {
+            hdrs.iter()
+                .filter_map(|(k, v)| v.as_str().map(|vs| (k.as_str(), vs)))
+                .collect()
+        })
+        .unwrap_or_default();
 
-    let resp = req.send().await?;
-    let code = resp.status();
-    let txt = resp.text().await.unwrap_or_default();
+    let (code, txt) = coord
+        .dispatcher
+        .send_workflow_http_request(&method, url, &headers, Some(rendered_body))
+        .await?;
     if !code.is_success() {
         tracing::warn!(
             method = %method,

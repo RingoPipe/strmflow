@@ -30,6 +30,7 @@ import { api, isAbortError } from '../api';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useOverview } from '../stores/overviewStore';
 import { getErrorMessage } from '../utils/error';
+import { formatBytes as formatBytesBase, formatShortTime } from '../utils/format';
 import {
   Panel,
   Skeleton,
@@ -42,31 +43,7 @@ import {
 } from './UiPrimitives';
 
 function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let n = bytes;
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n >= 100 ? n.toFixed(0) : n.toFixed(1)} ${units[i]}`;
-}
-
-function formatShortTime(ts: string): string {
-  try {
-    const d = new Date(ts);
-    const now = Date.now();
-    const diffSec = Math.max(0, Math.floor((now - d.getTime()) / 1000));
-    if (diffSec < 60) return '刚刚';
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(
-      d.getHours(),
-    ).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  } catch {
-    return ts;
-  }
+  return formatBytesBase(bytes, { emptyLabel: '', style: 'dashboard' });
 }
 
 function PosterThumb({

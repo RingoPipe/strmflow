@@ -1,14 +1,11 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
-import { api, isAbortError } from '../../../api';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import type { FmEntry } from '../../../types';
 import { useDragDropController } from './useDragDropController';
 import { useFilePaneActions } from './useFilePaneActions';
-import type {
-  ContextMenuState,
-  FilePaneProps,
-  SortKey,
-} from '../fileManagerTypes';
-import { getErrorMessage } from '../../../utils/error';
+import { useFilePaneKeyboard } from './useFilePaneKeyboard';
+import { useFilePaneLoader } from './useFilePaneLoader';
+import { useFilePaneSelection } from './useFilePaneSelection';
+import type { FilePaneProps, SortKey } from '../fileManagerTypes';
 
 export const FILE_NAME_COLLATOR = new Intl.Collator('zh-Hans-CN', {
   numeric: true,
@@ -68,50 +65,10 @@ export function useFilePaneState(props: FilePaneProps) {
     }
   }, [media, selectedMediumId, initialMediumId]);
 
-  const [listing, setListing] = useState<FmListResp | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [initializingRoot, setInitializingRoot] = useState(false);
-  const [liveMode, setLiveMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const selectedIdsRef = useRef<Set<string>>(selectedIds);
-  selectedIdsRef.current = selectedIds;
-  const anchorIdxRef = useRef<number | null>(null);
-  const loadDirAbortRef = useRef<AbortController | null>(null);
-  const searchAbortRef = useRef<AbortController | null>(null);
-
-  const isMissingRoot = Boolean(
-    activeMedium && activeMedium.medium === 'local' && activeMedium.exists === false
-  );
-
-  useEffect(() => {
-    return () => {
-      loadDirAbortRef.current?.abort();
-      searchAbortRef.current?.abort();
-    };
-  }, []);
-
-  const [searchMode, setSearchMode] = useState<'local' | 'global'>('local');
-  const [searchInput, setSearchInput] = useState('');
-  const deferredSearchInput = useDeferredValue(searchInput);
   const [kindFilter, setKindFilter] = useState('all');
-  const [globalResults, setGlobalResults] = useState<{
-    query: string;
-    truncated: boolean;
-    entries: FmEntry[];
-  } | null>(null);
-  const [searchingGlobal, setSearchingGlobal] = useState(false);
-
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortAsc, setSortAsc] = useState(true);
-
   const [editingPath, setEditingPath] = useState(false);
-  const [pathDraft, setPathDraft] = useState('');
-
-  // Context menu & Drag-over visuals
-  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
-  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
-  const ctxMenuTriggerRef = useRef<HTMLElement | null>(null);
 
   // Modals state
   const [showMkdir, setShowMkdir] = useState(false);
@@ -141,194 +98,26 @@ export function useFilePaneState(props: FilePaneProps) {
       showLocalOrganize
   );
 
-  // Clear drop highlight whenever drag finishes globally
-
-
-  const closeContextMenu = useCallback((restoreFocus = false) => {
-    setCtxMenu(null);
-    const trigger = ctxMenuTriggerRef.current;
-    ctxMenuTriggerRef.current = null;
-    if (restoreFocus && trigger && trigger.isConnected) {
-      trigger.focus();
-    }
+  const resetSelectionRef = useRef<() => void>(() => {});
+  const onResetSelection = useCallback(() => {
+    resetSelectionRef.current();
   }, []);
 
-  // Dismiss context menu on scroll (Radix DropdownMenu handles focus, outside click, and Escape)
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const onScroll = () => closeContextMenu(false);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [ctxMenu, closeContextMenu]);
+  const loader = useFilePaneLoader({
+    activeMedium,
+    reloadSignal,
+    kindFilter,
+    onLocationChange,
+    onMediaChanged,
+    notify,
+    onResetSelection,
+  });
 
-  const loadDirectory = useCallback(
-    async (
-      m: FmStorageMedium,
-      opts?: { path?: string; folderId?: string; live?: boolean }
-    ) => {
-      loadDirAbortRef.current?.abort();
-      setGlobalResults(null);
-      setSelectedIds(new Set());
-      anchorIdxRef.current = null;
-
-      if (m.medium === 'local' && m.exists === false) {
-        loadDirAbortRef.current = null;
-        setListing(null);
-        setError('');
-        setLoading(false);
-        setPathDraft(m.root_path);
-        onLocationChange(null);
-        return;
-      }
-
-      const ctrl = new AbortController();
-      loadDirAbortRef.current = ctrl;
-      setLoading(true);
-      setError('');
-      try {
-        const useLive = m.medium === 'gdrive' ? Boolean(opts?.live ?? liveMode) : false;
-        const resp = await api.fmList(
-          {
-            medium: m.medium,
-            drive_id: m.drive_id,
-            path: m.medium === 'local' ? opts?.path ?? m.root_path : '',
-            folder_id: m.medium === 'gdrive' ? opts?.folderId ?? '' : '',
-            live: useLive,
-          },
-          { signal: ctrl.signal }
-        );
-        if (loadDirAbortRef.current !== ctrl) return;
-        setListing(resp);
-        setPathDraft(resp.current_path);
-        onLocationChange({
-          mediumId: m.id,
-          medium: m.medium,
-          driveId: m.drive_id,
-          path: resp.current_path,
-          folderId: resp.current_id,
-          readOnly: resp.read_only,
-        });
-      } catch (e: unknown) {
-        if (isAbortError(e)) return;
-        if (loadDirAbortRef.current === ctrl) {
-          setError(getErrorMessage(e, '加载目录失败'));
-        }
-      } finally {
-        if (loadDirAbortRef.current === ctrl) {
-          setLoading(false);
-        }
-      }
-    },
-    [liveMode, onLocationChange]
-  );
-
-  // Reload when active medium switches or its existence changes
-  useEffect(() => {
-    if (activeMedium) {
-      setLiveMode(false);
-      setSearchInput('');
-      setSearchMode('local');
-      setGlobalResults(null);
-      void loadDirectory(activeMedium, {
-        path: activeMedium.medium === 'local' ? activeMedium.root_path : '',
-        folderId: '',
-        live: false,
-      });
-    }
-  }, [activeMedium?.id, activeMedium?.exists]);
-
-  // Reload when signaled by peer/self transfer
-  useEffect(() => {
-    if (reloadSignal > 0 && activeMedium && listing) {
-      void loadDirectory(activeMedium, {
-        path: listing.current_path,
-        folderId: listing.current_id,
-        live: false,
-      });
-    }
-  }, [reloadSignal]);
-
-  const refreshCurrent = useCallback(
-    async (forceLive = false) => {
-      if (!activeMedium) return;
-      if (activeMedium.medium === 'local' && activeMedium.exists === false) {
-        await onMediaChanged();
-        return;
-      }
-      await loadDirectory(activeMedium, {
-        path: listing?.current_path || activeMedium.root_path,
-        folderId: listing?.current_id || '',
-        live: forceLive || liveMode,
-      });
-      if (forceLive) {
-        notify('info', '已通过 Google Drive API 实时同步当前目录');
-      }
-    },
-    [activeMedium, listing, liveMode, loadDirectory, onMediaChanged, notify]
-  );
-
-  const handleInitMissingRoot = useCallback(async () => {
-    if (!activeMedium || activeMedium.medium !== 'local') return;
-    setInitializingRoot(true);
-    try {
-      await api.fmInitRoot(activeMedium.root_path);
-      notify('success', `已创建本地目录：${activeMedium.root_path}`);
-      await onMediaChanged();
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '初始化本地目录失败'));
-    } finally {
-      setInitializingRoot(false);
-    }
-  }, [activeMedium, notify, onMediaChanged]);
-
-  const handleGlobalSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!activeMedium || isMissingRoot) return;
-    const q = searchInput.trim();
-    if (!q) {
-      searchAbortRef.current?.abort();
-      setGlobalResults(null);
-      return;
-    }
-    searchAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    searchAbortRef.current = ctrl;
-    setSearchingGlobal(true);
-    setSelectedIds(new Set());
-    anchorIdxRef.current = null;
-    try {
-      const res = await api.fmSearch(
-        {
-          medium: activeMedium.medium,
-          drive_id: activeMedium.drive_id,
-          root_path: listing?.current_path || activeMedium.root_path,
-          q,
-          kind: kindFilter,
-          limit: 200,
-        },
-        { signal: ctrl.signal }
-      );
-      if (searchAbortRef.current !== ctrl) return;
-      setGlobalResults({
-        query: res.query,
-        truncated: res.truncated,
-        entries: res.entries,
-      });
-    } catch (err: unknown) {
-      if (isAbortError(err)) return;
-      notify('error', getErrorMessage(err, '全局搜索失败'));
-    } finally {
-      if (searchAbortRef.current === ctrl) {
-        setSearchingGlobal(false);
-      }
-    }
-  };
+  const deferredSearchInput = useDeferredValue(loader.searchInput);
 
   const displayedEntries = useMemo(() => {
-    const raw = globalResults ? globalResults.entries : listing?.entries || [];
-    const q = !globalResults && searchMode === 'local' ? deferredSearchInput.trim().toLowerCase() : '';
+    const raw = loader.globalResults ? loader.globalResults.entries : loader.listing?.entries || [];
+    const q = !loader.globalResults && loader.searchMode === 'local' ? deferredSearchInput.trim().toLowerCase() : '';
     const filtered = raw.filter((it) => {
       if (kindFilter !== 'all' && it.media_kind !== kindFilter) return false;
       if (q && !it.name.toLowerCase().includes(q) && !it.path.toLowerCase().includes(q)) {
@@ -337,7 +126,7 @@ export function useFilePaneState(props: FilePaneProps) {
       return true;
     });
     return [...filtered].sort((a, b) => compareFmEntries(a, b, sortKey, sortAsc));
-  }, [globalResults, listing, searchMode, deferredSearchInput, kindFilter, sortKey, sortAsc]);
+  }, [loader.globalResults, loader.listing, loader.searchMode, deferredSearchInput, kindFilter, sortKey, sortAsc]);
 
   const displayedEntriesRef = useRef<FmEntry[]>(displayedEntries);
   displayedEntriesRef.current = displayedEntries;
@@ -356,12 +145,23 @@ export function useFilePaneState(props: FilePaneProps) {
     };
   }, [displayedEntries]);
 
+  const selection = useFilePaneSelection({
+    displayedEntries,
+    displayedEntriesRef,
+    onActivatePane,
+  });
+
+  resetSelectionRef.current = () => {
+    selection.setSelectedIds(new Set());
+    selection.anchorIdxRef.current = null;
+  };
+
   const selectedItems = useMemo(
-    () => displayedEntries.filter((e) => selectedIds.has(e.id)),
-    [displayedEntries, selectedIds]
+    () => displayedEntries.filter((e) => selection.selectedIds.has(e.id)),
+    [displayedEntries, selection.selectedIds]
   );
 
-  const readOnly = Boolean(listing?.read_only || activeMedium?.read_only);
+  const readOnly = Boolean(loader.listing?.read_only || activeMedium?.read_only);
   const isGdrive = activeMedium?.medium === 'gdrive';
 
   const toggleSort = (key: SortKey) => {
@@ -372,63 +172,6 @@ export function useFilePaneState(props: FilePaneProps) {
     }
   };
 
-  const toggleSelectAll = useCallback(() => {
-    if (selectedIds.size === displayedEntries.length && displayedEntries.length > 0) {
-      setSelectedIds(new Set());
-      anchorIdxRef.current = null;
-    } else {
-      setSelectedIds(new Set(displayedEntries.map((e) => e.id)));
-      anchorIdxRef.current = displayedEntries.length > 0 ? 0 : null;
-    }
-  }, [displayedEntries, selectedIds.size]);
-
-  // Windows Explorer style row selection (Click / Ctrl+Click / Shift+Click)
-  const handleRowSelect = useCallback(
-    (
-      idx: number,
-      entry: FmEntry,
-      ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
-      fromCheckbox = false
-    ) => {
-      onActivatePane();
-      const isCtrl = ev.ctrlKey || ev.metaKey;
-      const isShift = ev.shiftKey;
-      const currentEntries = displayedEntriesRef.current;
-
-      if (isShift && anchorIdxRef.current !== null && currentEntries.length > 0) {
-        const start = Math.min(anchorIdxRef.current, idx);
-        const end = Math.max(anchorIdxRef.current, idx);
-        const rangeIds = currentEntries.slice(start, end + 1).map((e) => e.id);
-        if (isCtrl || fromCheckbox) {
-          setSelectedIds((prev) => {
-            const next = new Set(prev);
-            rangeIds.forEach((id) => next.add(id));
-            return next;
-          });
-        } else {
-          setSelectedIds(new Set(rangeIds));
-        }
-        return;
-      }
-
-      if (isCtrl || fromCheckbox) {
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          if (next.has(entry.id)) next.delete(entry.id);
-          else next.add(entry.id);
-          return next;
-        });
-        anchorIdxRef.current = idx;
-        return;
-      }
-
-      // Plain left-click on row: select single item & update anchor
-      setSelectedIds(new Set([entry.id]));
-      anchorIdxRef.current = idx;
-    },
-    [onActivatePane]
-  );
-
   const handleStartRename = useCallback((entry: FmEntry) => {
     setRenameTarget(entry);
     setRenameDraft(entry.name);
@@ -438,7 +181,7 @@ export function useFilePaneState(props: FilePaneProps) {
     (entry: FmEntry) => {
       if (!activeMedium) return;
       if (entry.is_dir) {
-        void loadDirectory(activeMedium, {
+        void loader.loadDirectory(activeMedium, {
           path: entry.path,
           folderId: entry.id,
         });
@@ -446,13 +189,13 @@ export function useFilePaneState(props: FilePaneProps) {
         setPreviewTarget(entry);
       }
     },
-    [activeMedium, loadDirectory]
+    [activeMedium, loader.loadDirectory]
   );
 
   const handleGoParent = () => {
-    if (!activeMedium || !listing || listing.breadcrumbs.length <= 1) return;
-    const parent = listing.breadcrumbs[listing.breadcrumbs.length - 2];
-    void loadDirectory(activeMedium, {
+    if (!activeMedium || !loader.listing || loader.listing.breadcrumbs.length <= 1) return;
+    const parent = loader.listing.breadcrumbs[loader.listing.breadcrumbs.length - 2];
+    void loader.loadDirectory(activeMedium, {
       path: parent.path,
       folderId: parent.id,
     });
@@ -469,7 +212,7 @@ export function useFilePaneState(props: FilePaneProps) {
     handleCopyPath,
   } = useFilePaneActions({
     activeMedium,
-    listing,
+    listing: loader.listing,
     selectedItems,
     mkdirName,
     setMkdirName,
@@ -480,137 +223,40 @@ export function useFilePaneState(props: FilePaneProps) {
     setRenameTarget,
     setRenameBusy,
     setBusyAction,
-    refreshCurrent,
+    refreshCurrent: loader.refreshCurrent,
     onAnyPaneShouldReload,
     onMediaChanged,
     notify,
   });
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    if (!isActivePane || anyModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        (tag === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox')
-      ) {
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-        e.preventDefault();
-        setSelectedIds(new Set(displayedEntries.map((x) => x.id)));
-        anchorIdxRef.current = displayedEntries.length > 0 ? 0 : null;
-      } else if (e.key === 'F2' && !readOnly && selectedItems.length === 1) {
-        e.preventDefault();
-        setRenameTarget(selectedItems[0]);
-        setRenameDraft(selectedItems[0].name);
-      } else if (e.key === 'Delete' && !readOnly && selectedItems.length > 0 && !busyAction) {
-        e.preventDefault();
-        void handleDelete(selectedItems);
-      } else if (e.key === 'Escape') {
-        if (ctxMenu) closeContextMenu(true);
-        else if (selectedIds.size > 0) {
-          setSelectedIds(new Set());
-          anchorIdxRef.current = null;
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
+  useFilePaneKeyboard({
     isActivePane,
     anyModalOpen,
     displayedEntries,
     readOnly,
     selectedItems,
-    selectedIds.size,
+    selectedIdsSize: selection.selectedIds.size,
     busyAction,
-    ctxMenu,
-    closeContextMenu,
+    ctxMenu: selection.ctxMenu,
+    anchorIdxRef: selection.anchorIdxRef,
+    setSelectedIds: selection.setSelectedIds,
+    setRenameTarget,
+    setRenameDraft,
+    closeContextMenu: selection.closeContextMenu,
     handleDelete,
-  ]);
-
-  // Context menu openers
-  const openRowContextMenu = useCallback(
-    (e: React.MouseEvent, idx: number, entry: FmEntry) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onActivatePane();
-      if (!selectedIdsRef.current.has(entry.id)) {
-        setSelectedIds(new Set([entry.id]));
-        anchorIdxRef.current = idx;
-      }
-      ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
-      const estW = 216;
-      const estH = 340;
-      const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
-      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-      setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
-    },
-    [onActivatePane]
-  );
-
-  const openBlankContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      onActivatePane();
-      ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
-      const estW = 200;
-      const estH = 210;
-      const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
-      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-      setCtxMenu({ x, y, kind: 'blank' });
-    },
-    [onActivatePane]
-  );
-
-  const openRowContextMenuFromElement = useCallback(
-    (anchorEl: HTMLElement, idx: number, entry: FmEntry) => {
-      onActivatePane();
-      if (!selectedIdsRef.current.has(entry.id)) {
-        setSelectedIds(new Set([entry.id]));
-        anchorIdxRef.current = idx;
-      }
-      ctxMenuTriggerRef.current = anchorEl;
-      const rect = anchorEl.getBoundingClientRect();
-      const estW = 216;
-      const estH = 340;
-      const x = Math.max(8, Math.min(rect.right - estW, window.innerWidth - estW - 8));
-      const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - estH - 8));
-      setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
-    },
-    [onActivatePane]
-  );
-
-  const openBlankContextMenuFromElement = useCallback(
-    (anchorEl: HTMLElement) => {
-      onActivatePane();
-      ctxMenuTriggerRef.current = anchorEl;
-      const rect = anchorEl.getBoundingClientRect();
-      const estW = 200;
-      const estH = 210;
-      const x = Math.max(8, Math.min(rect.left + 16, window.innerWidth - estW - 8));
-      const y = Math.max(8, Math.min(rect.top + 16, window.innerHeight - estH - 8));
-      setCtxMenu({ x, y, kind: 'blank' });
-    },
-    [onActivatePane]
-  );
+  });
 
   const dnd = useDragDropController({
     paneId,
     onActivatePane,
     notify,
     activeMedium,
-    listing,
+    listing: loader.listing,
     readOnly,
     busyAction,
-    selectedIds,
-    setSelectedIds,
-    anchorIdxRef,
+    selectedIds: selection.selectedIds,
+    setSelectedIds: selection.setSelectedIds,
+    anchorIdxRef: selection.anchorIdxRef,
     selectedItems,
     dragPayload,
     onDragPayloadChange,
@@ -628,7 +274,7 @@ export function useFilePaneState(props: FilePaneProps) {
       !(
         peerLocation.medium === activeMedium?.medium &&
         peerLocation.driveId === activeMedium?.drive_id &&
-        peerLocation.path === listing?.current_path
+        peerLocation.path === loader.listing?.current_path
       )
   );
 
@@ -653,37 +299,15 @@ export function useFilePaneState(props: FilePaneProps) {
     selectedMediumId,
     setSelectedMediumId,
     activeMedium,
-    isMissingRoot,
-    initializingRoot,
-    handleInitMissingRoot,
-    listing,
-    loading,
-    error,
-    liveMode,
-    setLiveMode,
-    selectedIds,
-    setSelectedIds,
-    anchorIdxRef,
-    searchMode,
-    setSearchMode,
-    searchInput,
+    ...loader,
     deferredSearchInput,
-    setSearchInput,
     kindFilter,
     setKindFilter,
-    globalResults,
-    setGlobalResults,
-    searchingGlobal,
     sortKey,
     sortAsc,
     editingPath,
     setEditingPath,
-    pathDraft,
-    setPathDraft,
-    ctxMenu,
-    setCtxMenu,
-    closeContextMenu,
-    ctxMenuRef,
+    ...selection,
     showMkdir,
     setShowMkdir,
     mkdirName,
@@ -707,17 +331,12 @@ export function useFilePaneState(props: FilePaneProps) {
     showLocalOrganize,
     setShowLocalOrganize,
     busyAction,
-    loadDirectory,
-    refreshCurrent,
-    handleGlobalSearch,
     displayedEntries,
     entryCounts,
     selectedItems,
     readOnly,
     isGdrive,
     toggleSort,
-    toggleSelectAll,
-    handleRowSelect,
     handleStartRename,
     handleOpenEntry,
     handleGoParent,
@@ -728,10 +347,6 @@ export function useFilePaneState(props: FilePaneProps) {
     handleNotifyRefresh,
     handleRemoveCustomRoot,
     handleCopyPath,
-    openRowContextMenu,
-    openBlankContextMenu,
-    openRowContextMenuFromElement,
-    openBlankContextMenuFromElement,
     localMedia,
     mountMedia,
     gdriveMedia,
