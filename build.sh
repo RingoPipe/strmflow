@@ -2,11 +2,12 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "==> [1/3] Building StrmFlow SaaS Web UI..."
+echo "==> [1/3] Building & Testing StrmFlow SaaS Web UI..."
 cd "$ROOT_DIR/web"
 corepack enable >/dev/null 2>&1 || true
 pnpm install
 pnpm run build
+pnpm test
 
 echo "==> [2/3] Running Rust Unit Tests..."
 cd "$ROOT_DIR"
