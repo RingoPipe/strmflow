@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloudNode } from '../../types';
-import { api } from '../../api';
+import { api, isAbortError } from '../../api';
 
 export interface CloudTreeBreadcrumb {
   id: string;
@@ -15,14 +15,16 @@ export interface CloudTreeLoadResult<TNode = CloudNode> {
 export type CloudTreeNodeLoader<TNode = CloudNode> = (params: {
   rootId: string;
   folderId: string;
+  signal?: AbortSignal;
 }) => Promise<CloudTreeLoadResult<TNode>>;
 
 export const defaultCloudTreeLoader: CloudTreeNodeLoader<CloudNode> = async ({
   rootId,
   folderId,
+  signal,
 }) => {
   const targetParentId = folderId || rootId;
-  const res = await api.browseTree(rootId, targetParentId);
+  const res = await api.browseTree(rootId, targetParentId, { signal });
   return {
     currentPath: res.current_path,
     items: res.items,
@@ -51,10 +53,20 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const browse = useCallback(
     async (nextRootId: string, rootLabel: string, folderId = '', folderLabel = ''): Promise<boolean> => {
       if (!nextRootId) return false;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
       const reqId = ++requestSeqRef.current;
       setLoading(true);
       setRootId(nextRootId);
@@ -62,6 +74,7 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
         const res = await loaderRef.current({
           rootId: nextRootId,
           folderId: folderId || nextRootId,
+          signal: ctrl.signal,
         });
         if (reqId !== requestSeqRef.current) return false;
 
@@ -79,6 +92,7 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
         }
         return true;
       } catch (e: unknown) {
+        if (isAbortError(e)) return false;
         if (reqId === requestSeqRef.current) {
           const err = e instanceof Error ? e : new Error(String(e));
           onErrorRef.current?.(err);
@@ -94,6 +108,8 @@ export function useCloudTreeBrowser<TNode = CloudNode>({
   );
 
   const reset = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     requestSeqRef.current += 1;
     setCurrentPath('/');
     setBreadcrumbs([]);

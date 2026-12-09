@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
@@ -26,15 +26,14 @@ import type {
   WorkflowNodeRun,
   WorkflowRunRecord,
 } from '../types';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import {
-  NODE_H,
-  NODE_W,
   WORKFLOW_NODE_CATALOG,
   WorkflowCanvas,
   getNodeMeta,
   isTriggerNode,
 } from './WorkflowCanvas';
+import { autoLayoutGraph } from '../utils/workflowHelpers';
 import {
   Switch,
   btnDangerCls,
@@ -47,51 +46,6 @@ import {
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function autoLayoutGraph(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
-  if (nodes.length === 0) return nodes;
-  const inDeg: Record<string, number> = {};
-  const adj: Record<string, string[]> = {};
-  for (const n of nodes) {
-    inDeg[n.id] = 0;
-    adj[n.id] = [];
-  }
-  for (const e of edges) {
-    if (adj[e.source] && inDeg[e.target] !== undefined) {
-      adj[e.source].push(e.target);
-      inDeg[e.target]++;
-    }
-  }
-  const layer: Record<string, number> = {};
-  const q: string[] = nodes.filter((n) => inDeg[n.id] === 0).map((n) => n.id);
-  for (const id of q) layer[id] = 0;
-  let head = 0;
-  while (head < q.length) {
-    const u = q[head++];
-    for (const v of adj[u] || []) {
-      layer[v] = Math.max(layer[v] ?? 0, (layer[u] ?? 0) + 1);
-      inDeg[v]--;
-      if (inDeg[v] <= 0) q.push(v);
-    }
-  }
-  const buckets: Record<number, WorkflowNode[]> = {};
-  for (const n of nodes) {
-    const l = layer[n.id] ?? 0;
-    if (!buckets[l]) buckets[l] = [];
-    buckets[l].push(n);
-  }
-  const pos: Record<string, { x: number; y: number }> = {};
-  for (const [lStr, group] of Object.entries(buckets)) {
-    const l = Number(lStr);
-    group.forEach((n, idx) => {
-      pos[n.id] = {
-        x: 40 + l * (NODE_W + 84),
-        y: 50 + idx * (NODE_H + 46),
-      };
-    });
-  }
-  return nodes.map((n) => (pos[n.id] ? { ...n, x: pos[n.id].x, y: pos[n.id].y } : n));
 }
 
 function buildStarterTemplate(
@@ -223,6 +177,8 @@ export function WorkflowsPanel({
 
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
   const [activeRunId, setActiveRunId] = useState<string>('');
+  const runsAbortRef = useRef<AbortController | null>(null);
+  const workflowsAbortRef = useRef<AbortController | null>(null);
 
   const driveNameById = useMemo(
     () => Object.fromEntries(drives.map((d) => [d.drive_id, d.drive_name])),
@@ -234,23 +190,35 @@ export function WorkflowsPanel({
   );
 
   const loadRuns = useCallback(async (wfId: string) => {
+    runsAbortRef.current?.abort();
     if (!wfId) {
+      runsAbortRef.current = null;
       setRuns([]);
       return;
     }
+    const ctrl = new AbortController();
+    runsAbortRef.current = ctrl;
     try {
-      const list = await api.listWorkflowRuns(wfId);
+      const list = await api.listWorkflowRuns(wfId, { signal: ctrl.signal });
+      if (runsAbortRef.current !== ctrl) return;
       setRuns(list);
       setActiveRunId(list[0]?.id || '');
-    } catch {
-      setRuns([]);
+    } catch (e: unknown) {
+      if (isAbortError(e)) return;
+      if (runsAbortRef.current === ctrl) {
+        setRuns([]);
+      }
     }
   }, []);
 
   const loadWorkflows = useCallback(
     async (preferId?: string) => {
+      workflowsAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      workflowsAbortRef.current = ctrl;
       try {
-        const list = await api.listWorkflows();
+        const list = await api.listWorkflows({ signal: ctrl.signal });
+        if (workflowsAbortRef.current !== ctrl) return;
         setWorkflows(list);
         const target =
           list.find((w) => w.id === (preferId || activeId)) || list[0] || null;
@@ -258,13 +226,14 @@ export function WorkflowsPanel({
           setActiveId(target.id);
           setDraft(structuredClone(target));
           setDirty(false);
-          loadRuns(target.id);
+          void loadRuns(target.id);
         } else {
           setActiveId('');
           setDraft(null);
           setRuns([]);
         }
       } catch (e: any) {
+        if (isAbortError(e)) return;
         notify('error', e.message);
       }
     },
@@ -272,7 +241,11 @@ export function WorkflowsPanel({
   );
 
   useEffect(() => {
-    loadWorkflows();
+    void loadWorkflows();
+    return () => {
+      runsAbortRef.current?.abort();
+      workflowsAbortRef.current?.abort();
+    };
   }, []);
 
   const activeRun = useMemo(

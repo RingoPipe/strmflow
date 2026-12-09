@@ -1,0 +1,335 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { OAuthStudioPanel } from './OAuthStudioPanel';
+import { AccountPoolTab } from './AccountPoolTab';
+import { SaAutoProvisionTab } from './SaAutoProvisionTab';
+import { openMock } from '../test/setup';
+import {
+  installFetchRouter,
+  makeAccount,
+  makeConfig,
+  makeDrive,
+  makePool,
+} from '../test/fixtures';
+
+describe('OAuthStudioPanel authorization & rclone import flows', () => {
+  it('generates OAuth URL, exchanges callback code, and imports rclone.conf', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+
+    const calls = installFetchRouter({
+      'POST /api/oauth/url': () => ({
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
+        state: 'abc',
+      }),
+      'POST /api/oauth/exchange': () =>
+        makeAccount({ id: 'acc-new', name: 'New OAuth', email: 'new@example.com' }),
+      'POST /api/accounts/import-rclone': () => ({ accounts_added: 2, drives_added: 3 }),
+    });
+
+    render(
+      <OAuthStudioPanel
+        config={makeConfig()}
+        accounts={[makeAccount()]}
+        pools={[]}
+        accountHealth={[]}
+        accountDriveRoles={[]}
+        drives={[makeDrive()]}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    );
+
+    // Open Add Account modal
+    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
+
+    // Generate OAuth URL -> opens Google auth page in new window
+    await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
+    await waitFor(() => {
+      const urlCall = calls.find((c) => c.url === '/api/oauth/url');
+      expect(urlCall?.method).toBe('POST');
+      expect(urlCall?.body.custom_scopes).toContain(
+        'https://www.googleapis.com/auth/drive.readonly'
+      );
+    });
+    expect(openMock).toHaveBeenCalledWith(
+      'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
+      '_blank',
+      'noopener,noreferrer'
+    );
+
+    // Exchange callback URL / code
+    const codeInput = screen.getByPlaceholderText(/粘贴回调 URL/);
+    await user.type(codeInput, 'http://localhost:8686/api/oauth/callback?code=4/testcode');
+    await user.click(screen.getByRole('button', { name: '换取 Token' }));
+
+    await waitFor(() => {
+      const exCall = calls.find((c) => c.url === '/api/oauth/exchange');
+      expect(exCall?.body.code_or_url).toBe(
+        'http://localhost:8686/api/oauth/callback?code=4/testcode'
+      );
+    });
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+
+    // Reopen Add Account modal and switch to Rclone import tab
+    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
+    await user.click(screen.getByRole('button', { name: /导入 rclone\.conf/ }));
+    const confArea = screen.getByPlaceholderText(/\[gd\]/);
+    fireEvent.change(confArea, {
+      target: { value: '[gdrive]\ntype = drive\ntoken = {}' },
+    });
+    await user.click(screen.getByRole('button', { name: '解析并导入' }));
+
+    await waitFor(() => {
+      const rcCall = calls.find((c) => c.url === '/api/accounts/import-rclone');
+      expect(rcCall?.body.rclone_conf).toContain('[gdrive]');
+      expect(rcCall?.body.read_only_lock).toBe(true);
+      expect(rcCall?.body.auto_add_team_drives).toBe(true);
+    });
+    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
+  it('grants SA pool to drives and runs six-stage dry-run cleanup with stage payload verification', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+
+    const adminAcc = makeAccount({
+      id: 'acc-admin',
+      name: 'Drive Admin',
+      email: 'admin@example.com',
+      auth_type: 'oauth',
+      oauth_scopes:
+        'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/admin.directory.group',
+    });
+    const sa1 = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj-1.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      sa_project_id: 'proj-1',
+    });
+    const pool = makePool({ id: 'pool-1', name: 'Main SA Pool', account_ids: ['sa-1'] });
+    const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Team Media', is_team_drive: true });
+
+    const calls = installFetchRouter({
+      'GET /api/pools/pool-1/sa-emails': () => ({
+        emails: ['sf-sa-01@proj-1.iam.gserviceaccount.com'],
+        count: 1,
+      }),
+      'GET /api/sa-provision/free-groups': () => [],
+      'POST /api/sa-provision/run': () => ({
+        project_id: 'proj-1',
+        pool_id: 'pool-1',
+        auth_mode: 'direct_sa',
+        created_sa_count: 0,
+        created_sa_emails: [],
+        target_sa_emails: ['sf-sa-01@proj-1.iam.gserviceaccount.com'],
+        group_email: '',
+        group_members_added: 0,
+        group_members_skipped: 0,
+        drive_perms_created: 1,
+        drive_perms_updated: 0,
+        drive_perms_skipped: 0,
+        cancelled: false,
+        duration_ms: 120,
+        steps: [],
+        errors: [],
+      }),
+      'POST /api/sa-provision/cleanup': (req) => ({
+        dry_run: req.body.dry_run,
+        cancelled: false,
+        duration_ms: 85,
+        total_matched: 1,
+        total_executed: 0,
+        drive_matched: 1,
+        drive_revoked: 0,
+        drive_items: [],
+        is_free_google_group: false,
+        free_group_manage_url: '',
+        org_group_email: '',
+        org_group_members_matched: 0,
+        org_group_members_removed: 0,
+        org_group_members: [],
+        org_group_will_delete: false,
+        org_group_deleted: false,
+        gcp_sas_matched: 0,
+        gcp_sas_deleted: 0,
+        gcp_sas: [],
+        local_sas_matched: 0,
+        local_sas_deleted: 0,
+        local_sas: [],
+        pool_will_delete: false,
+        pool_deleted: false,
+        unbound_drives: [],
+        steps: [{ stage: 'drive_perms', ok: true, message: '[预演] 将收回 1 条共享盘权限' }],
+        errors: [],
+      }),
+    });
+
+    render(
+      <AccountPoolTab
+        accounts={[adminAcc, sa1]}
+        pools={[pool]}
+        healthList={[]}
+        driveRoles={[]}
+        drives={[drive]}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    );
+
+    // Open Pool Auth & Cleanup modal
+    await user.click(screen.getByRole('button', { name: /授权与清理/ }));
+
+    // Switch to direct SA mode, select admin account, and run grant
+    await user.click(screen.getByRole('button', { name: /模式 3 · 管理员直加 SA/ }));
+    const selects = screen.getAllByRole('combobox');
+    await user.selectOptions(selects[0], 'acc-admin');
+
+    await user.click(screen.getByRole('button', { name: '执行授权' }));
+    await waitFor(() => {
+      const grantCall = calls.find((c) => c.url === '/api/sa-provision/run');
+      expect(grantCall?.body).toMatchObject({
+        generate_sas: false,
+        pool_id: 'pool-1',
+        auth_mode: 'direct_sa',
+        drive_admin_account_id: 'acc-admin',
+        drive_ids: ['drv-1'],
+      });
+    });
+
+    // Switch to Cleanup tab and run 6-stage dry-run preview
+    await user.click(screen.getByRole('button', { name: /全链路安全清理/ }));
+    expect(screen.getByText(/阶段 1 · 收回共享盘权限/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Dry-Run 预览/ }));
+    await waitFor(() => {
+      const cleanCall = calls.find((c) => c.url === '/api/sa-provision/cleanup');
+      expect(cleanCall?.body).toMatchObject({
+        pool_id: 'pool-1',
+        dry_run: true,
+        revoke_drive_permissions: true,
+        drive_admin_account_id: 'acc-admin',
+        drive_ids: ['drv-1'],
+      });
+    });
+    expect(await screen.findByText(/\[预演\] 将收回 1 条共享盘权限/)).toBeInTheDocument();
+  });
+});
+
+describe('SaAutoProvisionTab GCP provisioning flow', () => {
+  it('loads GCP projects, checks drive admin quotas, and submits SA provisioning request', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+
+    const gcpAdmin = makeAccount({
+      id: 'acc-gcp',
+      name: 'GCP Owner',
+      email: 'owner@example.com',
+      auth_type: 'oauth',
+      oauth_scopes:
+        'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/cloud-platform',
+    });
+    const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Movies TD', is_team_drive: true });
+
+    const calls = installFetchRouter({
+      'GET /api/sa-provision/gcp-projects': () => [
+        {
+          project_id: 'strmflow-proj-1',
+          name: 'StrmFlow Proj',
+          project_number: '123456',
+          existing_sa_count: 2,
+        },
+      ],
+      'POST /api/sa-provision/check-drives': () => [
+        {
+          drive_id: 'drv-1',
+          drive_name: 'Movies TD',
+          can_manage_members: true,
+          domain_users_only: false,
+          total_members: 15,
+          group_members: 2,
+          direct_sa_members: 3,
+          remaining_slots: 585,
+          already_present_count: 0,
+          error: '',
+        },
+      ],
+      'POST /api/sa-provision/run': () => ({
+        project_id: 'strmflow-proj-1',
+        pool_id: 'pool-new',
+        auth_mode: 'direct_sa',
+        created_sa_count: 5,
+        created_sa_emails: ['sf-sa-1@strmflow-proj-1.iam.gserviceaccount.com'],
+        target_sa_emails: ['sf-sa-1@strmflow-proj-1.iam.gserviceaccount.com'],
+        group_email: '',
+        group_members_added: 0,
+        group_members_skipped: 0,
+        drive_perms_created: 1,
+        drive_perms_updated: 0,
+        drive_perms_skipped: 0,
+        cancelled: false,
+        duration_ms: 250,
+        steps: [],
+        errors: [],
+      }),
+    });
+
+    render(
+      <SaAutoProvisionTab
+        accounts={[gcpAdmin]}
+        pools={[]}
+        drives={[drive]}
+        onOpenAddOAuth={vi.fn()}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    );
+
+    // Load GCP projects
+    await user.click(screen.getByRole('button', { name: /读取 GCP 项目/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.startsWith('/api/sa-provision/gcp-projects'))).toBe(true);
+    });
+
+    // Switch to direct SA mode, select drive admin account, then run drive check
+    await user.click(screen.getByLabelText(/管理员直加共享盘/));
+    const driveAdminSelect = screen
+      .getAllByRole('combobox')
+      .find((el) => el.textContent?.includes('共享盘管理员'));
+    if (driveAdminSelect) {
+      await user.selectOptions(driveAdminSelect, 'acc-gcp');
+    }
+    await user.click(await screen.findByRole('button', { name: /预检共享盘成员水位/ }));
+    await waitFor(() => {
+      const checkCall = calls.find((c) => c.url === '/api/sa-provision/check-drives');
+      expect(checkCall?.body).toMatchObject({
+        drive_admin_account_id: 'acc-gcp',
+        drive_ids: ['drv-1'],
+      });
+    });
+
+    // Run SA provisioning
+    await user.click(screen.getByRole('button', { name: /签发.*SA/ }));
+    await waitFor(() => {
+      const runCall = calls.find((c) => c.url === '/api/sa-provision/run');
+      expect(runCall?.body).toMatchObject({
+        generate_sas: true,
+        gcp_account_id: 'acc-gcp',
+        project_id: 'strmflow-proj-1',
+        auth_mode: 'direct_sa',
+        drive_admin_account_id: 'acc-gcp',
+        drive_ids: ['drv-1'],
+      });
+    });
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('success', '全自动 SA 签发/授权流程执行完成');
+  });
+});

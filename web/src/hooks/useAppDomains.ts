@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { seedSseLogs } from '../stores/sseLogStore';
 import type {
   AccountDriveRole,
@@ -54,24 +54,30 @@ export function useAppDomains(onUnauthorized: () => void) {
   const [drives, setDrives] = useState<DriveRecord[]>([]);
   const [tasks, setTasks] = useState<SyncTask[]>([]);
   const [approvals, setApprovals] = useState<PendingApprovalBatch[]>([]);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapping, setBootstrapping] = useState<boolean>(false);
 
   const handleDomainError = useCallback(
-    (e: any) => {
-      if (e?.message === 'UNAUTHORIZED') {
+    (e: unknown) => {
+      if (isAbortError(e)) return;
+      if ((e as { message?: string })?.message === 'UNAUTHORIZED') {
         onUnauthorized();
       }
     },
     [onUnauthorized]
   );
 
-  const refreshOverview = useCallback(async () => {
-    try {
-      const ov = await api.getOverview();
-      setOverview(ov);
-    } catch (e: any) {
-      handleDomainError(e);
-    }
-  }, [handleDomainError]);
+  const refreshOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const ov = await api.getOverview({ signal });
+        setOverview(ov);
+      } catch (e: unknown) {
+        handleDomainError(e);
+      }
+    },
+    [handleDomainError]
+  );
 
   const refreshConfig = useCallback(async () => {
     try {
@@ -145,34 +151,54 @@ export function useAppDomains(onUnauthorized: () => void) {
     ]
   );
 
-  const bootstrapAll = useCallback(async (): Promise<boolean> => {
-    try {
-      const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
-        api.getOverview(),
-        api.getConfig(),
-        api.listAccounts(),
-        api.listPools(),
-        api.listDrives(),
-        api.listTasks(),
-        api.listApprovals(),
-        api.getLogs(),
-      ]);
-      setOverview(ov);
-      setConfig(cfg);
-      setAccounts(accs);
-      setPools(poolRes.pools || []);
-      setAccountHealth(poolRes.health || []);
-      setAccountDriveRoles(poolRes.drive_roles || []);
-      setDrives(drvs);
-      setTasks(tsks);
-      setApprovals(apps);
-      seedSseLogs(initLogs);
-      return true;
-    } catch (e: any) {
-      handleDomainError(e);
-      return false;
-    }
-  }, [handleDomainError]);
+  const bootstrapAll = useCallback(
+    async (signal?: AbortSignal): Promise<boolean> => {
+      setBootstrapping(true);
+      setBootstrapError(null);
+      try {
+        const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
+          api.getOverview({ signal }),
+          api.getConfig({ signal }),
+          api.listAccounts({ signal }),
+          api.listPools({ signal }),
+          api.listDrives({ signal }),
+          api.listTasks({ signal }),
+          api.listApprovals({ signal }),
+          api.getLogs({ signal }),
+        ]);
+        setOverview(ov);
+        setConfig(cfg);
+        setAccounts(accs);
+        setPools(poolRes.pools || []);
+        setAccountHealth(poolRes.health || []);
+        setAccountDriveRoles(poolRes.drive_roles || []);
+        setDrives(drvs);
+        setTasks(tsks);
+        setApprovals(apps);
+        seedSseLogs(initLogs);
+        setBootstrapError(null);
+        return true;
+      } catch (e: unknown) {
+        if (isAbortError(e)) {
+          return false;
+        }
+        if ((e as { message?: string })?.message === 'UNAUTHORIZED') {
+          setBootstrapError(null);
+          onUnauthorized();
+          return false;
+        }
+        const msg =
+          e instanceof Error && e.message
+            ? e.message
+            : '无法连接到后端服务，请检查服务状态后重试';
+        setBootstrapError(msg);
+        return false;
+      } finally {
+        setBootstrapping(false);
+      }
+    },
+    [onUnauthorized]
+  );
 
   return {
     overview,
@@ -185,6 +211,8 @@ export function useAppDomains(onUnauthorized: () => void) {
     drives,
     tasks,
     approvals,
+    bootstrapError,
+    bootstrapping,
     refreshOverview,
     refreshConfig,
     refreshAccountsAndPools,

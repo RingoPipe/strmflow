@@ -74,6 +74,35 @@ export function purgeLegacyStoredToken(): void {
 
 purgeLegacyStoredToken();
 
+export interface ApiRequestOptions {
+  signal?: AbortSignal;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body?: unknown;
+
+  constructor(message: string, status: number, body?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: string }).name === 'AbortError';
+}
+
+function summarizeNonJsonBody(text: string): string {
+  const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const raw = titleMatch ? titleMatch[1] : text.replace(/<[^>]+>/g, ' ');
+  const compact = raw.replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  return compact.length > 160 ? `${compact.slice(0, 160)}...` : compact;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -86,18 +115,54 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     headers,
   });
   if (res.status === 401) {
-    throw new Error('UNAUTHORIZED');
+    throw new ApiError('UNAUTHORIZED', 401);
   }
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: unknown = {};
+  let parsedJson = false;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+      parsedJson = true;
+    } catch {
+      parsedJson = false;
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    let message = '';
+    if (parsedJson && data && typeof data === 'object') {
+      const record = data as Record<string, unknown>;
+      if (typeof record.error === 'string' && record.error.trim()) {
+        message = record.error.trim();
+      } else if (typeof record.message === 'string' && record.message.trim()) {
+        message = record.message.trim();
+      }
+    }
+    if (!message) {
+      const snippet = summarizeNonJsonBody(text);
+      const statusLabel = res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status}`;
+      message = snippet && !snippet.toLowerCase().includes(String(res.status))
+        ? `${statusLabel}: ${snippet}`
+        : snippet || statusLabel;
+    }
+    throw new ApiError(message, res.status, parsedJson ? data : text);
+  }
+  if (text && !parsedJson) {
+    const snippet = summarizeNonJsonBody(text);
+    throw new ApiError(
+      snippet
+        ? `服务器返回了非 JSON 响应 (HTTP ${res.status}): ${snippet}`
+        : `服务器返回了非 JSON 响应 (HTTP ${res.status})`,
+      res.status,
+      text
+    );
   }
   return data as T;
 }
 
 export const api = {
-  authStatus: () => req<{ auth_enabled: boolean; username: string }>('/api/auth/status'),
+  authStatus: (opts?: ApiRequestOptions) =>
+    req<{ auth_enabled: boolean; username: string }>('/api/auth/status', { signal: opts?.signal }),
   login: (username: string, password: string) => {
     purgeLegacyStoredToken();
     return req<{ ok: boolean; username: string }>('/api/auth/login', {
@@ -109,12 +174,15 @@ export const api = {
     purgeLegacyStoredToken();
     return req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
   },
-  getOverview: () => req<OverviewResp>('/api/overview'),
-  listActiveJobs: () => req<ActiveJob[]>('/api/jobs/active'),
+  getOverview: (opts?: ApiRequestOptions) =>
+    req<OverviewResp>('/api/overview', { signal: opts?.signal }),
+  listActiveJobs: (opts?: ApiRequestOptions) =>
+    req<ActiveJob[]>('/api/jobs/active', { signal: opts?.signal }),
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
   resumeJob: (id: string) => req(`/api/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
-  getConfig: () => req<AppConfig>('/api/config'),
+  getConfig: (opts?: ApiRequestOptions) =>
+    req<AppConfig>('/api/config', { signal: opts?.signal }),
   saveConfig: (cfg: AppConfig) =>
     req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
 
@@ -139,7 +207,8 @@ export const api = {
       body: JSON.stringify({ rclone_conf, read_only_lock, auto_add_team_drives }),
     }),
 
-  listAccounts: () => req<GoogleAccount[]>('/api/accounts'),
+  listAccounts: (opts?: ApiRequestOptions) =>
+    req<GoogleAccount[]>('/api/accounts', { signal: opts?.signal }),
   saveAccount: (acc: {
     id?: string;
     name: string;
@@ -200,17 +269,18 @@ export const api = {
       '/api/accounts/import-sa',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
-  listAccountHealth: () => req<AccountHealthSnapshot[]>('/api/accounts/health'),
+  listAccountHealth: (opts?: ApiRequestOptions) =>
+    req<AccountHealthSnapshot[]>('/api/accounts/health', { signal: opts?.signal }),
   resetAccountHealth: (id: string) =>
     req<{ ok: boolean }>(`/api/accounts/${id}/reset-health`, { method: 'POST' }),
 
   // Account Pools & API Scheduler
-  listPools: () =>
+  listPools: (opts?: ApiRequestOptions) =>
     req<{
       pools: AccountPool[];
       health: AccountHealthSnapshot[];
       drive_roles?: AccountDriveRole[];
-    }>('/api/pools'),
+    }>('/api/pools', { signal: opts?.signal }),
   savePool: (pool: {
     id?: string;
     name: string;
@@ -265,13 +335,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ drive_id: driveId }),
     }),
-  getPoolSaEmails: (id: string) => req<PoolSaEmailsResp>(`/api/pools/${id}/sa-emails`),
+  getPoolSaEmails: (id: string, opts?: ApiRequestOptions) =>
+    req<PoolSaEmailsResp>(`/api/pools/${id}/sa-emails`, { signal: opts?.signal }),
 
   // Auto SA Provisioning & Shared Drive Permission Manager
-  listGcpProjects: (accountId: string, projectId = '') => {
+  listGcpProjects: (accountId: string, projectId = '', opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams({ account_id: accountId });
     if (projectId) qs.set('project_id', projectId);
-    return req<GcpProjectBrief[]>(`/api/sa-provision/gcp-projects?${qs.toString()}`);
+    return req<GcpProjectBrief[]>(`/api/sa-provision/gcp-projects?${qs.toString()}`, {
+      signal: opts?.signal,
+    });
   },
   checkSaProvisionDrives: (payload: {
     drive_admin_account_id: string;
@@ -293,17 +366,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  listOrgGroups: (accountId: string) => {
+  listOrgGroups: (accountId: string, opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams({ account_id: accountId });
-    return req<OrgGroupBrief[]>(`/api/sa-provision/org-groups?${qs.toString()}`);
+    return req<OrgGroupBrief[]>(`/api/sa-provision/org-groups?${qs.toString()}`, {
+      signal: opts?.signal,
+    });
   },
-  listFreeGroups: (driveAdminAccountId = '') => {
+  listFreeGroups: (driveAdminAccountId = '', opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams();
     if (driveAdminAccountId) qs.set('drive_admin_account_id', driveAdminAccountId);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return req<
       { email: string; drive_names: string[]; source: string; manage_url: string }[]
-    >(`/api/sa-provision/free-groups${suffix}`);
+    >(`/api/sa-provision/free-groups${suffix}`, { signal: opts?.signal });
   },
   cleanupSaProvision: (payload: SaCleanupReq) =>
     req<SaCleanupReport>('/api/sa-provision/cleanup', {
@@ -311,7 +386,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listDrives: () => req<DriveRecord[]>('/api/drives'),
+  listDrives: (opts?: ApiRequestOptions) =>
+    req<DriveRecord[]>('/api/drives', { signal: opts?.signal }),
   saveDrive: (d: {
     drive_id: string;
     account_id: string;
@@ -367,12 +443,13 @@ export const api = {
     req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'POST' }),
   stopWatch: (id: string) =>
     req<DriveRecord>(`/api/drives/${id}/watch`, { method: 'DELETE' }),
-  browseTree: (driveId: string, parentId = '') =>
+  browseTree: (driveId: string, parentId = '', opts?: ApiRequestOptions) =>
     req<{ parent_id: string; current_path: string; items: CloudNode[] }>(
-      `/api/drives/${driveId}/browse?parent_id=${encodeURIComponent(parentId)}`
+      `/api/drives/${driveId}/browse?parent_id=${encodeURIComponent(parentId)}`,
+      { signal: opts?.signal }
     ),
-  inspectDuplicates: (driveId: string) =>
-    req<DriveDuplicatesSummary>(`/api/drives/${driveId}/duplicates`),
+  inspectDuplicates: (driveId: string, opts?: ApiRequestOptions) =>
+    req<DriveDuplicatesSummary>(`/api/drives/${driveId}/duplicates`, { signal: opts?.signal }),
   runDriveDedupe: (driveId: string, opts: DriveDedupeOptions) =>
     req<DriveDedupeReport>(`/api/drives/${driveId}/dedupe`, {
       method: 'POST',
@@ -389,7 +466,8 @@ export const api = {
       body: JSON.stringify({ sqlite_path, account_id }),
     }),
 
-  listTasks: () => req<SyncTask[]>('/api/tasks'),
+  listTasks: (opts?: ApiRequestOptions) =>
+    req<SyncTask[]>('/api/tasks', { signal: opts?.signal }),
   createTask: (t: SyncTask) =>
     req<SyncTask>('/api/tasks', { method: 'POST', body: JSON.stringify(t) }),
   updateTask: (id: string, t: SyncTask) =>
@@ -407,13 +485,15 @@ export const api = {
       body: JSON.stringify({ mode, refresh_tree_first, dry_run, duplicate_policy }),
     }),
 
-  listApprovals: () => req<PendingApprovalBatch[]>('/api/approvals'),
+  listApprovals: (opts?: ApiRequestOptions) =>
+    req<PendingApprovalBatch[]>('/api/approvals', { signal: opts?.signal }),
   approveBatch: (id: string) =>
     req<SyncExecutionStats>(`/api/approvals/${id}/approve`, { method: 'POST' }),
   rejectBatch: (id: string) => req(`/api/approvals/${id}`, { method: 'DELETE' }),
 
   // Visual DAG Workflows
-  listWorkflows: () => req<WorkflowDefinition[]>('/api/workflows'),
+  listWorkflows: (opts?: ApiRequestOptions) =>
+    req<WorkflowDefinition[]>('/api/workflows', { signal: opts?.signal }),
   createWorkflow: (wf: Partial<WorkflowDefinition>) =>
     req<WorkflowDefinition>('/api/workflows', { method: 'POST', body: JSON.stringify(wf) }),
   updateWorkflow: (id: string, wf: WorkflowDefinition) =>
@@ -426,7 +506,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ entry_node_ids, payload }),
     }),
-  listWorkflowRuns: (id: string) => req<WorkflowRunRecord[]>(`/api/workflows/${id}/runs`),
+  listWorkflowRuns: (id: string, opts?: ApiRequestOptions) =>
+    req<WorkflowRunRecord[]>(`/api/workflows/${id}/runs`, { signal: opts?.signal }),
 
   // Emby Plugin & Testers
   testEmbyServer: (srv: EmbyServerConfig) =>
@@ -489,52 +570,67 @@ export const api = {
     }),
 
   // Dashboard & Emby Media Wall
-  getDashboardMedia: () => req<DashboardMediaResp>('/api/dashboard/media'),
+  getDashboardMedia: (opts?: ApiRequestOptions) =>
+    req<DashboardMediaResp>('/api/dashboard/media', { signal: opts?.signal }),
 
   // Logs & History
-  getLogs: () => req<RealtimeLogEvent[]>('/api/logs'),
+  getLogs: (opts?: ApiRequestOptions) =>
+    req<RealtimeLogEvent[]>('/api/logs', { signal: opts?.signal }),
   clearMemLogs: () => req<{ ok: boolean }>('/api/logs/clear-mem', { method: 'POST' }),
   clearFileLogs: () =>
     req<{ removed_files: number }>('/api/logs/clear-files', { method: 'POST' }),
-  listHistory: () => req<[string, SyncExecutionStats][]>('/api/history'),
+  listHistory: (opts?: ApiRequestOptions) =>
+    req<[string, SyncExecutionStats][]>('/api/history', { signal: opts?.signal }),
 
   // Multi-Medium File Manager
-  fmListMedia: () => req<FmStorageMedium[]>('/api/fm/media'),
+  fmListMedia: (opts?: ApiRequestOptions) =>
+    req<FmStorageMedium[]>('/api/fm/media', { signal: opts?.signal }),
   fmAddRoot: (name: string, path: string) =>
     req<FileManagerRoot>('/api/fm/roots', {
       method: 'POST',
       body: JSON.stringify({ name, path }),
     }),
+  fmInitRoot: (path: string) =>
+    req<{ ok: boolean; path: string }>('/api/fm/roots/init', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
   fmDeleteRoot: (id: string) =>
     req<{ ok: boolean }>(`/api/fm/roots/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  fmList: (params: {
-    medium: string;
-    drive_id?: string;
-    path?: string;
-    folder_id?: string;
-    live?: boolean;
-  }) => {
+  fmList: (
+    params: {
+      medium: string;
+      drive_id?: string;
+      path?: string;
+      folder_id?: string;
+      live?: boolean;
+    },
+    opts?: ApiRequestOptions
+  ) => {
     const sp = new URLSearchParams({ medium: params.medium });
     if (params.drive_id) sp.set('drive_id', params.drive_id);
     if (params.path) sp.set('path', params.path);
     if (params.folder_id) sp.set('folder_id', params.folder_id);
     if (params.live) sp.set('live', 'true');
-    return req<FmListResp>(`/api/fm/list?${sp.toString()}`);
+    return req<FmListResp>(`/api/fm/list?${sp.toString()}`, { signal: opts?.signal });
   },
-  fmSearch: (params: {
-    medium: string;
-    drive_id?: string;
-    root_path?: string;
-    q: string;
-    kind?: string;
-    limit?: number;
-  }) => {
+  fmSearch: (
+    params: {
+      medium: string;
+      drive_id?: string;
+      root_path?: string;
+      q: string;
+      kind?: string;
+      limit?: number;
+    },
+    opts?: ApiRequestOptions
+  ) => {
     const sp = new URLSearchParams({ medium: params.medium, q: params.q });
     if (params.drive_id) sp.set('drive_id', params.drive_id);
     if (params.root_path) sp.set('root_path', params.root_path);
     if (params.kind) sp.set('kind', params.kind);
     if (params.limit) sp.set('limit', String(params.limit));
-    return req<FmSearchResp>(`/api/fm/search?${sp.toString()}`);
+    return req<FmSearchResp>(`/api/fm/search?${sp.toString()}`, { signal: opts?.signal });
   },
   fmMkdir: (payload: {
     medium: string;
@@ -607,10 +703,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ...payload, delete_source: true }),
     }),
-  fmPreview: (params: { medium: string; drive_id?: string; item_id: string }) => {
+  fmPreview: (
+    params: { medium: string; drive_id?: string; item_id: string },
+    opts?: ApiRequestOptions
+  ) => {
     const sp = new URLSearchParams({ medium: params.medium, item_id: params.item_id });
     if (params.drive_id) sp.set('drive_id', params.drive_id);
-    return req<FmPreviewResp>(`/api/fm/preview?${sp.toString()}`);
+    return req<FmPreviewResp>(`/api/fm/preview?${sp.toString()}`, { signal: opts?.signal });
   },
   fmSaveContent: (payload: {
     medium: string;

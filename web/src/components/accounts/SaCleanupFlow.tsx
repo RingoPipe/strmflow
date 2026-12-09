@@ -53,6 +53,8 @@ export interface SaCleanupFlowProps {
   accounts: GoogleAccount[];
   pools?: AccountPool[];
   drives: DriveRecord[];
+  activeJobs?: ActiveJob[];
+  onTriggerJobPoll?: () => void;
   onCleaned: () => Promise<void>;
   onPoolDeleted?: () => void;
   onBusyChange?: (busy: boolean) => void;
@@ -67,6 +69,8 @@ export function SaCleanupFlow({
   accounts,
   pools = [],
   drives,
+  activeJobs = [],
+  onTriggerJobPoll,
   onCleaned,
   onPoolDeleted,
   onBusyChange,
@@ -147,9 +151,10 @@ export function SaCleanupFlow({
 
   const { activeJob, elapsedSec } = useActiveJobPolling({
     enabled: isPoolMode ? Boolean(busy) : busy === 'execute',
-    intervalMs: isPoolMode ? 1200 : 1000,
+    activeJobs,
+    onTriggerJobPoll,
     trackElapsed: isPoolMode,
-    pollImmediately: isPoolMode,
+    pollImmediately: true,
     preserveLastHit: !isPoolMode,
     matchJob: (jobs: ActiveJob[]) =>
       isPoolMode
