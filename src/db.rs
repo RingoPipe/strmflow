@@ -731,6 +731,30 @@ impl Database {
         Ok(())
     }
 
+    /// Updates only the Google Drive Push watch channel columns for a drive without touching
+    /// sync cursors (`start_page_token`), `total_nodes`, sync timestamps, or concurrency fields.
+    pub fn update_drive_watch_channel(
+        &self,
+        drive_id: &str,
+        watch_channel_id: &str,
+        watch_resource_id: &str,
+        watch_expiration: Option<i64>,
+    ) -> Result<()> {
+        let conn = self.writer.lock();
+        conn.execute(
+            "UPDATE gd_drives
+             SET watch_channel_id = ?2, watch_resource_id = ?3, watch_expiration = ?4
+             WHERE drive_id = ?1",
+            params![
+                drive_id,
+                watch_channel_id,
+                watch_resource_id,
+                watch_expiration
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
         let conn = self.writer.lock();
         let tx = conn.unchecked_transaction()?;
@@ -2215,5 +2239,71 @@ mod tests {
             .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
             .await;
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_update_drive_watch_channel_preserves_sync_cursors_and_metadata() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("partial_watch.db")).unwrap();
+
+        let full_ts = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let inc_ts = DateTime::parse_from_rfc3339("2026-06-01T10:15:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let cal_ts = DateTime::parse_from_rfc3339("2026-06-01T09:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut drive = sample_drive("drv_watch", "WatchDrive");
+        drive.start_page_token = "tok_old".to_string();
+        drive.watch_channel_id = "ch_old".to_string();
+        drive.watch_resource_id = "res_old".to_string();
+        drive.watch_expiration = Some(1_700_000_000_000);
+        drive.total_nodes = 10;
+        db.upsert_drive(&drive).unwrap();
+
+        // Simulate a concurrent sync advancing start_page_token, total_nodes, timestamps, and concurrency fields.
+        let mut synced_drive = drive.clone();
+        synced_drive.start_page_token = "tok_newer_999".to_string();
+        synced_drive.total_nodes = 42_500;
+        synced_drive.last_full_sync_at = Some(full_ts);
+        synced_drive.last_inc_sync_at = Some(inc_ts);
+        synced_drive.pull_concurrency_mode = "manual".to_string();
+        synced_drive.pull_concurrency = 16;
+        synced_drive.pull_stream_cap = 32;
+        synced_drive.pull_calibrated_at = Some(cal_ts);
+        db.upsert_drive(&synced_drive).unwrap();
+
+        // Partial watch renewal update must only touch the 3 watch columns.
+        db.update_drive_watch_channel("drv_watch", "ch_new", "res_new", Some(1_800_000_000_000))
+            .unwrap();
+
+        let after_renew = db.get_drive("drv_watch").unwrap().unwrap();
+        assert_eq!(after_renew.watch_channel_id, "ch_new");
+        assert_eq!(after_renew.watch_resource_id, "res_new");
+        assert_eq!(after_renew.watch_expiration, Some(1_800_000_000_000));
+        assert_eq!(after_renew.start_page_token, "tok_newer_999");
+        assert_eq!(after_renew.total_nodes, 42_500);
+        assert_eq!(after_renew.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_renew.last_inc_sync_at, Some(inc_ts));
+        assert_eq!(after_renew.pull_concurrency_mode, "manual");
+        assert_eq!(after_renew.pull_concurrency, 16);
+        assert_eq!(after_renew.pull_stream_cap, 32);
+        assert_eq!(after_renew.pull_calibrated_at, Some(cal_ts));
+
+        // Clearing watch columns via partial update must also preserve sync state.
+        db.update_drive_watch_channel("drv_watch", "", "", None)
+            .unwrap();
+
+        let after_stop = db.get_drive("drv_watch").unwrap().unwrap();
+        assert!(after_stop.watch_channel_id.is_empty());
+        assert!(after_stop.watch_resource_id.is_empty());
+        assert_eq!(after_stop.watch_expiration, None);
+        assert_eq!(after_stop.start_page_token, "tok_newer_999");
+        assert_eq!(after_stop.total_nodes, 42_500);
+        assert_eq!(after_stop.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_stop.last_inc_sync_at, Some(inc_ts));
     }
 }

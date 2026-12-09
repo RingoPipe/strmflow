@@ -2952,7 +2952,15 @@ async fn register_drive_watch(
     drive.watch_channel_id = reg.channel_id;
     drive.watch_resource_id = reg.resource_id;
     drive.watch_expiration = Some(reg.expiration_ms);
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord
+        .db
+        .update_drive_watch_channel(
+            &drive.drive_id,
+            &drive.watch_channel_id,
+            &drive.watch_resource_id,
+            drive.watch_expiration,
+        )
+        .map_err(internal_err)?;
 
     // Stop previous watch channel ONLY AFTER the new channel is registered and persisted
     if !old_channel_id.is_empty()
@@ -2974,6 +2982,12 @@ async fn register_drive_watch(
             drive.drive_name, acc.name
         ),
     );
+    let drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .map_err(internal_err)?
+        .unwrap_or(drive);
     Ok(Json(drive))
 }
 
@@ -2998,7 +3012,16 @@ async fn stop_drive_watch(
     drive.watch_channel_id.clear();
     drive.watch_resource_id.clear();
     drive.watch_expiration = None;
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord
+        .db
+        .update_drive_watch_channel(&drive.drive_id, "", "", None)
+        .map_err(internal_err)?;
+    let drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .map_err(internal_err)?
+        .unwrap_or(drive);
     Ok(Json(drive))
 }
 
