@@ -26,6 +26,7 @@ export function FilePaneView(props: FilePaneProps) {
       <FilePaneTable ctrl={ctrl} />
       <FilePaneContextMenu
         ctxMenu={ctrl.ctxMenu}
+        menuRef={ctrl.ctxMenuRef}
         selectedItems={ctrl.selectedItems}
         selectedCount={ctrl.selectedIds.size}
         displayedCount={ctrl.displayedEntries.length}

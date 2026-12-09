@@ -84,6 +84,7 @@ export function useFilePaneState(props: FilePaneProps) {
 
   // Context menu & Drag-over visuals
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const ctxMenuTriggerRef = useRef<HTMLElement | null>(null);
 
   // Modals state
@@ -126,13 +127,42 @@ export function useFilePaneState(props: FilePaneProps) {
     }
   }, []);
 
-  // Dismiss context menu on scroll (outside click, Escape, Tab, and Arrow keys are handled by PopoverMenu)
+  // Move focus to the first menuitem when context menu opens
   useEffect(() => {
     if (!ctxMenu) return;
+    const firstItem = ctxMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    firstItem?.focus();
+  }, [ctxMenu]);
+
+  // Dismiss context menu on outside click / scroll / escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (ctxMenuRef.current && target && ctxMenuRef.current.contains(target)) return;
+      if (
+        ctxMenuTriggerRef.current?.dataset.ctxMenuTrigger === 'true' &&
+        target &&
+        ctxMenuTriggerRef.current.contains(target)
+      ) {
+        return;
+      }
+      closeContextMenu(false);
+    };
     const onScroll = () => closeContextMenu(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeContextMenu(true);
+      }
+    };
+    window.addEventListener('mousedown', onDown, true);
     window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('keydown', onKey);
     return () => {
+      window.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('keydown', onKey);
     };
   }, [ctxMenu, closeContextMenu]);
 
@@ -501,29 +531,23 @@ export function useFilePaneState(props: FilePaneProps) {
       setSelectedIds(new Set([entry.id]));
       anchorIdxRef.current = idx;
     }
-    const triggerEl =
-      (e.currentTarget instanceof HTMLElement ? e.currentTarget : null) ??
-      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    ctxMenuTriggerRef.current = triggerEl;
+    ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
     const estW = 216;
     const estH = 340;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'item', targetEntry: entry, triggerEl });
+    setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
   };
 
   const openBlankContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     onActivatePane();
-    const triggerEl =
-      (e.currentTarget instanceof HTMLElement ? e.currentTarget : null) ??
-      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    ctxMenuTriggerRef.current = triggerEl;
+    ctxMenuTriggerRef.current = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
     const estW = 200;
     const estH = 210;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'blank', triggerEl });
+    setCtxMenu({ x, y, kind: 'blank' });
   };
 
   const openRowContextMenuFromElement = (
@@ -542,7 +566,7 @@ export function useFilePaneState(props: FilePaneProps) {
     const estH = 340;
     const x = Math.max(8, Math.min(rect.right - estW, window.innerWidth - estW - 8));
     const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'item', targetEntry: entry, triggerEl: anchorEl });
+    setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
   };
 
   const openBlankContextMenuFromElement = (anchorEl: HTMLElement) => {
@@ -553,7 +577,7 @@ export function useFilePaneState(props: FilePaneProps) {
     const estH = 210;
     const x = Math.max(8, Math.min(rect.left + 16, window.innerWidth - estW - 8));
     const y = Math.max(8, Math.min(rect.top + 16, window.innerHeight - estH - 8));
-    setCtxMenu({ x, y, kind: 'blank', triggerEl: anchorEl });
+    setCtxMenu({ x, y, kind: 'blank' });
   };
 
   const dnd = useDragDropController({
@@ -638,6 +662,7 @@ export function useFilePaneState(props: FilePaneProps) {
     ctxMenu,
     setCtxMenu,
     closeContextMenu,
+    ctxMenuRef,
     showMkdir,
     setShowMkdir,
     mkdirName,

@@ -1,3 +1,5 @@
+import type { KeyboardEvent, RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   CheckSquare,
@@ -17,11 +19,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { FmEntry } from '../../types';
-import { PopoverMenu } from '../UiPrimitives';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
 
 export interface FilePaneContextMenuProps {
   ctxMenu: ContextMenuState | null;
+  menuRef: RefObject<HTMLDivElement>;
   selectedItems: FmEntry[];
   selectedCount: number;
   displayedCount: number;
@@ -56,6 +58,7 @@ const defaultItemBetweenCls =
 
 export function FilePaneContextMenu({
   ctxMenu,
+  menuRef,
   selectedItems,
   selectedCount,
   displayedCount,
@@ -79,17 +82,63 @@ export function FilePaneContextMenu({
   onOpenCompareStrm,
   onOpenLocalOrganize,
 }: FilePaneContextMenuProps) {
-  return (
-    <PopoverMenu
-      open={Boolean(ctxMenu)}
-      onClose={() => onClose(false)}
-      top={ctxMenu?.y ?? 0}
-      left={ctxMenu?.x ?? 0}
-      triggerEl={ctxMenu?.triggerEl}
-      ariaLabel={ctxMenu?.kind === 'item' ? '文件操作菜单' : '目录操作菜单'}
-      className="w-52 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated shadow-popover py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none animate-popover-in"
+  if (!ctxMenu) return null;
+
+  const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation();
+      onClose(true);
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      onClose(false);
+      return;
+    }
+
+    if (
+      e.key !== 'ArrowDown' &&
+      e.key !== 'ArrowUp' &&
+      e.key !== 'Home' &&
+      e.key !== 'End'
+    ) {
+      return;
+    }
+
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')
+    );
+    if (items.length === 0) return;
+
+    e.preventDefault();
+    const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+
+    if (e.key === 'Home') {
+      items[0].focus();
+    } else if (e.key === 'End') {
+      items[items.length - 1].focus();
+    } else if (e.key === 'ArrowDown') {
+      const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+      items[nextIdx].focus();
+    } else if (e.key === 'ArrowUp') {
+      const prevIdx =
+        currentIdx < 0 ? items.length - 1 : (currentIdx - 1 + items.length) % items.length;
+      items[prevIdx].focus();
+    }
+  };
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={ctxMenu.kind === 'item' ? '文件操作菜单' : '目录操作菜单'}
+      onKeyDown={handleMenuKeyDown}
+      style={{ left: ctxMenu.x, top: ctxMenu.y }}
+      className="fixed z-[90] w-52 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated shadow-popover py-1.5 text-xs text-slate-700 dark:text-zinc-200 select-none animate-popover-in"
     >
-      {ctxMenu?.kind === 'item' && ctxMenu.targetEntry ? (
+      {ctxMenu.kind === 'item' && ctxMenu.targetEntry ? (
         <>
           {selectedItems.length <= 1 && (
             <button
@@ -392,6 +441,7 @@ export function FilePaneContextMenu({
           )}
         </>
       )}
-    </PopoverMenu>
+    </div>,
+    document.body
   );
 }
