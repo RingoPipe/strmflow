@@ -43,11 +43,25 @@ pub struct DriveDebounceState {
     pub worker_active: bool,
 }
 
+const OAUTH_STATE_TTL_SECS: i64 = 10 * 60;
+
+#[derive(Debug, Clone)]
+pub struct PendingOAuthState {
+    pub draft: OAuthAppDraft,
+    pub created_at: chrono::DateTime<Utc>,
+}
+
+impl PendingOAuthState {
+    fn is_expired(&self, now: chrono::DateTime<Utc>) -> bool {
+        now.signed_duration_since(self.created_at) >= chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)
+    }
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
-    pub oauth_states: Arc<Mutex<HashMap<String, OAuthAppDraft>>>,
+    pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub import_root: PathBuf,
 }
 
@@ -444,9 +458,10 @@ async fn proxy_emby_poster(
         Ok((bytes, ctype)) => (
             [
                 (header::CONTENT_TYPE, ctype),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (
                     header::CACHE_CONTROL,
-                    "public, max-age=3600, stale-while-revalidate=600".to_string(),
+                    "private, max-age=3600, stale-while-revalidate=600",
                 ),
             ],
             bytes,
@@ -632,9 +647,18 @@ async fn generate_oauth_url(
     }
 
     let state_token = Uuid::new_v4().simple().to_string();
-    st.oauth_states
-        .lock()
-        .insert(state_token.clone(), draft.clone());
+    let now = Utc::now();
+    {
+        let mut states = st.oauth_states.lock();
+        states.retain(|_, entry| !entry.is_expired(now));
+        states.insert(
+            state_token.clone(),
+            PendingOAuthState {
+                draft: draft.clone(),
+                created_at: now,
+            },
+        );
+    }
 
     let resolved_scope =
         GoogleDriveHub::resolve_oauth_scopes(&draft.scope_mode, &draft.custom_scopes);
@@ -680,31 +704,39 @@ struct OAuthCallbackQuery {
     error: String,
 }
 
-async fn handle_oauth_callback(
-    State(st): State<ApiState>,
-    Query(q): Query<OAuthCallbackQuery>,
-) -> Response {
-    if !q.error.is_empty() {
-        return Html(format!(
-            "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
-            q.error
-        ))
-        .into_response();
-    }
-    if q.code.is_empty() {
-        return Html("<html><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>").into_response();
-    }
+const OAUTH_CALLBACK_CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
 
-    let draft = st
-        .oauth_states
-        .lock()
-        .remove(&q.state)
-        .unwrap_or_else(|| st.coord.db.load_config().unwrap_or_default().oauth_draft);
+fn escape_html(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#x27;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
 
-    let is_reauth = !draft.target_account_id.trim().is_empty();
-    match finish_oauth_exchange(&st, &draft, &q.code).await {
-        Ok(acc) => Html(format!(
-            "<!doctype html><html><head><meta charset='utf-8'><title>授权成功</title></head>
+fn oauth_callback_html_response(status: StatusCode, body: impl Into<String>) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_SECURITY_POLICY, OAUTH_CALLBACK_CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Html(body.into()),
+    )
+        .into_response()
+}
+
+fn render_oauth_success_html(is_reauth: bool, name: &str, email: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv=\"refresh\" content=\"2;url=/\"><title>授权成功</title></head>
             <body style='font-family:system-ui;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>
               <div style='background:#18181b;border:1px solid #27272a;padding:32px;border-radius:16px;max-width:440px;text-align:center'>
                 <div style='font-size:38px;margin-bottom:12px'>🎉</div>
@@ -712,27 +744,78 @@ async fn handle_oauth_callback(
                 <p style='color:#a1a1aa;font-size:13px;margin:0 0 20px'>{}：<b>{}</b> ({})</p>
                 <a href='/' style='display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 24px;border-radius:8px;font-size:13px'>正在自动返回 StrmFlow 控制台...</a>
               </div>
-              <script>setTimeout(()=>location.replace('/'), 1500);</script>
             </body></html>",
-            if is_reauth {
-                "Google 重新授权成功！"
-            } else {
-                "Google 在线授权成功！"
-            },
-            if is_reauth {
-                "已原位更新账号权限与令牌"
-            } else {
-                "已保存账号"
-            },
-            acc.name,
-            acc.email
-        ))
-        .into_response(),
-        Err(e) => Html(format!(
-            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
-            e
-        ))
-        .into_response(),
+        if is_reauth {
+            "Google 重新授权成功！"
+        } else {
+            "Google 在线授权成功！"
+        },
+        if is_reauth {
+            "已原位更新账号权限与令牌"
+        } else {
+            "已保存账号"
+        },
+        escape_html(name),
+        escape_html(email)
+    )
+}
+
+async fn handle_oauth_callback(
+    State(st): State<ApiState>,
+    Query(q): Query<OAuthCallbackQuery>,
+) -> Response {
+    if !q.error.is_empty() {
+        return oauth_callback_html_response(
+            StatusCode::OK,
+            format!(
+                "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
+                escape_html(&q.error)
+            ),
+        );
+    }
+    if q.code.is_empty() {
+        return oauth_callback_html_response(
+            StatusCode::BAD_REQUEST,
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>",
+        );
+    }
+
+    let state_key = q.state.trim();
+    if state_key.is_empty() {
+        return oauth_callback_html_response(
+            StatusCode::BAD_REQUEST,
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 无效或缺少 OAuth state 参数</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
+        );
+    }
+
+    let now = Utc::now();
+    let pending = {
+        let mut states = st.oauth_states.lock();
+        states.retain(|_, entry| !entry.is_expired(now));
+        states.remove(state_key)
+    };
+
+    let Some(pending) = pending else {
+        return oauth_callback_html_response(
+            StatusCode::BAD_REQUEST,
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 授权状态无效、已过期或已被使用</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
+        );
+    };
+    let draft = pending.draft;
+
+    let is_reauth = !draft.target_account_id.trim().is_empty();
+    match finish_oauth_exchange(&st, &draft, &q.code).await {
+        Ok(acc) => oauth_callback_html_response(
+            StatusCode::OK,
+            render_oauth_success_html(is_reauth, &acc.name, &acc.email),
+        ),
+        Err(e) => oauth_callback_html_response(
+            StatusCode::OK,
+            format!(
+                "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
+                escape_html(&e.to_string())
+            ),
+        ),
     }
 }
 
@@ -5185,7 +5268,7 @@ mod tests {
     fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
         db.save_config(cfg).expect("save test config");
-        let gdrive = GoogleDriveHub::new("", 10.0).expect("init gdrive hub");
+        let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, 10.0).expect("init gdrive hub");
         let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
         let import_root =
@@ -5550,6 +5633,390 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_escape_html_encodes_special_characters() {
+        assert_eq!(escape_html(""), "");
+        assert_eq!(escape_html("plain text 123"), "plain text 123");
+        assert_eq!(
+            escape_html("&<>\"'"),
+            "&amp;&lt;&gt;&quot;&#x27;"
+        );
+        assert_eq!(
+            escape_html(r#"<b data-marker="inert">probe</b>"#),
+            "&lt;b data-marker=&quot;inert&quot;&gt;probe&lt;/b&gt;"
+        );
+        assert_eq!(
+            escape_html("<script>alert('xss' & \"1\")</script>"),
+            "&lt;script&gt;alert(&#x27;xss&#x27; &amp; &quot;1&quot;)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn test_render_oauth_success_html_escapes_fields_and_uses_meta_refresh() {
+        let html = render_oauth_success_html(
+            false,
+            r#"Alice <img src=x onerror="alert(1)">"#,
+            "alice&bob@example.com'<>",
+        );
+        assert!(html.contains(r#"<meta http-equiv="refresh" content="2;url=/">"#));
+        assert!(!html.contains("<script"));
+        assert!(html.contains("Alice &lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
+        assert!(html.contains("alice&amp;bob@example.com&#x27;&lt;&gt;"));
+        assert!(!html.contains(r#"<img src=x onerror="alert(1)">"#));
+    }
+
+    #[test]
+    fn test_oauth_callback_html_response_preserves_status_and_security_headers() {
+        let resp = oauth_callback_html_response(
+            StatusCode::BAD_REQUEST,
+            "<html><body>bad request</body></html>",
+        );
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let state = build_test_api_state(tmp.path(), &AppConfig::default());
+        let app = build_router(state.clone());
+
+        // 1. Reflected error query parameter must be HTML-escaped with CSP and nosniff headers
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?error=%3Cb%20data-marker%3D%22inert%22%3Eprobe%3C%2Fb%3E")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let body = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            body.contains("&lt;b data-marker=&quot;inert&quot;&gt;probe&lt;/b&gt;"),
+            "expected escaped markup in response body, got: {}",
+            body
+        );
+        assert!(
+            !body.contains(r#"<b data-marker="inert">probe</b>"#),
+            "raw HTML markup must not appear in response body"
+        );
+
+        // 2. Missing code branch must return 400 BAD_REQUEST with CSP and nosniff headers
+        let missing_code_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_code_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            missing_code_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            missing_code_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // 3. Missing state branch must return 400 BAD_REQUEST with CSP and nosniff headers
+        let missing_state_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=test-code")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_state_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            missing_state_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            missing_state_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // 4. Unknown/invalid state branch must return 400 BAD_REQUEST with CSP and nosniff headers
+        let invalid_state_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=test-code&state=nonexistent-state")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_state_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            invalid_state_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            invalid_state_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+
+        // 5. Token exchange error branch (valid state with missing OAuth draft credentials) must carry security headers
+        state.oauth_states.lock().insert(
+            "valid-missing-creds-state".to_string(),
+            PendingOAuthState {
+                draft: OAuthAppDraft::default(),
+                created_at: Utc::now(),
+            },
+        );
+        let exchange_err_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=test-code&state=valid-missing-creds-state")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exchange_err_resp.status(), StatusCode::OK);
+        assert_eq!(
+            exchange_err_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            exchange_err_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_poster_endpoint_hardening() {
+        use tower::ServiceExt;
+
+        async fn stub_poster(AxumPath(item_id): AxumPath<String>) -> Response {
+            match item_id.as_str() {
+                "jpeg" => (
+                    [(header::CONTENT_TYPE, "IMAGE/JPEG; charset=binary")],
+                    b"fake-jpeg".to_vec(),
+                )
+                    .into_response(),
+                "png" => ([(header::CONTENT_TYPE, "image/png")], b"fake-png".to_vec())
+                    .into_response(),
+                "webp" => ([(header::CONTENT_TYPE, "image/webp")], b"fake-webp".to_vec())
+                    .into_response(),
+                "gif" => ([(header::CONTENT_TYPE, "image/gif")], b"fake-gif".to_vec())
+                    .into_response(),
+                "avif" => ([(header::CONTENT_TYPE, "image/avif")], b"fake-avif".to_vec())
+                    .into_response(),
+                "canary123" => (
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    r#"<div data-marker="inert">canary</div>"#,
+                )
+                    .into_response(),
+                "svg123" => (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+                )
+                    .into_response(),
+                "noct" => Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(b"no-content-type".to_vec()))
+                    .unwrap(),
+                "oversized" => (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0x55u8; IntegrationDispatcher::MAX_EMBY_POSTER_BYTES + 1],
+                )
+                    .into_response(),
+                "oversized_chunked" => {
+                    let chunk_size = 64 * 1024;
+                    let total_chunks =
+                        (IntegrationDispatcher::MAX_EMBY_POSTER_BYTES / chunk_size) + 2;
+                    let chunks = (0..total_chunks)
+                        .map(move |_| Ok::<_, Infallible>(vec![0x66u8; chunk_size]));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/png")
+                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                        .unwrap()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let stub_app = Router::new().route("/emby/Items/:item_id/Images/Primary", get(stub_poster));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, stub_app).await;
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "poster-test-token".into();
+        cfg.emby_servers = vec![EmbyServerConfig {
+            id: "emby-test".into(),
+            name: "Stub Emby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "stub-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        }];
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        // Allowed raster image types succeed with canonical Content-Type and hardening headers
+        for (item_id, expected_ct, expected_body) in [
+            ("jpeg", "image/jpeg", b"fake-jpeg".as_slice()),
+            ("png", "image/png", b"fake-png".as_slice()),
+            ("webp", "image/webp", b"fake-webp".as_slice()),
+            ("gif", "image/gif", b"fake-gif".as_slice()),
+            ("avif", "image/avif", b"fake-avif".as_slice()),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/emby/poster/emby-test/{}", item_id))
+                        .header(header::AUTHORIZATION, "Bearer poster-test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "item {} should succeed", item_id);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_ct)
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("private, max-age=3600, stale-while-revalidate=600")
+            );
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), expected_body);
+        }
+
+        // Rejected active MIME types, missing Content-Type, and oversized bodies must not return 200
+        for rejected_id in ["canary123", "svg123", "noct", "oversized", "oversized_chunked"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/emby/poster/emby-test/{}", rejected_id))
+                        .header(header::AUTHORIZATION, "Bearer poster-test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(
+                resp.status(),
+                StatusCode::OK,
+                "rejected item {} must not return 200",
+                rejected_id
+            );
+            let ctype = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                !ctype.contains("text/html") && !ctype.contains("image/svg+xml"),
+                "rejected item {} leaked unsafe Content-Type: {}",
+                rejected_id,
+                ctype
+            );
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body_str = String::from_utf8_lossy(&body);
+            assert!(
+                !body_str.contains("canary") && !body_str.contains("<svg"),
+                "rejected item {} leaked upstream payload",
+                rejected_id
+            );
+        }
+    }
+
     fn create_sample_bench_sqlite(
         path: &Path,
         drives: &[(&str, &str, &str)],
@@ -5892,5 +6359,261 @@ mod tests {
             !data_dir.join("valid_snapshot.db-shm").exists(),
             "read-only import must not create SHM sidecar"
         );
+    }
+
+    async fn send_oauth_callback_request(state: ApiState, uri: &str) -> StatusCode {
+        let mut app = build_router(state);
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .body(Body::empty())
+            .expect("build oauth callback request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("oauth callback router call");
+        resp.status()
+    }
+
+    async fn send_generate_oauth_url_request(
+        state: ApiState,
+        api_token: &str,
+        draft: &OAuthAppDraft,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut app = build_router(state);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/oauth/url")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(serde_json::to_string(draft).unwrap()))
+            .expect("build oauth url request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("oauth url router call");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("read oauth url response body");
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("parse oauth url response json");
+        (status, json)
+    }
+
+    fn sample_inert_oauth_draft() -> OAuthAppDraft {
+        OAuthAppDraft {
+            account_remark: "Inert Test Account".into(),
+            client_id: "inert-client-id.apps.googleusercontent.com".into(),
+            client_secret: "inert-client-secret".into(),
+            redirect_uri: "http://127.0.0.1:8686/api/oauth/callback".into(),
+            scope_mode: "readonly".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_pending_oauth_state_expiry_boundary() {
+        let created_at = Utc::now();
+        let entry = PendingOAuthState {
+            draft: sample_inert_oauth_draft(),
+            created_at,
+        };
+        assert!(!entry.is_expired(created_at));
+        assert!(!entry.is_expired(created_at + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS - 1)));
+        assert!(entry.is_expired(created_at + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)));
+        assert!(entry.is_expired(created_at + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 1)));
+    }
+
+    #[tokio::test]
+    async fn test_oauth_callback_rejects_missing_unknown_and_replayed_states_without_token_exchange()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Spawn a local TCP listener acting as the configured HTTP proxy so we can assert
+        // whether finish_oauth_exchange attempted an outbound CONNECT to oauth2.googleapis.com.
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("mock proxy addr");
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_bg = proxy_hits.clone();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy_listener.accept().await {
+                proxy_hits_bg.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "test-admin-token".into();
+        cfg.google.proxy_url = format!("http://{}", proxy_addr);
+        cfg.oauth_draft = sample_inert_oauth_draft();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Missing state parameter must return 400 and never call finish_oauth_exchange
+        assert_eq!(
+            send_oauth_callback_request(state.clone(), "/api/oauth/callback?code=inert_test_code")
+                .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Empty and whitespace-only state parameters must return 400 without outbound exchange
+        assert_eq!(
+            send_oauth_callback_request(
+                state.clone(),
+                "/api/oauth/callback?code=inert_test_code&state="
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send_oauth_callback_request(
+                state.clone(),
+                "/api/oauth/callback?code=inert_test_code&state=%20%20"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+        // 3. Unknown state parameter must return 400 and NOT fall back to persisted cfg.oauth_draft
+        assert_eq!(
+            send_oauth_callback_request(
+                state.clone(),
+                "/api/oauth/callback?code=inert_test_code&state=nonexistent_state_marker"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Generate a legitimate state via authenticated POST /api/oauth/url
+        let (gen_status, gen_body) = send_generate_oauth_url_request(
+            state.clone(),
+            "test-admin-token",
+            &sample_inert_oauth_draft(),
+        )
+        .await;
+        assert_eq!(gen_status, StatusCode::OK);
+        let valid_state = gen_body["state"]
+            .as_str()
+            .expect("state token returned")
+            .to_string();
+        assert!(!valid_state.is_empty());
+
+        // 5. First callback with valid state proceeds to finish_oauth_exchange (hits local proxy once)
+        let valid_uri = format!(
+            "/api/oauth/callback?code=inert_test_code&state={}",
+            valid_state
+        );
+        let first_status = send_oauth_callback_request(state.clone(), &valid_uri).await;
+        assert_eq!(first_status, StatusCode::OK);
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            1,
+            "valid single-use state should proceed to token exchange"
+        );
+
+        // 6. Replaying the same state must return 400 and NOT trigger another token exchange
+        assert_eq!(
+            send_oauth_callback_request(state.clone(), &valid_uri).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            1,
+            "replayed state must not trigger outbound token exchange"
+        );
+
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_oauth_callback_rejects_expired_state_and_generate_prunes_stale_entries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("mock proxy addr");
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_bg = proxy_hits.clone();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy_listener.accept().await {
+                proxy_hits_bg.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "test-admin-token".into();
+        cfg.google.proxy_url = format!("http://{}", proxy_addr);
+        cfg.oauth_draft = sample_inert_oauth_draft();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Insert an already-expired state and verify callback rejects it without hitting proxy
+        let expired_state_for_callback = "expired_callback_state".to_string();
+        let expired_ts = Utc::now() - chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 5);
+        state.oauth_states.lock().insert(
+            expired_state_for_callback.clone(),
+            PendingOAuthState {
+                draft: sample_inert_oauth_draft(),
+                created_at: expired_ts,
+            },
+        );
+
+        let expired_uri = format!(
+            "/api/oauth/callback?code=inert_test_code&state={}",
+            expired_state_for_callback
+        );
+        assert_eq!(
+            send_oauth_callback_request(state.clone(), &expired_uri).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "expired state must not trigger outbound token exchange"
+        );
+        assert!(
+            !state.oauth_states.lock().contains_key(&expired_state_for_callback),
+            "expired state should be evicted on callback"
+        );
+
+        // Insert another expired state and verify generate_oauth_url prunes it before inserting
+        let expired_state_for_prune = "expired_prune_state".to_string();
+        state.oauth_states.lock().insert(
+            expired_state_for_prune.clone(),
+            PendingOAuthState {
+                draft: sample_inert_oauth_draft(),
+                created_at: expired_ts,
+            },
+        );
+
+        let (gen_status, gen_body) = send_generate_oauth_url_request(
+            state.clone(),
+            "test-admin-token",
+            &sample_inert_oauth_draft(),
+        )
+        .await;
+        assert_eq!(gen_status, StatusCode::OK);
+        let fresh_state = gen_body["state"].as_str().unwrap().to_string();
+
+        let states = state.oauth_states.lock();
+        assert!(
+            !states.contains_key(&expired_state_for_prune),
+            "generate_oauth_url should prune expired states"
+        );
+        assert!(
+            states.contains_key(&fresh_state),
+            "generate_oauth_url should retain the newly created state"
+        );
+        assert_eq!(states.len(), 1);
+
+        proxy_task.abort();
     }
 }

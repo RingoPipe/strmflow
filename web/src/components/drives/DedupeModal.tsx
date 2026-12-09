@@ -1,12 +1,6 @@
 import { AlertTriangle, Eye, Loader2, Play, Square, Trash2 } from 'lucide-react';
 import type { AccountPool, GoogleAccount, SizeMismatchPolicy } from '../../types';
-import {
-  autoCloudWriteStreams,
-  formatPerAccountLoad,
-  hardCloudWriteStreamCap,
-  recommendedCloudWriteStreamCap,
-  resolveCarrierSummary,
-} from '../../utils/streamCalibration';
+import { StreamPolicyField } from '../StreamPolicyField';
 import {
   FormRow,
   Modal,
@@ -232,7 +226,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
             )}
             <FormRow
               label="限定目录前缀（可选）"
-              tip="留空整理整盘；可填子目录如 /pilipili/动漫 或 /_strmflow_e2e_test，仅整理该目录及内部文件"
+              tip="留空整理整盘，或填写指定子目录路径"
             >
               <input
                 value={dedupeOpts.path_prefix}
@@ -321,7 +315,7 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
 
             <FormRow
               label="同名但内容/大小不同文件的处理方式"
-              tip="所有策略均会先排除 0B 残缺空文件，再对正常非空文件执行保留规则"
+              tip="先排除 0B 空文件，再按策略保留正常文件"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {(
@@ -378,96 +372,51 @@ export function DedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               </div>
             </FormRow>
 
-            <FormRow
+            <StreamPolicyField
+              mode="dedupe_write"
               label="写入流载体与流数"
-              tip="云端回收/搬移/改名需要共享盘「内容管理员」或「管理员」权限且未开启本地只读锁；单可写号推荐上限 6 流（自动 4 流），多可写号池推荐上限 12 流（自动 6～8 流）"
-            >
-              {(() => {
-                const effN = Math.max(1, effectiveWritableCount);
-                const recWriteCap = recommendedCloudWriteStreamCap(effN);
-                const hardWriteCap = hardCloudWriteStreamCap(effN);
-                const autoWrite = autoCloudWriteStreams(effN);
-                const allowOver = Boolean(dedupeOpts.allow_over_cap);
-                const effWriteCap = allowOver ? hardWriteCap : recWriteCap;
-                const manualVal = dedupeOpts.concurrency ?? 0;
-                return (
-                  <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-900/50 p-2.5 space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
-                      <select
-                        value={dedupeOpts.write_pool_id || ''}
-                        onChange={(e) => {
-                          setDedupeReport(null);
-                          setDedupeOpts({ ...dedupeOpts, write_pool_id: e.target.value });
-                        }}
-                        className={selectCls}
-                      >
-                        <option value="">
-                          自动选择（优先绑定池内可写内容管理员，否则主账号）
-                        </option>
-                        {pools.map((p) => {
-                          const s = summarizePool(p);
-                          return (
-                            <option key={p.id} value={p.id}>
-                              {p.name}（可写 {s.writableReady} / 内容管理员 {s.contentMgrs} / 查看者{' '}
-                              {s.viewers} / 共 {s.total} 号）
-                            </option>
-                          );
-                        })}
-                      </select>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-slate-500 whitespace-nowrap">写入流</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={effWriteCap}
-                          value={manualVal}
-                          onChange={(e) =>
-                            setDedupeOpts({
-                              ...dedupeOpts,
-                              concurrency: Math.max(0, Number(e.target.value) || 0),
-                            })
-                          }
-                          title={`0 = 自动（当前自动 ${autoWrite} 流）；推荐上限 ${recWriteCap} 流`}
-                          className={`${inputCls} w-20 font-mono text-xs`}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span
-                        className={
-                          dedupeWriteBlocked
-                            ? 'text-amber-700 dark:text-amber-300 font-medium'
-                            : 'text-emerald-700 dark:text-emerald-300'
-                        }
-                      >
-                        {writeSourceDesc}
-                      </span>
-                      <span className="text-slate-400">
-                        填 0 = 自动 {autoWrite} 流 · 推荐上限 {recWriteCap} 流（{formatPerAccountLoad(manualVal > 0 ? Math.min(manualVal, effWriteCap) : autoWrite, effN)}）
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-600 dark:text-zinc-300">
-                        <input
-                          type="checkbox"
-                          checked={allowOver}
-                          onChange={(e) =>
-                            setDedupeOpts({ ...dedupeOpts, allow_over_cap: e.target.checked })
-                          }
-                          className="rounded border-slate-300 text-blue-600 h-3.5 w-3.5"
-                        />
-                        允许超过推荐上限（最高 {hardWriteCap} 流）
-                      </label>
-                    </div>
-                    {(allowOver || manualVal > recWriteCap) && (
-                      <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                        提示：实测 Google 共享盘写锁上限约 7.5 次/s（对应约 12 写入流），高于推荐上限 {recWriteCap} 流后收益极小且更易触发写冲突或退避。
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-            </FormRow>
+              tip="选择写入号池并设定并发，需内容管理员权限"
+              writableCount={effectiveWritableCount}
+              concurrency={dedupeOpts.concurrency ?? 0}
+              allowOverCap={Boolean(dedupeOpts.allow_over_cap)}
+              writeSourceDesc={writeSourceDesc}
+              writeBlocked={dedupeWriteBlocked}
+              poolSelector={
+                <select
+                  value={dedupeOpts.write_pool_id || ''}
+                  onChange={(e) => {
+                    setDedupeReport(null);
+                    setDedupeOpts({ ...dedupeOpts, write_pool_id: e.target.value });
+                  }}
+                  className={selectCls}
+                >
+                  <option value="">
+                    自动选择（优先绑定池内可写内容管理员，否则主账号）
+                  </option>
+                  {pools.map((p) => {
+                    const s = summarizePool(p);
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.name}（可写 {s.writableReady} / 内容管理员 {s.contentMgrs} / 查看者{' '}
+                        {s.viewers} / 共 {s.total} 号）
+                      </option>
+                    );
+                  })}
+                </select>
+              }
+              onConcurrencyChange={(next) =>
+                setDedupeOpts({
+                  ...dedupeOpts,
+                  concurrency: next,
+                })
+              }
+              onAllowOverCapChange={(next) =>
+                setDedupeOpts({
+                  ...dedupeOpts,
+                  allow_over_cap: next,
+                })
+              }
+            />
 
             {dedupeReport && (
               <div className="space-y-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3">
