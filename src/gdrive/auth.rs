@@ -289,6 +289,20 @@ impl GoogleDriveHub {
 
         let client = self.get_client();
         let resp = if acc.is_service_account() {
+            let token_uri: String = {
+                #[cfg(test)]
+                let override_uri = self.state.lock().test_token_uri_override.clone();
+                #[cfg(not(test))]
+                let override_uri: Option<String> = None;
+
+                if let Some(u) = override_uri {
+                    u
+                } else {
+                    crate::models::validate_google_token_uri(&acc.sa_token_uri)
+                        .map_err(|msg| anyhow!(msg))?
+                        .to_string()
+                }
+            };
             let email = acc.email.trim().to_string();
             let pk_pem = acc.sa_private_key.trim().to_string();
             if email.is_empty() || pk_pem.is_empty() {
@@ -308,7 +322,7 @@ impl GoogleDriveHub {
             } else {
                 "https://www.googleapis.com/auth/drive"
             };
-            let aud = acc.effective_token_uri().to_string();
+            let aud = token_uri.clone();
             let now_unix = Utc::now().timestamp();
 
             let (assertion, newly_parsed_key) = tokio::task::spawn_blocking(
@@ -345,7 +359,7 @@ impl GoogleDriveHub {
             }
 
             client
-                .post(acc.effective_token_uri())
+                .post(&token_uri)
                 .form(&[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                     ("assertion", assertion.as_str()),
@@ -354,9 +368,16 @@ impl GoogleDriveHub {
                 .await
                 .context("Failed to connect to Google SA token endpoint")?
         } else {
-            let token_url = self.oauth_url("/token");
+            let oauth_token_uri: String = {
+                #[cfg(test)]
+                let override_uri = self.state.lock().test_token_uri_override.clone();
+                #[cfg(not(test))]
+                let override_uri: Option<String> = None;
+
+                override_uri.unwrap_or_else(|| self.oauth_url("/token"))
+            };
             client
-                .post(&token_url)
+                .post(&oauth_token_uri)
                 .form(&[
                     ("client_id", acc.client_id.as_str()),
                     ("client_secret", acc.client_secret.as_str()),
@@ -371,7 +392,13 @@ impl GoogleDriveHub {
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {
-            bail!("OAuth2 token refresh failed ({}): {}", status, body);
+            tracing::warn!(
+                account_id = %acc.id,
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
+                "OAuth2 token refresh returned non-success status"
+            );
+            bail!("OAuth2 token refresh failed ({})", status);
         }
         let val: serde_json::Value = serde_json::from_str(&body)?;
         let token = val

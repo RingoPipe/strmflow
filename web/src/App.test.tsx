@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
 import { ConfirmProvider } from './components/UiPrimitives';
+import type { ActiveJob } from './types';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,
@@ -163,5 +164,159 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       ).toBe(true);
     });
     expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
+  });
+});
+
+describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {
+  it('focuses the skip link on first Tab, moves focus to main, and updates landmarks/headings/document.title on navigation', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    installFetchRouter(buildBootstrapRoutes());
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Wait for dashboard to load
+    const h1 = await screen.findByRole('heading', { level: 1, name: '仪表盘' });
+    expect(h1).toBeInTheDocument();
+    expect(document.title).toBe('仪表盘 · StrmFlow');
+
+    // Decorative breadcrumb divider is hidden from assistive technology
+    const header = h1.closest('header');
+    expect(header).not.toBeNull();
+    const divider = within(header!).getByText('/');
+    expect(divider).toHaveAttribute('aria-hidden', 'true');
+
+    // Pre-mounted live regions exist even before any toast or job appears
+    expect(screen.getByTestId('toast-alert-region')).toHaveAttribute('role', 'alert');
+    expect(screen.getByTestId('toast-status-region')).toHaveAttribute('role', 'status');
+    expect(screen.getByTestId('job-status-announcer')).toHaveAttribute('role', 'status');
+
+    // First Tab stop is the focus-visible skip link targeting #main-content
+    await user.tab();
+    const skipLink = screen.getByRole('link', { name: '跳至主内容' });
+    expect(skipLink).toHaveFocus();
+    expect(skipLink).toHaveAttribute('href', '#main-content');
+    expect(skipLink.className).toContain('sr-only');
+    expect(skipLink.className).toContain('focus:not-sr-only');
+
+    // Activating skip link moves focus to <main id="main-content" tabIndex={-1}>
+    const main = screen.getByRole('main');
+    expect(main).toHaveAttribute('id', 'main-content');
+    expect(main).toHaveAttribute('tabindex', '-1');
+    await user.click(skipLink);
+    expect(main).toHaveFocus();
+
+    // Navigation landmark is labeled, semantically grouped, and marks active page with aria-current="page"
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    expect(within(nav).getAllByRole('group').length).toBeGreaterThanOrEqual(5);
+    expect(within(nav).getAllByRole('list').length).toBeGreaterThanOrEqual(5);
+
+    const dashboardNavBtn = within(nav).getByRole('button', { name: '仪表盘' });
+    const tasksNavBtn = within(nav).getByRole('button', { name: /同步任务/ });
+    expect(dashboardNavBtn).toHaveAttribute('aria-current', 'page');
+    expect(tasksNavBtn).not.toHaveAttribute('aria-current');
+
+    // Navigating updates h1, aria-current, and document.title
+    await user.click(tasksNavBtn);
+    expect(await screen.findByRole('heading', { level: 1, name: '同步任务' })).toBeInTheDocument();
+    expect(tasksNavBtn).toHaveAttribute('aria-current', 'page');
+    expect(dashboardNavBtn).not.toHaveAttribute('aria-current');
+    expect(document.title).toBe('同步任务 · StrmFlow');
+  });
+
+  it('announces error and info toasts in pre-mounted alert/status regions and announces active job state transitions without timer noise', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    let currentJobs: ActiveJob[] = [
+      {
+        id: 'job-1',
+        kind: 'sync',
+        target_id: 'task-1',
+        target_name: 'Movies Sync',
+        action_label: '增量同步',
+        phase: '扫描变更中',
+        processed: 10,
+        total: 100,
+        state: 'running',
+        can_pause: true,
+        can_cancel: true,
+        started_at: '2026-01-01T00:00:00Z',
+        elapsed_seconds: 5,
+      },
+    ];
+    let failResume = false;
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/jobs/active': () => currentJobs,
+        'POST /api/jobs/job-1/pause': () => {
+          currentJobs = [{ ...currentJobs[0], state: 'paused', phase: '已暂停' }];
+          return { ok: true };
+        },
+        'POST /api/jobs/job-1/resume': () => {
+          if (failResume) {
+            return jsonResponse({ error: '恢复任务失败' }, 500);
+          }
+          currentJobs = [];
+          return { ok: true };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Active jobs bar is exposed as a named region and initial job start is announced
+    const jobsRegion = await screen.findByRole('region', { name: '后台运行任务' });
+    expect(jobsRegion).toBeInTheDocument();
+    expect(within(jobsRegion).getByText('Movies Sync')).toBeInTheDocument();
+    expect(jobsRegion).not.toHaveAttribute('aria-live');
+
+    const jobAnnouncer = screen.getByTestId('job-status-announcer');
+    await waitFor(() => {
+      expect(jobAnnouncer).toHaveTextContent('后台任务「Movies Sync」增量同步已开始');
+    });
+    // Elapsed timer text is not mixed into the job status announcer
+    expect(jobAnnouncer.textContent).not.toMatch(/\d+s/);
+
+    // Pausing job announces info toast in pre-mounted status region and job transition in announcer
+    const pauseBtn = within(jobsRegion).getByRole('button', { name: /暂停/ });
+    await user.click(pauseBtn);
+
+    const statusRegion = screen.getByTestId('toast-status-region');
+    await waitFor(() => {
+      expect(statusRegion).toHaveTextContent('已暂停「Movies Sync」');
+    });
+    await waitFor(() => {
+      expect(jobAnnouncer).toHaveTextContent('后台任务「Movies Sync」已暂停');
+    });
+
+    // Failed resume announces error toast in pre-mounted alert region without stealing focus
+    failResume = true;
+    const resumeBtn = await within(jobsRegion).findByRole('button', { name: /继续/ });
+    resumeBtn.focus();
+    await user.click(resumeBtn);
+
+    const alertRegion = screen.getByTestId('toast-alert-region');
+    await waitFor(() => {
+      expect(alertRegion).toHaveTextContent('恢复任务失败');
+    });
+    expect(alertRegion.contains(document.activeElement)).toBe(false);
+
+    // Successful resume completing the job announces completion
+    failResume = false;
+    await user.click(resumeBtn);
+    await waitFor(() => {
+      expect(jobAnnouncer).toHaveTextContent('后台任务「Movies Sync」增量同步已完成');
+    });
   });
 });

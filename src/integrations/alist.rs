@@ -11,6 +11,7 @@ use super::mapping::{apply_combined_mappings, parent_dir_str};
 use super::IntegrationDispatcher;
 
 pub const MAX_ALIST_REFRESH_DIRS: usize = 40;
+pub const MAX_CONCURRENT_ALIST_TARGETS: usize = 8;
 
 pub(super) fn plan_alist_refreshes(
     target: &AlistTarget,
@@ -58,59 +59,77 @@ pub(super) async fn notify_alist(
     targets: &[AlistTarget],
     cloud_full_paths: &[(String, bool)],
 ) -> Vec<String> {
-    let mut logs = Vec::new();
     if cloud_full_paths.is_empty() {
-        return logs;
+        return Vec::new();
     }
-    for target in targets
+    let target_jobs: Vec<(AlistTarget, Vec<String>)> = targets
         .iter()
         .filter(|t| t.enabled && !t.host.trim().is_empty())
-    {
-        let dirs = plan_alist_refreshes(target, cloud_full_paths);
-        if dirs.is_empty() {
-            continue;
-        }
-        let url = join_url(&target.host, "/api/fs/list");
-        if let Err(e) = dispatcher.validate_outbound_url(&url) {
-            logs.push(format!("Alist [{}] URL 校验失败: {}", target.name, e));
-            continue;
-        }
-        let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 120);
-        let client = dispatcher.lan_client.clone();
-        let t_name = target.name.clone();
-        let t_token = target.token.trim().to_string();
-        let target_logs: Vec<String> = stream::iter(dirs)
-            .map(|dir| {
-                let client = client.clone();
-                let url = url.clone();
-                let t_name = t_name.clone();
-                let t_token = t_token.clone();
-                async move {
-                    let mut req = client.post(&url).timeout(timeout).json(&json!({
-                        "path": dir,
-                        "password": "",
-                        "page": 1,
-                        "per_page": 1,
-                        "refresh": true
-                    }));
-                    if !t_token.is_empty() {
-                        req = req.header("Authorization", &t_token);
-                    }
-                    match req.send().await {
-                        Ok(r) if r.status().is_success() => {
-                            format!("Alist [{}] 刷新目录缓存 '{}'", t_name, dir)
-                        }
-                        Ok(r) => format!("Alist [{}] HTTP {} on '{}'", t_name, r.status(), dir),
-                        Err(e) => format!("Alist [{}] 异常: {}", t_name, e),
-                    }
+        .filter_map(|target| {
+            let dirs = plan_alist_refreshes(target, cloud_full_paths);
+            (!dirs.is_empty()).then(|| (target.clone(), dirs))
+        })
+        .collect();
+    if target_jobs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut per_target_logs: Vec<(usize, Vec<String>)> =
+        stream::iter(target_jobs.into_iter().enumerate())
+            .map(|(target_idx, (target, dirs))| async move {
+                let url = join_url(&target.host, "/api/fs/list");
+                if let Err(e) = dispatcher.validate_outbound_url(&url) {
+                    return (
+                        target_idx,
+                        vec![format!("Alist [{}] URL 校验失败: {}", target.name, e)],
+                    );
                 }
+                let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 120);
+                let client = dispatcher.lan_client.clone();
+                let t_name = target.name.clone();
+                let t_token = target.token.trim().to_string();
+                let target_logs: Vec<String> = stream::iter(dirs)
+                    .map(|dir| {
+                        let client = client.clone();
+                        let url = url.clone();
+                        let t_name = t_name.clone();
+                        let t_token = t_token.clone();
+                        async move {
+                            let mut req = client.post(&url).timeout(timeout).json(&json!({
+                                "path": dir,
+                                "password": "",
+                                "page": 1,
+                                "per_page": 1,
+                                "refresh": true
+                            }));
+                            if !t_token.is_empty() {
+                                req = req.header("Authorization", &t_token);
+                            }
+                            match req.send().await {
+                                Ok(r) if r.status().is_success() => {
+                                    format!("Alist [{}] 刷新目录缓存 '{}'", t_name, dir)
+                                }
+                                Ok(r) => {
+                                    format!("Alist [{}] HTTP {} on '{}'", t_name, r.status(), dir)
+                                }
+                                Err(e) => format!("Alist [{}] 异常: {}", t_name, e),
+                            }
+                        }
+                    })
+                    .buffer_unordered(4)
+                    .collect()
+                    .await;
+                (target_idx, target_logs)
             })
-            .buffer_unordered(4)
+            .buffer_unordered(MAX_CONCURRENT_ALIST_TARGETS)
             .collect()
             .await;
-        logs.extend(target_logs);
-    }
-    logs
+
+    per_target_logs.sort_by_key(|(idx, _)| *idx);
+    per_target_logs
+        .into_iter()
+        .flat_map(|(_, target_logs)| target_logs)
+        .collect()
 }
 
 pub(super) async fn test_alist(

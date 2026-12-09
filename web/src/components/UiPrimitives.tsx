@@ -5,9 +5,11 @@ import React, {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertTriangle,
@@ -82,6 +84,7 @@ export function Toolbar({
 
 export function Panel({
   title,
+  headingLevel = 'h2',
   right,
   children,
   noPad = false,
@@ -89,16 +92,19 @@ export function Panel({
   className = '',
 }: {
   title?: React.ReactNode;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   right?: React.ReactNode;
   children?: React.ReactNode;
   noPad?: boolean;
   collapsed?: boolean;
   className?: string;
 }) {
-  return (
-    <div
-      className={`w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`}
-    >
+  const headingId = useId();
+  const HeadingTag = headingLevel;
+  const containerClass = `w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`;
+
+  const content = (
+    <>
       {(title || right) && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 ${
@@ -106,9 +112,12 @@ export function Panel({
           }`}
         >
           {title && (
-            <div className="text-[13.5px] font-semibold leading-snug tracking-tight text-slate-800 dark:text-zinc-100">
+            <HeadingTag
+              id={headingId}
+              className="text-[13.5px] font-semibold leading-snug tracking-tight text-slate-800 dark:text-zinc-100"
+            >
               {title}
-            </div>
+            </HeadingTag>
           )}
           {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
         </div>
@@ -122,8 +131,25 @@ export function Panel({
           {children}
         </div>
       )}
-    </div>
+    </>
   );
+
+  if (title) {
+    return (
+      <section aria-labelledby={headingId} className={containerClass}>
+        {content}
+      </section>
+    );
+  }
+
+  return <div className={containerClass}>{content}</div>;
+}
+
+export interface UnderlineTabItem<T extends string> {
+  key: T;
+  label: string;
+  count?: number | string;
+  panelId?: string;
 }
 
 export function UnderlineTabs<T extends string>({
@@ -131,22 +157,60 @@ export function UnderlineTabs<T extends string>({
   active,
   onChange,
   right,
+  ariaLabel,
+  idPrefix,
 }: {
-  tabs: { key: T; label: string; count?: number | string }[];
+  tabs: UnderlineTabItem<T>[];
   active: T;
   onChange: (k: T) => void;
   right?: React.ReactNode;
+  ariaLabel?: string;
+  idPrefix?: string;
 }) {
+  const autoPrefix = useId();
+  const resolvedPrefix = idPrefix ?? autoPrefix;
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const activeIdx = tabs.findIndex((t) => t.key === active);
+  const focusableIdx = activeIdx >= 0 ? activeIdx : 0;
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (tabs.length === 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % tabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx === null) return;
+    e.preventDefault();
+    onChange(tabs[nextIdx].key);
+    tabRefs.current[nextIdx]?.focus();
+  };
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 dark:border-zinc-800/90">
-      <div className="flex flex-wrap items-center gap-5">
-        {tabs.map((t) => {
+      <div role="tablist" aria-label={ariaLabel} className="flex flex-wrap items-center gap-5">
+        {tabs.map((t, idx) => {
           const isAct = active === t.key;
+          const tabId = `${resolvedPrefix}-tab-${t.key}`;
           return (
             <button
               key={t.key}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              id={tabId}
               type="button"
+              role="tab"
+              aria-selected={isAct}
+              aria-controls={isAct ? t.panelId : undefined}
+              tabIndex={idx === focusableIdx ? 0 : -1}
               onClick={() => onChange(t.key)}
+              onKeyDown={(e) => handleKeyDown(e, idx)}
               className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 isAct
                   ? 'text-blue-600 dark:text-blue-400 font-semibold'
@@ -166,6 +230,7 @@ export function UnderlineTabs<T extends string>({
                 </span>
               )}
               <span
+                aria-hidden="true"
                 className={`absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-200 ${
                   isAct
                     ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-x-100'
@@ -181,14 +246,322 @@ export function UnderlineTabs<T extends string>({
   );
 }
 
-export function Tooltip({ text }: { text: string }) {
+export function TabPanel({
+  id,
+  labelledBy,
+  hidden = false,
+  className = '',
+  children,
+}: {
+  id: string;
+  labelledBy?: string;
+  hidden?: boolean;
+  className?: string;
+  children?: React.ReactNode;
+}) {
+  if (hidden) return null;
   return (
-    <span className="group relative inline-flex items-center align-middle ml-1">
-      <HelpCircle className="h-3.5 w-3.5 text-ink-muted hover:text-ink-primary cursor-help transition-colors duration-150" />
-      <span className="pointer-events-none invisible opacity-0 -translate-x-1 group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 z-50 absolute left-5 top-1/2 -translate-y-1/2 w-64 rounded-lg bg-slate-900/95 dark:bg-zinc-800/95 border border-slate-700/80 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-popover leading-relaxed">
-        {text}
-      </span>
+    <div id={id} role="tabpanel" aria-labelledby={labelledBy} tabIndex={0} className={className}>
+      {children}
+    </div>
+  );
+}
+
+export function Tooltip({ text, label }: { text: string; label?: string }) {
+  const tooltipId = useId();
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    placement: 'right' | 'left';
+  } | null>(null);
+  const wrapperRef = useRef<HTMLSpanElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const tooltipRef = useRef<HTMLSpanElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const wasOpenAtPointerDownRef = useRef<boolean | null>(null);
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const openTooltip = useCallback(() => {
+    clearCloseTimer();
+    setOpen(true);
+  }, [clearCloseTimer]);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpen(false);
+    }, 120);
+  }, [clearCloseTimer]);
+
+  const updatePosition = useCallback(() => {
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return;
+    const rect = triggerEl.getBoundingClientRect();
+    const tooltipWidth = tooltipRef.current?.offsetWidth ?? 262;
+    const tooltipHeight = tooltipRef.current?.offsetHeight ?? 48;
+    const margin = 8;
+
+    const fitsRight = rect.right + tooltipWidth + margin <= window.innerWidth;
+    const placement: 'right' | 'left' = fitsRight ? 'right' : 'left';
+    const rawLeft = placement === 'right' ? rect.right : rect.left - tooltipWidth;
+    const left = Math.max(margin, Math.min(rawLeft, window.innerWidth - tooltipWidth - margin));
+
+    const centerY = rect.top + rect.height / 2;
+    const halfH = tooltipHeight / 2;
+    const top = Math.max(margin + halfH, Math.min(centerY, window.innerHeight - margin - halfH));
+
+    setCoords({ top, left, placement });
+  }, []);
+
+  useEffect(() => {
+    return () => clearCloseTimer();
+  }, [clearCloseTimer]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setCoords(null);
+      return;
+    }
+    updatePosition();
+  }, [open, text, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onScrollOrResize = () => updatePosition();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        clearCloseTimer();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, clearCloseTimer, updatePosition]);
+
+  const ariaLabel = label ? `${label}说明` : '查看说明';
+
+  return (
+    <span
+      ref={wrapperRef}
+      className="relative inline-flex items-center align-middle ml-1"
+      onMouseEnter={openTooltip}
+      onMouseLeave={scheduleClose}
+      onBlur={(e) => {
+        const nextFocused = e.relatedTarget as Node | null;
+        if (
+          !e.currentTarget.contains(nextFocused) &&
+          !tooltipRef.current?.contains(nextFocused)
+        ) {
+          wasOpenAtPointerDownRef.current = null;
+          clearCloseTimer();
+          setOpen(false);
+        }
+      }}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={ariaLabel}
+        aria-describedby={open ? tooltipId : undefined}
+        onPointerDown={() => {
+          wasOpenAtPointerDownRef.current = open;
+        }}
+        onFocus={openTooltip}
+        onClick={(e) => {
+          clearCloseTimer();
+          const wasOpenBeforePointer = wasOpenAtPointerDownRef.current;
+          wasOpenAtPointerDownRef.current = null;
+          if (e.detail === 0) {
+            setOpen((v) => !v);
+            return;
+          }
+          if (wasOpenBeforePointer === false) {
+            setOpen(true);
+            return;
+          }
+          if (wasOpenBeforePointer === true) {
+            setOpen(false);
+            return;
+          }
+          setOpen((v) => !v);
+        }}
+        className="inline-flex items-center justify-center rounded-full text-ink-muted hover:text-ink-primary cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors duration-150"
+      >
+        <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+      {open &&
+        createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            role="tooltip"
+            onMouseEnter={openTooltip}
+            onMouseLeave={scheduleClose}
+            style={
+              coords
+                ? {
+                    top: coords.top,
+                    left: coords.left,
+                    transform: 'translateY(-50%)',
+                  }
+                : { top: -9999, left: -9999 }
+            }
+            className={`fixed z-[110] ${coords?.placement === 'left' ? 'pr-1.5' : 'pl-1.5'}`}
+          >
+            <span className="block w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-slate-900/95 dark:bg-zinc-800/95 border border-slate-700/80 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-popover leading-relaxed">
+              {text}
+            </span>
+          </span>,
+          document.body
+        )}
     </span>
+  );
+}
+
+function getPopoverMenuItems(menuEl: HTMLElement | null): HTMLElement[] {
+  if (!menuEl) return [];
+  const roleItems = Array.from(
+    menuEl.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])'
+    )
+  );
+  if (roleItems.length > 0) return roleItems;
+  return Array.from(
+    menuEl.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  );
+}
+
+export function PopoverMenu({
+  open,
+  onClose,
+  top,
+  left,
+  triggerRef,
+  triggerEl,
+  ariaLabel,
+  className = '',
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  top: number;
+  left: number;
+  triggerRef?: React.RefObject<HTMLElement | null>;
+  triggerEl?: HTMLElement | null;
+  ariaLabel?: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const triggerRefLatest = useRef(triggerRef);
+  triggerRefLatest.current = triggerRef;
+  const triggerElLatest = useRef(triggerEl);
+  triggerElLatest.current = triggerEl;
+
+  const closeAndRestoreFocus = useCallback(() => {
+    const target = triggerRefLatest.current?.current ?? triggerElLatest.current ?? null;
+    onCloseRef.current();
+    if (target && target.isConnected) {
+      target.focus();
+    }
+  }, []);
+
+  // Move focus into the menu only when transitioning to open so parent re-renders
+  // (e.g. polling with fresh inline onClose callbacks) never yank focus back to item 1.
+  useEffect(() => {
+    if (!open) return;
+    const menuEl = menuRef.current;
+    if (!menuEl) return;
+    const items = getPopoverMenuItems(menuEl);
+    (items[0] ?? menuEl).focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const menuEl = menuRef.current;
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAndRestoreFocus();
+        return;
+      }
+
+      if (!menuEl) return;
+      const items = getPopoverMenuItems(menuEl);
+      if (items.length === 0) return;
+
+      const activeIdx = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        const nextIdx = activeIdx < 0 ? 0 : (activeIdx + 1) % items.length;
+        items[nextIdx].focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        const prevIdx =
+          activeIdx < 0 ? items.length - 1 : (activeIdx - 1 + items.length) % items.length;
+        items[prevIdx].focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        e.stopPropagation();
+        items[0].focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        e.stopPropagation();
+        items[items.length - 1].focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, closeAndRestoreFocus]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <>
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-[75]"
+        onClick={closeAndRestoreFocus}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          closeAndRestoreFocus();
+        }}
+      />
+      <div
+        ref={menuRef}
+        role="menu"
+        aria-label={ariaLabel}
+        tabIndex={-1}
+        style={{ top, left }}
+        className={`fixed z-[80] focus:outline-none ${className}`}
+      >
+        {children}
+      </div>
+    </>,
+    document.body
   );
 }
 
@@ -389,7 +762,7 @@ export function FormRow({
                   *
                 </span>
               )}
-              {tip && <Tooltip text={tip} />}
+              {tip && <Tooltip text={tip} label={label} />}
             </div>
             <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
               {children}
@@ -408,19 +781,21 @@ export function FormRow({
   return (
     <FormFieldContext.Provider value={ctxValue}>
       <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
-        <label
-          id={labelId}
-          htmlFor={controlId}
-          className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center"
-        >
-          <span>{label}</span>
-          {required && (
-            <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
-              *
-            </span>
-          )}
-          {tip && <Tooltip text={tip} />}
-        </label>
+        <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
+          <label
+            id={labelId}
+            htmlFor={controlId}
+            className="inline-flex items-center"
+          >
+            <span>{label}</span>
+            {required && (
+              <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+                *
+              </span>
+            )}
+          </label>
+          {tip && <Tooltip text={tip} label={label} />}
+        </div>
         <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
           {children}
           {extra && (
@@ -661,6 +1036,11 @@ export function Modal({
               onClose();
             }}
             onPointerDownOutside={(event) => {
+              const target = event.target as HTMLElement | null;
+              if (target?.closest('[role="tooltip"]')) {
+                event.preventDefault();
+                return;
+              }
               event.preventDefault();
               onClose();
             }}
