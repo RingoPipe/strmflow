@@ -326,10 +326,7 @@ fn auth_credentials_fingerprint(auth: &AuthConfig) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn is_https_request(headers: &HeaderMap, uri: &Uri, ssl_enabled: bool) -> bool {
-    if ssl_enabled {
-        return true;
-    }
+fn is_https_request(headers: &HeaderMap, uri: &Uri) -> bool {
     if uri
         .scheme_str()
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
@@ -349,12 +346,14 @@ fn is_https_request(headers: &HeaderMap, uri: &Uri, ssl_enabled: bool) -> bool {
         }
     }
     if let Some(forwarded) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok()) {
-        for part in forwarded.split(';').flat_map(|s| s.split(',')) {
-            if let Some((k, v)) = part.trim().split_once('=') {
-                if k.trim().eq_ignore_ascii_case("proto")
-                    && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
-                {
-                    return true;
+        if let Some(outermost_hop) = forwarded.split(',').next() {
+            for part in outermost_hop.split(';') {
+                if let Some((k, v)) = part.trim().split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("proto")
+                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -420,13 +419,22 @@ fn normalize_host_for_scheme(host: &str, scheme: &str) -> String {
     }
 }
 
-fn url_authority_matches_host(raw_url: &str, request_host: &str) -> bool {
+fn url_matches_request_origin(
+    raw_url: &str,
+    request_host: &str,
+    expected_scheme: Option<&str>,
+) -> bool {
     let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
         return false;
     };
     let scheme = parsed.scheme();
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return false;
+    }
+    if let Some(expected) = expected_scheme {
+        if !scheme.eq_ignore_ascii_case(expected) {
+            return false;
+        }
     }
     let Some(host) = parsed.host_str() else {
         return false;
@@ -456,7 +464,7 @@ fn effective_request_host(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn validate_csrf_same_origin(headers: &HeaderMap) -> bool {
+fn validate_csrf_same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
     let sec_fetch_site = headers
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
@@ -467,11 +475,21 @@ fn validate_csrf_same_origin(headers: &HeaderMap) -> bool {
         }
     }
 
+    let expected_scheme = if sec_fetch_site.is_none() {
+        Some(if is_https_request(headers, uri) {
+            "https"
+        } else {
+            "http"
+        })
+    } else {
+        None
+    };
+
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         let Some(host) = effective_request_host(headers) else {
             return false;
         };
-        return url_authority_matches_host(origin, host);
+        return url_matches_request_origin(origin, host, expected_scheme);
     }
 
     if sec_fetch_site.is_some() {
@@ -482,10 +500,10 @@ fn validate_csrf_same_origin(headers: &HeaderMap) -> bool {
         let Some(host) = effective_request_host(headers) else {
             return false;
         };
-        return url_authority_matches_host(referer, host);
+        return url_matches_request_origin(referer, host, expected_scheme);
     }
 
-    true
+    false
 }
 
 fn verify_session_cookie(
@@ -549,7 +567,9 @@ async fn auth_guard_middleware(
 
     let cookie_ok = verify_session_cookie(&st, req.headers(), &cfg.auth);
     if cookie_ok {
-        if is_state_changing_method(req.method()) && !validate_csrf_same_origin(req.headers()) {
+        if is_state_changing_method(req.method())
+            && !validate_csrf_same_origin(req.headers(), req.uri())
+        {
             return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
         }
         return next.run(req).await;
@@ -616,7 +636,7 @@ async fn auth_login(
             }
             sessions.insert(session_token.clone(), session);
         }
-        let secure = is_https_request(&headers, &uri, cfg.server.ssl_enabled);
+        let secure = is_https_request(&headers, &uri);
         let mut resp = Json(json!({
             "ok": true,
             "username": cfg.auth.username
@@ -638,18 +658,12 @@ async fn auth_logout(
     uri: Uri,
 ) -> Response {
     if let Some(token) = extract_session_cookie(&headers) {
-        if !validate_csrf_same_origin(&headers) {
+        if !validate_csrf_same_origin(&headers, &uri) {
             return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
         }
         st.auth_sessions.lock().remove(&token);
     }
-    let ssl_enabled = st
-        .coord
-        .db
-        .load_config()
-        .map(|cfg| cfg.server.ssl_enabled)
-        .unwrap_or(false);
-    let secure = is_https_request(&headers, &uri, ssl_enabled);
+    let secure = is_https_request(&headers, &uri);
     let mut resp = Json(json!({ "ok": true })).into_response();
     resp.headers_mut()
         .append(header::SET_COOKIE, build_session_cookie("", 0, secure));
@@ -5821,14 +5835,14 @@ mod tests {
         assert_eq!(login_body["username"], "admin");
         assert!(login_body.get("token").is_none());
 
-        // 5. HTTPS / X-Forwarded-Proto sets Secure attribute on Set-Cookie
+        // 5. HTTPS / X-Forwarded-Proto / outermost Forwarded hop sets Secure attribute on Set-Cookie
         let https_login_resp = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/api/auth/login")
-                    .header("x-forwarded-proto", "https")
+                    .header("x-forwarded-proto", "https, http")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         r#"{"username":"admin","password":"TestPass-001!"}"#,
@@ -5844,6 +5858,87 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap();
         assert!(https_cookie.contains("Secure"));
+
+        // Outermost Forwarded hop controls Secure (inner hop proto=https must NOT set Secure)
+        let forwarded_outer_https = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(
+                        header::FORWARDED,
+                        "for=192.0.2.1;proto=https, for=10.0.0.1;proto=http",
+                    )
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded_outer_https.status(), StatusCode::OK);
+        assert!(forwarded_outer_https
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .contains("Secure"));
+
+        let forwarded_outer_http = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(
+                        header::FORWARDED,
+                        "for=192.0.2.1;proto=http, for=10.0.0.1;proto=https",
+                    )
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forwarded_outer_http.status(), StatusCode::OK);
+        assert!(!forwarded_outer_http
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .contains("Secure"));
+
+        // Toggling unimplemented cfg.server.ssl_enabled must NOT set Secure on plain HTTP
+        let mut ssl_cfg = db.load_config().unwrap();
+        ssl_cfg.server.ssl_enabled = true;
+        db.save_config(&ssl_cfg).unwrap();
+        let plain_http_with_ssl_flag = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"TestPass-001!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(plain_http_with_ssl_flag.status(), StatusCode::OK);
+        assert!(!plain_http_with_ssl_flag
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .contains("Secure"));
+        ssl_cfg.server.ssl_enabled = false;
+        db.save_config(&ssl_cfg).unwrap();
 
         // 6. Session cookie authenticates /api/overview, /api/events, /api/fm/raw, /api/emby/poster/*
         let overview_cookie = app
@@ -6027,6 +6122,114 @@ mod tests {
             .unwrap();
         assert_eq!(cross_origin_logout.status(), StatusCode::FORBIDDEN);
 
+        // Missing Sec-Fetch-Site, Origin, and Referer on cookie POST -> 403 Forbidden (fail-closed)
+        let missing_origin_headers_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_origin_headers_post.status(), StatusCode::FORBIDDEN);
+
+        // Missing origin headers on cookie POST /api/auth/logout -> 403 Forbidden
+        let missing_origin_logout = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/logout")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_origin_logout.status(), StatusCode::FORBIDDEN);
+
+        // Scheme mismatch on Origin when Sec-Fetch-Site is absent -> 403 Forbidden
+        let origin_scheme_mismatch_http_to_https = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "app.example")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::ORIGIN, "http://app.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            origin_scheme_mismatch_http_to_https.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let origin_scheme_mismatch_https_to_http = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://127.0.0.1:8686")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            origin_scheme_mismatch_https_to_http.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Scheme mismatch on Referer when Sec-Fetch-Site and Origin are absent -> 403 Forbidden
+        let referer_scheme_mismatch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "app.example")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::REFERER, "http://app.example/settings")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(referer_scheme_mismatch.status(), StatusCode::FORBIDDEN);
+
+        // Matching HTTPS scheme on Referer (without Sec-Fetch-Site/Origin) -> 200 OK
+        let referer_scheme_match = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/logs/clear-mem")
+                    .header(header::HOST, "app.example")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::REFERER, "https://app.example/settings")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(referer_scheme_match.status(), StatusCode::OK);
+
         // Same-origin POST with cookie -> 200 OK
         let same_origin_post = app
             .clone()
@@ -6045,14 +6248,13 @@ mod tests {
             .unwrap();
         assert_eq!(same_origin_post.status(), StatusCode::OK);
 
-        // Bearer-authenticated POST is not blocked by cookie CSRF checks
+        // Bearer-authenticated POST is not blocked by cookie CSRF checks (even with no origin headers)
         let bearer_post = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/api/logs/clear-mem")
                     .header(header::HOST, "127.0.0.1:8686")
-                    .header(header::ORIGIN, "https://api-client.example")
                     .header(header::AUTHORIZATION, "Bearer csrf-bearer-token-001")
                     .body(Body::empty())
                     .unwrap(),

@@ -60,6 +60,20 @@ import type {
   WorkflowRunRecord,
 } from './types';
 
+const LEGACY_TOKEN_KEY = 'strmflow_token';
+
+export function purgeLegacyStoredToken(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts
+  }
+}
+
+purgeLegacyStoredToken();
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -84,12 +98,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   authStatus: () => req<{ auth_enabled: boolean; username: string }>('/api/auth/status'),
-  login: (username: string, password: string) =>
-    req<{ ok: boolean; username: string }>('/api/auth/login', {
+  login: (username: string, password: string) => {
+    purgeLegacyStoredToken();
+    return req<{ ok: boolean; username: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
-    }),
-  logout: () => req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+    });
+  },
+  logout: () => {
+    purgeLegacyStoredToken();
+    return req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
   getOverview: () => req<OverviewResp>('/api/overview'),
   listActiveJobs: () => req<ActiveJob[]>('/api/jobs/active'),
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
