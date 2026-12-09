@@ -1,0 +1,135 @@
+import { useState } from 'react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { SyncTask } from '../../types';
+import { makeAccount, makeDrive, makePool, makeTask } from '../../test/fixtures';
+import { TaskMetaTab } from './TaskMetaTab';
+
+function Harness({
+  initialTask,
+  onChangeSpy,
+}: {
+  initialTask: SyncTask;
+  onChangeSpy?: (next: SyncTask) => void;
+}) {
+  const [editing, setEditing] = useState(initialTask);
+
+  return (
+    <TaskMetaTab
+      editing={editing}
+      drives={[makeDrive({ drive_id: 'drv-1', account_id: 'acc-1' })]}
+      pools={[makePool()]}
+      accounts={[makeAccount({ id: 'acc-1' })]}
+      onChange={(next) => {
+        setEditing(next);
+        onChangeSpy?.(next);
+      }}
+    />
+  );
+}
+
+describe('TaskMetaTab', () => {
+  it('applies all four quick presets accurately', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+
+    render(<Harness initialTask={makeTask()} onChangeSpy={onChangeSpy} />);
+
+    await user.click(screen.getByRole('button', { name: '对齐网盘' }));
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        download_missing_meta: true,
+        conflict_policy: 'cloud_overwrite',
+        local_only_policy: 'delete_local',
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: '双向回传' }));
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        download_missing_meta: true,
+        conflict_policy: 'local_upload',
+        local_only_policy: 'upload_to_cloud',
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: '仅 STRM (不拉元数据)' }));
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        download_missing_meta: false,
+        conflict_policy: 'keep_local',
+        local_only_policy: 'keep_local',
+      })
+    );
+    expect(screen.queryByRole('group', { name: '元数据下载流' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '本地优先 (默认)' }));
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        download_missing_meta: true,
+        conflict_policy: 'keep_local',
+        local_only_policy: 'keep_local',
+      })
+    );
+    expect(screen.getByRole('group', { name: '元数据下载流' })).toBeInTheDocument();
+  });
+
+  it('toggles download source, hides stream policy when off, and updates policy selects and extension inputs', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+
+    render(
+      <Harness
+        initialTask={makeTask({
+          download_missing_meta: true,
+          meta_download_source: 'drive_api',
+          conflict_policy: 'keep_local',
+          local_only_policy: 'keep_local',
+          meta_exts: '.nfo;.jpg',
+          upload_meta_whitelist: '.nfo',
+        })}
+        onChangeSpy={onChangeSpy}
+      />
+    );
+
+    const downloadSourceSelect = screen.getByLabelText(/缺失补齐方式/, { selector: 'select' });
+    expect(downloadSourceSelect).toHaveValue('drive_api');
+    expect(screen.getByRole('group', { name: '元数据下载流' })).toBeInTheDocument();
+
+    // Switch to off hides StreamPolicyField
+    await user.selectOptions(downloadSourceSelect, 'off');
+    expect(downloadSourceSelect).toHaveValue('off');
+    expect(screen.queryByRole('group', { name: '元数据下载流' })).not.toBeInTheDocument();
+
+    // Switch to local_mount re-enables download_missing_meta and shows StreamPolicyField
+    await user.selectOptions(downloadSourceSelect, 'local_mount');
+    expect(downloadSourceSelect).toHaveValue('local_mount');
+    expect(screen.getByRole('group', { name: '元数据下载流' })).toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByLabelText(/差异冲突处理/, { selector: 'select' }),
+      'newer_wins'
+    );
+    await user.selectOptions(
+      screen.getByLabelText(/本地独有元数据/, { selector: 'select' }),
+      'keep_unless_cloud_deleted'
+    );
+
+    const metaExtsInput = screen.getByLabelText(/元数据扩展名/, { selector: 'input' });
+    await user.clear(metaExtsInput);
+    await user.type(metaExtsInput, '.nfo;.srt');
+
+    const whitelistInput = screen.getByLabelText(/允许上传后缀/, { selector: 'input' });
+    await user.clear(whitelistInput);
+    await user.type(whitelistInput, '.srt');
+
+    const lastTask = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
+    expect(lastTask.download_missing_meta).toBe(true);
+    expect(lastTask.meta_download_source).toBe('local_mount');
+    expect(lastTask.conflict_policy).toBe('newer_wins');
+    expect(lastTask.local_only_policy).toBe('keep_unless_cloud_deleted');
+    expect(lastTask.meta_exts).toBe('.nfo;.srt');
+    expect(lastTask.upload_meta_whitelist).toBe('.srt');
+  });
+});
