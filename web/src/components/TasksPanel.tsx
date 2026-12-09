@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { api } from '../api';
 import { useJobPollTrigger } from '../hooks/useJobPollTrigger';
+import { useActiveJobs } from '../stores/activeJobsStore';
 import { createEmptyTask } from '../utils/taskHelpers';
 import { DryRunMenu, type DryRunMenuState } from './tasks/DryRunMenu';
 import { TaskConfiguratorModal } from './tasks/TaskConfiguratorModal';
@@ -30,7 +31,7 @@ export function TasksPanel({
   pools = [],
   accounts = [],
   config,
-  activeJobs,
+  activeJobs: activeJobsProp,
   presetDraft,
   onClearPresetDraft,
   onOpenDriveDuplicates,
@@ -43,7 +44,7 @@ export function TasksPanel({
   pools?: AccountPool[];
   accounts?: GoogleAccount[];
   config: AppConfig;
-  activeJobs: ActiveJob[];
+  activeJobs?: ActiveJob[];
   presetDraft: SyncTask | null;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
@@ -51,6 +52,8 @@ export function TasksPanel({
   onTriggerJobPoll: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const storeActiveJobs = useActiveJobs();
+  const activeJobs = activeJobsProp ?? storeActiveJobs;
   const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } =
     useJobPollTrigger(onTriggerJobPoll);
 
