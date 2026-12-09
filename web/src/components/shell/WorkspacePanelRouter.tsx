@@ -51,7 +51,12 @@ const SystemSettingsPanel = lazy(() =>
 
 export function ViewSkeleton() {
   return (
-    <div className="space-y-5 animate-view-enter" aria-label="加载中">
+    <div
+      className="space-y-5 animate-view-enter"
+      role="status"
+      aria-busy="true"
+      aria-label="加载中"
+    >
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {[0, 1, 2, 3].map((idx) => (
           <div
@@ -106,7 +111,6 @@ interface WorkspacePanelRouterProps {
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
-  onRegisterNavGuard?: (guard: (() => Promise<boolean> | boolean) | null) => void;
 }
 
 export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
@@ -136,7 +140,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   onCreateTaskFromFolders,
   onClearPresetDraft,
   onOpenDriveDuplicates,
-  onRegisterNavGuard,
 }: WorkspacePanelRouterProps) {
   if (!config) {
     if (bootstrapError) {
@@ -247,7 +250,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
             tasks={tasks}
             onTriggerJobPoll={onTriggerJobPoll}
             notify={notify}
-            onRegisterNavGuard={onRegisterNavGuard}
           />
         )}
         {activeTab === 'records' && <LogsCenterPanel mode="records" notify={notify} />}
