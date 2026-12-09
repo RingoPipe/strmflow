@@ -1711,6 +1711,39 @@ impl SyncCoordinator {
             .await
     }
 
+    pub async fn download_cloud_file_to_path(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        self.gdrive
+            .download_file_to_path_pooled(
+                &accts,
+                &pkey,
+                strat,
+                cooldown,
+                &drive.drive_id,
+                file_id,
+                target,
+            )
+            .await
+    }
+
+    pub async fn download_cloud_file_stream(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        self.gdrive
+            .download_file_stream_pooled(&accts, &pkey, strat, cooldown, &drive.drive_id, file_id)
+            .await
+    }
+
     pub async fn list_live_folder_children_for_drive(
         &self,
         drive: &DriveRecord,

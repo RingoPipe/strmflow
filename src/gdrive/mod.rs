@@ -60,6 +60,7 @@ struct HubInner {
     qps_limit: f64,
     account_slots: HashMap<String, Instant>,
     client: Client,
+    transfer_client: Client,
     tokens: HashMap<String, CachedToken>,
     token_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     sa_signing_keys: HashMap<String, CachedSigningKey>,
@@ -201,12 +202,14 @@ struct CachedToken {
 impl GoogleDriveHub {
     pub fn new(proxy_url: &str, qps_limit: f64) -> Result<Self> {
         let client = Self::build_http_client(proxy_url)?;
+        let transfer_client = Self::build_transfer_http_client(proxy_url)?;
         Ok(Self {
             state: Arc::new(Mutex::new(HubInner {
                 proxy_url: proxy_url.to_string(),
                 qps_limit: qps_limit.max(0.5),
                 account_slots: HashMap::new(),
                 client,
+                transfer_client,
                 tokens: HashMap::new(),
                 token_locks: HashMap::new(),
                 sa_signing_keys: HashMap::new(),
@@ -234,11 +237,30 @@ impl GoogleDriveHub {
         Ok(builder.build()?)
     }
 
+    fn build_transfer_http_client(proxy_url: &str) -> Result<Client> {
+        let mut builder = Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(120))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(64)
+            .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Streaming)");
+        let trimmed = proxy_url.trim();
+        if !trimmed.is_empty() {
+            let proxy = Proxy::all(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+            builder = builder.proxy(proxy);
+        }
+        Ok(builder.build()?)
+    }
+
     pub fn reconfigure(&self, proxy_url: &str, qps_limit: f64) -> Result<()> {
         let mut guard = self.state.lock();
         guard.qps_limit = qps_limit.max(0.5);
         if guard.proxy_url != proxy_url.trim() {
-            guard.client = Self::build_http_client(proxy_url)?;
+            let new_client = Self::build_http_client(proxy_url)?;
+            let new_transfer_client = Self::build_transfer_http_client(proxy_url)?;
+            guard.client = new_client;
+            guard.transfer_client = new_transfer_client;
             guard.proxy_url = proxy_url.trim().to_string();
         }
         Ok(())
@@ -332,6 +354,10 @@ impl GoogleDriveHub {
 
     pub fn get_client(&self) -> Client {
         self.state.lock().client.clone()
+    }
+
+    pub fn get_transfer_client(&self) -> Client {
+        self.state.lock().transfer_client.clone()
     }
 
     #[cfg(test)]
@@ -1874,5 +1900,378 @@ mod tests {
             2,
             "DownloadQuota threshold must stop after 2 accounts without trying 3rd"
         );
+    }
+
+    #[tokio::test]
+    async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload: Vec<u8> = (0..(256 * 1024)).map(|i| (i % 251) as u8).collect();
+        let payload_srv = Arc::new(payload.clone());
+        let slow_started = Arc::new(tokio::sync::Notify::new());
+        let slow_started_srv = slow_started.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let p = payload_srv.clone();
+                let notify = slow_started_srv.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                    let req_head = String::from_utf8_lossy(&req_buf[..n]);
+                    if req_head.starts_with("GET /ok") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            p.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        for chunk in p.chunks(32 * 1024) {
+                            let _ = stream.write_all(chunk).await;
+                        }
+                        let _ = stream.shutdown().await;
+                    } else if req_head.starts_with("GET /truncated") {
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&vec![0xABu8; 1024]).await;
+                        let _ = stream.shutdown().await;
+                    } else if req_head.starts_with("GET /http_error") {
+                        let body = r#"{"error":"boom"}"#;
+                        let hdr = format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    } else if req_head.starts_with("GET /slow_cancel") {
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(hdr.as_bytes()).await;
+                        let _ = stream.write_all(&vec![0x42u8; 4096]).await;
+                        let _ = stream.flush().await;
+                        notify.notify_one();
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let acc = make_acc("dl-acc", true);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "test-tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Successful multi-chunk streaming download with atomic rename and zero leftover .part files
+        let ok_target = tmp.path().join("nested").join("movie.bin");
+        let written = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/ok", addr),
+                "f-ok",
+                &ok_target,
+            )
+            .await
+            .unwrap();
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(std::fs::read(&ok_target).unwrap(), payload);
+        let nested_entries: Vec<String> = std::fs::read_dir(ok_target.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(nested_entries, vec!["movie.bin"]);
+
+        // 2. Truncated stream fails and cleans up .part file without creating target
+        let trunc_dir = tmp.path().join("trunc");
+        let trunc_target = trunc_dir.join("broken.bin");
+        let err = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/truncated", addr),
+                "f-trunc",
+                &trunc_target,
+            )
+            .await
+            .expect_err("truncated stream must fail");
+        assert!(err.to_string().contains("interrupted") || err.to_string().contains("eof") || !trunc_target.exists());
+        assert!(!trunc_target.exists());
+        let trunc_leftovers: Vec<_> = std::fs::read_dir(&trunc_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(
+            trunc_leftovers.is_empty(),
+            "failed download must leave no .part files: {:?}",
+            trunc_leftovers
+        );
+
+        // 3. HTTP error fails before creating target or .part
+        let err_target = tmp.path().join("err_case").join("fail.bin");
+        let http_err = hub
+            .download_file_to_path_from_url(
+                &acc,
+                &format!("http://{}/http_error", addr),
+                "f-500",
+                &err_target,
+            )
+            .await
+            .expect_err("HTTP 500 must fail");
+        assert!(http_err.to_string().contains("500"));
+        assert!(!err_target.exists());
+
+        // 4. Task cancellation cleans up staged .part file via Drop guard
+        let cancel_dir = tmp.path().join("cancel");
+        let cancel_target = cancel_dir.join("aborted.bin");
+        let hub_c = hub.clone();
+        let acc_c = acc.clone();
+        let url_c = format!("http://{}/slow_cancel", addr);
+        let cancel_target_c = cancel_target.clone();
+        let handle = tokio::spawn(async move {
+            let _ = hub_c
+                .download_file_to_path_from_url(&acc_c, &url_c, "f-cancel", &cancel_target_c)
+                .await;
+        });
+        slow_started.notified().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.abort();
+        let _ = handle.await;
+        assert!(!cancel_target.exists());
+        if cancel_dir.exists() {
+            let cancel_leftovers: Vec<_> = std::fs::read_dir(&cancel_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .collect();
+            assert!(
+                cancel_leftovers.is_empty(),
+                "cancelled download must clean up .part file: {:?}",
+                cancel_leftovers
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
+        use axum::body::Bytes;
+        use axum::extract::State as AxState;
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::{patch, post, put};
+        use axum::Router;
+
+        #[derive(Clone, Default)]
+        struct UploadMockState {
+            received: Arc<Mutex<Vec<u8>>>,
+            ranges: Arc<Mutex<Vec<String>>>,
+            init_methods: Arc<Mutex<Vec<String>>>,
+        }
+
+        async fn init_post(
+            AxState(st): AxState<UploadMockState>,
+            headers: HeaderMap,
+        ) -> impl IntoResponse {
+            st.init_methods.lock().push("POST".into());
+            assert!(headers.contains_key("x-upload-content-type"));
+            assert!(headers.contains_key("x-upload-content-length"));
+            (
+                StatusCode::OK,
+                [(axum::http::header::LOCATION, "/upload/session-1")],
+                "",
+            )
+        }
+
+        async fn init_patch(
+            AxState(st): AxState<UploadMockState>,
+            headers: HeaderMap,
+        ) -> impl IntoResponse {
+            st.init_methods.lock().push("PATCH".into());
+            assert!(headers.contains_key("x-upload-content-length"));
+            (
+                StatusCode::OK,
+                [(axum::http::header::LOCATION, "/upload/session-patch")],
+                "",
+            )
+        }
+
+        async fn put_chunk(
+            AxState(st): AxState<UploadMockState>,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> impl IntoResponse {
+            let cr = headers
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            st.ranges.lock().push(cr.clone());
+            if cr == "bytes */0" {
+                let json_body = serde_json::json!({
+                    "id": "up-empty",
+                    "name": "empty.txt",
+                    "parents": ["parent-1"],
+                    "mimeType": "text/plain",
+                    "size": "0",
+                    "md5Checksum": "d41d8cd98f00b204e9800998ecf8427e"
+                })
+                .to_string();
+                return (StatusCode::OK, HeaderMap::new(), json_body);
+            }
+            st.received.lock().extend_from_slice(&body);
+            // Parse "bytes start-end/total"
+            let rest = cr.strip_prefix("bytes ").unwrap();
+            let (range_part, total_part) = rest.split_once('/').unwrap();
+            let (_start_s, end_s) = range_part.split_once('-').unwrap();
+            let end: u64 = end_s.parse().unwrap();
+            let total: u64 = total_part.parse().unwrap();
+            if end + 1 < total {
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    axum::http::header::RANGE,
+                    format!("bytes=0-{}", end).parse().unwrap(),
+                );
+                (StatusCode::PERMANENT_REDIRECT, hdrs, String::new())
+            } else {
+                let json_body = serde_json::json!({
+                    "id": "up-multi",
+                    "name": "large.bin",
+                    "parents": ["parent-1"],
+                    "mimeType": "application/octet-stream",
+                    "size": total.to_string(),
+                    "md5Checksum": "abc123"
+                })
+                .to_string();
+                (StatusCode::OK, HeaderMap::new(), json_body)
+            }
+        }
+
+        let state = UploadMockState::default();
+        let app = Router::new()
+            .route("/init", post(init_post))
+            .route("/init_patch", patch(init_patch))
+            .route("/upload/session-1", put(put_chunk))
+            .route("/upload/session-patch", put(put_chunk))
+            .with_state(state.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let rw_acc = make_acc("up-rw", false);
+        let ro_acc = make_acc("up-ro", true);
+        hub.state.lock().tokens.insert(
+            rw_acc.id.clone(),
+            CachedToken {
+                access_token: "test-tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src_path = tmp.path().join("large.bin");
+        // 100 KiB payload uploaded in 32 KiB chunks -> 4 chunks (32K, 32K, 32K, 4K)
+        let data: Vec<u8> = (0..(100 * 1024)).map(|i| ((i * 7) % 256) as u8).collect();
+        std::fs::write(&src_path, &data).unwrap();
+
+        // 1. Read-only account is rejected before any network call
+        let ro_err = hub
+            .upload_file_resumable_to_url(
+                &ro_acc,
+                &format!("http://{}/init", addr),
+                "drv1",
+                "parent-1",
+                None,
+                "large.bin",
+                &src_path,
+                32 * 1024,
+            )
+            .await
+            .expect_err("read_only_lock account must be rejected");
+        assert!(ro_err.to_string().contains("Read-Only Lock"));
+        assert!(state.init_methods.lock().is_empty());
+
+        // 2. Multi-chunk POST resumable upload reassembles exact bytes
+        let node = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init", addr),
+                "drv1",
+                "parent-1",
+                None,
+                "large.bin",
+                &src_path,
+                32 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(node.id, "up-multi");
+        assert_eq!(node.size, data.len() as i64);
+        assert_eq!(*state.received.lock(), data);
+        assert_eq!(
+            *state.ranges.lock(),
+            vec![
+                "bytes 0-32767/102400",
+                "bytes 32768-65535/102400",
+                "bytes 65536-98303/102400",
+                "bytes 98304-102399/102400",
+            ]
+        );
+        assert_eq!(*state.init_methods.lock(), vec!["POST"]);
+
+        // 3. Overwrite existing file uses PATCH
+        state.received.lock().clear();
+        state.ranges.lock().clear();
+        let updated = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init_patch", addr),
+                "drv1",
+                "parent-1",
+                Some("existing-id"),
+                "large.bin",
+                &src_path,
+                64 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.id, "up-multi");
+        assert_eq!(*state.received.lock(), data);
+        assert_eq!(state.ranges.lock().len(), 2);
+        assert_eq!(state.init_methods.lock().last().map(String::as_str), Some("PATCH"));
+
+        // 4. 0-byte empty file uses Content-Range: bytes */0
+        let empty_path = tmp.path().join("empty.txt");
+        std::fs::write(&empty_path, b"").unwrap();
+        state.ranges.lock().clear();
+        let empty_node = hub
+            .upload_file_resumable_to_url(
+                &rw_acc,
+                &format!("http://{}/init", addr),
+                "drv1",
+                "parent-1",
+                None,
+                "empty.txt",
+                &empty_path,
+                32 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_node.id, "up-empty");
+        assert_eq!(*state.ranges.lock(), vec!["bytes */0"]);
+
+        // 5. Dedicated transfer client survives reconfigure
+        let _tc1 = hub.get_transfer_client();
+        hub.reconfigure("http://127.0.0.1:8888", 10.0).unwrap();
+        let _tc2 = hub.get_transfer_client();
+        hub.reconfigure("", 10.0).unwrap();
     }
 }

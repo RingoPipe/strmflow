@@ -1,9 +1,45 @@
 use super::{GoogleDriveHub, PoolErrorKind};
 use crate::models::{AccountDriveRole, CloudNode, GoogleAccount};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::io::SeekFrom;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+pub const RESUMABLE_UPLOAD_CHUNK_SIZE: usize = 8 * 1024 * 1024;
+
+struct PartFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl PartFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn parse_resumable_range_next_offset(range_header: &str) -> Option<u64> {
+    let trimmed = range_header.trim();
+    let rest = trimmed.strip_prefix("bytes=")?;
+    let (_, end_str) = rest.split_once('-')?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    end.checked_add(1)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharedDriveBrief {
@@ -407,6 +443,302 @@ impl GoogleDriveHub {
             bail!("Download file {} failed ({}): {}", file_id, status, txt);
         }
         Ok(resp.bytes().await?.to_vec())
+    }
+
+    pub async fn download_file_stream(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        let url = format!("https://www.googleapis.com/drive/v3/files/{}", file_id);
+        self.download_file_stream_from_url(acc, &url, file_id).await
+    }
+
+    pub(super) async fn download_file_stream_from_url(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        self.acquire_rate_slot_for(acc).await;
+        let token = self.get_access_token(acc, false).await?;
+        let resp = self
+            .get_transfer_client()
+            .get(url)
+            .bearer_auth(&token)
+            .query(&[("alt", "media"), ("supportsAllDrives", "true")])
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            bail!("Download file {} failed ({}): {}", file_id, status, txt);
+        }
+        Ok(resp)
+    }
+
+    pub async fn download_file_to_path(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let url = format!("https://www.googleapis.com/drive/v3/files/{}", file_id);
+        self.download_file_to_path_from_url(acc, &url, file_id, target)
+            .await
+    }
+
+    pub(super) async fn download_file_to_path_from_url(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let resp = self
+            .download_file_stream_from_url(acc, url, file_id)
+            .await?;
+
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        tokio::fs::create_dir_all(parent).await?;
+
+        let base_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "download".to_string());
+        let part_path = parent.join(format!(
+            ".{}.{}.part",
+            base_name,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut guard = PartFileGuard::new(part_path.clone());
+
+        let write_result: Result<u64> = async {
+            let mut file = tokio::fs::File::create(&part_path).await?;
+            let mut stream = resp.bytes_stream();
+            let mut total_bytes: u64 = 0;
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = chunk_res.with_context(|| {
+                    format!("Streaming download interrupted for file {}", file_id)
+                })?;
+                file.write_all(&chunk).await?;
+                total_bytes += chunk.len() as u64;
+            }
+            file.flush().await?;
+            drop(file);
+            tokio::fs::rename(&part_path, target).await?;
+            Ok(total_bytes)
+        }
+        .await;
+
+        match write_result {
+            Ok(total_bytes) => {
+                guard.disarm();
+                Ok(total_bytes)
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                guard.disarm();
+                Err(e)
+            }
+        }
+    }
+
+    /// Streams a local file to Google Drive via `uploadType=resumable` in fixed 8 MB chunks.
+    /// Strictly guarded by `account.read_only_lock`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_file_resumable(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        parent_id: &str,
+        existing_file_id: Option<&str>,
+        file_name: &str,
+        source_path: &Path,
+    ) -> Result<CloudNode> {
+        let init_url = if let Some(fid) = existing_file_id {
+            format!(
+                "https://www.googleapis.com/upload/drive/v3/files/{}?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
+                fid
+            )
+        } else {
+            "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime".to_string()
+        };
+        self.upload_file_resumable_to_url(
+            acc,
+            &init_url,
+            drive_id,
+            parent_id,
+            existing_file_id,
+            file_name,
+            source_path,
+            RESUMABLE_UPLOAD_CHUNK_SIZE,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn upload_file_resumable_to_url(
+        &self,
+        acc: &GoogleAccount,
+        init_url: &str,
+        drive_id: &str,
+        parent_id: &str,
+        existing_file_id: Option<&str>,
+        file_name: &str,
+        source_path: &Path,
+        chunk_size: usize,
+    ) -> Result<CloudNode> {
+        if acc.read_only_lock {
+            bail!(
+                "Account '{}' has Read-Only Lock enabled! Disable read_only_lock to upload files to Google Drive.",
+                acc.name
+            );
+        }
+
+        let mut file = tokio::fs::File::open(source_path)
+            .await
+            .with_context(|| format!("Failed to open local file '{}'", source_path.display()))?;
+        let total_size = file.metadata().await?.len();
+        let mime = mime_guess::from_path(file_name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+
+        self.acquire_rate_slot_for(acc).await;
+        let token = self.get_access_token(acc, false).await?;
+        let client = self.get_transfer_client();
+
+        let meta_json = if existing_file_id.is_some() {
+            json!({ "name": file_name })
+        } else {
+            json!({ "name": file_name, "parents": [parent_id] })
+        };
+
+        let init_req = if existing_file_id.is_some() {
+            client.patch(init_url)
+        } else {
+            client.post(init_url)
+        };
+        let init_resp = init_req
+            .bearer_auth(&token)
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .header("X-Upload-Content-Type", &mime)
+            .header("X-Upload-Content-Length", total_size.to_string())
+            .json(&meta_json)
+            .send()
+            .await?;
+
+        let init_status = init_resp.status();
+        if !init_status.is_success() {
+            let txt = init_resp.text().await.unwrap_or_default();
+            bail!(
+                "Resumable upload initiation failed ({}): {}",
+                init_status,
+                txt
+            );
+        }
+
+        let raw_location = init_resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("Resumable upload initiation missing Location header"))?
+            .to_string();
+        let session_uri = url::Url::parse(init_url)
+            .and_then(|base| base.join(&raw_location))
+            .map(|u| u.to_string())
+            .unwrap_or(raw_location);
+
+        if total_size == 0 {
+            let resp = client
+                .put(&session_uri)
+                .header("Content-Type", &mime)
+                .header("Content-Length", "0")
+                .header("Content-Range", "bytes */0")
+                .body(Vec::<u8>::new())
+                .send()
+                .await?;
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                bail!("Resumable empty file upload failed ({}): {}", status, txt);
+            }
+            let val: serde_json::Value = serde_json::from_str(&txt)?;
+            return Self::parse_file_json(&val, drive_id)
+                .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+        }
+
+        let eff_chunk = chunk_size.max(1);
+        let mut offset: u64 = 0;
+        while offset < total_size {
+            let remaining = (total_size - offset) as usize;
+            let to_read = eff_chunk.min(remaining);
+            let mut chunk = vec![0u8; to_read];
+            let mut filled = 0usize;
+            while filled < to_read {
+                let n = file.read(&mut chunk[filled..]).await?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 {
+                bail!(
+                    "Unexpected EOF while reading '{}' at offset {}/{}",
+                    source_path.display(),
+                    offset,
+                    total_size
+                );
+            }
+            chunk.truncate(filled);
+
+            let end = offset + filled as u64 - 1;
+            let content_range = format!("bytes {}-{}/{}", offset, end, total_size);
+            let resp = client
+                .put(&session_uri)
+                .header("Content-Type", &mime)
+                .header("Content-Range", &content_range)
+                .body(chunk)
+                .send()
+                .await?;
+
+            let status = resp.status();
+            if status.as_u16() == 308 {
+                let next_offset = resp
+                    .headers()
+                    .get(reqwest::header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_resumable_range_next_offset)
+                    .unwrap_or(offset + filled as u64);
+                if next_offset != offset + filled as u64 {
+                    file.seek(SeekFrom::Start(next_offset)).await?;
+                }
+                offset = next_offset;
+                continue;
+            }
+            if status.is_success() {
+                let txt = resp.text().await?;
+                let val: serde_json::Value = serde_json::from_str(&txt)?;
+                return Self::parse_file_json(&val, drive_id)
+                    .ok_or_else(|| anyhow!("Failed to parse uploaded file node"));
+            }
+            let txt = resp.text().await.unwrap_or_default();
+            bail!(
+                "Resumable upload chunk ({}) failed ({}): {}",
+                content_range,
+                status,
+                txt
+            );
+        }
+
+        bail!("Resumable upload ended without completion response")
     }
 
     /// Uploads or overwrites a metadata file back to Google Drive!
