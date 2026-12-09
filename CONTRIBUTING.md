@@ -22,7 +22,7 @@ Every commit header and pull request title must match:
   - `ci` — CI/CD workflow and automation changes
   - `chore` — maintenance tasks that do not modify `src/` or `web/src/`
   - `revert` — reverts a previous commit
-- **`scope`** (optional): short noun in parentheses describing the affected area (e.g., `sync`, `api`, `db`, `web`, `file-manager`).
+- **`scope`** (optional): short noun or comma-separated list of nouns in parentheses describing the affected area(s) (e.g., `sync`, `api`, `db`, `db,engine`, `web`, `file-manager`; no spaces or empty segments).
 - **`!`** (optional): indicates a breaking change immediately before `:`.
 - **`description`** (required): concise summary after `: ` (must not be empty).
 - **Exemptions**: automatic Git `Merge ...` and `Revert ...` headers are exempt.
@@ -31,6 +31,7 @@ Every commit header and pull request title must match:
 
 ```text
 feat(sync): handle incremental overflow
+fix(db,engine): coordinate transactional updates
 fix!: drop legacy config
 perf(db): add parent browse index
 docs(contributing): document local git hook setup
@@ -44,6 +45,8 @@ Fix task sync progress visibility      # missing type and colon
 Feat(sync): uppercase type             # type must be lowercase
 feat:missing space after colon         # missing space after ':'
 feat(): empty scope                    # empty parentheses
+fix(db,): trailing comma in scope      # empty/trailing comma in multi-scope
+fix(db, engine): space in scope        # spaces are not allowed in scope
 update readme                          # non-standard type
 ```
 
@@ -62,10 +65,11 @@ Enable the tracked hooks once after cloning:
   git config core.hooksPath .githooks
   ```
 
-You can also run the validator manually at any time:
+You can also run the validator or its built-in self-test manually at any time:
 
 ```sh
-sh scripts/check-conventional-commit.sh --message "feat(sync): handle incremental overflow"
+sh scripts/check-conventional-commit.sh --message "fix(db,engine): coordinate transactional updates"
+sh scripts/check-conventional-commit.sh --self-test
 ```
 
 ### Cross-Platform Build Scripts

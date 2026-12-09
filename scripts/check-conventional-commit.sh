@@ -5,13 +5,15 @@
 #   scripts/check-conventional-commit.sh --file <commit-msg-file>
 #   scripts/check-conventional-commit.sh --message <header-string>
 #   scripts/check-conventional-commit.sh --range <base..head>
+#   scripts/check-conventional-commit.sh --self-test
 #   scripts/check-conventional-commit.sh <file-or-header-string>
 #   printf '%s\n' "feat(sync): example" | scripts/check-conventional-commit.sh
 
 set -eu
 
 ALLOWED_TYPES='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
-HEADER_REGEX="^(${ALLOWED_TYPES})(\([A-Za-z0-9][A-Za-z0-9._/-]*\))?!?: [^[:space:]].*$"
+SCOPE_SEGMENT='[A-Za-z0-9][A-Za-z0-9._/-]*'
+HEADER_REGEX="^(${ALLOWED_TYPES})(\(${SCOPE_SEGMENT}(,${SCOPE_SEGMENT})*\))?!?: [^[:space:]].*$"
 
 print_usage() {
   cat >&2 <<'EOF'
@@ -19,6 +21,7 @@ Usage:
   check-conventional-commit.sh --file <path>
   check-conventional-commit.sh --message <header>
   check-conventional-commit.sh --range <base..head>
+  check-conventional-commit.sh --self-test
   check-conventional-commit.sh <file-or-header>
 EOF
 }
@@ -33,6 +36,7 @@ Allowed types:
 
 Examples:
   feat(sync): handle incremental overflow
+  fix(db,engine): coordinate transactional updates
   fix!: drop legacy config
   ci: add conventional commits workflow
 EOF
@@ -116,6 +120,64 @@ validate_range() {
   return 0
 }
 
+assert_valid() {
+  header="$1"
+  if ! validate_header "$header" "Self-test" >/dev/null 2>&1; then
+    printf '[FAIL] Self-test expected valid header to pass: %s\n' "$header" >&2
+    return 1
+  fi
+}
+
+assert_invalid() {
+  header="$1"
+  if validate_header "$header" "Self-test" >/dev/null 2>&1; then
+    printf '[FAIL] Self-test expected invalid header to fail: %s\n' "$header" >&2
+    return 1
+  fi
+}
+
+run_self_test() {
+  failures=0
+
+  for header in \
+    'feat(sync): handle incremental overflow' \
+    'fix(db,engine): coordinate transactional updates' \
+    'feat(api,db,web): add multi-scope support' \
+    'fix(db,engine)!: breaking multi-scope change' \
+    'fix!: drop legacy config' \
+    'ci: add conventional commits workflow' \
+    "Merge branch 'main'" \
+    'Revert "feat: old behavior"'
+  do
+    assert_valid "$header" || failures=$((failures + 1))
+  done
+
+  for header in \
+    'Fix task sync progress visibility' \
+    'Feat(sync): uppercase type' \
+    'feat:missing space after colon' \
+    'feat(): empty scope' \
+    'fix(,db): leading comma in scope' \
+    'fix(db,): trailing comma in scope' \
+    'fix(db,,engine): empty scope segment' \
+    'fix(db, engine): space after comma in scope' \
+    'fix(,): only comma in scope' \
+    'update readme' \
+    'feat:   ' \
+    ''
+  do
+    assert_invalid "$header" || failures=$((failures + 1))
+  done
+
+  if [ "$failures" -gt 0 ]; then
+    printf '[FAIL] %d self-test case(s) failed.\n' "$failures" >&2
+    return 1
+  fi
+
+  printf '[OK] All Conventional Commits self-test cases passed.\n'
+  return 0
+}
+
 if [ $# -eq 0 ]; then
   if [ -t 0 ]; then
     print_usage
@@ -151,6 +213,13 @@ case "$1" in
       exit 1
     fi
     validate_range "$2"
+    ;;
+  --self-test)
+    if [ $# -ne 1 ]; then
+      print_usage
+      exit 1
+    fi
+    run_self_test
     ;;
   *)
     if [ $# -ne 1 ]; then
