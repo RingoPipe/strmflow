@@ -1,0 +1,81 @@
+import type { EmbyServerConfig, SyncTask } from '../../types';
+import type { EmbyPathMapping, EmbyWebhookUrlInfo } from './embyPluginTypes';
+
+export const HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER = '<已隐藏，留空保持不变，点击重置生成新密钥>';
+
+export function generateRandomSecretHex(bytes = 16): string {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function createDefaultEmbyServer(
+  existingCount: number,
+  now: number = Date.now()
+): EmbyServerConfig {
+  return {
+    id: `emby-${now}`,
+    name: existingCount === 0 ? '主 Emby' : 'Emby 从节点',
+    enabled: true,
+    host: 'http://127.0.0.1:8096',
+    public_host: '',
+    api_key: '',
+    time_delay: 1,
+    refresh_on_strm: true,
+    refresh_on_metadata: true,
+    refresh_on_wash: true,
+    path_mappings: [],
+  };
+}
+
+export function validateEmbyServer(item: EmbyServerConfig, isEditing: boolean): string | null {
+  if (!item.name.trim() || !item.host.trim() || (!isEditing && !item.api_key.trim())) {
+    return isEditing ? '请填写名称与内网地址' : '请填写名称、内网地址与 API Key';
+  }
+  return null;
+}
+
+export function formatRefreshTriggers(
+  srv: Pick<EmbyServerConfig, 'refresh_on_strm' | 'refresh_on_metadata' | 'refresh_on_wash'>
+): string {
+  return [
+    srv.refresh_on_strm && 'STRM',
+    srv.refresh_on_metadata && '元数据',
+    srv.refresh_on_wash && '洗版',
+  ]
+    .filter(Boolean)
+    .join(' / ');
+}
+
+export function buildEmbyWebhookUrl(
+  publicUrl: string | undefined,
+  origin: string,
+  callbackSecret: string
+): EmbyWebhookUrlInfo {
+  const baseUrl = `${(publicUrl?.trim() || origin).replace(/\/+$/, '')}/api/webhook/emby`;
+  const trimmedSecret = callbackSecret.trim();
+  const hasVisibleSecret = trimmedSecret.length > 0;
+  const inboundUrl = hasVisibleSecret
+    ? `${baseUrl}?token=${encodeURIComponent(trimmedSecret)}`
+    : `${baseUrl}?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}`;
+  return { baseUrl, inboundUrl, hasVisibleSecret };
+}
+
+export function buildTaskPathMapping(
+  tasks: SyncTask[],
+  selectedTaskId: string,
+  embyDir: string
+): EmbyPathMapping | null {
+  const task = tasks.find((x) => x.id === (selectedTaskId || tasks[0]?.id));
+  if (!task) {
+    return null;
+  }
+  return {
+    from_prefix: task.strm_output_dir,
+    to_prefix: embyDir.trim(),
+  };
+}
+
+export function validateForceRefreshPath(path: string): string | null {
+  return path.trim() ? null : '请填写刷新路径';
+}
