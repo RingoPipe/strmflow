@@ -185,8 +185,20 @@ export function App() {
   const navGroupIdBase = useId();
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const activeTabRef = useRef<ModuleTabKey>(activeTab);
+  activeTabRef.current = activeTab;
+  const navGuardRef = useRef<(() => Promise<boolean> | boolean) | null>(null);
 
-  const navigateTab = useCallback((nextTab: ModuleTabKey) => {
+  const registerNavGuard = useCallback((guard: (() => Promise<boolean> | boolean) | null) => {
+    navGuardRef.current = guard;
+  }, []);
+
+  const navigateTab = useCallback(async (nextTab: ModuleTabKey) => {
+    if (nextTab === activeTabRef.current) return;
+    if (navGuardRef.current) {
+      const allowed = await navGuardRef.current();
+      if (!allowed) return;
+    }
     setActiveTab(nextTab);
     navigateToTab(nextTab);
   }, []);
@@ -1164,6 +1176,7 @@ export function App() {
                   tasks={tasks}
                   onTriggerJobPoll={triggerJobPoll}
                   notify={notify}
+                  onRegisterNavGuard={registerNavGuard}
                 />
               )}
               {activeTab === 'records' && (

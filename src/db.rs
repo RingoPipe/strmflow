@@ -2854,6 +2854,17 @@ impl BlockingReadDb {
         }
         Ok(out)
     }
+    pub fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let conn = self.read_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT json FROM pending_approvals WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
 }
 
 impl BlockingWriteDb {
@@ -3542,6 +3553,12 @@ impl Database {
 
     pub async fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
         self.run_blocking(|db| db.list_pending_approvals()).await
+    }
+
+    pub async fn get_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_pending_approval(&id))
+            .await
     }
 
     pub async fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
