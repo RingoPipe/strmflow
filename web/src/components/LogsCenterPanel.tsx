@@ -23,6 +23,7 @@ import type {
   SyncExecutionStats,
 } from '../types';
 import { api, withAuthToken } from '../api';
+import { clearSseLogs, useSseLogs } from '../stores/sseLogStore';
 import {
   FilterSelect,
   Modal,
@@ -137,27 +138,164 @@ function cleanActionPreview(act: string): string {
     .trim();
 }
 
-export function LogsCenterPanel({
-  mode,
-  logs,
-  approvals,
-  onClearLocalLogs,
-  onRefreshAll,
-  notify,
-}: {
-  mode: 'logs' | 'records';
-  logs: RealtimeLogEvent[];
-  approvals: PendingApprovalBatch[];
-  onClearLocalLogs: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+function LiveLogsView() {
+  const logs = useSseLogs();
   const [level, setLevel] = useState('ALL');
   const [kw, setKw] = useState('');
   const [newestFirst, setNewestFirst] = useState(true);
   const [paused, setPaused] = useState(false);
-  const [frozen, setFrozen] = useState<RealtimeLogEvent[]>([]);
+  const [frozen, setFrozen] = useState<RealtimeLogEvent[]>(logs);
 
+  useEffect(() => {
+    if (!paused) setFrozen(logs);
+  }, [logs, paused]);
+
+  const filteredLogs = useMemo(() => {
+    const arr = frozen.filter((l) => {
+      if (level !== 'ALL' && l.level.toUpperCase() !== level) return false;
+      if (
+        kw.trim() &&
+        !l.message.toLowerCase().includes(kw.toLowerCase()) &&
+        !l.scope.toLowerCase().includes(kw.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+    return newestFirst ? [...arr].reverse() : arr;
+  }, [frozen, level, kw, newestFirst]);
+
+  return (
+    <div className="space-y-3">
+      <Toolbar
+        title="运行日志"
+        count={filteredLogs.length}
+        left={
+          <div className="flex items-center gap-2">
+            <FilterSelect
+              label="按日志级别筛选"
+              value={level}
+              onChange={(e) => setLevel(e.target.value)}
+              className={`${selectInlineCls} w-28`}
+            >
+              <option value="ALL">全部级别</option>
+              <option value="INFO">INFO</option>
+              <option value="SUCCESS">SUCCESS</option>
+              <option value="WARN">WARN</option>
+              <option value="ERROR">ERROR</option>
+            </FilterSelect>
+            <SearchField
+              value={kw}
+              onChange={setKw}
+              label="筛选模块或关键字"
+              placeholder="筛选模块或关键字..."
+              className="w-56"
+            />
+          </div>
+        }
+        right={
+          <>
+            <button
+              type="button"
+              onClick={() => setNewestFirst((v) => !v)}
+              className={btnSecondaryCls}
+            >
+              <ArrowDownUp className="h-3.5 w-3.5" />
+              {newestFirst ? '最新在前' : '最早在前'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaused((v) => !v)}
+              className={btnSecondaryCls}
+            >
+              {paused ? (
+                <>
+                  <Play className="h-3.5 w-3.5" /> 继续
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" /> 暂停
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await api.clearMemLogs();
+                clearSseLogs();
+              }}
+              className={btnSecondaryCls}
+            >
+              <Eraser className="h-3.5 w-3.5" /> 清空缓冲
+            </button>
+          </>
+        }
+      />
+
+      <div className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5">
+        {filteredLogs.length === 0 ? (
+          <div className="py-16 text-center text-zinc-500">暂无日志</div>
+        ) : (
+          filteredLogs.map((l, i) => (
+            <div key={l.id || i} className="flex gap-2 leading-relaxed text-zinc-200">
+              <span className="shrink-0 text-zinc-500">
+                {new Date(l.timestamp).toLocaleTimeString()}
+              </span>
+              <span
+                className={`shrink-0 w-16 ${
+                  l.level === 'ERROR'
+                    ? 'text-red-400'
+                    : l.level === 'WARN'
+                    ? 'text-amber-400'
+                    : l.level === 'SUCCESS'
+                    ? 'text-emerald-400'
+                    : 'text-blue-400'
+                }`}
+              >
+                [{l.level}]
+              </span>
+              <span className="shrink-0 text-zinc-400">[{l.scope}]</span>
+              <span className="break-all">{l.message}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function LogsCenterPanel({
+  mode,
+  approvals,
+  onRefreshAll,
+  notify,
+}: {
+  mode: 'logs' | 'records';
+  approvals: PendingApprovalBatch[];
+  onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  if (mode === 'logs') {
+    return <LiveLogsView />;
+  }
+  return (
+    <ExecutionRecordsView
+      approvals={approvals}
+      onRefreshAll={onRefreshAll}
+      notify={notify}
+    />
+  );
+}
+
+function ExecutionRecordsView({
+  approvals,
+  onRefreshAll,
+  notify,
+}: {
+  approvals: PendingApprovalBatch[];
+  onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
   const [recordTab, setRecordTab] = useState<'batches' | 'media'>('batches');
   const [history, setHistory] = useState<[string, SyncExecutionStats][]>([]);
   const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(null);
@@ -168,10 +306,6 @@ export function LogsCenterPanel({
   const [mediaKindFilter, setMediaKindFilter] = useState<'ALL' | 'added' | 'deleted'>('ALL');
   const [detail, setDetail] = useState<{ ts: string; st: SyncExecutionStats } | null>(null);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (!paused) setFrozen(logs);
-  }, [logs, paused]);
 
   const loadRecords = useCallback(async () => {
     setLoading(true);
@@ -190,10 +324,8 @@ export function LogsCenterPanel({
   }, [notify]);
 
   useEffect(() => {
-    if (mode === 'records') {
-      loadRecords();
-    }
-  }, [mode, loadRecords]);
+    loadRecords();
+  }, [loadRecords]);
 
   const taskNames = useMemo(
     () => Array.from(new Set(history.map(([, s]) => s.task_name).filter(Boolean))),
@@ -254,24 +386,8 @@ export function LogsCenterPanel({
     });
   }, [mediaData, mediaKindFilter, mediaSearch]);
 
-  const filteredLogs = useMemo(() => {
-    const arr = frozen.filter((l) => {
-      if (level !== 'ALL' && l.level.toUpperCase() !== level) return false;
-      if (
-        kw.trim() &&
-        !l.message.toLowerCase().includes(kw.toLowerCase()) &&
-        !l.scope.toLowerCase().includes(kw.toLowerCase())
-      ) {
-        return false;
-      }
-      return true;
-    });
-    return newestFirst ? [...arr].reverse() : arr;
-  }, [frozen, level, kw, newestFirst]);
-
-  if (mode === 'records') {
-    return (
-      <div className="space-y-5">
+  return (
+    <div className="space-y-5">
         {/* 顶部 4 项精炼执行汇总 */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-4 shadow-sm">
@@ -755,104 +871,5 @@ export function LogsCenterPanel({
           </Modal>
         )}
       </div>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      <Toolbar
-        title="运行日志"
-        count={filteredLogs.length}
-        left={
-          <div className="flex items-center gap-2">
-            <FilterSelect
-              label="按日志级别筛选"
-              value={level}
-              onChange={(e) => setLevel(e.target.value)}
-              className={`${selectInlineCls} w-28`}
-            >
-              <option value="ALL">全部级别</option>
-              <option value="INFO">INFO</option>
-              <option value="SUCCESS">SUCCESS</option>
-              <option value="WARN">WARN</option>
-              <option value="ERROR">ERROR</option>
-            </FilterSelect>
-            <SearchField
-              value={kw}
-              onChange={setKw}
-              label="筛选模块或关键字"
-              placeholder="筛选模块或关键字..."
-              className="w-56"
-            />
-          </div>
-        }
-        right={
-          <>
-            <button
-              type="button"
-              onClick={() => setNewestFirst((v) => !v)}
-              className={btnSecondaryCls}
-            >
-              <ArrowDownUp className="h-3.5 w-3.5" />
-              {newestFirst ? '最新在前' : '最早在前'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPaused((v) => !v)}
-              className={btnSecondaryCls}
-            >
-              {paused ? (
-                <>
-                  <Play className="h-3.5 w-3.5" /> 继续
-                </>
-              ) : (
-                <>
-                  <Pause className="h-3.5 w-3.5" /> 暂停
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await api.clearMemLogs();
-                onClearLocalLogs();
-              }}
-              className={btnSecondaryCls}
-            >
-              <Eraser className="h-3.5 w-3.5" /> 清空缓冲
-            </button>
-          </>
-        }
-      />
-
-      <div className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5">
-        {filteredLogs.length === 0 ? (
-          <div className="py-16 text-center text-zinc-500">暂无日志</div>
-        ) : (
-          filteredLogs.map((l, i) => (
-            <div key={l.id || i} className="flex gap-2 leading-relaxed text-zinc-200">
-              <span className="shrink-0 text-zinc-500">
-                {new Date(l.timestamp).toLocaleTimeString()}
-              </span>
-              <span
-                className={`shrink-0 w-16 ${
-                  l.level === 'ERROR'
-                    ? 'text-red-400'
-                    : l.level === 'WARN'
-                    ? 'text-amber-400'
-                    : l.level === 'SUCCESS'
-                    ? 'text-emerald-400'
-                    : 'text-blue-400'
-                }`}
-              >
-                [{l.level}]
-              </span>
-              <span className="shrink-0 text-zinc-400">[{l.scope}]</span>
-              <span className="break-all">{l.message}</span>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
   );
 }

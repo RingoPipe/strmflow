@@ -48,6 +48,7 @@ pub struct ApiState {
     pub coord: SyncCoordinator,
     pub webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     pub oauth_states: Arc<Mutex<HashMap<String, OAuthAppDraft>>>,
+    pub import_root: PathBuf,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -198,16 +199,33 @@ async fn auth_guard_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let cfg = st.coord.db.load_config().unwrap_or_default();
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Authentication guard failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Authentication configuration unavailable",
+            )
+            .into_response();
+        }
+    };
     if !cfg.auth.enabled {
         return next.run(req).await;
     }
+    if cfg.auth.api_token.is_empty() {
+        return err_resp(StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let expected_token = cfg.auth.api_token.as_bytes();
     let header_ok = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|t| t == cfg.auth.api_token)
+        .map(|t| constant_time_eq(t.as_bytes(), expected_token))
         .unwrap_or(false);
 
     let query_ok = req
@@ -215,7 +233,7 @@ async fn auth_guard_middleware(
         .query()
         .map(|q| {
             url::form_urlencoded::parse(q.as_bytes())
-                .any(|(k, v)| k == "token" && v == cfg.auth.api_token)
+                .any(|(k, v)| k == "token" && constant_time_eq(v.as_bytes(), expected_token))
         })
         .unwrap_or(false);
 
@@ -233,7 +251,13 @@ struct LoginReq {
 }
 
 async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let cfg = st.coord.db.load_config().map_err(|err| {
+        tracing::error!("Failed to load configuration in auth_status: {}", err);
+        err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authentication configuration unavailable",
+        )
+    })?;
     Ok(Json(
         json!({ "auth_enabled": cfg.auth.enabled, "username": cfg.auth.username }),
     ))
@@ -243,10 +267,18 @@ async fn auth_login(
     State(st): State<ApiState>,
     Json(req): Json<LoginReq>,
 ) -> ApiResult<serde_json::Value> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if !cfg.auth.enabled
-        || (req.username == cfg.auth.username && req.password == cfg.auth.password)
-    {
+    let cfg = st.coord.db.load_config().map_err(|err| {
+        tracing::error!("Failed to load configuration in auth_login: {}", err);
+        err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Authentication configuration unavailable",
+        )
+    })?;
+    let username_ok = !req.username.is_empty()
+        && !cfg.auth.username.is_empty()
+        && constant_time_eq(req.username.as_bytes(), cfg.auth.username.as_bytes());
+    let password_ok = verify_password(&req.password, &cfg.auth.password);
+    if username_ok && password_ok && !cfg.auth.api_token.is_empty() {
         Ok(Json(json!({
             "token": cfg.auth.api_token,
             "username": cfg.auth.username
@@ -519,14 +551,34 @@ fn resolve_oauth_draft_secrets(
 }
 
 fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig) -> AppConfig {
-    if incoming.auth.password.trim().is_empty() {
+    let auth_enabled_transition = !existing.auth.enabled && incoming.auth.enabled;
+    let username_changed = incoming.auth.username != existing.auth.username;
+    let password_changed = if incoming.auth.password.trim().is_empty() {
         incoming.auth.password = existing.auth.password.clone();
-    }
-    if incoming.auth.api_token.trim().is_empty() {
-        incoming.auth.api_token = existing.auth.api_token.clone();
-    }
-    if incoming.auth.api_token.trim().is_empty() {
-        incoming.auth.api_token = Uuid::new_v4().to_string();
+        false
+    } else if is_password_hashed(&incoming.auth.password)
+        && incoming.auth.password == existing.auth.password
+    {
+        false
+    } else {
+        incoming.auth.password = hash_password(&incoming.auth.password);
+        true
+    };
+
+    let should_rotate_token = auth_enabled_transition || username_changed || password_changed;
+    if should_rotate_token {
+        if incoming.auth.api_token.trim().is_empty()
+            || incoming.auth.api_token == existing.auth.api_token
+        {
+            incoming.auth.api_token = Uuid::new_v4().to_string();
+        }
+    } else {
+        if incoming.auth.api_token.trim().is_empty() {
+            incoming.auth.api_token = existing.auth.api_token.clone();
+        }
+        if incoming.auth.api_token.trim().is_empty() {
+            incoming.auth.api_token = Uuid::new_v4().to_string();
+        }
     }
     incoming.oauth_draft = merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft);
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
@@ -2952,7 +3004,15 @@ async fn register_drive_watch(
     drive.watch_channel_id = reg.channel_id;
     drive.watch_resource_id = reg.resource_id;
     drive.watch_expiration = Some(reg.expiration_ms);
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord
+        .db
+        .update_drive_watch_channel(
+            &drive.drive_id,
+            &drive.watch_channel_id,
+            &drive.watch_resource_id,
+            drive.watch_expiration,
+        )
+        .map_err(internal_err)?;
 
     // Stop previous watch channel ONLY AFTER the new channel is registered and persisted
     if !old_channel_id.is_empty()
@@ -2974,6 +3034,12 @@ async fn register_drive_watch(
             drive.drive_name, acc.name
         ),
     );
+    let drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .map_err(internal_err)?
+        .unwrap_or(drive);
     Ok(Json(drive))
 }
 
@@ -2998,7 +3064,16 @@ async fn stop_drive_watch(
     drive.watch_channel_id.clear();
     drive.watch_resource_id.clear();
     drive.watch_expiration = None;
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord
+        .db
+        .update_drive_watch_channel(&drive.drive_id, "", "", None)
+        .map_err(internal_err)?;
+    let drive = st
+        .coord
+        .db
+        .get_drive(&id)
+        .map_err(internal_err)?
+        .unwrap_or(drive);
     Ok(Json(drive))
 }
 
@@ -3100,23 +3175,130 @@ struct ImportBenchDbReq {
     pub account_id: String,
 }
 
+fn resolve_confined_sqlite_import_path(raw_path: &str, import_root: &Path) -> anyhow::Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("SQLite 路径不能为空");
+    }
+    if trimmed.contains('\0') {
+        anyhow::bail!("SQLite 路径包含非法空字节");
+    }
+
+    let req_path = Path::new(trimmed);
+    if req_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        anyhow::bail!("SQLite 路径不允许包含相对上级目录遍历 (..)");
+    }
+
+    let canonical_root = std::fs::canonicalize(import_root)
+        .map_err(|e| anyhow::anyhow!("导入根目录不可用: {}", e))?;
+
+    let candidate = if req_path.is_absolute() {
+        req_path.to_path_buf()
+    } else {
+        let mut joined = canonical_root.clone();
+        let mut has_normal = false;
+        for component in req_path.components() {
+            match component {
+                std::path::Component::Normal(seg) => {
+                    joined.push(seg);
+                    has_normal = true;
+                }
+                std::path::Component::CurDir => {}
+                std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir => {
+                    anyhow::bail!("SQLite 相对路径包含非法路径组件");
+                }
+            }
+        }
+        if !has_normal {
+            anyhow::bail!("SQLite 路径不能为空");
+        }
+        joined
+    };
+
+    let sym_meta = std::fs::symlink_metadata(&candidate)
+        .map_err(|_| anyhow::anyhow!("SQLite 快照文件不存在或不可访问"))?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+        anyhow::bail!("仅允许导入位于允许目录内的普通 SQLite 文件（禁止符号链接或目录）");
+    }
+
+    let canonical_path = std::fs::canonicalize(&candidate)
+        .map_err(|_| anyhow::anyhow!("无法解析 SQLite 快照文件路径"))?;
+    if !canonical_path.starts_with(&canonical_root) || canonical_path == canonical_root {
+        anyhow::bail!("SQLite 快照文件必须位于允许的导入目录内");
+    }
+
+    let meta = std::fs::metadata(&canonical_path)
+        .map_err(|_| anyhow::anyhow!("无法读取 SQLite 快照文件元数据"))?;
+    if !meta.is_file() {
+        anyhow::bail!("SQLite 快照路径不是普通文件");
+    }
+
+    let has_valid_ext = canonical_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            e.eq_ignore_ascii_case("db")
+                || e.eq_ignore_ascii_case("sqlite")
+                || e.eq_ignore_ascii_case("sqlite3")
+        })
+        .unwrap_or(false);
+    if !has_valid_ext {
+        anyhow::bail!("仅支持导入 .db / .sqlite / .sqlite3 后缀的 SQLite 快照文件");
+    }
+
+    Ok(canonical_path)
+}
+
+fn validate_imported_drive_name(name: &str) -> anyhow::Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || matches!(trimmed, "." | "..")
+        || name.chars().any(|c| c.is_control())
+    {
+        anyhow::bail!(
+            "名称 '{}' 不合法（不能为空、'.'/'..' 或包含 NUL/控制字符）",
+            name
+        );
+    }
+    Ok(())
+}
+
 async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
+    let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+
     let (drives_imported, total_imported) = st
         .coord
         .db
         .run_blocking(move |db| {
-            let src_conn = rusqlite::Connection::open(&req.sqlite_path)?;
+            // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
+            // Imported snapshots should be closed or in rollback journal mode so SQLite
+            // does not need to create WAL/SHM sidecar files.
+            let src_conn = rusqlite::Connection::open_with_flags(
+                &canonical_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
             let mut d_stmt =
                 src_conn.prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")?;
             let drives: Vec<(String, String, String)> = d_stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
 
+            let mut prepared: Vec<(DriveRecord, Vec<CloudNode>)> = Vec::with_capacity(drives.len());
             let mut total_imported = 0usize;
             for (did, dname, tok) in &drives {
+                validate_imported_drive_name(dname)
+                    .map_err(|e| anyhow::anyhow!("导入的共享盘名称不合法 ({}): {}", did, e))?;
+
                 let mut n_stmt = src_conn.prepare(
                     "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
                 )?;
@@ -3144,6 +3326,12 @@ async fn import_existing_sqlite_tree(
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
 
+                for node in &nodes {
+                    validate_imported_drive_name(&node.name).map_err(|e| {
+                        anyhow::anyhow!("导入的节点名称不合法 (id={}): {}", node.id, e)
+                    })?;
+                }
+
                 let rec = DriveRecord {
                     drive_id: did.clone(),
                     account_id: req.account_id.clone(),
@@ -3164,11 +3352,15 @@ async fn import_existing_sqlite_tree(
                     last_full_sync_at: Some(Utc::now()),
                     last_inc_sync_at: None,
                 };
-                db.upsert_drive(&rec)?;
-                db.replace_drive_tree(&rec, &nodes)?;
                 total_imported += nodes.len();
+                prepared.push((rec, nodes));
             }
-            Ok((drives.len(), total_imported))
+
+            for (rec, nodes) in &prepared {
+                db.upsert_drive(rec)?;
+                db.replace_drive_tree(rec, nodes)?;
+            }
+            Ok((prepared.len(), total_imported))
         })
         .await
         .map_err(internal_err)?;
@@ -3382,17 +3574,6 @@ async fn emby_force_refresh(
 struct EmbyWebhookQuery {
     #[serde(default)]
     token: String,
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    let max_len = a.len().max(b.len());
-    for i in 0..max_len {
-        let x = *a.get(i).unwrap_or(&0);
-        let y = *b.get(i).unwrap_or(&0);
-        diff |= (x ^ y) as usize;
-    }
-    diff == 0
 }
 
 fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> bool {
@@ -4448,12 +4629,15 @@ mod tests {
         assert_eq!(merged.oauth_draft.client_id, "cid-abc");
         assert_eq!(merged.oauth_draft.client_secret, "csec-xyz");
 
-        // Providing a new password overwrites only that field while keeping others
+        // Providing a new password hashes it and rotates api_token while keeping unrelated secrets
         let mut partial = redact_config(cfg.clone());
         partial.auth.password = "NewPwd999".into();
         let merged2 = merge_preserved_config_secrets(partial, &cfg);
-        assert_eq!(merged2.auth.password, "NewPwd999");
-        assert_eq!(merged2.auth.api_token, "tok-12345");
+        assert!(is_password_hashed(&merged2.auth.password));
+        assert_ne!(merged2.auth.password, "NewPwd999");
+        assert!(verify_password("NewPwd999", &merged2.auth.password));
+        assert_ne!(merged2.auth.api_token, "tok-12345");
+        assert!(!merged2.auth.api_token.is_empty());
         assert_eq!(merged2.oauth_draft.client_secret, "csec-xyz");
     }
 
@@ -4597,16 +4781,420 @@ mod tests {
         assert_eq!(st4, "transient_error");
     }
 
+    fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            import_root: std::fs::canonicalize(tmp.path())
+                .unwrap_or_else(|_| tmp.path().to_path_buf()),
+        };
+        let app = build_router(state);
+        (tmp, db, app)
+    }
+
+    async fn read_json_body(resp: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_fresh_install_requires_auth_and_rejects_blank_login() {
+        use tower::ServiceExt;
+
+        let (_tmp, _db, app) = build_test_app();
+
+        let cfg_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let blank_login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"","password":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blank_login_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let default_pwd_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"admin123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_pwd_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_auth_login_never_issues_token_on_mismatch_even_when_auth_disabled() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.auth.password = hash_password("CorrectHorseBatteryStaple!");
+        db.save_config(&cfg).unwrap();
+
+        let blank_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"","password":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blank_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let valid_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"CorrectHorseBatteryStaple!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(valid_resp.status(), StatusCode::OK);
+        let body = read_json_body(valid_resp).await;
+        assert_eq!(body["token"], cfg.auth.api_token);
+    }
+
+    #[tokio::test]
+    async fn test_auth_guard_middleware_returns_503_on_config_load_error() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        // Even if auth was previously disabled, corrupting config must fail closed with 503.
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        let token = cfg.auth.api_token.clone();
+        db.save_config(&cfg).unwrap();
+
+        db.set_kv("config", "{corrupt-json").unwrap();
+
+        let resp_unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_unauth.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let resp_with_token = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_with_token.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"any"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let status_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn test_token_rotation_on_auth_enable_password_and_username_change() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        cfg.auth.password = hash_password("InitialSecret1!");
+        let old_token = cfg.auth.api_token.clone();
+        db.save_config(&cfg).unwrap();
+
+        // 1. Transition auth.enabled from false -> true via PUT /api/config
+        let mut enable_payload = redact_config(cfg.clone());
+        enable_payload.auth.enabled = true;
+        let put_enable_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_string(&enable_payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_enable_resp.status(), StatusCode::OK);
+
+        // Old token must immediately be rejected
+        let old_tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", old_token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(old_tok_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Re-login to get the rotated token
+        let login1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"InitialSecret1!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login1.status(), StatusCode::OK);
+        let token_v2 = read_json_body(login1).await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(token_v2, old_token);
+
+        // 2. Change password via PUT /api/config -> must rotate token_v2
+        let mut pwd_payload = redact_config(db.load_config().unwrap());
+        pwd_payload.auth.password = "UpdatedSecret2!".to_string();
+        let put_pwd_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v2))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_string(&pwd_payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_pwd_resp.status(), StatusCode::OK);
+
+        let stale_v2_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v2))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_v2_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let login2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"UpdatedSecret2!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login2.status(), StatusCode::OK);
+        let token_v3 = read_json_body(login2).await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(token_v3, token_v2);
+
+        // 3. Change username via PUT /api/config -> must rotate token_v3
+        let mut user_payload = redact_config(db.load_config().unwrap());
+        user_payload.auth.username = "superadmin".to_string();
+        let put_user_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v3))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_string(&user_payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_user_resp.status(), StatusCode::OK);
+
+        let stale_v3_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v3))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_v3_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let login3 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"superadmin","password":"UpdatedSecret2!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login3.status(), StatusCode::OK);
+        let token_v4 = read_json_body(login3).await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(token_v4, token_v3);
+
+        // 4. Unrelated config update preserves token_v4
+        let mut unrelated_payload = redact_config(db.load_config().unwrap());
+        unrelated_payload.google.qps_limit = 6.0;
+        let put_unrelated_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v4))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_string(&unrelated_payload).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_unrelated_resp.status(), StatusCode::OK);
+
+        let still_valid_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_v4))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(still_valid_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_webhook_routes_remain_reachable_without_api_token() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let cfg = db.load_config().unwrap();
+        assert!(cfg.auth.enabled);
+
+        // /gd-webhook uses its own X-Goog-Channel-Token secret check, not API Bearer auth.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", &cfg.server.gd_webhook_secret)
+                    .header("X-Goog-Resource-State", "sync")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
     fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
         db.save_config(cfg).expect("save test config");
         let gdrive = GoogleDriveHub::new("", 10.0).expect("init gdrive hub");
         let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let import_root =
+            std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
         ApiState {
             coord,
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            import_root,
         }
     }
 
@@ -4959,6 +5547,350 @@ mod tests {
         assert!(
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
+        );
+    }
+
+    fn create_sample_bench_sqlite(
+        path: &Path,
+        drives: &[(&str, &str, &str)],
+        nodes: &[(&str, &str, &str, &str, i64, i64)],
+    ) {
+        let conn = rusqlite::Connection::open(path).expect("create sample sqlite");
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             CREATE TABLE gd_drives (
+                 drive_id TEXT PRIMARY KEY,
+                 drive_name TEXT NOT NULL,
+                 start_page_token TEXT NOT NULL
+             );
+             CREATE TABLE gd_nodes (
+                 id TEXT NOT NULL,
+                 drive_id TEXT NOT NULL,
+                 parent_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 is_dir INTEGER NOT NULL,
+                 size INTEGER NOT NULL
+             );",
+        )
+        .expect("init sample sqlite schema");
+        for (drive_id, drive_name, tok) in drives {
+            conn.execute(
+                "INSERT INTO gd_drives (drive_id, drive_name, start_page_token) VALUES (?1, ?2, ?3)",
+                rusqlite::params![drive_id, drive_name, tok],
+            )
+            .expect("insert drive");
+        }
+        for (id, drive_id, parent_id, name, is_dir, size) in nodes {
+            conn.execute(
+                "INSERT INTO gd_nodes (id, drive_id, parent_id, name, is_dir, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, drive_id, parent_id, name, is_dir, size],
+            )
+            .expect("insert node");
+        }
+    }
+
+    async fn send_import_bench_db_request(
+        state: ApiState,
+        api_token: &str,
+        sqlite_path: &str,
+        account_id: &str,
+    ) -> StatusCode {
+        let mut app = build_router(state);
+        let payload = json!({
+            "sqlite_path": sqlite_path,
+            "account_id": account_id,
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/drives/import-bench-db")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(payload.to_string()))
+            .expect("build import request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("import router call");
+        resp.status()
+    }
+
+    #[test]
+    fn test_resolve_confined_sqlite_import_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let import_root = tmp.path().join("imports");
+        let sub_dir = import_root.join("snapshots");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let valid_db = sub_dir.join("snap.db");
+        let valid_sqlite = import_root.join("snap.sqlite");
+        let valid_sqlite3 = import_root.join("snap.SQLITE3");
+        let invalid_ext = import_root.join("notes.txt");
+        let no_ext = import_root.join("snapshot");
+        let outside_db = outside_dir.join("external.db");
+
+        std::fs::write(&valid_db, b"").unwrap();
+        std::fs::write(&valid_sqlite, b"").unwrap();
+        std::fs::write(&valid_sqlite3, b"").unwrap();
+        std::fs::write(&invalid_ext, b"").unwrap();
+        std::fs::write(&no_ext, b"").unwrap();
+        std::fs::write(&outside_db, b"").unwrap();
+
+        // Valid absolute and relative paths with allowed extensions
+        assert_eq!(
+            resolve_confined_sqlite_import_path(&valid_db.to_string_lossy(), &import_root).unwrap(),
+            std::fs::canonicalize(&valid_db).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("snapshots/snap.db", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_db).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("./snapshots/snap.db", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_db).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("snap.sqlite", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_sqlite).unwrap()
+        );
+        assert_eq!(
+            resolve_confined_sqlite_import_path("snap.SQLITE3", &import_root).unwrap(),
+            std::fs::canonicalize(&valid_sqlite3).unwrap()
+        );
+
+        // Reject empty, curdir-only, null byte, traversal, nonexistent, directory, outside, and bad extensions
+        assert!(resolve_confined_sqlite_import_path("", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("   ", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path(".", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("snap.db\0.txt", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("../outside/external.db", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path(
+            &format!("{}/../outside/external.db", import_root.to_string_lossy()),
+            &import_root
+        )
+        .is_err());
+        assert!(resolve_confined_sqlite_import_path(
+            &outside_dir.join("missing.db").to_string_lossy(),
+            &import_root
+        )
+        .is_err());
+        assert!(resolve_confined_sqlite_import_path(
+            &outside_db.to_string_lossy(),
+            &import_root
+        )
+        .is_err());
+        assert!(resolve_confined_sqlite_import_path("snapshots", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("notes.txt", &import_root).is_err());
+        assert!(resolve_confined_sqlite_import_path("snapshot", &import_root).is_err());
+
+        // Reject symlinks (both escaping root and internal symlinks, plus symlinked parent dirs)
+        #[cfg(unix)]
+        {
+            let symlink_escape = import_root.join("escape.db");
+            std::os::unix::fs::symlink(&outside_db, &symlink_escape).unwrap();
+            assert!(resolve_confined_sqlite_import_path("escape.db", &import_root).is_err());
+
+            let symlink_inside = import_root.join("alias.db");
+            std::os::unix::fs::symlink(&valid_db, &symlink_inside).unwrap();
+            assert!(resolve_confined_sqlite_import_path("alias.db", &import_root).is_err());
+
+            let symlink_dir = import_root.join("linked_outside");
+            std::os::unix::fs::symlink(&outside_dir, &symlink_dir).unwrap();
+            assert!(resolve_confined_sqlite_import_path(
+                "linked_outside/external.db",
+                &import_root
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_import_bench_db_confinement_readonly_and_name_validation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path().join("data");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(&data_dir, &cfg);
+
+        // 1. Nonexistent path outside import root returns 400 and MUST NOT create the file
+        let canary_created = outside_dir.join("canary_created.db");
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                &canary_created.to_string_lossy(),
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(
+            !canary_created.exists(),
+            "nonexistent outside path must not be created"
+        );
+
+        // 2. Existing SQLite DB outside import root returns 400 and MUST NOT import rows
+        let canary_external = outside_dir.join("canary_external.db");
+        create_sample_bench_sqlite(
+            &canary_external,
+            &[("ext-drive", "ExternalDrive", "tok-ext")],
+            &[("n-ext", "ext-drive", "ext-drive", "secret.mkv", 0, 1024)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                &canary_external.to_string_lossy(),
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(
+            state.coord.db.list_drives().unwrap().is_empty(),
+            "external DB rows must not be imported"
+        );
+
+        // 3. Symlink escape inside import root returns 400 and MUST NOT import rows
+        #[cfg(unix)]
+        {
+            let symlink_escape = data_dir.join("escape.db");
+            std::os::unix::fs::symlink(&canary_external, &symlink_escape).unwrap();
+            assert_eq!(
+                send_import_bench_db_request(state.clone(), &api_token, "escape.db", "verify-acct")
+                    .await,
+                StatusCode::BAD_REQUEST
+            );
+            assert!(
+                state.coord.db.list_drives().unwrap().is_empty(),
+                "symlink escape must not import rows"
+            );
+        }
+
+        // 4. Non-SQLite extension inside import root returns 400
+        let wrong_ext = data_dir.join("not_a_db.txt");
+        create_sample_bench_sqlite(
+            &wrong_ext,
+            &[("txt-drive", "TxtDrive", "tok-txt")],
+            &[("n-txt", "txt-drive", "txt-drive", "movie.mkv", 0, 100)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(state.clone(), &api_token, "not_a_db.txt", "verify-acct")
+                .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(state.coord.db.list_drives().unwrap().is_empty());
+
+        // 5. Malformed drive_name or node name (empty, '.', '..', NUL/control chars) returns 400 and persists nothing
+        let bad_drive_db = data_dir.join("bad_drive.sqlite");
+        create_sample_bench_sqlite(
+            &bad_drive_db,
+            &[("bad-d", "..", "tok-bad")],
+            &[("n1", "bad-d", "bad-d", "ok.mkv", 0, 100)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "bad_drive.sqlite",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(state.coord.db.list_drives().unwrap().is_empty());
+
+        let bad_node_db = data_dir.join("bad_node.sqlite3");
+        create_sample_bench_sqlite(
+            &bad_node_db,
+            &[("good-d", "GoodDrive", "tok-good")],
+            &[
+                ("n1", "good-d", "good-d", "valid.mkv", 0, 100),
+                ("n2", "good-d", "good-d", "bad\0node.mkv", 0, 100),
+            ],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "bad_node.sqlite3",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(
+            state.coord.db.list_drives().unwrap().is_empty(),
+            "malformed node name must abort import without partial drive persistence"
+        );
+
+        let bad_ctrl_node_db = data_dir.join("bad_ctrl_node.sqlite3");
+        create_sample_bench_sqlite(
+            &bad_ctrl_node_db,
+            &[("good-d2", "GoodDrive2", "tok-good2")],
+            &[("n1", "good-d2", "good-d2", "line1\nline2.mkv", 0, 100)],
+        );
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "bad_ctrl_node.sqlite3",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(state.coord.db.list_drives().unwrap().is_empty());
+
+        // 6. Valid read-only import inside import root succeeds without creating WAL/SHM sidecars,
+        //    preserving exact Drive names (including leading/trailing spaces and literal '/' such as Fate/Zero, AC/DC)
+        let valid_db = data_dir.join("valid_snapshot.db");
+        create_sample_bench_sqlite(
+            &valid_db,
+            &[("valid-d", "  MyMediaDrive  ", "tok-123")],
+            &[
+                ("f1", "valid-d", "valid-d", "Fate/Zero", 1, 0),
+                ("n1", "valid-d", "f1", "AC/DC - Live.mkv", 0, 2048),
+            ],
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&valid_db).unwrap().permissions();
+            perms.set_mode(0o444);
+            std::fs::set_permissions(&valid_db, perms).unwrap();
+        }
+        assert_eq!(
+            send_import_bench_db_request(
+                state.clone(),
+                &api_token,
+                "valid_snapshot.db",
+                "verify-acct"
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        let drives = state.coord.db.list_drives().unwrap();
+        assert_eq!(drives.len(), 1);
+        assert_eq!(drives[0].drive_id, "valid-d");
+        assert_eq!(drives[0].drive_name, "  MyMediaDrive  ");
+        assert_eq!(drives[0].total_nodes, 2);
+        assert_eq!(
+            state.coord.db.resolve_node_path("n1").unwrap().as_deref(),
+            Some("/  MyMediaDrive  /Fate\u{FF0F}Zero/AC\u{FF0F}DC - Live.mkv")
+        );
+        assert!(
+            !data_dir.join("valid_snapshot.db-wal").exists(),
+            "read-only import must not create WAL sidecar"
+        );
+        assert!(
+            !data_dir.join("valid_snapshot.db-shm").exists(),
+            "read-only import must not create SHM sidecar"
         );
     }
 }

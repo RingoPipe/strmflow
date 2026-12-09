@@ -1,4 +1,5 @@
 import React, { createContext, forwardRef, useContext, useId, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   Check,
   Copy,
@@ -569,40 +570,63 @@ export function Modal({
   title,
   widthCls = 'max-w-3xl',
   onClose,
+  closeLabel = '关闭弹窗',
   footer,
   children,
 }: {
   title: string;
   widthCls?: string;
   onClose: () => void;
+  closeLabel?: string;
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4">
-      <div
-        className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden`}
-      >
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{title}</h3>
-          <button
-            type="button"
-            aria-label="关闭"
-            title="关闭"
-            onClick={onClose}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700"
+    <Dialog.Root
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4">
+          <Dialog.Content
+            aria-modal="true"
+            aria-describedby={undefined}
+            onEscapeKeyDown={(event) => {
+              event.preventDefault();
+              onClose();
+            }}
+            onPointerDownOutside={(event) => {
+              event.preventDefault();
+              onClose();
+            }}
+            className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden focus:outline-none`}
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
-        {footer && (
-          <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900">
-            {footer}
-          </div>
-        )}
-      </div>
-    </div>
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800">
+              <Dialog.Title asChild>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{title}</h3>
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label={closeLabel}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">{children}</div>
+            {footer && (
+              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900">
+                {footer}
+              </div>
+            )}
+          </Dialog.Content>
+        </Dialog.Overlay>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

@@ -1,0 +1,445 @@
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  ArrowUpDown,
+  Copy,
+  Edit3,
+  Eye,
+  FolderOpen,
+  FolderSync,
+  Loader2,
+  MoveRight,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import { formatBytes } from '../FileManagerModals';
+import { btnDangerCls, btnGhostCls } from '../UiPrimitives';
+import { EntryIcon, formatUnixTime } from './fileManagerTypes';
+import type { FilePaneController } from './useFilePane';
+
+export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
+  const {
+    paneId,
+    compact,
+    peerLocation,
+    dragPayload,
+    anchorIdxRef,
+    searchInput,
+    activeMedium,
+    listing,
+    loading,
+    liveMode,
+    selectedIds,
+    setSelectedIds,
+    globalResults,
+    sortKey,
+    sortAsc,
+    setRenameTarget,
+    setRenameDraft,
+    setPreviewTarget,
+    setShowBatchRename,
+    setTransferAction,
+    setShowSyncModal,
+    busyAction,
+    displayedEntries,
+    selectedItems,
+    readOnly,
+    isGdrive,
+    toggleSort,
+    toggleSelectAll,
+    handleRowSelect,
+    handleOpenEntry,
+    handleDelete,
+    handleTransferSelectedTo,
+    handleNotifyRefresh,
+    openRowContextMenu,
+    openBlankContextMenu,
+    canTransferToPeer,
+    dropHighlight,
+    setDropHighlight,
+    handleRowDragStart,
+    handleRowDragEnd,
+    handleDragOverTarget,
+    handleDropOnTarget,
+  } = ctrl;
+
+  return (
+    <>
+      {/* Main File Table (supports Blank-Area Right-Click & Cross-Pane Drop, zero layout-shift!) */}
+      <div className="relative flex-1 min-w-0">
+        {dropHighlight && (
+          <div
+            className={`pointer-events-none absolute top-0 inset-x-0 z-20 px-3.5 py-1.5 text-xs font-medium shadow-sm flex items-center justify-between gap-2 ${
+              dropHighlight.forbidden
+                ? 'bg-amber-500/95 text-white'
+                : 'bg-blue-600/95 text-white'
+            }`}
+          >
+            <span className="truncate">{dropHighlight.label}</span>
+          </div>
+        )}
+        <div
+          onContextMenu={openBlankContextMenu}
+          onDragOver={(e) => {
+            if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
+              handleDragOverTarget(e, '__pane__', listing.current_path, listing.current_id);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDropHighlight((cur) => (cur?.targetKey === '__pane__' ? null : cur));
+            }
+          }}
+          onDrop={(e) => {
+            if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
+              handleDropOnTarget(e, listing.current_path, listing.current_id);
+            }
+          }}
+          className="overflow-x-auto max-h-[62vh] min-h-[260px] overflow-y-auto select-none"
+        >
+        <table className="w-full table-fixed border-collapse text-left">
+          <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-zinc-900/95 border-b border-slate-200 dark:border-zinc-800">
+            <tr className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+              <th className="w-9 px-3 py-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="全选当前目录"
+                  checked={displayedEntries.length > 0 && selectedIds.size === displayedEntries.length}
+                  onChange={toggleSelectAll}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+              </th>
+              <th className="w-auto px-2 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('name')}
+                  className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200"
+                >
+                  名称
+                  {sortKey === 'name' ? (
+                    sortAsc ? (
+                      <ArrowUp className="h-3 w-3" />
+                    ) : (
+                      <ArrowDown className="h-3 w-3" />
+                    )
+                  ) : (
+                    <ArrowUpDown className="h-3 w-3 opacity-40" />
+                  )}
+                </button>
+              </th>
+              <th className="w-20 px-2 py-2.5 text-right whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('size')}
+                  className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200"
+                >
+                  大小
+                  {sortKey === 'size' &&
+                    (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+                </button>
+              </th>
+              {!compact && (
+                <th className="w-36 px-2 py-2.5 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('modified_time')}
+                    className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200"
+                  >
+                    修改时间
+                    {sortKey === 'modified_time' &&
+                      (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+                  </button>
+                </th>
+              )}
+              <th className="w-24 px-2.5 py-2.5 text-right whitespace-nowrap">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/70 text-[13px]">
+            {loading && displayedEntries.length === 0 ? (
+              <tr>
+                <td colSpan={compact ? 4 : 5} className="py-14 text-center text-xs text-slate-400">
+                  <Loader2 className="h-5 w-5 animate-spin mx-auto mb-2 text-blue-500" />
+                  正在读取目录...
+                </td>
+              </tr>
+            ) : displayedEntries.length === 0 ? (
+              <tr>
+                <td colSpan={compact ? 4 : 5} className="py-14 text-center text-xs text-slate-400">
+                  {searchInput.trim() ? '没有匹配的文件或文件夹' : '当前目录为空（右键可新建文件夹）'}
+                </td>
+              </tr>
+            ) : (
+              displayedEntries.map((entry, idx) => {
+                const checked = selectedIds.has(entry.id);
+                const rowKey = `dir:${entry.id}`;
+                const isDropFolder = entry.is_dir && dropHighlight?.targetKey === rowKey;
+                return (
+                  <tr
+                    key={entry.id}
+                    draggable={!busyAction}
+                    onClick={(e) => handleRowSelect(idx, entry, e, false)}
+                    onDoubleClick={() => handleOpenEntry(entry)}
+                    onContextMenu={(e) => openRowContextMenu(e, idx, entry)}
+                    onDragStart={(e) => handleRowDragStart(e, idx, entry)}
+                    onDragEnd={handleRowDragEnd}
+                    onDragOver={(e) => {
+                      if (entry.is_dir && dragPayload) {
+                        handleDragOverTarget(e, rowKey, entry.path, entry.id);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (entry.is_dir && !e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setDropHighlight((cur) => (cur?.targetKey === rowKey ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (entry.is_dir && dragPayload) {
+                        handleDropOnTarget(e, entry.path, entry.id);
+                      }
+                    }}
+                    className={`group/row cursor-pointer transition-colors ${
+                      isDropFolder
+                        ? 'bg-blue-100/80 dark:bg-blue-900/50 outline outline-2 -outline-offset-2 outline-blue-500'
+                        : checked
+                          ? 'bg-blue-50/70 dark:bg-blue-950/35'
+                          : 'hover:bg-slate-50/80 dark:hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    <td
+                      className="px-3 py-2 align-middle"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRowSelect(idx, entry, e, true);
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${entry.name}`}
+                        checked={checked}
+                        onChange={() => {}}
+                        className="rounded border-slate-300 text-blue-600 pointer-events-none"
+                      />
+                    </td>
+                    <td className="px-2 py-2 align-middle min-w-0 overflow-hidden">
+                      <div className="flex items-start gap-2 text-left min-w-0 w-full">
+                        <span className="mt-0.5 shrink-0">
+                          <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
+                        </span>
+                        <span className="min-w-0 flex-1 overflow-hidden">
+                          <span
+                            className={`block truncate font-medium ${
+                              checked
+                                ? 'text-blue-700 dark:text-blue-300'
+                                : 'text-slate-800 dark:text-zinc-200 group-hover/row:text-blue-600 dark:group-hover/row:text-blue-400'
+                            }`}
+                            title={`${entry.name}（双击${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
+                          >
+                            {entry.name}
+                          </span>
+                          {globalResults && (
+                            <span
+                              className="block truncate text-[11px] font-mono text-slate-400 dark:text-zinc-500"
+                              title={entry.path}
+                            >
+                              {entry.path}
+                            </span>
+                          )}
+                          {!globalResults && entry.strm_target && (
+                            <span
+                              className="block truncate text-[11px] font-mono text-emerald-600/80 dark:text-emerald-400/75"
+                              title={entry.strm_target}
+                            >
+                              → {entry.strm_target}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-2 py-2 align-middle text-right font-mono text-xs text-slate-500 dark:text-zinc-400 whitespace-nowrap">
+                      {entry.is_dir ? '-' : formatBytes(entry.size)}
+                    </td>
+                    {!compact && (
+                      <td className="px-2 py-2 align-middle font-mono text-[11px] text-slate-400 dark:text-zinc-500 whitespace-nowrap">
+                        {formatUnixTime(entry.modified_time)}
+                      </td>
+                    )}
+                    <td
+                      className="px-2.5 py-2 align-middle text-right whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEntry(entry)}
+                          title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
+                          className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-slate-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                        >
+                          {entry.is_dir ? (
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {!readOnly && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenameTarget(entry);
+                                setRenameDraft(entry.name);
+                              }}
+                              title="重命名 (F2)"
+                              className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-slate-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete([entry])}
+                              title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
+                              className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-slate-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      {/* Multi-Select Batch Action Bar (anchored below table so clicking/double-clicking never shifts rows!) */}
+      {selectedItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-blue-200/80 dark:border-blue-900/60 bg-blue-50/75 dark:bg-blue-950/35">
+          <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
+            <span>已选 {selectedItems.length} 项</span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds(new Set());
+                anchorIdxRef.current = null;
+              }}
+              className="text-[11px] underline hover:no-underline"
+            >
+              取消全选
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isGdrive && (
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(true)}
+                className={btnGhostCls}
+              >
+                <FolderSync className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                同步
+              </button>
+            )}
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => setShowBatchRename(true)}
+                className={btnGhostCls}
+              >
+                <Wand2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                智能重命名
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => setTransferAction('copy')}
+              className={btnGhostCls}
+            >
+              <Copy className="h-3.5 w-3.5" />
+              复制
+            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => setTransferAction('move')}
+                className={btnGhostCls}
+              >
+                <MoveRight className="h-3.5 w-3.5" />
+                移动
+              </button>
+            )}
+            {canTransferToPeer && peerLocation && (
+              <>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() =>
+                    void handleTransferSelectedTo('copy', {
+                      medium: peerLocation.medium,
+                      drive_id: peerLocation.driveId,
+                      path: peerLocation.path,
+                      folder_id: peerLocation.folderId,
+                    })
+                  }
+                  className={btnGhostCls}
+                  title={`复制到对侧目录：${peerLocation.path}`}
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" />
+                  复制到对侧
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() =>
+                      void handleTransferSelectedTo('move', {
+                        medium: peerLocation.medium,
+                        drive_id: peerLocation.driveId,
+                        path: peerLocation.path,
+                        folder_id: peerLocation.folderId,
+                      })
+                    }
+                    className={btnGhostCls}
+                    title={`移动到对侧目录：${peerLocation.path}`}
+                  >
+                    <MoveRight className="h-3.5 w-3.5 text-indigo-600" />
+                    移动到对侧
+                  </button>
+                )}
+              </>
+            )}
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleDelete(selectedItems)}
+                className={btnDangerCls}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isGdrive ? '移入回收站' : '删除'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Footer Status Bar */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-slate-100 dark:border-zinc-800/80 bg-slate-50/60 dark:bg-zinc-950/40 text-[11px] text-slate-500 dark:text-zinc-400">
+        <span className="truncate">
+          共 {displayedEntries.length} 项（文件夹 {displayedEntries.filter((e) => e.is_dir).length}，文件{' '}
+          {displayedEntries.filter((e) => !e.is_dir).length}）
+          {!compact && ' · Ctrl/Shift 多选 · 双击打开 · 右键菜单 · 支持拖拽'}
+        </span>
+        <span className="font-mono truncate max-w-[45%] shrink-0" title={listing?.current_path || ''}>
+          {listing?.current_path || '-'}
+        </span>
+      </div>
+
+    </>
+  );
+}
