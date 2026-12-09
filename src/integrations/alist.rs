@@ -1,0 +1,145 @@
+use crate::models::AlistTarget;
+use crate::outbound::truncate_body_for_log;
+use anyhow::{bail, Result};
+use futures::stream::{self, StreamExt};
+use serde_json::json;
+use std::collections::HashSet;
+use std::time::Duration;
+
+use super::http::{clamp_timeout_secs, join_url};
+use super::mapping::{apply_combined_mappings, parent_dir_str};
+use super::IntegrationDispatcher;
+
+pub const MAX_ALIST_REFRESH_DIRS: usize = 40;
+
+pub(super) fn plan_alist_refreshes(
+    target: &AlistTarget,
+    cloud_full_paths: &[(String, bool)],
+) -> Vec<String> {
+    let has_mapping_rules = !target.regex_mappings.is_empty() || !target.mappings.is_empty();
+    let mut dirs = HashSet::new();
+    for (cp, is_dir) in cloud_full_paths {
+        let (mapped, matched) =
+            apply_combined_mappings(cp, &[], &target.regex_mappings, &target.mappings);
+        if has_mapping_rules && !matched {
+            continue;
+        }
+        let mut parent = parent_dir_str(&mapped);
+        if !parent.starts_with('/') {
+            parent = format!("/{}", parent);
+        }
+        dirs.insert(parent);
+        if *is_dir {
+            let mut self_dir = mapped.trim_end_matches('/').to_string();
+            if !self_dir.starts_with('/') {
+                self_dir = format!("/{}", self_dir);
+            }
+            if self_dir != "/" {
+                dirs.insert(self_dir);
+            }
+        }
+    }
+    let mut out: Vec<String> = dirs.into_iter().collect();
+    out.sort_by(|a, b| {
+        a.matches('/')
+            .count()
+            .cmp(&b.matches('/').count())
+            .then_with(|| a.cmp(b))
+    });
+    if out.len() > MAX_ALIST_REFRESH_DIRS {
+        out.truncate(MAX_ALIST_REFRESH_DIRS);
+    }
+    out.sort();
+    out
+}
+
+pub(super) async fn notify_alist(
+    dispatcher: &IntegrationDispatcher,
+    targets: &[AlistTarget],
+    cloud_full_paths: &[(String, bool)],
+) -> Vec<String> {
+    let mut logs = Vec::new();
+    if cloud_full_paths.is_empty() {
+        return logs;
+    }
+    for target in targets
+        .iter()
+        .filter(|t| t.enabled && !t.host.trim().is_empty())
+    {
+        let dirs = plan_alist_refreshes(target, cloud_full_paths);
+        if dirs.is_empty() {
+            continue;
+        }
+        let url = join_url(&target.host, "/api/fs/list");
+        if let Err(e) = dispatcher.validate_outbound_url(&url) {
+            logs.push(format!("Alist [{}] URL 校验失败: {}", target.name, e));
+            continue;
+        }
+        let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 120);
+        let client = dispatcher.lan_client.clone();
+        let t_name = target.name.clone();
+        let t_token = target.token.trim().to_string();
+        let target_logs: Vec<String> = stream::iter(dirs)
+            .map(|dir| {
+                let client = client.clone();
+                let url = url.clone();
+                let t_name = t_name.clone();
+                let t_token = t_token.clone();
+                async move {
+                    let mut req = client.post(&url).timeout(timeout).json(&json!({
+                        "path": dir,
+                        "password": "",
+                        "page": 1,
+                        "per_page": 1,
+                        "refresh": true
+                    }));
+                    if !t_token.is_empty() {
+                        req = req.header("Authorization", &t_token);
+                    }
+                    match req.send().await {
+                        Ok(r) if r.status().is_success() => {
+                            format!("Alist [{}] 刷新目录缓存 '{}'", t_name, dir)
+                        }
+                        Ok(r) => format!("Alist [{}] HTTP {} on '{}'", t_name, r.status(), dir),
+                        Err(e) => format!("Alist [{}] 异常: {}", t_name, e),
+                    }
+                }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        logs.extend(target_logs);
+    }
+    logs
+}
+
+pub(super) async fn test_alist(
+    dispatcher: &IntegrationDispatcher,
+    target: &AlistTarget,
+) -> Result<String> {
+    let url = join_url(&target.host, "/api/public/settings");
+    dispatcher.validate_outbound_url(&url)?;
+    let resp = dispatcher
+        .lan_client
+        .get(&url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let txt = resp.text().await.unwrap_or_default();
+        tracing::warn!(
+            target_name = %target.name,
+            status = status.as_u16(),
+            body_snippet = %truncate_body_for_log(&txt, 256),
+            "Alist test returned non-success status"
+        );
+        bail!("Alist HTTP {}", status);
+    }
+    let val: serde_json::Value = resp.json().await.unwrap_or_default();
+    let ver = val
+        .pointer("/data/version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    Ok(format!("Alist [{}] 连接成功（版本: {}）", target.name, ver))
+}
