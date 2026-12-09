@@ -261,10 +261,8 @@ pub fn is_strmflow_log_file(file_name: &str) -> bool {
 
 fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
     let rest = file_name.strip_prefix("strmflow-")?;
-    if rest.len() < 10 {
-        return None;
-    }
-    NaiveDate::parse_from_str(&rest[..10], "%Y-%m-%d").ok()
+    let date_prefix = rest.get(..10)?;
+    NaiveDate::parse_from_str(date_prefix, "%Y-%m-%d").ok()
 }
 
 /// Deletes all `strmflow-*.log` files in `log_dir`.
@@ -680,6 +678,27 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_log_file_date_and_cleanup_handle_multibyte_utf8_filenames() {
+        // Byte index 10 falls inside a 3-byte UTF-8 character in "中文测试日志.log".
+        assert_eq!(parse_log_file_date("strmflow-中文测试日志.log"), None);
+        assert_eq!(parse_log_file_date("strmflow-2026-03-10.log"), NaiveDate::from_ymd_opt(2026, 3, 10));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let utf8_log = log_dir.join("strmflow-中文测试日志.log");
+        let mut f = std::fs::File::create(&utf8_log).unwrap();
+        writeln!(f, "sample").unwrap();
+
+        // Must not panic when scanning log_dir containing multibyte UTF-8 strmflow-*.log files.
+        let now = Utc::now();
+        let removed = cleanup_expired_logs_in_dir(&log_dir, 7, now);
+        assert_eq!(removed, 0);
+        assert!(utf8_log.exists());
+    }
+
+    #[test]
     fn test_should_run_log_retention_cleanup_matches_and_dedups_minute() {
         let mut cfg = LoggingConfig::default();
         cfg.cleanup_enabled = true;
@@ -749,6 +768,7 @@ mod tests {
             .method("GET")
             .uri("/api/test?token=super_secret_query&code=oauth_secret_code")
             .header("authorization", "Bearer super_secret_bearer")
+            .header("cookie", "session=super_secret_cookie")
             .header("x-goog-channel-token", "secret_webhook_token")
             .body(axum::body::Body::empty())
             .unwrap();
@@ -769,6 +789,11 @@ mod tests {
         assert!(
             !output.contains("super_secret_bearer"),
             "authorization header leaked in trace output: {}",
+            output
+        );
+        assert!(
+            !output.contains("super_secret_cookie"),
+            "cookie header leaked in trace output: {}",
             output
         );
         assert!(

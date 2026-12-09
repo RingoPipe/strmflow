@@ -585,8 +585,15 @@ impl SyncCoordinator {
 
     pub fn update_logging_config(&self, logging: LoggingConfig) {
         let new_level = logging.log_level.clone();
-        *self.logging_config.write() = logging;
-        self.reload_log_level(&new_level);
+        let prev_level = {
+            let mut guard = self.logging_config.write();
+            let prev = guard.log_level.clone();
+            *guard = logging;
+            prev
+        };
+        if new_level != prev_level {
+            self.reload_log_level(&new_level);
+        }
     }
 
     pub fn reload_log_level(&self, level: &str) {

@@ -10,7 +10,9 @@ services:
       - TZ=Asia/Shanghai
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
-      - STRMFLOW_LOG_LEVEL=info
+      - STRMFLOW_LOG_FORMAT=text
+      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 trace / debug / info / warn / error / quiet）
+      # - STRMFLOW_LOG_LEVEL=info
       # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
       # - STRMFLOW_METRICS_ENABLED=true
       # - STRMFLOW_METRICS_LOOPBACK_ONLY=true

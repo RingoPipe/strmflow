@@ -1373,6 +1373,11 @@ fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
+    let cleanup_cron = cfg.logging.cleanup_cron.trim();
+    if cfg.logging.cleanup_enabled || !cleanup_cron.is_empty() {
+        crate::workflow::validate_cron_expr(cleanup_cron)
+            .map_err(|e| format!("日志清理 Cron 表达式无效: {}", e))?;
+    }
     if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
         return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
     }
@@ -1525,16 +1530,6 @@ async fn put_config(
                 ));
             }
         }
-    }
-
-    let cleanup_cron = cfg.logging.cleanup_cron.trim();
-    if cfg.logging.cleanup_enabled || !cleanup_cron.is_empty() {
-        crate::workflow::validate_cron_expr(cleanup_cron).map_err(|e| {
-            err_resp(
-                StatusCode::BAD_REQUEST,
-                format!("日志清理 Cron 表达式无效: {}", e),
-            )
-        })?;
     }
 
     st.coord
@@ -10246,9 +10241,21 @@ mod tests {
         // Switching to "quiet" reloads tracing filter to "warn"
         let mut quiet_cfg = cfg.clone();
         quiet_cfg.logging.log_level = "quiet".to_string();
-        let _ = put_config(State(state.clone()), Json(quiet_cfg))
+        let _ = put_config(State(state.clone()), Json(quiet_cfg.clone()))
             .await
             .unwrap();
+        assert_eq!(
+            *reloaded_filters.lock(),
+            vec!["debug".to_string(), "warn".to_string()]
+        );
+
+        // Saving config without changing log_level must not trigger a redundant reload
+        let mut same_level_cfg = quiet_cfg;
+        same_level_cfg.logging.retention_days = 14;
+        let _ = put_config(State(state.clone()), Json(same_level_cfg))
+            .await
+            .unwrap();
+        assert_eq!(state.coord.logging_config().retention_days, 14);
         assert_eq!(
             *reloaded_filters.lock(),
             vec!["debug".to_string(), "warn".to_string()]
