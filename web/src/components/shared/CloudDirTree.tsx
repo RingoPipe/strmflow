@@ -22,7 +22,7 @@ export function CloudTreeBreadcrumbs({
     <div className={className}>
       {breadcrumbs.map((b, idx) => (
         <span key={b.id} className="inline-flex items-center gap-1">
-          {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-slate-400" />}
+          {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />}
           <button
             type="button"
             onClick={() => onNavigate(b)}
@@ -106,13 +106,13 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={colSpan} className="py-12 text-center text-xs text-slate-400">
+                  <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
                     {loadingText}
                   </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={colSpan} className="py-12 text-center text-xs text-slate-400">
+                  <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
                     {emptyText}
                   </td>
                 </tr>
@@ -145,9 +145,9 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(
       )}
       <div className={listClassName}>
         {loading ? (
-          <div className="py-8 text-center text-xs text-slate-400">{loadingText}</div>
+          <div className="py-8 text-center text-xs text-ink-muted">{loadingText}</div>
         ) : items.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-400">{emptyText}</div>
+          <div className="py-8 text-center text-xs text-ink-muted">{emptyText}</div>
         ) : (
           items.map((dir) => {
             const checked = isItemSelected ? isItemSelected(dir) : false;

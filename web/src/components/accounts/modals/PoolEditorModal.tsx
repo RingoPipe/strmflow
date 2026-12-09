@@ -125,7 +125,7 @@ export function PoolEditorModal({
         >
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
             {accounts.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">
+              <div className="py-6 text-center text-xs text-ink-muted">
                 暂无可选账号，请先添加 OAuth 或批量导入 SA
               </div>
             ) : (
@@ -147,7 +147,7 @@ export function PoolEditorModal({
                       <span className="font-medium text-slate-800 dark:text-zinc-200 truncate">
                         {a.name}
                       </span>
-                      <span className="font-mono text-[11px] text-slate-400 truncate">
+                      <span className="font-mono text-[11px] text-ink-muted truncate">
                         {a.email}
                       </span>
                     </span>
@@ -155,7 +155,7 @@ export function PoolEditorModal({
                       <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px]">
                         {isSa ? 'SA' : 'OAuth'}
                       </span>
-                      <span className="text-[10px] text-slate-400">
+                      <span className="text-[10px] text-ink-muted">
                         {a.read_only_lock ? '只读' : '读写'}
                       </span>
                     </span>

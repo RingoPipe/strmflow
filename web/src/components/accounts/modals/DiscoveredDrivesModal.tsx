@@ -7,6 +7,7 @@ import {
   btnSecondaryCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from '../../UiPrimitives';
 
 export interface DiscoveredDrivesData {
@@ -28,6 +29,7 @@ export function DiscoveredDrivesModal({
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const confirmDialog = useConfirm();
   const existingDriveIds = useMemo(() => new Set(drives.map((d) => d.drive_id)), [drives]);
 
   return (
@@ -74,7 +76,7 @@ export function DiscoveredDrivesModal({
             return (
               <tr key={sd.id}>
                 <td className={tableTdCls}>{sd.name}</td>
-                <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>{sd.id}</td>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{sd.id}</td>
                 <td className={`${tableTdCls} text-right`}>
                   {exists ? (
                     <div className="inline-flex items-center gap-2">
@@ -82,7 +84,15 @@ export function DiscoveredDrivesModal({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (!confirm(`确认移除共享盘「${sd.name}」？`)) return;
+                          if (
+                            !(await confirmDialog({
+                              title: '移除共享盘',
+                              message: `确认移除共享盘「${sd.name}」？`,
+                              confirmLabel: '确认移除',
+                            }))
+                          ) {
+                            return;
+                          }
                           try {
                             await api.deleteDrive(sd.id);
                             notify('info', `已移除共享盘「${sd.name}」`);
@@ -91,7 +101,7 @@ export function DiscoveredDrivesModal({
                             notify('error', e.message);
                           }
                         }}
-                        className="text-xs text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       >
                         移除
                       </button>

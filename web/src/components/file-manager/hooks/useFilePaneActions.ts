@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { api } from '../../../api';
+import { useConfirm } from '../../UiPrimitives';
 
 export function useFilePaneActions({
   activeMedium,
@@ -41,6 +42,8 @@ export function useFilePaneActions({
   onMediaChanged: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const confirmDialog = useConfirm();
+
   const handleMkdir = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeMedium || !listing || !mkdirName.trim()) return;
@@ -95,7 +98,15 @@ export function useFilePaneActions({
         .map((i) => i.name)
         .join('、');
       const extra = itemsToDelete.length > 3 ? ` 等共 ${itemsToDelete.length} 项` : '';
-      if (!window.confirm(`确定要将「${names}${extra}」${actionText}吗？`)) return;
+      if (
+        !(await confirmDialog({
+          title: gd ? '移入回收站' : '永久删除确认',
+          message: `确定要将「${names}${extra}」${actionText}吗？`,
+          confirmLabel: gd ? '移入回收站' : '确认删除',
+        }))
+      ) {
+        return;
+      }
 
       setBusyAction(true);
       try {
@@ -116,7 +127,7 @@ export function useFilePaneActions({
         setBusyAction(false);
       }
     },
-    [activeMedium, notify, refreshCurrent]
+    [activeMedium, confirmDialog, notify, refreshCurrent]
   );
 
   const executeTransfer = useCallback(
@@ -203,7 +214,15 @@ export function useFilePaneActions({
 
   const handleRemoveCustomRoot = async () => {
     if (!activeMedium || !activeMedium.removable) return;
-    if (!window.confirm(`确定从快捷目录移除「${activeMedium.label}」吗？（不会删除磁盘文件）`)) return;
+    if (
+      !(await confirmDialog({
+        title: '移除快捷目录',
+        message: `确定从快捷目录移除「${activeMedium.label}」吗？（不会删除磁盘文件）`,
+        confirmLabel: '确认移除',
+      }))
+    ) {
+      return;
+    }
     try {
       await api.fmDeleteRoot(activeMedium.id);
       notify('info', `已移除快捷目录「${activeMedium.label}」`);

@@ -11,7 +11,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../../api';
-import { confirmAction } from '../../utils/confirmAction';
 import {
   recommendedTreeStreamCap,
   resolveCarrierSummary,
@@ -27,11 +26,13 @@ import {
   stickyActionThCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from '../UiPrimitives';
 import { DriveJobClock } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
 export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
+  const confirmDialog = useConfirm();
   const {
     drives,
     accounts,
@@ -112,7 +113,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                           </span>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                          <div className="flex items-center gap-1.5 font-mono text-[11px] text-ink-muted">
                             <DriveJobClock job={job} fetchedAt={jobsFetchedAt} showSpeed />
                             {pct !== null && (
                               <span
@@ -161,7 +162,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                           {isPaused ? `已暂停 · ${job.phase}` : job.phase}
                         </span>
                         {hasTotal && (
-                          <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                          <span className="shrink-0 font-mono text-[10px] text-ink-muted">
                             {job.processed.toLocaleString()} / 预估 {(job.total as number).toLocaleString()}
                           </span>
                         )}
@@ -214,7 +215,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                               {info.label}
                             </span>
                           </div>
-                          <span className="font-mono text-[11px] text-slate-400">启动中...</span>
+                          <span className="font-mono text-[11px] text-ink-muted">启动中...</span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-zinc-800">
                           <div className="h-full w-1/4 rounded-full bg-blue-500/80 animate-pulse" />
@@ -242,7 +243,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                 <tbody>
                   {drives.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
+                      <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
                         暂未添加网盘
                       </td>
                     </tr>
@@ -279,7 +280,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                               <span className="font-semibold text-slate-900 dark:text-zinc-100">
                                 {d.drive_name}
                               </span>
-                              <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] text-slate-500">
+                              <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] text-ink-muted">
                                 {d.is_team_drive ? '共享盘' : '个人盘'}
                               </span>
                               {isDriveBusy && (
@@ -289,7 +290,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                            <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
                               {d.drive_id}
                             </div>
                           </td>
@@ -364,7 +365,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                   <span className="font-mono font-semibold text-blue-700 dark:text-blue-300">
                                     {activeJob.processed.toLocaleString()}
                                     {rowHasTotal && (
-                                      <span className="font-normal text-slate-400">
+                                      <span className="font-normal text-ink-muted">
                                         {' '}
                                         / ~{(activeJob.total as number).toLocaleString()}
                                       </span>
@@ -373,7 +374,7 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                   <DriveJobClock
                                     job={activeJob}
                                     fetchedAt={jobsFetchedAt}
-                                    className="font-mono text-[10px] text-slate-500"
+                                    className="font-mono text-[10px] text-ink-muted"
                                   />
                                 </div>
                                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-zinc-800">
@@ -407,12 +408,12 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                           <td className={tableTdCls}>
                             <div className="flex items-center gap-2">
                               <StatusDot on={hasWatch} label={hasWatch ? 'Push监听' : '轮询/手动'} />
-                              <span className="font-mono text-[11px] text-slate-400">
+                              <span className="font-mono text-[11px] text-ink-muted">
                                 #{d.start_page_token || '-'}
                               </span>
                             </div>
                           </td>
-                          <td className={`${tableTdCls} text-xs text-slate-500`}>
+                          <td className={`${tableTdCls} text-xs text-ink-muted`}>
                             <button
                               type="button"
                               onClick={() => openEditDriveModal(d)}
@@ -508,7 +509,16 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                                   type="button"
                                   disabled={isDriveBusy}
                                   onClick={async () => {
-                                    if (!confirmAction(`确认全量重新拉取「${d.drive_name}」目录树？`)) return;
+                                    if (
+                                      !(await confirmDialog({
+                                        title: '全量拉取目录树',
+                                        message: `确认全量重新拉取「${d.drive_name}」目录树？`,
+                                        confirmLabel: '确认拉取',
+                                        danger: false,
+                                      }))
+                                    ) {
+                                      return;
+                                    }
                                     setPendingJobs((prev) => ({
                                       ...prev,
                                       [d.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
@@ -575,9 +585,18 @@ export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
                               <button
                                 type="button"
                                 disabled={isDriveBusy}
+                                aria-label={`移除网盘 ${d.drive_name}`}
                                 title="移除网盘"
                                 onClick={async () => {
-                                  if (!confirmAction(`确认移除网盘「${d.drive_name}」？`)) return;
+                                  if (
+                                    !(await confirmDialog({
+                                      title: '移除网盘',
+                                      message: `确认移除网盘「${d.drive_name}」？`,
+                                      confirmLabel: '确认移除',
+                                    }))
+                                  ) {
+                                    return;
+                                  }
                                   await api.deleteDrive(d.drive_id);
                                   await onRefreshAll(['accounts']);
                                 }}

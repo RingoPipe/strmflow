@@ -56,7 +56,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV TZ=Asia/Shanghai \
     STRMFLOW_LISTEN=0.0.0.0:8686 \
     STRMFLOW_DATA_DIR=/app/data \
-    STRMFLOW_LOG_LEVEL=info
+    STRMFLOW_LOG_FORMAT=text
+# Optional log level runtime override (unset by default so persisted SQLite LoggingConfig.log_level takes effect):
+# STRMFLOW_LOG_LEVEL (trace | debug | info | warn | error | quiet)
 # Optional Prometheus /metrics runtime overrides (unset by default so persisted ServerConfig takes effect):
 # STRMFLOW_METRICS_ENABLED, STRMFLOW_METRICS_LOOPBACK_ONLY, STRMFLOW_METRICS_TOKEN
 
@@ -66,6 +68,9 @@ COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app/data", "/Media"]
 EXPOSE 8686
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/strmflow", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["/usr/local/bin/strmflow"]

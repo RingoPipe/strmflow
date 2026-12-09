@@ -49,6 +49,7 @@ import {
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
+  useConfirm,
 } from './components/UiPrimitives';
 
 const DashboardPanel = lazy(() =>
@@ -158,6 +159,7 @@ export function App() {
   const [loginErr, setLoginErr] = useState('');
   const loginUserId = useId();
   const loginPassId = useId();
+  const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
 
   const navigateTab = useCallback((nextTab: ModuleTabKey) => {
     setActiveTab(nextTab);
@@ -207,6 +209,7 @@ export function App() {
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
   const [approvalBusyId, setApprovalBusyId] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const confirmDialog = useConfirm();
 
   useEffect(() => {
     const root = document.documentElement;
@@ -394,11 +397,13 @@ export function App() {
   const handleJobControl = useCallback(
     async (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => {
       if (action === 'cancel') {
-        if (
-          !confirm(
-            `确认停止「${job.target_name}」的${job.action_label}吗？\n\n已完成的进度会安全保留，不会破坏现有数据。`
-          )
-        ) {
+        const ok = await confirmDialog({
+          title: '停止后台任务',
+          message: `确认停止「${job.target_name}」的${job.action_label}吗？\n\n已完成的进度会安全保留，不会破坏现有数据。`,
+          confirmLabel: '确认停止',
+          danger: true,
+        });
+        if (!ok) {
           return;
         }
       }
@@ -418,7 +423,7 @@ export function App() {
         notify('error', e.message);
       }
     },
-    [notify, triggerJobPoll]
+    [confirmDialog, notify, triggerJobPoll]
   );
 
   const handleSaveConfig = async (next: AppConfig) => {
@@ -466,7 +471,7 @@ export function App() {
               <div className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
                 StrmFlow 登录
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+              <div className="text-[11px] text-ink-muted">
                 请输入管理员凭据以继续
               </div>
             </div>
@@ -586,7 +591,7 @@ export function App() {
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/80 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
+          <span className="rounded-md border border-border-badge bg-surface-badge px-2 py-0.5 font-mono text-[11px] leading-tight text-ink-badge">
             v0.2.0
           </span>
           {onSelectTab && (
@@ -594,7 +599,7 @@ export function App() {
               <button
                 type="button"
                 aria-label="关闭导航菜单"
-                className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
+                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -606,7 +611,7 @@ export function App() {
       <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-5">
         {navGroups.map((grp) => (
           <div key={grp.group}>
-            <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-slate-400/90 dark:text-zinc-500 uppercase">
+            <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
               {grp.group}
             </div>
             <div className="space-y-0.5">
@@ -622,10 +627,10 @@ export function App() {
                       navigateTab(item.key);
                       onSelectTab?.();
                     }}
-                    className={`group relative w-full flex items-center justify-between rounded-lg px-3 py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
+                    className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
                       active
                         ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
-                        : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-zinc-100 font-medium'
+                        : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
                     }`}
                   >
                     {active && (
@@ -639,7 +644,7 @@ export function App() {
                         className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
                           active
                             ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-slate-400 dark:text-zinc-500 group-hover:text-slate-600 dark:group-hover:text-zinc-300'
+                            : 'text-ink-muted group-hover:text-ink-secondary'
                         }`}
                       />
                       <span className="truncate">{item.label}</span>
@@ -649,7 +654,7 @@ export function App() {
                         className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                           active
                             ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                            : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
                         }`}
                       >
                         {item.badge}
@@ -666,12 +671,12 @@ export function App() {
       <div className="shrink-0 px-4 py-3.5 border-t border-slate-200/80 dark:border-zinc-800/90 surface-subtle space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <SseStatusBadge />
-          <span className="rounded bg-slate-200/60 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-500 dark:text-zinc-400">
+          <span className="rounded border border-border-badge/70 bg-surface-badge px-1.5 py-0.5 font-mono text-[10.5px] text-ink-badge">
             SQLite
           </span>
         </div>
-        <div className="flex items-center gap-1.5 text-[11px] leading-none text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
-          <Database className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+        <div className="flex items-center gap-1.5 text-[11px] leading-none text-ink-muted font-mono tabular-nums">
+          <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
           <span className="truncate">
             已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
           </span>
@@ -681,11 +686,11 @@ export function App() {
   );
 
   return (
-    <div className="h-dvh w-screen overflow-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
+    <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
       {/* 右上角提示 */}
       <div
         aria-live="polite"
-        className="fixed top-4 right-4 sm:right-6 z-[60] flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+        className="fixed top-4 right-4 sm:right-6 z-[70] flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
       >
         {toasts.map((t) => (
           <div
@@ -713,7 +718,7 @@ export function App() {
               type="button"
               aria-label="关闭通知"
               onClick={() => dismissToast(t.id)}
-              className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100 transition-opacity"
+              className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-0 lg:min-w-0 lg:my-0 lg:mr-0 rounded lg:p-0.5 opacity-60 hover:opacity-100 transition-opacity"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -731,8 +736,14 @@ export function App() {
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] lg:hidden data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
           <Dialog.Content
+            id="mobile-nav-drawer"
+            aria-modal="true"
             aria-describedby={undefined}
-            className="fixed inset-y-0 left-0 z-50 w-64 max-w-[82vw] border-r border-slate-200/90 dark:border-zinc-800 surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              mobileMenuBtnRef.current?.focus();
+            }}
+            className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[82vw] border-r border-slate-200/90 dark:border-zinc-800 surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
           >
             <Dialog.Title className="sr-only">导航菜单</Dialog.Title>
             {renderSidebarBody(() => setMobileNavOpen(false))}
@@ -742,34 +753,43 @@ export function App() {
 
       {/* 右侧工作区 */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        <header className="h-[56px] shrink-0 border-b border-slate-200/85 dark:border-zinc-800/90 surface-header px-4 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-[56px] shrink-0 border-b border-slate-200/85 dark:border-zinc-800/90 surface-header px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             <button
+              ref={mobileMenuBtnRef}
               type="button"
               aria-label="打开导航菜单"
+              aria-expanded={mobileNavOpen}
+              aria-controls="mobile-nav-drawer"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden inline-flex items-center justify-center h-8 w-8 rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 active:scale-95 transition-all duration-150 shrink-0"
+              className="lg:hidden inline-flex items-center justify-center h-11 w-11 -ml-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150 shrink-0"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="flex items-center gap-2 text-sm leading-none min-w-0">
-              <span className="hidden sm:inline text-slate-400 dark:text-zinc-500">
+              <div
+                aria-hidden="true"
+                className="lg:hidden flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/20"
+              >
+                <Layers className="h-4 w-4" />
+              </div>
+              <span className="hidden lg:inline text-ink-muted">
                 {activeNav?.group}
               </span>
-              <span className="hidden sm:inline text-slate-300 dark:text-zinc-700">/</span>
-              <span className="font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+              <span aria-hidden="true" className="hidden lg:inline text-ink-subtle">/</span>
+              <h1 className="text-[15px] lg:text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
                 {activeNav?.label}
-              </span>
+              </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {approvals.length > 0 && (
               <button
                 type="button"
                 aria-label={`待确认删除 (${approvals.length})`}
                 onClick={() => setShowApprovalsModal(true)}
-                className="inline-flex items-center gap-1.5 h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-2.5 sm:px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-[0.98] transition-all duration-150"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-2.5 sm:px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-[0.98] transition-all duration-150"
               >
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">待确认删除</span>
@@ -779,20 +799,20 @@ export function App() {
               </button>
             )}
 
-            <div className="hidden md:flex items-center gap-3 rounded-lg surface-subtle border border-slate-200/80 dark:border-zinc-800 px-3 py-1.5 text-xs leading-none text-slate-500 dark:text-zinc-400 tabular-nums">
+            <div className="hidden md:flex items-center gap-3 rounded-lg surface-subtle border border-slate-200/80 dark:border-zinc-800 px-3 py-1.5 text-xs leading-none text-ink-muted tabular-nums">
               <span>
-                网盘 <b className="font-mono text-slate-700 dark:text-zinc-200">{drives.length}</b>
+                网盘 <b className="font-mono text-slate-800 dark:text-zinc-100">{drives.length}</b>
               </span>
-              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span aria-hidden="true" className="text-ink-subtle">|</span>
               <span>
                 任务{' '}
-                <b className="font-mono text-slate-700 dark:text-zinc-200">
+                <b className="font-mono text-slate-800 dark:text-zinc-100">
                   {overview?.enabled_tasks ?? 0}/{tasks.length}
                 </b>
               </span>
-              <span className="text-slate-300 dark:text-zinc-700">|</span>
+              <span aria-hidden="true" className="text-ink-subtle">|</span>
               <span>
-                运行 <b className="font-mono text-slate-700 dark:text-zinc-200">{overview?.uptime_display || '-'}</b>
+                运行 <b className="font-mono text-slate-800 dark:text-zinc-100">{overview?.uptime_display || '-'}</b>
               </span>
             </div>
 
@@ -800,10 +820,10 @@ export function App() {
               type="button"
               onClick={() => setDark((d) => !d)}
               aria-label={dark ? '切换浅色主题' : '切换深色主题'}
-              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-2.5 sm:px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-xl lg:rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150"
             >
-              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-slate-500" />}
-              <span className="hidden sm:inline">{dark ? '浅色' : '深色'}</span>
+              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-ink-muted" />}
+              <span>{dark ? '浅色' : '深色'}</span>
             </button>
 
             {config?.auth.enabled && (
@@ -813,7 +833,7 @@ export function App() {
                 onClick={() => {
                   void handleLogout();
                 }}
-                className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-2.5 sm:px-3 text-xs leading-none font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] transition-all duration-150"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-xl lg:rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-2.5 sm:px-3 text-xs leading-none font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] transition-all duration-150"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">退出</span>
@@ -851,7 +871,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
-                        className="inline-flex items-center gap-1 rounded-md border border-blue-300/90 dark:border-blue-700 bg-white/85 dark:bg-zinc-900/85 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-zinc-800 active:scale-[0.97] transition-all duration-150"
+                        className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-blue-300/90 dark:border-blue-700 bg-white/85 dark:bg-zinc-900/85 px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-white dark:hover:bg-zinc-800 active:scale-[0.97] transition-all duration-150"
                       >
                         {isPaused ? (
                           <>
@@ -868,7 +888,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => void handleJobControl(job, 'cancel')}
-                        className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-800/80 bg-white/85 dark:bg-zinc-900/85 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/60 active:scale-[0.97] transition-all duration-150"
+                        className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-red-200 dark:border-red-800/80 bg-white/85 dark:bg-zinc-900/85 px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/60 active:scale-[0.97] transition-all duration-150"
                       >
                         <Square className="h-2.5 w-2.5" /> 停止
                       </button>
@@ -893,7 +913,7 @@ export function App() {
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                       初始化加载失败
                     </h2>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                    <p className="mt-1 text-xs text-ink-muted leading-relaxed">
                       未能从后端获取应用配置，可能是服务正在重启、反向代理异常或网络连接中断。
                     </p>
                   </div>
@@ -1060,7 +1080,7 @@ export function App() {
         onClose={() => !approvalBusyId && setShowApprovalsModal(false)}
           footer={
             <div className="flex w-full items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-ink-muted">
                 仅在净删除量触发保护阈值时挂起；确认无误可放行，误报可直接忽略。
               </span>
               <div className="flex items-center gap-2">
@@ -1101,7 +1121,7 @@ export function App() {
           }
         >
           {approvals.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">暂无待确认的删除批次</div>
+            <div className="py-8 text-center text-xs text-ink-muted">暂无待确认的删除批次</div>
           ) : (
             <div className="space-y-3 max-h-[60vh] overflow-y-auto">
               {approvals.map((b) => {
@@ -1165,8 +1185,8 @@ export function App() {
                       </div>
                     </div>
                     {allPaths.length > 0 && (
-                      <details className="text-[11px] text-slate-500 dark:text-zinc-400">
-                        <summary className="cursor-pointer hover:text-slate-700 dark:hover:text-zinc-200">
+                      <details className="text-[11px] text-ink-muted">
+                        <summary className="cursor-pointer hover:text-ink-primary">
                           查看拟删除路径明细 ({allPaths.length} 项)
                         </summary>
                         <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-2 font-mono text-[11px] space-y-0.5">
@@ -1176,7 +1196,7 @@ export function App() {
                             </div>
                           ))}
                           {allPaths.length > 100 && (
-                            <div className="text-slate-400">... 其余 {allPaths.length - 100} 项已省略</div>
+                            <div className="text-ink-muted">... 其余 {allPaths.length - 100} 项已省略</div>
                           )}
                         </div>
                       </details>

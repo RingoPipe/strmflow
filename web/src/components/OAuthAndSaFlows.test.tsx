@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OAuthStudioPanel } from './OAuthStudioPanel';
 import { AccountPoolTab } from './AccountPoolTab';
 import { SaAutoProvisionTab } from './SaAutoProvisionTab';
+import { ConfirmProvider } from './UiPrimitives';
 import { openMock } from '../test/setup';
 import {
   installFetchRouter,
@@ -30,17 +31,19 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     });
 
     render(
-      <OAuthStudioPanel
-        config={makeConfig()}
-        accounts={[makeAccount()]}
-        pools={[]}
-        accountHealth={[]}
-        accountDriveRoles={[]}
-        drives={[makeDrive()]}
-        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
+      <ConfirmProvider>
+        <OAuthStudioPanel
+          config={makeConfig()}
+          accounts={[makeAccount()]}
+          pools={[]}
+          accountHealth={[]}
+          accountDriveRoles={[]}
+          drives={[makeDrive()]}
+          onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+          onRefreshAll={onRefreshAll}
+          notify={notify}
+        />
+      </ConfirmProvider>
     );
 
     // Open Add Account modal
@@ -173,15 +176,17 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
     });
 
     render(
-      <AccountPoolTab
-        accounts={[adminAcc, sa1]}
-        pools={[pool]}
-        healthList={[]}
-        driveRoles={[]}
-        drives={[drive]}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
-      />
+      <ConfirmProvider>
+        <AccountPoolTab
+          accounts={[adminAcc, sa1]}
+          pools={[pool]}
+          healthList={[]}
+          driveRoles={[]}
+          drives={[drive]}
+          onRefreshAll={onRefreshAll}
+          notify={notify}
+        />
+      </ConfirmProvider>
     );
 
     // Open Pool Auth & Cleanup modal

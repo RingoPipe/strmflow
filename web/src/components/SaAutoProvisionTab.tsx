@@ -274,7 +274,7 @@ export function SaAutoProvisionTab({
     <div className="space-y-4">
       <Toolbar
         left={
-          <span className="text-xs text-slate-500 dark:text-zinc-400">
+          <span className="text-xs text-ink-muted">
             通过官方 REST API 自动签发 SA 并归入号池
           </span>
         }
@@ -539,7 +539,7 @@ export function SaAutoProvisionTab({
                     onChange={(e) => setSaCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
                     className={`${inputCls} w-24 font-mono text-xs`}
                   />
-                  <span className="text-xs text-slate-500 dark:text-zinc-400">
+                  <span className="text-xs text-ink-muted">
                     预计温和耗时 ≈ {Math.ceil(saCount * 1.6)} 秒
                   </span>
                 </div>
@@ -690,7 +690,7 @@ export function SaAutoProvisionTab({
 
           {/* Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="text-xs text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <div className="text-xs text-ink-muted flex items-center gap-1.5">
               <Layers className="h-3.5 w-3.5" />
               全流程采用官方 REST API + 随机节流抖动；进行中可随时在右上角任务抽屉暂停或安全停止。
             </div>

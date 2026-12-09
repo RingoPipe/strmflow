@@ -92,7 +92,7 @@ export function PreviewEditModal({
       onClose={() => !saving && onClose()}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <span className="text-xs font-mono text-slate-400 truncate">{data?.path || item.path}</span>
+          <span className="text-xs font-mono text-ink-muted truncate">{data?.path || item.path}</span>
           <div className="flex items-center gap-2 shrink-0">
             <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
               关闭
@@ -113,7 +113,7 @@ export function PreviewEditModal({
       }
     >
       {loading ? (
-        <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+        <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-ink-muted">
           <Loader2 className="h-5 w-5 animate-spin text-blue-500" />
           <span>正在加载文件内容...</span>
         </div>
@@ -130,7 +130,7 @@ export function PreviewEditModal({
               className="max-h-[60vh] max-w-full rounded object-contain shadow-sm"
             />
           </div>
-          <div className="flex items-center gap-3 text-xs text-slate-500">
+          <div className="flex items-center gap-3 text-xs text-ink-muted">
             <ImageIcon className="h-3.5 w-3.5" />
             <span>{data.ext.toUpperCase().replace('.', '')} 图片</span>
             <span>大小：{formatBytes(data.size)}</span>
@@ -175,12 +175,12 @@ export function PreviewEditModal({
         </div>
       ) : (
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/50 p-6 text-center space-y-2">
-          <FileText className="h-8 w-8 mx-auto text-slate-400" />
+          <FileText className="h-8 w-8 mx-auto text-ink-muted" />
           <div className="text-sm font-medium text-slate-800 dark:text-zinc-200">{data?.name}</div>
-          <div className="text-xs text-slate-500">
+          <div className="text-xs text-ink-muted">
             类型：{data?.ext || '未知'} · 大小：{formatBytes(data?.size || 0)}
           </div>
-          <div className="text-xs text-slate-400">该文件为二进制格式，暂不支持在线文本编辑。</div>
+          <div className="text-xs text-ink-muted">该文件为二进制格式，暂不支持在线文本编辑。</div>
         </div>
       )}
     </Modal>
