@@ -102,3 +102,15 @@ docker run -d \
 ```
 
 启动后浏览器访问 `http://<服务器IP>:8686` 即可进入可视化控制台。
+
+---
+
+## 参与贡献
+
+欢迎提交 Issue 与 Pull Request！本项目遵循 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/) 提交规范。克隆仓库后，请先启用本地 Git 钩子以在提交时自动校验格式：
+
+```sh
+git config core.hooksPath .githooks
+```
+
+详细的提交规范、有效/无效示例及分支保护配置说明请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)。
