@@ -60,34 +60,31 @@ import type {
   WorkflowRunRecord,
 } from './types';
 
-const TOKEN_KEY = 'strmflow_token';
+const LEGACY_TOKEN_KEY = 'strmflow_token';
 
-export function getStoredToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || '';
+export function purgeLegacyStoredToken(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts
+  }
 }
 
-export function withAuthToken(url?: string | null): string | undefined {
-  if (!url) return undefined;
-  const tok = getStoredToken();
-  if (!tok) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`;
-}
-
-export function setStoredToken(token: string) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
-}
+purgeLegacyStoredToken();
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init?.headers as Record<string, string>),
   };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const res = await fetch(path, { cache: 'no-store', ...init, headers });
+  const res = await fetch(path, {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    ...init,
+    headers,
+  });
   if (res.status === 401) {
     throw new Error('UNAUTHORIZED');
   }
@@ -101,11 +98,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   authStatus: () => req<{ auth_enabled: boolean; username: string }>('/api/auth/status'),
-  login: (username: string, password: string) =>
-    req<{ token: string; username: string }>('/api/auth/login', {
+  login: (username: string, password: string) => {
+    purgeLegacyStoredToken();
+    return req<{ ok: boolean; username: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
-    }),
+    });
+  },
+  logout: () => {
+    purgeLegacyStoredToken();
+    return req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
   getOverview: () => req<OverviewResp>('/api/overview'),
   listActiveJobs: () => req<ActiveJob[]>('/api/jobs/active'),
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
@@ -622,7 +625,7 @@ export const api = {
   fmRawUrl: (params: { medium: string; drive_id?: string; item_id: string }) => {
     const sp = new URLSearchParams({ medium: params.medium, item_id: params.item_id });
     if (params.drive_id) sp.set('drive_id', params.drive_id);
-    return withAuthToken(`/api/fm/raw?${sp.toString()}`) || '';
+    return `/api/fm/raw?${sp.toString()}`;
   },
   fmSync: (payload: FmSyncSelectedReq) =>
     req<FmSyncSelectedResp>('/api/fm/sync', {

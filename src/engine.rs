@@ -112,6 +112,111 @@ impl JobControl {
     }
 }
 
+#[derive(Default)]
+struct ActiveJobsState {
+    jobs: Vec<ActiveJob>,
+    controls: HashMap<String, Arc<JobControl>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct AdaptiveSlotLimiter {
+    active_conc: Arc<AtomicUsize>,
+    inflight: Arc<AtomicUsize>,
+    rl_streak: Arc<AtomicUsize>,
+    slot_notify: Arc<tokio::sync::Notify>,
+}
+
+pub(crate) struct SlotGuard {
+    inflight: Arc<AtomicUsize>,
+    slot_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.inflight.fetch_sub(1, Ordering::Release);
+        self.slot_notify.notify_one();
+    }
+}
+
+impl AdaptiveSlotLimiter {
+    pub(crate) fn new(initial_concurrency: usize) -> Self {
+        Self {
+            active_conc: Arc::new(AtomicUsize::new(initial_concurrency.max(1))),
+            inflight: Arc::new(AtomicUsize::new(0)),
+            rl_streak: Arc::new(AtomicUsize::new(0)),
+            slot_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub(crate) fn current_cap(&self) -> usize {
+        self.active_conc.load(Ordering::Relaxed).max(1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inflight(&self) -> usize {
+        self.inflight.load(Ordering::Acquire)
+    }
+
+    /// Acquires a concurrency slot, parking while at capacity or paused.
+    /// Returns `None` if `ctrl` is cancelled before a slot is acquired.
+    pub(crate) async fn acquire(&self, ctrl: &JobControl) -> Option<SlotGuard> {
+        loop {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                return None;
+            }
+            let notified = self.slot_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let cur_cap = self.active_conc.load(Ordering::Relaxed).max(1);
+            let cur_in = self.inflight.load(Ordering::Acquire);
+            if cur_in < cur_cap {
+                if self
+                    .inflight
+                    .compare_exchange(cur_in, cur_in + 1, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some(SlotGuard {
+                        inflight: self.inflight.clone(),
+                        slot_notify: self.slot_notify.clone(),
+                    });
+                }
+                continue;
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = ctrl.cancelled() => return None,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+    }
+
+    pub(crate) fn record_success(&self) {
+        self.rl_streak.store(0, Ordering::Relaxed);
+    }
+
+    /// Records a 429 rate-limit error. After 2 consecutive 429s, halves concurrency down to a floor of 2.
+    /// Returns `Some((prev, next))` when concurrency was reduced.
+    pub(crate) fn record_rate_limit(&self) -> Option<(usize, usize)> {
+        let streak = self.rl_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        if streak >= 2 {
+            self.rl_streak.store(0, Ordering::Relaxed);
+            let prev = self.active_conc.load(Ordering::Relaxed);
+            if prev > 2 {
+                let next = (prev / 2).max(2);
+                if self
+                    .active_conc
+                    .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some((prev, next));
+                }
+            }
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone)]
 struct LogWriteEntry {
     log_dir: PathBuf,
@@ -222,15 +327,14 @@ pub struct SyncCoordinator {
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
-    job_controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
 }
 
 pub struct ActiveJobGuard {
     id: String,
-    jobs: Arc<Mutex<Vec<ActiveJob>>>,
-    controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    state: Arc<Mutex<ActiveJobsState>>,
     control: Arc<JobControl>,
 }
 
@@ -246,8 +350,9 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
-        self.jobs.lock().retain(|j| j.id != self.id);
-        self.controls.lock().remove(&self.id);
+        let mut state = self.state.lock();
+        state.jobs.retain(|j| j.id != self.id);
+        state.controls.remove(&self.id);
     }
 }
 
@@ -546,10 +651,15 @@ impl SyncCoordinator {
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
-            active_jobs: Arc::new(Mutex::new(Vec::new())),
-            job_controls: Arc::new(Mutex::new(HashMap::new())),
+            active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            allowed_local_roots: Vec::new(),
         }
+    }
+
+    pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.allowed_local_roots = roots;
+        self
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
@@ -587,32 +697,32 @@ impl SyncCoordinator {
             can_cancel,
         };
         let control = Arc::new(JobControl::new());
-        self.active_jobs.lock().push(job);
-        self.job_controls
-            .lock()
-            .insert(id.clone(), control.clone());
+        {
+            let mut state = self.active_jobs.lock();
+            state.jobs.push(job);
+            state.controls.insert(id.clone(), control.clone());
+        }
         ActiveJobGuard {
             id,
-            jobs: self.active_jobs.clone(),
-            controls: self.job_controls.clone(),
+            state: self.active_jobs.clone(),
             control,
         }
     }
 
     pub fn get_job_control(&self, job_id: &str) -> Option<Arc<JobControl>> {
-        self.job_controls.lock().get(job_id).cloned()
+        self.active_jobs.lock().controls.get(job_id).cloned()
     }
 
     pub fn pause_job(&self, job_id: &str) -> Result<()> {
-        let ctrl = self
-            .job_controls
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
-        let target_name = {
-            let mut jobs = self.active_jobs.lock();
-            let job = jobs
+        let (ctrl, target_name) = {
+            let mut state = self.active_jobs.lock();
+            let ctrl = state
+                .controls
+                .get(job_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            let job = state
+                .jobs
                 .iter_mut()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
@@ -623,7 +733,7 @@ impl SyncCoordinator {
                 bail!("任务正在停止中");
             }
             job.state = "paused".to_string();
-            job.target_name.clone()
+            (ctrl, job.target_name.clone())
         };
         ctrl.pause();
         self.emit_log(
@@ -635,15 +745,15 @@ impl SyncCoordinator {
     }
 
     pub fn resume_job(&self, job_id: &str) -> Result<()> {
-        let ctrl = self
-            .job_controls
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
-        let target_name = {
-            let mut jobs = self.active_jobs.lock();
-            let job = jobs
+        let (ctrl, target_name) = {
+            let mut state = self.active_jobs.lock();
+            let ctrl = state
+                .controls
+                .get(job_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            let job = state
+                .jobs
                 .iter_mut()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
@@ -651,7 +761,7 @@ impl SyncCoordinator {
                 bail!("任务正在停止中");
             }
             job.state = "running".to_string();
-            job.target_name.clone()
+            (ctrl, job.target_name.clone())
         };
         ctrl.resume();
         self.emit_log(
@@ -663,15 +773,15 @@ impl SyncCoordinator {
     }
 
     pub fn cancel_job(&self, job_id: &str) -> Result<()> {
-        let ctrl = self
-            .job_controls
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
-        let target_name = {
-            let mut jobs = self.active_jobs.lock();
-            let job = jobs
+        let (ctrl, target_name) = {
+            let mut state = self.active_jobs.lock();
+            let ctrl = state
+                .controls
+                .get(job_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
+            let job = state
+                .jobs
                 .iter_mut()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| anyhow!("任务已结束或不存在"))?;
@@ -680,7 +790,7 @@ impl SyncCoordinator {
             }
             job.state = "cancelling".to_string();
             job.phase = "正在安全停止...".to_string();
-            job.target_name.clone()
+            (ctrl, job.target_name.clone())
         };
         ctrl.cancel();
         self.emit_log(
@@ -699,8 +809,8 @@ impl SyncCoordinator {
         total: Option<usize>,
     ) {
         let phase_s = phase.into();
-        let mut jobs = self.active_jobs.lock();
-        if let Some(j) = jobs.iter_mut().find(|x| x.id == job_id) {
+        let mut state = self.active_jobs.lock();
+        if let Some(j) = state.jobs.iter_mut().find(|x| x.id == job_id) {
             if j.state != "cancelling" {
                 j.phase = phase_s;
             }
@@ -714,19 +824,20 @@ impl SyncCoordinator {
     pub fn has_active_job(&self, kind: &str, target_id: &str) -> bool {
         self.active_jobs
             .lock()
+            .jobs
             .iter()
             .any(|j| j.kind == kind && j.target_id == target_id)
     }
 
     pub fn list_active_jobs(&self) -> Vec<ActiveJob> {
         let now = Utc::now();
-        let controls = self.job_controls.lock();
-        self.active_jobs
-            .lock()
+        let state = self.active_jobs.lock();
+        state
+            .jobs
             .iter()
             .cloned()
             .map(|mut j| {
-                if let Some(ctrl) = controls.get(&j.id) {
+                if let Some(ctrl) = state.controls.get(&j.id) {
                     j.elapsed_seconds = ctrl.elapsed_seconds();
                 } else {
                     j.elapsed_seconds = (now - j.started_at).num_seconds().max(0) as u64;
@@ -864,45 +975,39 @@ impl SyncCoordinator {
                     .await;
             }
             if !item.downstream_events.is_empty() {
-                for m in self
-                    .dispatcher
-                    .notify_emby_changes(
-                        &item.cfg.emby_servers,
-                        &item.downstream_events,
-                        &item.protected_roots,
-                    )
-                    .await
-                {
-                    self.emit_log("INFO", "Emby", m);
-                }
-                for m in self
-                    .dispatcher
-                    .notify_outbound_webhooks(
-                        &item.cfg.outbound_webhooks,
-                        &item.task_name,
-                        &item.drive_id,
-                        &item.downstream_events,
-                        &item.protected_roots,
-                    )
-                    .await
-                {
-                    self.emit_log("INFO", "Webhook", m);
-                }
                 let summary = IntegrationDispatcher::format_tree_summary(
                     &item.summary_title,
                     &item.stats,
                     &item.downstream_events,
                 );
-                let _ = self
-                    .dispatcher
-                    .broadcast_notification(
+                let proxy_client = self.gdrive.get_client();
+                let (emby_logs, webhook_logs, _notify_logs) = tokio::join!(
+                    self.dispatcher.notify_emby_changes(
+                        &item.cfg.emby_servers,
+                        &item.downstream_events,
+                        &item.protected_roots,
+                    ),
+                    self.dispatcher.notify_outbound_webhooks(
+                        &item.cfg.outbound_webhooks,
+                        &item.task_name,
+                        &item.drive_id,
+                        &item.downstream_events,
+                        &item.protected_roots,
+                    ),
+                    self.dispatcher.broadcast_notification(
                         &item.cfg,
-                        &self.gdrive.get_client(),
+                        &proxy_client,
                         &item.broadcast_event,
                         &item.broadcast_title,
                         &summary,
-                    )
-                    .await;
+                    ),
+                );
+                for m in emby_logs {
+                    self.emit_log("INFO", "Emby", m);
+                }
+                for m in webhook_logs {
+                    self.emit_log("INFO", "Webhook", m);
+                }
             }
         }
     }
@@ -4741,46 +4846,17 @@ impl SyncCoordinator {
                         0,
                         Some(dl_total),
                     );
-                    let active_conc = Arc::new(AtomicUsize::new(dl_conc));
-                    let inflight = Arc::new(AtomicUsize::new(0));
-                    let rl_streak = Arc::new(AtomicUsize::new(0));
-                    let slot_notify = Arc::new(tokio::sync::Notify::new());
+                    let limiter = AdaptiveSlotLimiter::new(dl_conc);
                     let done_cnt = Arc::new(AtomicUsize::new(0));
                     let read_accts = Arc::new(read_accts);
                     let mut handles = Vec::with_capacity(dl_total);
 
                     for item in pending_meta_dls {
                         // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
-                        loop {
-                            if task_ctrl.wait_if_paused_or_cancelled().await {
-                                was_cancelled = true;
-                                break;
-                            }
-                            let cur_cap = active_conc.load(Ordering::Relaxed).max(1);
-                            let cur_in = inflight.load(Ordering::Acquire);
-                            if cur_in < cur_cap {
-                                if inflight
-                                    .compare_exchange(
-                                        cur_in,
-                                        cur_in + 1,
-                                        Ordering::AcqRel,
-                                        Ordering::Relaxed,
-                                    )
-                                    .is_ok()
-                                {
-                                    break;
-                                }
-                            } else {
-                                let _ = tokio::time::timeout(
-                                    Duration::from_millis(250),
-                                    slot_notify.notified(),
-                                )
-                                .await;
-                            }
-                        }
-                        if was_cancelled {
+                        let Some(slot_guard) = limiter.acquire(&task_ctrl).await else {
+                            was_cancelled = true;
                             break;
-                        }
+                        };
                         let hub = self.gdrive.clone();
                         let accts = read_accts.clone();
                         let pkey = read_pkey.clone();
@@ -4790,20 +4866,10 @@ impl SyncCoordinator {
                         let dc = done_cnt.clone();
                         let ctrl = task_ctrl.clone();
                         let acct_n = accts.len();
-                        let ac_ref = active_conc.clone();
-                        let in_ref = inflight.clone();
-                        let rl_ref = rl_streak.clone();
-                        let nfy_ref = slot_notify.clone();
+                        let lim = limiter.clone();
 
                         handles.push(tokio::spawn(async move {
-                            struct SlotGuard(Arc<AtomicUsize>, Arc<tokio::sync::Notify>);
-                            impl Drop for SlotGuard {
-                                fn drop(&mut self) {
-                                    self.0.fetch_sub(1, Ordering::Release);
-                                    self.1.notify_one();
-                                }
-                            }
-                            let _slot_guard = SlotGuard(in_ref, nfy_ref);
+                            let _slot_guard = slot_guard;
                             if ctrl.is_cancelled() {
                                 return None;
                             }
@@ -4850,45 +4916,29 @@ impl SyncCoordinator {
                             .await;
                             match &res {
                                 Ok(()) => {
-                                    rl_ref.store(0, Ordering::Relaxed);
+                                    lim.record_success();
                                 }
                                 Err(e) => {
                                     if !item.use_local_mount
                                         && GoogleDriveHub::classify_error(&e.to_string())
                                             == PoolErrorKind::RateLimited
                                     {
-                                        let streak = rl_ref.fetch_add(1, Ordering::Relaxed) + 1;
-                                        if streak >= 2 {
-                                            rl_ref.store(0, Ordering::Relaxed);
-                                            let prev = ac_ref.load(Ordering::Relaxed);
-                                            if prev > 2 {
-                                                let next = (prev / 2).max(2);
-                                                if ac_ref
-                                                    .compare_exchange(
-                                                        prev,
-                                                        next,
-                                                        Ordering::AcqRel,
-                                                        Ordering::Relaxed,
-                                                    )
-                                                    .is_ok()
-                                                {
-                                                    coord.emit_log(
-                                                        "WARN",
-                                                        "SyncMeta",
-                                                        format!(
-                                                            "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
-                                                            prev, next
-                                                        ),
-                                                    );
-                                                }
-                                            }
+                                        if let Some((prev, next)) = lim.record_rate_limit() {
+                                            coord.emit_log(
+                                                "WARN",
+                                                "SyncMeta",
+                                                format!(
+                                                    "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                                    prev, next
+                                                ),
+                                            );
                                         }
                                     }
                                 }
                             }
                             let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
                             if done % 10 == 0 || done == dl_total {
-                                let cur_c = ac_ref.load(Ordering::Relaxed);
+                                let cur_c = lim.current_cap();
                                 coord.update_job_progress(
                                     &jid,
                                     format!(
@@ -5597,6 +5647,17 @@ impl SyncCoordinator {
             .map(|t| parse_ext_set(&t.meta_exts))
             .unwrap_or_default();
 
+        let drive_id = task
+            .as_ref()
+            .map(|t| t.drive_id.clone())
+            .unwrap_or_default();
+        let drive_guard = if !drive_id.is_empty() {
+            let lock = self.lock_for_drive(&drive_id);
+            Some(lock.lock_owned().await)
+        } else {
+            None
+        };
+
         let mut stats = SyncExecutionStats {
             task_id: batch.task_id.clone(),
             task_name: batch.task_name.clone(),
@@ -5636,6 +5697,7 @@ impl SyncCoordinator {
                 }
             }
         }
+        drop(drive_guard);
         self.db.append_history(&stats)?;
         self.emit_log(
             "SUCCESS",
@@ -12831,5 +12893,568 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
+        use axum::{http::StatusCode, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let emby_hits = Arc::new(AtomicUsize::new(0));
+        let webhook_hits = Arc::new(AtomicUsize::new(0));
+        let notify_hits = Arc::new(AtomicUsize::new(0));
+
+        let app = Router::new()
+            .route(
+                "/emby/Library/Media/Updated",
+                post({
+                    let h = emby_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/webhook",
+                post({
+                    let h = webhook_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/notify",
+                post({
+                    let h = notify_hits.clone();
+                    move || async move {
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{}", addr);
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_dispatch_concurrent_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "e1".into(),
+            name: "EmbyMain".into(),
+            enabled: true,
+            host: base_url.clone(),
+            public_host: String::new(),
+            api_key: "key".into(),
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            time_delay: 0,
+            path_mappings: vec![],
+        });
+        cfg.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "w1".into(),
+            name: "HookMain".into(),
+            enabled: true,
+            url: format!("{}/webhook", base_url),
+            format: WebhookFormat::NativeJson,
+            custom_body_template: String::new(),
+            secret: String::new(),
+            clear_secret: false,
+            headers: HashMap::new(),
+            timeout_seconds: 10,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            regex_mappings: vec![],
+            path_mappings: vec![],
+        });
+        cfg.custom_notify.enabled = true;
+        cfg.custom_notify.name = "NotifyMain".into();
+        cfg.custom_notify.url = format!("{}/notify", base_url);
+
+        let item = PendingTaskDownstream {
+            cfg,
+            task_name: "TaskConcurrent".into(),
+            drive_id: "drv-1".into(),
+            protected_roots: vec!["/strm/Movies".into()],
+            downstream_events: vec![DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Drive/Movies/Demo (2026)/Demo.mkv".into(),
+                local_path: "/strm/Movies/Demo (2026)/Demo.strm".into(),
+                file_size: 1024,
+            }],
+            summary_title: "同步完成".into(),
+            broadcast_event: "sync_task".into(),
+            broadcast_title: "StrmFlow 同步报告".into(),
+            stats: SyncExecutionStats {
+                task_id: "t1".into(),
+                task_name: "TaskConcurrent".into(),
+                mode: "incremental".into(),
+                duration_ms: 42,
+                strm_created: 1,
+                ..Default::default()
+            },
+            extra_broadcasts: Vec::new(),
+        };
+
+        let t0 = Instant::now();
+        coord.dispatch_pending_downstream(vec![item]).await;
+        let elapsed = t0.elapsed();
+
+        server_handle.abort();
+
+        assert!(
+            elapsed < Duration::from_millis(380),
+            "post-sync Emby, webhook, and notification stages (180ms each) must run concurrently (<380ms), took {:?}",
+            elapsed
+        );
+        assert_eq!(emby_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(webhook_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(notify_hits.load(Ordering::SeqCst), 1);
+
+        let logs: Vec<_> = coord.log_ring.lock().iter().cloned().collect();
+        let emby_pos = logs.iter().position(|l| l.scope == "Emby").expect("Emby log emitted");
+        let webhook_pos = logs.iter().position(|l| l.scope == "Webhook").expect("Webhook log emitted");
+        assert!(
+            emby_pos < webhook_pos,
+            "Emby logs must be emitted before Webhook logs"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_drive_locks_mutual_exclusion_and_cross_drive_parallelism() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_drive_locks_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        // 1. Mutual exclusion for the same drive_id.
+        let active_same = Arc::new(AtomicUsize::new(0));
+        let max_same = Arc::new(AtomicUsize::new(0));
+        let start_barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = coord.clone();
+            let active = active_same.clone();
+            let max_seen = max_same.clone();
+            let barrier = start_barrier.clone();
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let lock = c.lock_for_drive("drv_same");
+                let _guard = lock.lock().await;
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(now, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(
+            max_same.load(Ordering::SeqCst),
+            1,
+            "same drive_id must never overlap inside lock_for_drive"
+        );
+
+        // 2. Different drives must acquire independently in parallel.
+        let parallel_barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let c1 = coord.clone();
+        let b1 = parallel_barrier.clone();
+        let h1 = tokio::spawn(async move {
+            let lock = c1.lock_for_drive("drv_alpha");
+            let _guard = lock.lock().await;
+            b1.wait().await;
+        });
+        let c2 = coord.clone();
+        let b2 = parallel_barrier.clone();
+        let h2 = tokio::spawn(async move {
+            let lock = c2.lock_for_drive("drv_beta");
+            let _guard = lock.lock().await;
+            b2.wait().await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            h1.await.unwrap();
+            h2.await.unwrap();
+        })
+        .await
+        .expect("locks for distinct drives must not block each other");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_approve_pending_batch_waits_for_drive_lock() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_approve_lock_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_dir = tmp_dir.join("strm");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let strm_file = strm_dir.join("Movie.strm");
+        std::fs::write(&strm_file, "/mnt/media/Movie.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let task = SyncTask {
+            id: "task_approve_1".into(),
+            name: "ApproveTask".into(),
+            enabled: true,
+            drive_id: "drv_approve_lock".into(),
+            cloud_monitor_path: "/Drive/Movies".into(),
+            cloud_monitor_folder_id: "dir_movies".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 2,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: false,
+            circuit_breaker_enabled: false,
+            max_delete_count: 200,
+            max_delete_ratio: 0.5,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_task(&task).unwrap();
+
+        let batch = PendingApprovalBatch {
+            id: "batch_lock_1".into(),
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "circuit breaker test".into(),
+            delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+            delete_folder_paths: vec![],
+        };
+        db.save_pending_approval(&batch).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        // Hold the drive lock simulating an active sync job.
+        let drive_lock = coord.lock_for_drive("drv_approve_lock");
+        let drive_guard = drive_lock.lock_owned().await;
+
+        let c = coord.clone();
+        let mut approve_handle =
+            tokio::spawn(async move { c.approve_pending_batch("batch_lock_1").await });
+
+        // Give the spawned approval task time to take the batch and block on lock_for_drive.
+        let timed_out =
+            tokio::time::timeout(Duration::from_millis(80), &mut approve_handle).await;
+        assert!(
+            timed_out.is_err(),
+            "approve_pending_batch must wait while lock_for_drive is held"
+        );
+        assert!(
+            strm_file.exists(),
+            "local STRM file must not be deleted before drive lock is released"
+        );
+
+        // Release the drive lock and confirm approve_pending_batch completes and deletes the file.
+        drop(drive_guard);
+        let stats = tokio::time::timeout(Duration::from_secs(3), approve_handle)
+            .await
+            .expect("approve_pending_batch must complete after drive lock release")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.strm_deleted, 1);
+        assert!(
+            !strm_file.exists(),
+            "local STRM file must be deleted once drive lock is released"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_unified_job_state_concurrent_stress_no_deadlock_or_orphans() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_job_stress_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        // Silence noisy log output during high-frequency stress test.
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_level = "quiet".into();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+
+        let done = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(tokio::sync::Barrier::new(10));
+
+        // 4 job-lifecycle worker tasks: begin_job, update progress, and drop ActiveJobGuard rapidly.
+        let mut workers = Vec::new();
+        for w in 0..4usize {
+            let c = coord.clone();
+            let b = barrier.clone();
+            workers.push(tokio::spawn(async move {
+                b.wait().await;
+                for i in 0..80usize {
+                    let target = format!("drv_{}_{}", w, i % 4);
+                    let guard = c.begin_job("tree_pull", &target, &target, "拉取", "init");
+                    let jid = guard.id().to_string();
+                    c.update_job_progress(&jid, "step1", i, Some(100));
+                    if i % 3 == 0 {
+                        let _ = c.pause_job(&jid);
+                        let _ = c.resume_job(&jid);
+                    }
+                    if i % 5 == 0 {
+                        let _ = c.cancel_job(&jid);
+                    }
+                    tokio::task::yield_now().await;
+                    drop(guard);
+                }
+            }));
+        }
+
+        // 4 controller tasks: concurrently list_active_jobs and call pause/resume/cancel on observed IDs.
+        let mut controllers = Vec::new();
+        for t in 0..4usize {
+            let c = coord.clone();
+            let b = barrier.clone();
+            let done_flag = done.clone();
+            controllers.push(tokio::spawn(async move {
+                b.wait().await;
+                while !done_flag.load(Ordering::Acquire) {
+                    let active = c.list_active_jobs();
+                    for job in active {
+                        let _ = c.get_job_control(&job.id);
+                        match t % 3 {
+                            0 => {
+                                let _ = c.pause_job(&job.id);
+                            }
+                            1 => {
+                                let _ = c.resume_job(&job.id);
+                            }
+                            _ => {
+                                let _ = c.cancel_job(&job.id);
+                            }
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        // 2 pure-reader tasks continuously listing active jobs and checking invariants.
+        let mut readers = Vec::new();
+        for _ in 0..2usize {
+            let c = coord.clone();
+            let b = barrier.clone();
+            let done_flag = done.clone();
+            readers.push(tokio::spawn(async move {
+                b.wait().await;
+                while !done_flag.load(Ordering::Acquire) {
+                    let _ = c.list_active_jobs();
+                    let _ = c.has_active_job("tree_pull", "drv_0_0");
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for w in workers {
+                w.await.unwrap();
+            }
+            done.store(true, Ordering::Release);
+            for ctrl in controllers {
+                ctrl.await.unwrap();
+            }
+            for r in readers {
+                r.await.unwrap();
+            }
+        })
+        .await
+        .expect("concurrent job state stress test must not deadlock");
+
+        assert!(
+            coord.list_active_jobs().is_empty(),
+            "no active jobs may remain after all ActiveJobGuards drop"
+        );
+        assert!(
+            coord.active_jobs.lock().controls.is_empty(),
+            "no orphaned JobControl entries may remain after all ActiveJobGuards drop"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_adaptive_slot_limiter_cap_backoff_cancellation_and_panic() {
+        // 1. Concurrency cap enforcement (never exceeds cap, and utilizes full cap).
+        let limiter = AdaptiveSlotLimiter::new(4);
+        let ctrl = Arc::new(JobControl::new());
+        let max_inflight = Arc::new(AtomicUsize::new(0));
+        let full_cap_barrier = Arc::new(tokio::sync::Barrier::new(4));
+
+        // First 4 tasks synchronize at full capacity; remaining 8 must wait for slots.
+        let mut handles = Vec::new();
+        for idx in 0..12usize {
+            let lim = limiter.clone();
+            let c = ctrl.clone();
+            let max_seen = max_inflight.clone();
+            let bar = full_cap_barrier.clone();
+            handles.push(tokio::spawn(async move {
+                let guard = lim.acquire(&c).await.expect("slot must be acquired");
+                let cur = lim.inflight();
+                assert!(cur <= 4, "inflight {} exceeded cap 4", cur);
+                max_seen.fetch_max(cur, Ordering::SeqCst);
+                if idx < 4 {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), bar.wait()).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+                drop(guard);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(limiter.inflight(), 0);
+        assert!(max_inflight.load(Ordering::SeqCst) <= 4);
+
+        // 2. 429 backoff reduction and success streak reset.
+        let backoff_lim = AdaptiveSlotLimiter::new(8);
+        assert_eq!(backoff_lim.current_cap(), 8);
+        assert_eq!(backoff_lim.record_rate_limit(), None); // streak = 1
+        backoff_lim.record_success(); // streak reset to 0
+        assert_eq!(backoff_lim.record_rate_limit(), None); // streak = 1
+        assert_eq!(backoff_lim.record_rate_limit(), Some((8, 4))); // streak = 2 -> halved
+        assert_eq!(backoff_lim.current_cap(), 4);
+        assert_eq!(backoff_lim.record_rate_limit(), None); // streak = 1
+        assert_eq!(backoff_lim.record_rate_limit(), Some((4, 2))); // streak = 2 -> floor 2
+        assert_eq!(backoff_lim.current_cap(), 2);
+        assert_eq!(backoff_lim.record_rate_limit(), None);
+        assert_eq!(backoff_lim.record_rate_limit(), None); // stays at floor 2
+        assert_eq!(backoff_lim.current_cap(), 2);
+
+        // 3. Cancellation while parked waiting for a slot returns None immediately.
+        let cancel_ctrl = Arc::new(JobControl::new());
+        let g1 = backoff_lim.acquire(&cancel_ctrl).await.unwrap();
+        let g2 = backoff_lim.acquire(&cancel_ctrl).await.unwrap();
+        assert_eq!(backoff_lim.inflight(), 2);
+
+        let lim_wait = backoff_lim.clone();
+        let ctrl_wait = cancel_ctrl.clone();
+        let waiter = tokio::spawn(async move { lim_wait.acquire(&ctrl_wait).await });
+        tokio::task::yield_now().await;
+        cancel_ctrl.cancel();
+        let waiter_res = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("cancelled waiter must wake promptly")
+            .unwrap();
+        assert!(waiter_res.is_none());
+        drop(g1);
+        drop(g2);
+        assert_eq!(backoff_lim.inflight(), 0);
+
+        // 4. Task abort (cancellation) while holding SlotGuard releases the slot.
+        let fresh_ctrl = Arc::new(JobControl::new());
+        let single_lim = AdaptiveSlotLimiter::new(1);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let lim_abort = single_lim.clone();
+        let ctrl_abort = fresh_ctrl.clone();
+        let abort_handle = tokio::spawn(async move {
+            let _guard = lim_abort.acquire(&ctrl_abort).await.unwrap();
+            let _ = tx.send(());
+            std::future::pending::<()>().await;
+        });
+        rx.await.unwrap();
+        assert_eq!(single_lim.inflight(), 1);
+        abort_handle.abort();
+        let _ = abort_handle.await;
+        assert_eq!(
+            single_lim.inflight(),
+            0,
+            "aborting a task holding SlotGuard must release the slot"
+        );
+
+        // 5. Task panic while holding SlotGuard releases the slot.
+        let lim_panic = single_lim.clone();
+        let ctrl_panic = fresh_ctrl.clone();
+        let panic_handle = tokio::spawn(async move {
+            let _guard = lim_panic.acquire(&ctrl_panic).await.unwrap();
+            panic!("simulated worker panic while holding SlotGuard");
+        });
+        let join_err = panic_handle.await.unwrap_err();
+        assert!(join_err.is_panic());
+        assert_eq!(
+            single_lim.inflight(),
+            0,
+            "panicking while holding SlotGuard must release the slot"
+        );
+        // Confirm a subsequent acquire succeeds immediately.
+        let recovered = tokio::time::timeout(Duration::from_secs(1), single_lim.acquire(&fresh_ctrl))
+            .await
+            .expect("slot must be reacquirable after panic")
+            .expect("acquire must succeed");
+        assert_eq!(single_lim.inflight(), 1);
+        drop(recovered);
+        assert_eq!(single_lim.inflight(), 0);
     }
 }

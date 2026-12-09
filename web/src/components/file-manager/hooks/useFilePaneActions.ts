@@ -1,7 +1,7 @@
 import React, { useCallback } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../types';
-import { api } from '../../api';
-import { useConfirm } from '../UiPrimitives';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import { api } from '../../../api';
+import { useConfirm } from '../../UiPrimitives';
 
 export function useFilePaneActions({
   activeMedium,

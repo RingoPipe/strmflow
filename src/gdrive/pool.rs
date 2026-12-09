@@ -1,0 +1,532 @@
+use super::{GoogleDriveHub, HubInner};
+use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
+use anyhow::{anyhow, bail, Result};
+use parking_lot::Mutex;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// RAII guard tracking inflight count & latency for a single account call.
+pub struct AccountCallGuard {
+    pub(super) state: Arc<Mutex<HubInner>>,
+    pub(super) account_id: String,
+    pub(super) started_at: Instant,
+    pub(super) completed: bool,
+}
+
+impl AccountCallGuard {
+    pub fn mark_success(mut self) {
+        self.completed = true;
+        let ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
+        let mut guard = self.state.lock();
+        let st = guard.health.entry(self.account_id.clone()).or_default();
+        st.inflight = st.inflight.saturating_sub(1);
+        st.total_requests += 1;
+        st.consecutive_failures = 0;
+        st.dead_reason = None;
+        st.avg_latency_ms = if st.avg_latency_ms <= 0.1 {
+            ms
+        } else {
+            st.avg_latency_ms * 0.75 + ms * 0.25
+        };
+    }
+
+    pub fn mark_error(mut self) {
+        self.completed = true;
+        let mut guard = self.state.lock();
+        let st = guard.health.entry(self.account_id.clone()).or_default();
+        st.inflight = st.inflight.saturating_sub(1);
+        st.total_requests += 1;
+        st.total_errors += 1;
+        st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+    }
+}
+
+impl Drop for AccountCallGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut guard = self.state.lock();
+            if let Some(st) = guard.health.get_mut(&self.account_id) {
+                st.inflight = st.inflight.saturating_sub(1);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolErrorKind {
+    RateLimited,
+    DailyQuota,
+    DownloadQuota,
+    AuthDead,
+    DriveDenied,
+    Transient,
+    Fatal,
+}
+
+pub(super) struct PooledCallOptions<'a> {
+    pub pool_key: &'a str,
+    pub strategy: PoolScheduleStrategy,
+    pub cooldown_base_secs: u64,
+    pub drive_id: &'a str,
+    pub max_attempt_cap: usize,
+    pub require_writable: bool,
+    pub empty_pool_msg: &'a str,
+    pub download_quota_file_id: Option<&'a str>,
+}
+
+
+impl GoogleDriveHub {
+    // ========================================================================
+    // Multi-Account Pool Scheduler, Failover & Sharded Concurrent Tree Pull
+    // ========================================================================
+
+    pub fn classify_error(err_msg: &str) -> PoolErrorKind {
+        let low = err_msg.to_ascii_lowercase();
+        if low.contains("invalid_grant")
+            || low.contains("unauthorized_client")
+            || low.contains("invalid_client")
+            || low.contains("token refresh failed (400")
+            || low.contains("token refresh failed (401")
+        {
+            return PoolErrorKind::AuthDead;
+        }
+        if low.contains("downloadquotaexceeded") {
+            return PoolErrorKind::DownloadQuota;
+        }
+        if low.contains("dailylimitexceeded") {
+            return PoolErrorKind::DailyQuota;
+        }
+        if low.contains("ratelimitexceeded")
+            || low.contains("userratelimitexceeded")
+            || low.contains("http 429")
+            || low.contains("(429")
+        {
+            return PoolErrorKind::RateLimited;
+        }
+        if low.contains("http 403")
+            || low.contains("http 404")
+            || low.contains("(403")
+            || low.contains("(404")
+            || low.contains("teamdrivefilenotfound")
+            || low.contains("insufficientfilepermissions")
+        {
+            return PoolErrorKind::DriveDenied;
+        }
+        if low.contains("http 5")
+            || low.contains("(500")
+            || low.contains("(502")
+            || low.contains("(503")
+            || low.contains("(504")
+            || low.contains("timed out")
+            || low.contains("timeout")
+            || low.contains("connection")
+        {
+            return PoolErrorKind::Transient;
+        }
+        PoolErrorKind::Fatal
+    }
+
+    pub fn record_pool_error(
+        &self,
+        account_id: &str,
+        drive_id: &str,
+        kind: PoolErrorKind,
+        cooldown_base_secs: u64,
+        raw_err: &str,
+    ) {
+        let mut guard = self.state.lock();
+        let st = guard.health.entry(account_id.to_string()).or_default();
+        let base = cooldown_base_secs.max(5);
+        match kind {
+            PoolErrorKind::RateLimited => {
+                let shift = st.consecutive_failures.saturating_sub(1).min(2);
+                let secs = (base * (1u64 << (shift * 2))).min(300);
+                st.cooldown_until = Some(Instant::now() + Duration::from_secs(secs));
+            }
+            PoolErrorKind::DailyQuota => {
+                st.cooldown_until = Some(Instant::now() + Duration::from_secs(3600));
+            }
+            PoolErrorKind::DownloadQuota => {
+                st.cooldown_until = Some(Instant::now() + Duration::from_secs(base * 2));
+            }
+            PoolErrorKind::AuthDead => {
+                st.dead_reason = Some(raw_err.chars().take(180).collect());
+                guard.tokens.remove(account_id);
+            }
+            PoolErrorKind::DriveDenied => {
+                if !drive_id.is_empty() {
+                    st.denied_drives.insert(drive_id.to_string());
+                }
+            }
+            PoolErrorKind::Transient => {
+                if st.consecutive_failures >= 3 {
+                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(30));
+                }
+            }
+            PoolErrorKind::Fatal => {}
+        }
+    }
+
+    /// Selects the best healthy account from `candidates` using the pool's scheduling strategy.
+    /// Falls back to the earliest-cooling non-dead account if all candidates are temporarily cooling.
+    pub fn select_from_pool(
+        &self,
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        candidates: &[GoogleAccount],
+        drive_id: &str,
+        exclude_ids: &HashSet<String>,
+        require_write: bool,
+    ) -> Option<GoogleAccount> {
+        let mut guard = self.state.lock();
+        let now = Instant::now();
+
+        let eligible: Vec<&GoogleAccount> = candidates
+            .iter()
+            .filter(|a| a.enabled && (!require_write || !a.read_only_lock))
+            .filter(|a| !exclude_ids.contains(&a.id))
+            .filter(|a| {
+                let st = guard.health.get(&a.id);
+                let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
+                let is_denied = !drive_id.is_empty()
+                    && st
+                        .map(|s| s.denied_drives.contains(drive_id))
+                        .unwrap_or(false);
+                !is_dead && !is_denied
+            })
+            .collect();
+
+        if eligible.is_empty() {
+            return None;
+        }
+
+        let healthy: Vec<&GoogleAccount> = eligible
+            .iter()
+            .copied()
+            .filter(|a| {
+                guard
+                    .health
+                    .get(&a.id)
+                    .and_then(|s| s.cooldown_until)
+                    .map(|u| u <= now)
+                    .unwrap_or(true)
+            })
+            .collect();
+
+        if healthy.is_empty() {
+            // All eligible accounts are temporarily cooling: pick the one whose cooldown expires soonest
+            return eligible
+                .into_iter()
+                .min_by_key(|a| {
+                    guard
+                        .health
+                        .get(&a.id)
+                        .and_then(|s| s.cooldown_until)
+                        .unwrap_or(now)
+                })
+                .cloned();
+        }
+
+        let chosen = match strategy {
+            PoolScheduleStrategy::Failover => healthy[0].clone(),
+            PoolScheduleStrategy::RoundRobin => {
+                let cursor = guard.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+                let idx = *cursor % healthy.len();
+                *cursor = (*cursor + 1) % healthy.len();
+                healthy[idx].clone()
+            }
+            PoolScheduleStrategy::LeastInflight => {
+                let cursor = guard.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+                let start_off = *cursor % healthy.len();
+                *cursor = (*cursor + 1) % healthy.len();
+                let mut best_acc = healthy[start_off];
+                let mut best_score = (usize::MAX, u64::MAX);
+                for i in 0..healthy.len() {
+                    let acc = healthy[(start_off + i) % healthy.len()];
+                    let st = guard.health.get(&acc.id);
+                    let inflight = st.map(|s| s.inflight).unwrap_or(0);
+                    let lat = st.map(|s| s.avg_latency_ms as u64).unwrap_or(0);
+                    let score = (inflight, lat);
+                    if score < best_score {
+                        best_score = score;
+                        best_acc = acc;
+                    }
+                }
+                best_acc.clone()
+            }
+        };
+
+        Some(chosen)
+    }
+
+    pub(super) async fn execute_pooled<T, F, Fut>(
+        &self,
+        candidates: &[GoogleAccount],
+        opts: PooledCallOptions<'_>,
+        mut op: F,
+    ) -> Result<T>
+    where
+        F: FnMut(GoogleAccount) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let mut tried = HashSet::new();
+        let mut download_quota_hits = 0usize;
+        let max_attempts = candidates.len().clamp(1, opts.max_attempt_cap.max(1));
+        let mut last_err = anyhow!("{}", opts.empty_pool_msg);
+
+        for _ in 0..max_attempts {
+            let Some(acc) = self.select_from_pool(
+                opts.pool_key,
+                opts.strategy,
+                candidates,
+                opts.drive_id,
+                &tried,
+                opts.require_writable,
+            ) else {
+                break;
+            };
+            tried.insert(acc.id.clone());
+            let guard = self.begin_account_call(&acc.id);
+            match op(acc.clone()).await {
+                Ok(val) => {
+                    guard.mark_success();
+                    return Ok(val);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let kind = Self::classify_error(&msg);
+                    guard.mark_error();
+                    self.record_pool_error(
+                        &acc.id,
+                        opts.drive_id,
+                        kind,
+                        opts.cooldown_base_secs,
+                        &msg,
+                    );
+                    last_err = e;
+                    if let Some(file_id) = opts.download_quota_file_id {
+                        if kind == PoolErrorKind::DownloadQuota {
+                            download_quota_hits += 1;
+                            if download_quota_hits >= 2 {
+                                bail!(
+                                    "文件 {} 触发单文件下载配额限制（已由 2 个账号确认）: {}",
+                                    file_id,
+                                    msg
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    if kind == PoolErrorKind::Fatal {
+                        return Err(last_err);
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    pub async fn download_file_bytes_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+    ) -> Result<Vec<u8>> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: false,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: Some(file_id),
+            },
+            |acc| async move { self.download_file_bytes(&acc, file_id).await },
+        )
+        .await
+    }
+
+    pub async fn list_live_folder_children_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        is_team_drive: bool,
+        folder_id: &str,
+    ) -> Result<Vec<CloudNode>> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 4,
+                require_writable: false,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.list_live_folder_children(&acc, drive_id, is_team_drive, folder_id)
+                    .await
+            },
+        )
+        .await
+    }
+
+    pub async fn has_any_live_child_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        is_team_drive: bool,
+        folder_id: &str,
+    ) -> Result<bool> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 4,
+                require_writable: false,
+                empty_pool_msg: "号池内无可用账号",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.has_any_live_child(&acc, drive_id, is_team_drive, folder_id)
+                    .await
+            },
+        )
+        .await
+    }
+
+    pub async fn trash_file_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+    ) -> Result<()> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行回收操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move { self.trash_file(&acc, file_id).await },
+        )
+        .await
+    }
+
+    pub async fn rename_file_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+        new_name: &str,
+    ) -> Result<()> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行改名操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move { self.rename_file(&acc, file_id, new_name).await },
+        )
+        .await
+    }
+
+    pub async fn move_file_parent_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+        old_parent_id: &str,
+        new_parent_id: &str,
+    ) -> Result<()> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行移动操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.move_file_parent(&acc, file_id, old_parent_id, new_parent_id)
+                    .await
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_metadata_file_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        parent_id: &str,
+        existing_file_id: Option<&str>,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                empty_pool_msg: "无可用可写账号执行元数据上传",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
+                    .await
+            },
+        )
+        .await
+    }
+}

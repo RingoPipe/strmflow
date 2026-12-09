@@ -2,35 +2,28 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  ExternalLink,
   Loader2,
   RefreshCw,
-  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import type {
   AccountAuditResp,
   AccountPool,
-  ActiveJob,
   CleanupInvalidAccountsResp,
   DriveRecord,
   GoogleAccount,
-  SaCleanupReport,
 } from '../types';
 import { api } from '../api';
-import { CleanupStageList, CleanupStepRows } from './CleanupStageList';
 import {
-  CopyButton,
   Modal,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
-  inputCls,
-  selectCls,
   tableTdCls,
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { SaCleanupFlow } from './accounts/SaCleanupFlow';
 
 function auditStatusBadge(status: string): { label: string; cls: string } {
   switch (status) {
@@ -512,473 +505,65 @@ export function DirectSaCleanupModal({
   onCleaned: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
-  const confirmDialog = useConfirm();
-  const oauthAccounts = useMemo(
-    () => accounts.filter((a) => (a.auth_type || 'oauth') === 'oauth'),
-    [accounts]
-  );
-  const rwAdminAccounts = useMemo(
-    () => oauthAccounts.filter((a) => a.enabled !== false && !a.read_only_lock),
-    [oauthAccounts]
-  );
-  const gcpAccounts = useMemo(
-    () =>
-      oauthAccounts.filter((a) =>
-        (a.oauth_scopes || '').toLowerCase().includes('cloud-platform')
-      ),
-    [oauthAccounts]
-  );
-  const orgGroupAccounts = useMemo(
-    () =>
-      oauthAccounts.filter((a) => {
-        const sc = (a.oauth_scopes || '').toLowerCase();
-        return sc.includes('admin.directory.group') || sc.includes('cloud-identity.groups');
-      }),
-    [oauthAccounts]
-  );
-  const sharedDrives = useMemo(() => drives.filter((d) => d.is_team_drive), [drives]);
-
-  const affectedPools = useMemo(() => {
-    const idSet = new Set(selectedSas.map((s) => s.id));
-    return pools.filter((p) => p.account_ids.some((id) => idSet.has(id)));
-  }, [selectedSas, pools]);
-
-  const [revokeDrive, setRevokeDrive] = useState(true);
-  const [driveAdminId, setDriveAdminId] = useState(
-    () => rwAdminAccounts[0]?.id || oauthAccounts[0]?.id || ''
-  );
-  const [selectedDriveIds, setSelectedDriveIds] = useState<string[]>(() =>
-    sharedDrives.map((d) => d.drive_id)
-  );
-  const [removeFromGroup, setRemoveFromGroup] = useState(false);
-  const [groupEmail, setGroupEmail] = useState('');
-  const [orgGroupAdminId, setOrgGroupAdminId] = useState(
-    () => orgGroupAccounts[0]?.id || ''
-  );
-  const [freeGroups, setFreeGroups] = useState<
-    { email: string; drive_names: string[]; source: string; manage_url: string }[]
-  >([]);
-  const [deleteGcpSas, setDeleteGcpSas] = useState(true);
-  const [gcpAccountId, setGcpAccountId] = useState(
-    () => gcpAccounts[0]?.id || oauthAccounts[0]?.id || ''
-  );
-  const [deleteLocalSas, setDeleteLocalSas] = useState(true);
-
-  const [busy, setBusy] = useState<'' | 'preview' | 'execute'>('');
-  const [report, setReport] = useState<SaCleanupReport | null>(null);
-  const [activeJob, setActiveJob] = useState<ActiveJob | null>(null);
-
-  useEffect(() => {
-    if (!driveAdminId) return;
-    api
-      .listFreeGroups(driveAdminId)
-      .then((list) => setFreeGroups(list || []))
-      .catch(() => {});
-  }, [driveAdminId]);
-
-  useEffect(() => {
-    if (busy !== 'execute') {
-      setActiveJob(null);
-      return;
-    }
-    const timer = window.setInterval(async () => {
-      try {
-        const jobs = await api.listActiveJobs();
-        const hit = jobs.find((j) => j.kind === 'sa_cleanup');
-        if (hit) setActiveJob(hit);
-      } catch {
-        // ignore transient poll errors
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [busy]);
-
-  const buildReq = (dryRun: boolean) => ({
-    dry_run: dryRun,
-    pool_id: '',
-    account_ids: selectedSas.map((s) => s.id),
-    revoke_drive_permissions: revokeDrive,
-    drive_admin_account_id: driveAdminId,
-    drive_ids: selectedDriveIds,
-    group_email: groupEmail.trim(),
-    remove_from_org_group: removeFromGroup,
-    delete_org_group: false, // locked OFF in individual SA mode
-    org_group_account_id: orgGroupAdminId,
-    delete_gcp_sas: deleteGcpSas,
-    gcp_account_id: gcpAccountId,
-    delete_local_sas: deleteLocalSas,
-    delete_pool: false, // locked OFF in individual SA mode
-  });
-
-  const handlePreview = async () => {
-    setBusy('preview');
-    try {
-      const rep = await api.cleanupSaProvision(buildReq(true));
-      setReport(rep);
-    } catch (e: any) {
-      notify('error', e.message || '清理预览失败');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const handleExecute = async () => {
-    if (
-      !(await confirmDialog({
-        title: '执行 SA 联动清理',
-        message: `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n（仅清理所选 SA，绝不会移除整个群组或删除号池本身）`,
-        confirmLabel: '确认清理',
-      }))
-    ) {
-      return;
-    }
-    setBusy('execute');
-    try {
-      const rep = await api.cleanupSaProvision(buildReq(false));
-      setReport(rep);
-      notify(
-        'success',
-        `联动清理完成：收回共享盘 ${rep.drive_revoked}、移出群组 ${rep.org_group_members_removed}、删 GCP SA ${rep.gcp_sas_deleted}、删本地 SA ${rep.local_sas_deleted}`
-      );
-      await onCleaned();
-    } catch (e: any) {
-      notify('error', e.message || '执行联动清理失败');
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const saEmailsText = useMemo(
-    () => selectedSas.map((s) => s.email).filter(Boolean).join('\n'),
-    [selectedSas]
-  );
-
   return (
-    <Modal
-      title={`SA 单/多选联动清理流（已选 ${selectedSas.length} 个 SA · 无需建号池）`}
-      widthCls="max-w-4xl"
-      onClose={() => !busy && onClose()}
-      footer={
-        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-          <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-            安全保护：本模式仅针对所选 SA 执行清理，绝不删除整个号池或将整个群组踢出共享盘
-          </span>
-          <div className="inline-flex items-center gap-2">
-            <button
-              type="button"
-              disabled={Boolean(busy)}
-              onClick={onClose}
-              className={btnSecondaryCls}
-            >
-              关闭
-            </button>
-            <button
-              type="button"
-              disabled={Boolean(busy)}
-              onClick={() => void handlePreview()}
-              className={btnPrimaryCls}
-            >
-              {busy === 'preview' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              第一步：干跑预览
-            </button>
-            {report && report.dry_run && (
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={() => void handleExecute()}
-                className={btnDangerCls}
-              >
-                {busy === 'execute' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="h-3.5 w-3.5" />
-                )}
-                第二步：确认执行清理
-              </button>
-            )}
-          </div>
-        </div>
-      }
-    >
-      <div className="space-y-3 text-xs">
-        {/* 目标 SA 摘要 */}
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-semibold text-slate-800 dark:text-zinc-100">
-              待清理目标：{selectedSas.length} 个 Service Account
-              {affectedPools.length > 0 && (
-                <span className="ml-2 font-normal text-slate-500 dark:text-zinc-400">
-                  （将同步从号池「{affectedPools.map((p) => p.name).join('、')}」自动移出）
-                </span>
-              )}
-            </div>
-            {saEmailsText && <CopyButton text={saEmailsText} label="复制邮箱清单" />}
-          </div>
-          <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
-            {selectedSas.map((sa) => (
-              <span
-                key={sa.id}
-                className="rounded border border-indigo-200/70 dark:border-indigo-900/60 bg-white dark:bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-300"
-              >
-                {sa.name}
+    <SaCleanupFlow
+      targetMode="direct_sas"
+      selectedSas={selectedSas}
+      accounts={accounts}
+      pools={pools}
+      drives={drives}
+      onCleaned={onCleaned}
+      notify={notify}
+      renderLayout={({ content, busy, report, handlePreview, handleExecute }) => (
+        <Modal
+          title={`SA 单/多选联动清理流（已选 ${selectedSas.length} 个 SA · 无需建号池）`}
+          widthCls="max-w-4xl"
+          onClose={() => !busy && onClose()}
+          footer={
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+              <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                安全保护：本模式仅针对所选 SA 执行清理，绝不删除整个号池或将整个群组踢出共享盘
               </span>
-            ))}
-          </div>
-        </div>
-
-        {/* 4 阶段配置 */}
-        <CleanupStageList
-          stages={[
-            {
-              id: 'stage-1',
-              title: '阶段 1 · 收回共享盘直加权限',
-              description: '仅收回所选 SA 的个人直加记录，不会把任何群组踢出共享盘。',
-              checked: revokeDrive,
-              onToggle: (checked) => {
-                setRevokeDrive(checked);
-                setReport(null);
-              },
-              children: revokeDrive ? (
-                <div className="space-y-2">
-                  <select
-                    value={driveAdminId}
-                    onChange={(e) => {
-                      setDriveAdminId(e.target.value);
-                      setReport(null);
-                    }}
-                    className={`${selectCls} h-8 text-xs`}
+              <div className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={onClose}
+                  className={btnSecondaryCls}
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handlePreview()}
+                  className={btnPrimaryCls}
+                >
+                  {busy === 'preview' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  第一步：干跑预览
+                </button>
+                {report && report.dry_run && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleExecute()}
+                    className={btnDangerCls}
                   >
-                    <option value="">-- 选择共享盘管理员 --</option>
-                    {oauthAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.email}){a.read_only_lock ? ' [只读锁]' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex flex-wrap gap-1.5">
-                    {sharedDrives.map((d) => {
-                      const checked = selectedDriveIds.includes(d.drive_id);
-                      return (
-                        <label
-                          key={d.drive_id}
-                          className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-[11px] cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              setSelectedDriveIds(
-                                e.target.checked
-                                  ? [...selectedDriveIds, d.drive_id]
-                                  : selectedDriveIds.filter((x) => x !== d.drive_id)
-                              );
-                              setReport(null);
-                            }}
-                          />
-                          {d.drive_name}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : undefined,
-            },
-            {
-              id: 'stage-2',
-              title: '阶段 2 · 从群组移出所选 SA',
-              description: '域名组织群组支持 API 自动移出；免费 @googlegroups.com 群组提供直达管理页手动勾选移除。',
-              checked: removeFromGroup,
-              onToggle: (checked) => {
-                setRemoveFromGroup(checked);
-                setReport(null);
-              },
-              children: removeFromGroup ? (
-                <div className="space-y-2">
-                  <input
-                    value={groupEmail}
-                    onChange={(e) => {
-                      setGroupEmail(e.target.value);
-                      setReport(null);
-                    }}
-                    placeholder="目标群组邮箱（域名群或 xxx@googlegroups.com）"
-                    className={`${inputCls} h-8 text-xs font-mono`}
-                  />
-                  {freeGroups.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {freeGroups.map((g) => (
-                        <button
-                          key={g.email}
-                          type="button"
-                          onClick={() => {
-                            setGroupEmail(g.email);
-                            setReport(null);
-                          }}
-                          className="rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 px-2 py-0.5 text-[10.5px] text-slate-600 dark:text-zinc-300 hover:border-blue-400"
-                        >
-                          {g.email}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {groupEmail && !groupEmail.toLowerCase().endsWith('@googlegroups.com') && (
-                    <select
-                      value={orgGroupAdminId}
-                      onChange={(e) => {
-                        setOrgGroupAdminId(e.target.value);
-                        setReport(null);
-                      }}
-                      className={`${selectCls} h-8 text-xs`}
-                    >
-                      <option value="">-- 选择域名群组管理员 --</option>
-                      {oauthAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} ({a.email})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              ) : undefined,
-            },
-            {
-              id: 'stage-3',
-              title: '阶段 3 · 删除 GCP 云端 SA（保留项目）',
-              description: `仅永久删除所选的 ${selectedSas.length} 个云端 Service Account，不影响 GCP 项目与其他 SA。`,
-              checked: deleteGcpSas,
-              onToggle: (checked) => {
-                setDeleteGcpSas(checked);
-                setReport(null);
-              },
-              children: deleteGcpSas ? (
-                <select
-                  value={gcpAccountId}
-                  onChange={(e) => {
-                    setGcpAccountId(e.target.value);
-                    setReport(null);
-                  }}
-                  className={`${selectCls} h-8 text-xs`}
-                >
-                  <option value="">-- 选择带 cloud-platform 权限的 GCP 建号账号 --</option>
-                  {oauthAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.email})
-                    </option>
-                  ))}
-                </select>
-              ) : undefined,
-            },
-            {
-              id: 'stage-4',
-              title: '阶段 4 · 删除本地 SA 并自动移出所有所属号池',
-              description:
-                '同步删除本地凭证、角色缓存，并自动从所属号池移出避免悬空残留；仍自动保护网盘主账号/Watch 监听账号，且不删号池本身。',
-              checked: deleteLocalSas,
-              onToggle: (checked) => {
-                setDeleteLocalSas(checked);
-                setReport(null);
-              },
-            },
-          ]}
-        />
-
-        {/* 实时执行进度条 */}
-        {busy === 'execute' && (
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-1.5">
-            <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
-                {activeJob?.phase || '正在执行 SA 联动清理流...'}
-              </span>
-              {activeJob && activeJob.total && activeJob.total > 0 && (
-                <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-zinc-300">
-                  {activeJob.processed} / {activeJob.total}
-                </span>
-              )}
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
-              <div
-                className="h-full bg-blue-600 transition-all"
-                style={{
-                  width:
-                    activeJob && activeJob.total && activeJob.total > 0
-                      ? `${Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}%`
-                      : '45%',
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* 预览 / 执行结果报告 */}
-        {report && (
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-zinc-100">
-              <span className="inline-flex items-center gap-1.5">
-                {report.dry_run ? (
-                  <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    {busy === 'execute' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    第二步：确认执行清理
+                  </button>
                 )}
-                {report.dry_run ? '干跑预览结果（尚未改动任何云端或本地数据）' : '联动清理已执行完成'}
-              </span>
-              <span className="font-mono text-[11px] text-slate-500">
-                耗时 {report.duration_ms} ms
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-              <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
-                共享盘直加：
-                <b>
-                  {report.dry_run ? report.drive_matched : `${report.drive_revoked}/${report.drive_matched}`}
-                </b>
-              </div>
-              <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
-                域名群成员：
-                <b>
-                  {report.dry_run
-                    ? report.org_group_members_matched
-                    : `${report.org_group_members_removed}/${report.org_group_members_matched}`}
-                </b>
-              </div>
-              <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
-                GCP 云端 SA：
-                <b>
-                  {report.dry_run
-                    ? report.gcp_sas_matched
-                    : `${report.gcp_sas_deleted}/${report.gcp_sas_matched}`}
-                </b>
-              </div>
-              <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
-                本地 SA + 号池移出：
-                <b>
-                  {report.dry_run
-                    ? report.local_sas_matched
-                    : `${report.local_sas_deleted}/${report.local_sas_matched}`}
-                </b>
               </div>
             </div>
-
-            {report.is_free_google_group && report.free_group_manage_url && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-2 text-[11px] text-slate-700 dark:text-zinc-300">
-                <span>
-                  免费群组 <b>{report.org_group_email}</b> 需在 Google Groups 网页手动移出所选 SA（已自动保留群组本身不动）：
-                </span>
-                <a
-                  href={report.free_group_manage_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-white hover:bg-blue-700"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" /> 打开该群成员页
-                </a>
-              </div>
-            )}
-
-            <CleanupStepRows steps={report.steps} errors={report.errors} />
-          </div>
-        )}
-      </div>
-    </Modal>
+          }
+        >
+          {content}
+        </Modal>
+      )}
+    />
   );
 }

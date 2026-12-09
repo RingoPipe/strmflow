@@ -23,7 +23,7 @@ import {
   inputCls,
   selectInlineCls,
 } from '../UiPrimitives';
-import type { FilePaneController } from './useFilePane';
+import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
   const {

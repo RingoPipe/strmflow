@@ -5,7 +5,7 @@ use parking_lot::{Condvar, Mutex, RwLock};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const READER_POOL_SIZE: usize = 6;
@@ -65,6 +65,7 @@ pub struct Database {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<ReaderPool>,
     config_cache: Arc<RwLock<std::result::Result<AppConfig, String>>>,
+    data_dir: Option<PathBuf>,
     fts5_trigram_enabled: bool,
 }
 
@@ -107,12 +108,25 @@ impl Database {
             reader_conns.push(rconn);
         }
 
+        let data_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| {
+                crate::filemanager::canonicalize_clean(p)
+                    .unwrap_or_else(|_| crate::filemanager::strip_windows_verbatim_prefix(p))
+            });
+
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(ReaderPool::new(reader_conns)),
             config_cache: Arc::new(RwLock::new(Ok(initial_config))),
+            data_dir,
             fts5_trigram_enabled,
         })
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
     }
 
     fn read_conn(&self) -> ReaderGuard<'_> {
@@ -499,19 +513,36 @@ impl Database {
     }
 
     pub fn set_kv(&self, key: &str, val: &str) -> Result<()> {
+        let parsed_config = if key == "config" {
+            Some(
+                serde_json::from_str::<AppConfig>(val)
+                    .context("Failed to deserialize AppConfig for key 'config'")?,
+            )
+        } else {
+            None
+        };
         let conn = self.writer.lock();
         conn.execute(
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, ?2)",
             params![key, val],
         )?;
+        if let Some(cfg) = parsed_config {
+            *self.config_cache.write() = Ok(cfg);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt_kv_for_test(&self, key: &str, val: &str) -> Result<()> {
+        {
+            let conn = self.writer.lock();
+            conn.execute(
+                "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, ?2)",
+                params![key, val],
+            )?;
+        }
         if key == "config" {
-            match serde_json::from_str::<AppConfig>(val) {
-                Ok(cfg) => *self.config_cache.write() = Ok(cfg),
-                Err(e) => {
-                    *self.config_cache.write() =
-                        Err(format!("Failed to deserialize persisted AppConfig: {}", e));
-                }
-            }
+            let _ = self.reload_config();
         }
         Ok(())
     }
@@ -550,34 +581,37 @@ impl Database {
     }
 
     pub fn delete_account(&self, id: &str) -> Result<()> {
-        let conn = self.writer.lock();
-        conn.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
-        conn.execute("DELETE FROM gd_account_drive_roles WHERE account_id = ?1", params![id])?;
-        conn.execute(
+        let mut conn = self.writer.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM gd_accounts WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM gd_account_drive_roles WHERE account_id = ?1", params![id])?;
+        tx.execute(
             "UPDATE gd_drives SET watch_account_id = '' WHERE watch_account_id = ?1",
             params![id],
         )?;
         // Remove deleted account from any pool referencing it
-        let mut stmt = conn.prepare("SELECT id, json FROM gd_account_pools")?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-        drop(stmt);
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, json FROM gd_account_pools")?;
+            let collected = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect();
+            collected
+        };
         for (pid, raw) in rows {
             if let Ok(mut pool) = serde_json::from_str::<AccountPool>(&raw) {
                 let before = pool.account_ids.len();
                 pool.account_ids.retain(|a| a != id);
                 if pool.account_ids.len() != before {
-                    if let Ok(s) = serde_json::to_string(&pool) {
-                        let _ = conn.execute(
-                            "UPDATE gd_account_pools SET json = ?2 WHERE id = ?1",
-                            params![pid, s],
-                        );
-                    }
+                    let s = serde_json::to_string(&pool)?;
+                    tx.execute(
+                        "UPDATE gd_account_pools SET json = ?2 WHERE id = ?1",
+                        params![pid, s],
+                    )?;
                 }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -617,12 +651,14 @@ impl Database {
     }
 
     pub fn delete_pool(&self, id: &str) -> Result<()> {
-        let conn = self.writer.lock();
-        conn.execute("DELETE FROM gd_account_pools WHERE id = ?1", params![id])?;
-        conn.execute(
+        let mut conn = self.writer.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM gd_account_pools WHERE id = ?1", params![id])?;
+        tx.execute(
             "UPDATE gd_drives SET pool_id = '' WHERE pool_id = ?1",
             params![id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1643,15 +1679,28 @@ impl Database {
             parent_id
         };
         let live_ids: HashSet<&str> = live_children.iter().map(|n| n.id.as_str()).collect();
-        let existing = self.browse_children(drive_id, pid)?;
         let mut conn = self.writer.lock();
         let tx = conn.transaction()?;
 
-        for old in &existing {
-            if !live_ids.contains(old.id.as_str()) {
+        let existing_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id
+                 FROM gd_nodes
+                 WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0",
+            )?;
+            let rows = stmt.query_map(params![drive_id, pid], |r| r.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for r in rows {
+                ids.push(r?);
+            }
+            ids
+        };
+
+        for old_id in &existing_ids {
+            if !live_ids.contains(old_id.as_str()) {
                 tx.execute(
                     "DELETE FROM gd_nodes WHERE drive_id = ?1 AND id = ?2 AND parent_id = ?3",
-                    params![drive_id, old.id, pid],
+                    params![drive_id, old_id, pid],
                 )?;
             }
         }
@@ -2127,12 +2176,14 @@ impl Database {
         norm_strms.sort();
         let mut norm_dirs = batch.delete_folder_paths.clone();
         norm_dirs.sort();
+        let s = serde_json::to_string(batch)?;
 
-        let conn = self.writer.lock();
+        let mut conn = self.writer.lock();
+        let tx = conn.transaction()?;
         // Deduplicate identical pending batches for the same task and paths
         let mut duplicate_ids: Vec<String> = Vec::new();
         {
-            let mut stmt = conn.prepare("SELECT id, json FROM pending_approvals")?;
+            let mut stmt = tx.prepare("SELECT id, json FROM pending_approvals")?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows.flatten() {
                 if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
@@ -2149,13 +2200,13 @@ impl Database {
             }
         }
         for old_id in duplicate_ids {
-            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![old_id])?;
+            tx.execute("DELETE FROM pending_approvals WHERE id = ?1", params![old_id])?;
         }
-        let s = serde_json::to_string(batch)?;
-        conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
             params![batch.id, s],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2711,8 +2762,8 @@ mod tests {
         let db_path = tmp.path().join("corrupt_cfg.db");
         let db = Database::open(&db_path).unwrap();
 
-        // Corrupting the config via set_kv must cause load_config() and reload_config() to fail closed.
-        db.set_kv("config", "{not valid json").unwrap();
+        // Corrupting the persisted config directly in SQLite must cause load_config() and reload_config() to fail closed.
+        db.corrupt_kv_for_test("config", "{not valid json").unwrap();
         assert!(db.load_config().is_err());
         assert!(db.reload_config().is_err());
 
@@ -3328,5 +3379,251 @@ mod tests {
         assert_eq!(after_stop.total_nodes, 42_500);
         assert_eq!(after_stop.last_full_sync_at, Some(full_ts));
         assert_eq!(after_stop.last_inc_sync_at, Some(inc_ts));
+    }
+
+    #[test]
+    fn test_reader_pool_saturation_with_concurrent_writer() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("reader_saturation.db")).unwrap();
+        let drive = sample_drive("drv_sat", "SatDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(
+            &drive,
+            &[
+                sample_node("dir_sat", "drv_sat", "drv_sat", "Movies", true),
+                sample_node("file_sat", "drv_sat", "dir_sat", "Item.mkv", false),
+            ],
+        )
+        .unwrap();
+
+        let reader_count = READER_POOL_SIZE * 3; // 18 > READER_POOL_SIZE (6)
+        let barrier = Arc::new(std::sync::Barrier::new(reader_count + 1));
+
+        let mut handles = Vec::with_capacity(reader_count + 1);
+        for r_idx in 0..reader_count {
+            let db_r = db.clone();
+            let bar = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                for _ in 0..20 {
+                    let drv = db_r.get_drive("drv_sat").unwrap().unwrap();
+                    assert_eq!(drv.drive_id, "drv_sat");
+                    let children = db_r.browse_children("drv_sat", "dir_sat").unwrap();
+                    assert!(!children.is_empty());
+                    let _ = db_r.load_config().unwrap();
+                    if r_idx % 2 == 0 {
+                        let _ = db_r.list_drives().unwrap();
+                    }
+                }
+            }));
+        }
+
+        // Concurrent active writer updating drive metadata and kv entries.
+        let db_w = db.clone();
+        let bar_w = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            bar_w.wait();
+            for i in 0..20 {
+                let mut d = sample_drive("drv_sat", "SatDrive");
+                d.start_page_token = format!("tok_{}", i);
+                db_w.upsert_drive(&d).unwrap();
+                db_w.set_kv("reader_sat_marker", &format!("v{}", i)).unwrap();
+            }
+        }));
+
+        for h in handles {
+            h.join().expect("reader/writer thread must complete cleanly without deadlock");
+        }
+        assert_eq!(
+            db.get_kv("reader_sat_marker").unwrap().as_deref(),
+            Some("v19")
+        );
+    }
+
+    #[test]
+    fn test_replace_folder_direct_children_concurrent_atomicity() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("replace_children_conc.db")).unwrap();
+        let drive = sample_drive("drv_rep", "ReplaceDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.replace_drive_tree(
+            &drive,
+            &[sample_node("dir_p", "drv_rep", "drv_rep", "Folder", true)],
+        )
+        .unwrap();
+
+        let worker_count = 6usize;
+        let sets: Vec<Vec<CloudNode>> = (0..worker_count)
+            .map(|w| {
+                (0..8usize)
+                    .map(|j| {
+                        sample_node(
+                            &format!("set{}_child{}", w, j),
+                            "drv_rep",
+                            "dir_p",
+                            &format!("S{}_File{}.mkv", w, j),
+                            false,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let valid_id_sets: Vec<HashSet<String>> = sets
+            .iter()
+            .map(|s| s.iter().map(|n| n.id.clone()).collect())
+            .collect();
+
+        for _round in 0..8 {
+            let barrier = Arc::new(std::sync::Barrier::new(worker_count));
+            let mut handles = Vec::with_capacity(worker_count);
+            for w in 0..worker_count {
+                let db_w = db.clone();
+                let bar = barrier.clone();
+                let children = sets[w].clone();
+                handles.push(std::thread::spawn(move || {
+                    bar.wait();
+                    db_w.replace_folder_direct_children("drv_rep", "dir_p", &children)
+                        .unwrap();
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+
+            let actual: HashSet<String> = db
+                .browse_children("drv_rep", "dir_p")
+                .unwrap()
+                .into_iter()
+                .map(|n| n.id)
+                .collect();
+            assert!(
+                valid_id_sets.iter().any(|expected| expected == &actual),
+                "concurrent replace_folder_direct_children must leave one complete child set without stale or missing rows; got {:?}",
+                actual
+            );
+        }
+    }
+
+    #[test]
+    fn test_set_kv_rejects_invalid_config_without_mutating_db_or_cache() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("set_kv_validate.db")).unwrap();
+
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_level = "debug".to_string();
+        db.save_config(&cfg).unwrap();
+
+        let before_raw = db.get_kv("config").unwrap().unwrap();
+        assert_eq!(db.load_config().unwrap().logging.log_level, "debug");
+
+        // Invalid config JSON must error and leave both app_kv and config_cache unchanged.
+        let err = db.set_kv("config", "{not valid app config json");
+        assert!(err.is_err(), "set_kv must reject invalid AppConfig JSON");
+        assert_eq!(db.load_config().unwrap().logging.log_level, "debug");
+        assert_eq!(db.get_kv("config").unwrap().as_deref(), Some(before_raw.as_str()));
+
+        // Valid config JSON must update both app_kv and config_cache atomically.
+        cfg.logging.log_level = "quiet".to_string();
+        let valid_json = serde_json::to_string(&cfg).unwrap();
+        db.set_kv("config", &valid_json).unwrap();
+        assert_eq!(db.load_config().unwrap().logging.log_level, "quiet");
+        assert_eq!(db.get_kv("config").unwrap().as_deref(), Some(valid_json.as_str()));
+    }
+
+    #[test]
+    fn test_transactional_writes_save_pending_approval_delete_account_delete_pool() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("tx_writes.db")).unwrap();
+
+        // 1. save_pending_approval deduplicates and commits atomically under concurrency.
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for i in 0..4 {
+            let db_c = db.clone();
+            let bar = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let batch = PendingApprovalBatch {
+                    id: format!("batch_{}", i),
+                    task_id: "task_tx".into(),
+                    task_name: "TxTask".into(),
+                    created_at: Utc::now(),
+                    reason: "tx test".into(),
+                    delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
+                    delete_folder_paths: vec![],
+                };
+                bar.wait();
+                db_c.save_pending_approval(&batch).unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let pending = db.list_pending_approvals().unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "deduplicated save_pending_approval must leave exactly 1 batch"
+        );
+
+        // 2. delete_account atomically removes account, drive roles, watch_account_id, and pool membership.
+        let acc = GoogleAccount {
+            id: "acc_tx_1".into(),
+            name: "Acc1".into(),
+            email: "sa@example.com".into(),
+            auth_type: GoogleAuthType::ServiceAccount,
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            oauth_scopes: String::new(),
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).unwrap();
+        db.upsert_account_drive_role(&AccountDriveRole {
+            account_id: "acc_tx_1".into(),
+            drive_id: "drv_tx".into(),
+            role: "organizer".into(),
+            can_read: true,
+            can_upload: true,
+            can_trash_move: true,
+            error: String::new(),
+            checked_at: Utc::now(),
+        })
+        .unwrap();
+        let pool = AccountPool {
+            id: "pool_tx_1".into(),
+            name: "Pool1".into(),
+            description: String::new(),
+            account_ids: vec!["acc_tx_1".into(), "acc_other".into()],
+            strategy: PoolScheduleStrategy::RoundRobin,
+            max_concurrency: 4,
+            cooldown_base_secs: 60,
+            created_at: Utc::now(),
+        };
+        db.upsert_pool(&pool).unwrap();
+        let mut drv = sample_drive("drv_tx", "TxDrive");
+        drv.watch_account_id = "acc_tx_1".into();
+        drv.pool_id = "pool_tx_1".into();
+        db.upsert_drive(&drv).unwrap();
+
+        db.delete_account("acc_tx_1").unwrap();
+        assert!(db.get_account("acc_tx_1").unwrap().is_none());
+        assert!(db.list_account_drive_roles().unwrap().is_empty());
+        assert_eq!(db.get_drive("drv_tx").unwrap().unwrap().watch_account_id, "");
+        assert_eq!(
+            db.get_pool("pool_tx_1").unwrap().unwrap().account_ids,
+            vec!["acc_other".to_string()]
+        );
+
+        // 3. delete_pool atomically removes pool and clears drive pool_id.
+        db.delete_pool("pool_tx_1").unwrap();
+        assert!(db.get_pool("pool_tx_1").unwrap().is_none());
+        assert_eq!(db.get_drive("drv_tx").unwrap().unwrap().pool_id, "");
     }
 }

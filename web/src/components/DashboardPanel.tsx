@@ -28,7 +28,7 @@ import type {
   PendingApprovalBatch,
   SyncTask,
 } from '../types';
-import { api, withAuthToken } from '../api';
+import { api } from '../api';
 import {
   Panel,
   Skeleton,
@@ -78,7 +78,7 @@ function PosterThumb({
   tone: 'add' | 'del' | 'warn';
 }) {
   const [failed, setFailed] = useState(false);
-  const src = withAuthToken(url);
+  const src = url || undefined;
   if (src && !failed) {
     return (
       <img
@@ -558,7 +558,7 @@ export function DashboardPanel({
             }
           >
             {visibleWall.map((item) => {
-              const posterSrc = withAuthToken(item.poster_url);
+              const posterSrc = item.poster_url || undefined;
               const imgBroken = posterErrIds[item.item_id];
               return (
                 <a

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../types';
-import { resolveDropAction } from './fileManagerTypes';
-import type { FmDragPayload } from './fileManagerTypes';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import { resolveDropAction } from '../fileManagerTypes';
+import type { FmDragPayload } from '../fileManagerTypes';
 
 export interface UseDragDropControllerParams {
   paneId: string;
