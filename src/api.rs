@@ -4987,7 +4987,7 @@ mod tests {
         let token = cfg.auth.api_token.clone();
         db.save_config(&cfg).unwrap();
 
-        db.set_kv("config", "{corrupt-json").unwrap();
+        db.corrupt_kv_for_test("config", "{corrupt-json").unwrap();
 
         let resp_unauth = app
             .clone()
