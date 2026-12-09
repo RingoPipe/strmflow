@@ -79,6 +79,7 @@ async fn main() -> Result<()> {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
