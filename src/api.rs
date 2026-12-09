@@ -44,6 +44,10 @@ pub struct DriveDebounceState {
 }
 
 const OAUTH_STATE_TTL_SECS: i64 = 10 * 60;
+const MAX_OAUTH_STATES: usize = 128;
+const POOL_ACCOUNT_TEST_CONCURRENCY: usize = 16;
+pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
+pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize = 16;
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_ACTIVE_SESSIONS: usize = 128;
@@ -61,6 +65,37 @@ impl AuthSession {
     }
 }
 
+struct DebounceWorkerGuard {
+    webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
+    drive_id: String,
+    armed: bool,
+}
+
+impl DebounceWorkerGuard {
+    fn new(
+        webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
+        drive_id: String,
+    ) -> Self {
+        Self {
+            webhook_debouncer,
+            drive_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DebounceWorkerGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.webhook_debouncer.lock().remove(&self.drive_id);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingOAuthState {
     pub draft: OAuthAppDraft,
@@ -73,6 +108,49 @@ impl PendingOAuthState {
     }
 }
 
+fn prune_oauth_states(
+    states: &mut HashMap<String, PendingOAuthState>,
+    now: chrono::DateTime<Utc>,
+    max_entries: usize,
+) {
+    states.retain(|_, entry| !entry.is_expired(now));
+    while states.len() > max_entries {
+        let Some(oldest_key) = states
+            .iter()
+            .min_by(|(k1, v1), (k2, v2)| {
+                v1.created_at
+                    .cmp(&v2.created_at)
+                    .then_with(|| k1.cmp(k2))
+            })
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        states.remove(&oldest_key);
+    }
+}
+
+fn insert_oauth_state(
+    states: &mut HashMap<String, PendingOAuthState>,
+    state_token: String,
+    draft: OAuthAppDraft,
+    now: chrono::DateTime<Utc>,
+) {
+    let target_cap = if states.contains_key(&state_token) {
+        MAX_OAUTH_STATES
+    } else {
+        MAX_OAUTH_STATES.saturating_sub(1)
+    };
+    prune_oauth_states(states, now, target_cap);
+    states.insert(
+        state_token,
+        PendingOAuthState {
+            draft,
+            created_at: now,
+        },
+    );
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub coord: SyncCoordinator,
@@ -80,6 +158,8 @@ pub struct ApiState {
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
     pub import_root: PathBuf,
+    pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
+    pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
@@ -894,6 +974,10 @@ async fn put_config(
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
         .map_err(internal_err)?;
+    st.coord.dispatcher.update_outbound_policy(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    );
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
     if cfg.auth.api_token != existing.auth.api_token
         || cfg.auth.password != existing.auth.password
@@ -931,14 +1015,7 @@ async fn generate_oauth_url(
     let now = Utc::now();
     {
         let mut states = st.oauth_states.lock();
-        states.retain(|_, entry| !entry.is_expired(now));
-        states.insert(
-            state_token.clone(),
-            PendingOAuthState {
-                draft: draft.clone(),
-                created_at: now,
-            },
-        );
+        insert_oauth_state(&mut states, state_token.clone(), draft.clone(), now);
     }
 
     let resolved_scope =
@@ -1072,7 +1149,7 @@ async fn handle_oauth_callback(
     let now = Utc::now();
     let pending = {
         let mut states = st.oauth_states.lock();
-        states.retain(|_, entry| !entry.is_expired(now));
+        prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);
         states.remove(state_key)
     };
 
@@ -1106,20 +1183,40 @@ struct ManualCodeExchangeReq {
     pub draft: Option<OAuthAppDraft>,
 }
 
+fn parse_manual_oauth_code_and_state(
+    raw: &str,
+) -> Result<(String, Option<String>), (StatusCode, Json<serde_json::Value>)> {
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        let u = url::Url::parse(raw).map_err(internal_err)?;
+        let code = u
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .map(|(_, v)| v.to_string())
+            .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "回调 URL 中未找到 code= 参数"))?;
+        let state = u
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok((code, state))
+    } else {
+        Ok((raw.to_string(), None))
+    }
+}
+
 async fn exchange_oauth_code_manual(
     State(st): State<ApiState>,
     Json(req): Json<ManualCodeExchangeReq>,
 ) -> ApiResult<GoogleAccount> {
     let raw = req.code_or_url.trim();
-    let extracted_code = if raw.starts_with("http://") || raw.starts_with("https://") {
-        let u = url::Url::parse(raw).map_err(internal_err)?;
-        u.query_pairs()
-            .find(|(k, _)| k == "code")
-            .map(|(_, v)| v.to_string())
-            .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "回调 URL 中未找到 code= 参数"))?
-    } else {
-        raw.to_string()
-    };
+    let (extracted_code, extracted_state) = parse_manual_oauth_code_and_state(raw)?;
+
+    if let Some(state_key) = extracted_state.as_deref() {
+        let now = Utc::now();
+        let mut states = st.oauth_states.lock();
+        prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);
+        states.remove(state_key);
+    }
 
     let existing_draft = st.coord.db.load_config().map_err(internal_err)?.oauth_draft;
     let draft = match req.draft {
@@ -2541,13 +2638,16 @@ async fn test_pool_accounts(
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
 
+    let sem = Arc::new(tokio::sync::Semaphore::new(POOL_ACCOUNT_TEST_CONCURRENCY));
     let mut tasks = Vec::new();
     for aid in &pool.account_ids {
         let Some(acc) = st.coord.db.get_account(aid).map_err(internal_err)? else {
             continue;
         };
+        let permit = sem.clone().acquire_owned().await.map_err(internal_err)?;
         let hub = st.coord.gdrive.clone();
         tasks.push(tokio::spawn(async move {
+            let _permit = permit;
             let started = Instant::now();
             let guard = hub.begin_account_call(&acc.id);
             match hub.get_access_token(&acc, true).await {
@@ -4156,18 +4256,29 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
 
 async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let drives = st.coord.db.list_drives().map_err(internal_err)?;
-    let mut triggered = 0usize;
-    for d in drives {
-        if !d.start_page_token.is_empty() {
-            let coord = st.coord.clone();
-            let did = d.drive_id.clone();
-            triggered += 1;
-            tokio::spawn(async move {
-                let _ = coord
-                    .run_drive_incremental_sync(&did, "QuickActionSyncAll", false)
-                    .await;
-            });
-        }
+    let drives_to_sync: Vec<String> = drives
+        .into_iter()
+        .filter(|d| !d.start_page_token.is_empty())
+        .map(|d| d.drive_id)
+        .collect();
+    let triggered = drives_to_sync.len();
+    if triggered > 0 {
+        let coord = st.coord.clone();
+        let sem = Arc::clone(&st.sync_all_semaphore);
+        tokio::spawn(async move {
+            for did in drives_to_sync {
+                let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                    break;
+                };
+                let coord = coord.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let _ = coord
+                        .run_drive_incremental_sync(&did, "QuickActionSyncAll", false)
+                        .await;
+                });
+            }
+        });
     }
     Ok(Json(json!({
         "triggered_drives": triggered,
@@ -4263,6 +4374,10 @@ async fn test_outbound_webhook(
     State(st): State<ApiState>,
     Json(req): Json<TestOutboundWebhookReq>,
 ) -> ApiResult<serde_json::Value> {
+    st.coord
+        .dispatcher
+        .validate_outbound_url(req.hook.url.trim())
+        .map_err(internal_err)?;
     let mut hook = req.hook;
     hook.enabled = true;
     let ev = DownstreamChangeEvent {
@@ -4441,7 +4556,9 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
 
         if should_spawn {
             let st_clone = st.clone();
+            let guard = DebounceWorkerGuard::new(Arc::clone(&st.webhook_debouncer), did.clone());
             tokio::spawn(async move {
+                let mut guard = guard;
                 loop {
                     let cfg_now = st_clone.coord.db.load_config().unwrap_or_default();
                     let idle_secs = cfg_now.server.debounce_seconds.max(1);
@@ -4451,6 +4568,7 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
                     let (sleep_dur, should_run) = {
                         let mut map = st_clone.webhook_debouncer.lock();
                         let Some(entry) = map.get_mut(&did) else {
+                            guard.disarm();
                             break;
                         };
                         let idle_elapsed = entry.last_seen.elapsed();
@@ -4490,6 +4608,7 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
                         }
                     }
                     map.remove(&did);
+                    guard.disarm();
                     break;
                 }
             });
@@ -4693,8 +4812,17 @@ async fn trigger_workflow_webhook(
         .collect();
 
     if q.r#async {
+        let permit = Arc::clone(&st.workflow_webhook_semaphore)
+            .try_acquire_owned()
+            .map_err(|_| {
+                err_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many concurrent async workflow webhook runs",
+                )
+            })?;
         let coord = st.coord.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = crate::workflow::execute_workflow(
                 &coord,
                 &wf,
@@ -5158,6 +5286,12 @@ mod tests {
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: std::fs::canonicalize(tmp.path())
                 .unwrap_or_else(|_| tmp.path().to_path_buf()),
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
         };
         let app = build_router(state);
         (tmp, db, app)
@@ -5956,7 +6090,11 @@ mod tests {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
         db.save_config(cfg).expect("save test config");
         let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, 10.0).expect("init gdrive hub");
-        let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
+        let dispatcher = IntegrationDispatcher::new_with_policy(
+            cfg.server.block_private_outbound,
+            &cfg.server.outbound_allowlist,
+        )
+        .expect("init dispatcher");
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
         let import_root =
             std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
@@ -5966,6 +6104,12 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
+            sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            )),
+            workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
         }
     }
 
@@ -6536,6 +6680,215 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
+    }
+
+    #[tokio::test]
+    async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
+        use axum::body::to_bytes;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let body = "API_UPSTREAM_LEAK_SECRET_5555";
+                    let resp = format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        let api_token = cfg.auth.api_token.clone();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        async fn post_json(
+            state: ApiState,
+            token: &str,
+            uri: &str,
+            payload: serde_json::Value,
+        ) -> (StatusCode, String) {
+            let mut app = build_router(state);
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            let resp = tower::Service::call(&mut app, req).await.unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).to_string())
+        }
+
+        let loopback_url = format!("http://127.0.0.1:{}", addr.port());
+        let metadata_url = "http://169.254.169.254";
+        let gcp_metadata_url = "http://metadata.google.internal";
+
+        // 1. Default self-hosted mode unconditionally rejects cloud metadata before connecting
+        for host in [metadata_url, gcp_metadata_url] {
+            let (st, _) = post_json(
+                state.clone(),
+                &api_token,
+                "/api/test/rclone",
+                json!({
+                    "id": "rc1",
+                    "name": "rc1",
+                    "enabled": true,
+                    "host": host,
+                    "endpoint": "/vfs/refresh",
+                    "username": "",
+                    "password": "",
+                    "timeout_seconds": 5,
+                    "wait_sync": false,
+                    "regex_mappings": [],
+                    "mappings": []
+                }),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
+
+        // 2. Default self-hosted mode allows loopback Rclone and sanitizes upstream 500 error body
+        let (st, body) = post_json(
+            state.clone(),
+            &api_token,
+            "/api/test/rclone",
+            json!({
+                "id": "rc1",
+                "name": "rc1",
+                "enabled": true,
+                "host": loopback_url,
+                "endpoint": "/vfs/refresh",
+                "username": "",
+                "password": "",
+                "timeout_seconds": 5,
+                "wait_sync": false,
+                "regex_mappings": [],
+                "mappings": []
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(body.contains("500"));
+        assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+        // 3. Enabling opt-in strict mode via PUT /api/config blocks loopback with zero new hits
+        let mut strict_cfg = cfg.clone();
+        strict_cfg.server.block_private_outbound = true;
+        let mut app = build_router(state.clone());
+        let put_strict = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(serde_json::to_string(&strict_cfg).unwrap()))
+            .unwrap();
+        let put_strict_resp = tower::Service::call(&mut app, put_strict).await.unwrap();
+        assert_eq!(put_strict_resp.status(), StatusCode::OK);
+
+        let (st, _) = post_json(
+            state.clone(),
+            &api_token,
+            "/api/test/outbound-webhook",
+            json!({
+                "hook": {
+                    "id": "h1",
+                    "name": "h1",
+                    "enabled": true,
+                    "url": format!("{}/hook", loopback_url),
+                    "format": "native_json",
+                    "custom_body_template": "",
+                    "secret": "",
+                    "headers": {},
+                    "path_mappings": [],
+                    "regex_mappings": [],
+                    "notify_unmatched": true,
+                    "timeout_seconds": 5
+                },
+                "test_path": "/Movies/test.strm",
+                "action": "create"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let mut notify_cfg = AppConfig::default();
+        notify_cfg.custom_notify.url = format!("{}/notify", loopback_url);
+        notify_cfg.custom_notify.method = "POST".into();
+        let (st, _) = post_json(
+            state.clone(),
+            &api_token,
+            "/api/test/notify",
+            json!({
+                "channel": "custom",
+                "config": notify_cfg
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "local listener must receive zero new connections when strict mode blocks loopback"
+        );
+
+        // 4. Adding 127.0.0.1 to outbound_allowlist in strict mode re-enables loopback
+        let mut allowed_cfg = strict_cfg;
+        allowed_cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+        let mut app = build_router(state.clone());
+        let put_req = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+            .body(Body::from(serde_json::to_string(&allowed_cfg).unwrap()))
+            .unwrap();
+        let put_resp = tower::Service::call(&mut app, put_req).await.unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK);
+
+        let (st, body) = post_json(
+            state.clone(),
+            &api_token,
+            "/api/test/rclone",
+            json!({
+                "id": "rc1",
+                "name": "rc1",
+                "enabled": true,
+                "host": loopback_url,
+                "endpoint": "/vfs/refresh",
+                "username": "",
+                "password": "",
+                "timeout_seconds": 5,
+                "wait_sync": false,
+                "regex_mappings": [],
+                "mappings": []
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(hits.load(Ordering::SeqCst) >= 2);
+        assert!(body.contains("500"));
+        assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+        server.abort();
     }
 
     #[tokio::test]
@@ -7303,5 +7656,251 @@ mod tests {
         assert_eq!(states.len(), 1);
 
         proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_debounce_worker_guard_cleans_up_on_panic_and_respects_disarm() {
+        let debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let drive_id = "drive-panic-test".to_string();
+        let now = Instant::now();
+        debouncer.lock().insert(
+            drive_id.clone(),
+            DriveDebounceState {
+                first_seen: now,
+                last_seen: now,
+                dirty: true,
+                worker_active: true,
+            },
+        );
+
+        let guard = DebounceWorkerGuard::new(Arc::clone(&debouncer), drive_id.clone());
+        let handle = tokio::spawn(async move {
+            let _guard = guard;
+            panic!("simulated webhook worker panic");
+        });
+        let join_err = handle.await.expect_err("task should panic");
+        assert!(join_err.is_panic());
+        assert!(
+            !debouncer.lock().contains_key(&drive_id),
+            "DebounceWorkerGuard::drop must remove drive_id after worker panic"
+        );
+
+        // Verify a subsequent normal exit that disarms does not remove a newly-inserted entry
+        debouncer.lock().insert(
+            drive_id.clone(),
+            DriveDebounceState {
+                first_seen: Instant::now(),
+                last_seen: Instant::now(),
+                dirty: true,
+                worker_active: true,
+            },
+        );
+        {
+            let mut guard = DebounceWorkerGuard::new(Arc::clone(&debouncer), drive_id.clone());
+            guard.disarm();
+        }
+        assert!(
+            debouncer.lock().contains_key(&drive_id),
+            "disarmed DebounceWorkerGuard must not remove a replacement entry"
+        );
+    }
+
+    #[test]
+    fn test_oauth_states_ttl_and_capacity_eviction() {
+        let mut states: HashMap<String, PendingOAuthState> = HashMap::new();
+        let base = Utc::now();
+        let draft = sample_inert_oauth_draft();
+
+        // Insert MAX_OAUTH_STATES + 5 entries with strictly increasing timestamps
+        for i in 0..(MAX_OAUTH_STATES + 5) {
+            let ts = base + chrono::Duration::seconds(i as i64);
+            insert_oauth_state(&mut states, format!("state-{:03}", i), draft.clone(), ts);
+        }
+
+        assert_eq!(states.len(), MAX_OAUTH_STATES);
+        for i in 0..5 {
+            assert!(
+                !states.contains_key(&format!("state-{:03}", i)),
+                "oldest entry state-{:03} should have been evicted",
+                i
+            );
+        }
+        for i in 5..(MAX_OAUTH_STATES + 5) {
+            assert!(
+                states.contains_key(&format!("state-{:03}", i)),
+                "newer entry state-{:03} should be retained",
+                i
+            );
+        }
+
+        // Advance past TTL for older entries and verify prune_oauth_states evicts them
+        let lookup_time = base + chrono::Duration::seconds(OAUTH_STATE_TTL_SECS + 10);
+        prune_oauth_states(&mut states, lookup_time, MAX_OAUTH_STATES);
+        for i in 5..=10 {
+            assert!(
+                !states.contains_key(&format!("state-{:03}", i)),
+                "expired entry state-{:03} should be pruned",
+                i
+            );
+        }
+        assert!(states.contains_key(&format!("state-{:03}", MAX_OAUTH_STATES + 4)));
+    }
+
+    #[tokio::test]
+    async fn test_exchange_oauth_code_manual_removes_state_entry_and_handles_raw_code() {
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("mock proxy addr");
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy_listener.accept().await {
+                drop(stream);
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "test-admin-token".into();
+        cfg.google.proxy_url = format!("http://{}", proxy_addr);
+        cfg.oauth_draft = sample_inert_oauth_draft();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Generate a pending state via POST /api/oauth/url
+        let (gen_status, gen_body) = send_generate_oauth_url_request(
+            state.clone(),
+            "test-admin-token",
+            &sample_inert_oauth_draft(),
+        )
+        .await;
+        assert_eq!(gen_status, StatusCode::OK);
+        let state_token = gen_body["state"].as_str().unwrap().to_string();
+        assert!(state.oauth_states.lock().contains_key(&state_token));
+
+        // Call POST /api/oauth/exchange with callback URL containing code & state
+        let mut app = build_router(state.clone());
+        let exchange_body = json!({
+            "code_or_url": format!(
+                "http://127.0.0.1:8686/api/oauth/callback?code=manual_code_123&state={}",
+                state_token
+            )
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/oauth/exchange")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer test-admin-token")
+            .body(Body::from(exchange_body.to_string()))
+            .expect("build manual exchange request");
+        let _resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("manual exchange router call");
+
+        assert!(
+            !state.oauth_states.lock().contains_key(&state_token),
+            "manual exchange with callback URL must remove state from oauth_states"
+        );
+
+        // Verify raw code parser returns None for state
+        let (code, parsed_state) =
+            parse_manual_oauth_code_and_state("4/0Araw-auth-code").expect("parse raw code");
+        assert_eq!(code, "4/0Araw-auth-code");
+        assert!(parsed_state.is_none());
+
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_workflow_webhook_async_returns_429_when_permits_exhausted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let wf = WorkflowDefinition {
+            id: "wf-rate-limit-test".into(),
+            name: "Rate Limit Test".into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: "wf-secret-token".into(),
+            nodes: vec![],
+            edges: vec![],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        state.coord.db.upsert_workflow(&wf).expect("insert workflow");
+
+        // Exhaust all async workflow webhook permits
+        let held_permits = state
+            .workflow_webhook_semaphore
+            .clone()
+            .acquire_many_owned(WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY as u32)
+            .await
+            .expect("acquire all workflow permits");
+
+        let mut app = build_router(state.clone());
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-rate-limit-test/trigger?token=wf-secret-token&async=true")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .expect("build workflow webhook request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("workflow webhook call");
+        assert_eq!(
+            resp.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "async workflow webhook must return 429 when all permits are busy"
+        );
+
+        // Release permits and verify the next async webhook request is accepted
+        drop(held_permits);
+        let req2 = Request::builder()
+            .method("POST")
+            .uri("/api/workflows/wf-rate-limit-test/trigger?token=wf-secret-token&async=true")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .expect("build second workflow webhook request");
+        let resp2 = tower::Service::call(&mut app, req2)
+            .await
+            .expect("second workflow webhook call");
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let body2 = read_json_body(resp2).await;
+        assert_eq!(body2["accepted"], true);
+        assert_eq!(body2["mode"], "async");
+    }
+
+    #[tokio::test]
+    async fn test_sync_all_semaphore_bounds_concurrent_fanout() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(SYNC_ALL_INCREMENTAL_CONCURRENCY));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for _ in 0..32 {
+            let permit = Arc::clone(&sem).acquire_owned().await.unwrap();
+            let in_flight = Arc::clone(&in_flight);
+            let max_seen = Arc::clone(&max_seen);
+            handles.push(tokio::spawn(async move {
+                let _permit = permit;
+                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert!(
+            max_seen.load(Ordering::SeqCst) <= SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            "concurrent fan-out must not exceed SYNC_ALL_INCREMENTAL_CONCURRENCY"
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
     }
 }

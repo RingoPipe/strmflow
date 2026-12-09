@@ -1,5 +1,7 @@
 import { api } from '../../api';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   Modal,
   Switch,
@@ -61,7 +63,7 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
           }
         >
           <FormRow label="授权账号" required>
-            <select
+            <FieldSelect
               value={newDrive.account_id}
               onChange={(e) => setNewDrive({ ...newDrive, account_id: e.target.value })}
               className={selectCls}
@@ -73,13 +75,13 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
                   {a.name}
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow
             label="Webhook / 增量通知账号"
             tip="可选，指定推送监听与增量拉取专用账号"
           >
-            <select
+            <FieldSelect
               value={newDrive.watch_account_id}
               onChange={(e) => setNewDrive({ ...newDrive, watch_account_id: e.target.value })}
               className={selectCls}
@@ -91,10 +93,10 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
                   {a.name}
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
           <FormRow label="Drive ID" required tip="团队共享盘 ID 或个人盘填 root">
-            <input
+            <FieldInput
               value={newDrive.drive_id}
               onChange={(e) =>
                 setNewDrive({
@@ -107,14 +109,14 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
             />
           </FormRow>
           <FormRow label="显示名称" required>
-            <input
+            <FieldInput
               value={newDrive.drive_name}
               onChange={(e) => setNewDrive({ ...newDrive, drive_name: e.target.value })}
               className={inputCls}
             />
           </FormRow>
           <FormRow label="备注">
-            <input
+            <FieldInput
               value={newDrive.remark}
               onChange={(e) => setNewDrive({ ...newDrive, remark: e.target.value })}
               className={inputCls}
@@ -157,14 +159,14 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
           }
         >
           <FormRow label="SQLite 路径" required>
-            <input
+            <FieldInput
               value={importForm.sqlite_path}
               onChange={(e) => setImportForm({ ...importForm, sqlite_path: e.target.value })}
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
           <FormRow label="绑定账号" required>
-            <select
+            <FieldSelect
               value={importForm.account_id}
               onChange={(e) => setImportForm({ ...importForm, account_id: e.target.value })}
               className={selectCls}
@@ -174,7 +176,7 @@ export function DriveAddImportModals({ ctrl }: { ctrl: DriveTreeController }) {
                   {a.name}
                 </option>
               ))}
-            </select>
+            </FieldSelect>
           </FormRow>
         </Modal>
       )}
