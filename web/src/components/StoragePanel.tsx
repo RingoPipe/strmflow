@@ -298,14 +298,6 @@ export function StoragePanel({
         </Panel>
       )}
 
-      <UnsavedChangesBar
-        dirty={isDirty}
-        saving={saving}
-        onDiscard={reset}
-        onSave={saveSharedRegex}
-        saveLabel="保存规则"
-      />
-
       {tab === 'alist' && (
         <Panel noPad>
           <table className="w-full border-collapse">
@@ -474,6 +466,14 @@ export function StoragePanel({
           </table>
         </Panel>
       )}
+
+      <UnsavedChangesBar
+        dirty={isDirty}
+        saving={saving}
+        onDiscard={reset}
+        onSave={saveSharedRegex}
+        saveLabel="保存规则"
+      />
 
       {/* Rclone 编辑弹窗 */}
       {editRc && (
