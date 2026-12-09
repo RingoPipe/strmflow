@@ -1240,7 +1240,7 @@ pub fn validate_mount_sign_file_with_policy(
     }
 
     let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor_inner(trimmed, false)?;
-    if is_protected_system_path(&canon_ancestor) || is_protected_system_path(&resolved) {
+    if is_protected_system_path(&resolved) {
         bail!(
             "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
             ACCESS_DENIED_PREFIX,
@@ -8462,6 +8462,43 @@ mod tests {
             &outside_missing.to_string_lossy()
         )
         .is_ok());
+        // Missing sign_file directly under filesystem root or a non-existent top-level dir
+        // (e.g. unmounted Docker `/Media/.mount_ok` or Windows `X:\.mount_ok` whose nearest
+        // existing ancestor is `/` or `X:\`) must be allowed in unrestricted mode so downstream
+        // mount probes report dropped-mount (HTTP 400) instead of HTTP 403, while restricted mode,
+        // the root itself, and protected subtrees remain denied.
+        let fs_root = tmp.path().ancestors().last().unwrap();
+        let unmounted_top_level = fs_root
+            .join("strmflow_nonexistent_mount_dir_test")
+            .join(".mount_ok");
+        let root_direct_missing = fs_root.join(".strmflow_nonexistent_mount_ok");
+        for allowed_missing in [&unmounted_top_level, &root_direct_missing] {
+            let s = allowed_missing.to_string_lossy();
+            assert!(
+                validate_mount_sign_file_with_policy(&unrestricted, &s).is_ok(),
+                "unrestricted mode should allow missing sign_file under root: {}",
+                s
+            );
+            let err = validate_mount_sign_file_with_policy(&restricted, &s).unwrap_err();
+            assert!(
+                is_access_denied_error(&err.to_string()),
+                "restricted mode must deny '{}', got: {}",
+                s,
+                err
+            );
+        }
+        let err_root = validate_mount_sign_file_with_policy(
+            &unrestricted,
+            &fs_root.to_string_lossy(),
+        )
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err_root.to_string()),
+            "root path '{}' itself must remain denied, got: {}",
+            fs_root.display(),
+            err_root
+        );
+
         // Still blocks --data-dir and `..` traversal
         for bad in [
             data_db.to_string_lossy().to_string(),
@@ -8523,9 +8560,10 @@ mod tests {
                 );
             }
 
-            // Unrestricted mode must still deny trailing-slash symlinks to --data-dir, /etc/passwd, and dangling symlinks
+            // Unrestricted mode must still deny trailing-slash symlinks to --data-dir, /etc/passwd, /etc/<missing>, and dangling symlinks
             for case in [
                 "/etc/passwd".to_string(),
+                "/etc/strmflow_nonexistent_mount_ok".to_string(),
                 format!("{}/", escape_data.to_string_lossy()),
                 format!("{}/", dangling.to_string_lossy()),
             ] {
