@@ -1,5 +1,4 @@
 use crate::engine::SyncCoordinator;
-use crate::strm::safe_join_under_root;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -776,16 +775,13 @@ pub(super) fn ensure_tree_has_no_escaping_symlinks(
     Ok(())
 }
 
-pub(super) fn join_rel_path(base: &Path, rel: &str) -> Result<PathBuf> {
-    safe_join_under_root(base, rel)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::*;
     use super::*;
     use crate::db::Database;
     use crate::models::*;
+    use crate::path_utils::join_rel_path;
 
     #[test]
     fn test_protected_system_path_guard() {

@@ -1,0 +1,122 @@
+import { useState } from 'react';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
+import { useConfirm } from '../../hooks/useConfirm';
+
+function ConfirmHarness({
+  options,
+}: {
+  options: Parameters<ReturnType<typeof useConfirm>>[0];
+}) {
+  const confirm = useConfirm();
+  const [result, setResult] = useState<string>('idle');
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => {
+          void confirm(options).then((ok) => setResult(ok ? 'confirmed' : 'cancelled'));
+        }}
+      >
+        触发确认
+      </button>
+      <span data-testid="confirm-result">{result}</span>
+    </div>
+  );
+}
+
+describe('ConfirmModal and useConfirm', () => {
+  it('renders ConfirmModal with custom labels and invokes onConfirm / onCancel', async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    render(
+      <ConfirmModal
+        open
+        title="删除任务"
+        message="确认删除该同步任务？"
+        confirmLabel="永久删除"
+        cancelLabel="保留"
+        danger
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: '删除任务' })).toBeInTheDocument();
+    expect(screen.getByText('确认删除该同步任务？')).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole('button', { name: '永久删除' });
+    expect(confirmBtn).toHaveClass('bg-red-600');
+
+    await user.click(confirmBtn);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: '保留' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves true on confirm and false on cancel/Escape via ConfirmProvider + hooks/useConfirm', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <ConfirmProvider>
+        <ConfirmHarness
+          options={{
+            title: '清空缓存',
+            message: '确认清空所有缓存条目？',
+            confirmLabel: '确认清空',
+            cancelLabel: '取消',
+            danger: false,
+          }}
+        />
+      </ConfirmProvider>
+    );
+
+    const trigger = screen.getByRole('button', { name: '触发确认' });
+    await user.click(trigger);
+
+    expect(await screen.findByRole('heading', { name: '清空缓存' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认清空' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-result')).toHaveTextContent('confirmed');
+    });
+    expect(trigger).toHaveFocus();
+
+    // Open again and cancel via Escape
+    await user.click(trigger);
+    expect(await screen.findByRole('heading', { name: '清空缓存' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-result')).toHaveTextContent('cancelled');
+    });
+  });
+
+  it('supports string shorthand message in useConfirm', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfirmProvider>
+        <ConfirmHarness options="确认继续此操作？" />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: '触发确认' }));
+    expect(await screen.findByText('确认继续此操作？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-result')).toHaveTextContent('cancelled');
+    });
+  });
+
+  it('throws a clear error when useConfirm is called outside ConfirmProvider', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => render(<ConfirmHarness options="test" />)).toThrow(
+      'useConfirm must be used within a ConfirmProvider'
+    );
+    errorSpy.mockRestore();
+  });
+});
