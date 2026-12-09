@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   Clock,
@@ -11,29 +11,27 @@ import {
   Pause,
   Play,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import type {
   DashboardMediaResp,
   MediaActivityRecord,
-  PendingApprovalBatch,
   RealtimeLogEvent,
   SyncExecutionStats,
 } from '../types';
 import { api } from '../api';
+import { getErrorMessage } from '../utils/error';
 import { clearSseLogs, useSseLogs } from '../stores/sseLogStore';
 import {
   FilterSelect,
   Modal,
   Panel,
   SearchField,
+  TabPanel,
   Toolbar,
   UnderlineTabs,
-  btnDangerCls,
   btnGhostCls,
-  btnPrimaryCls,
   btnSecondaryCls,
   selectInlineCls,
   stickyActionTdCls,
@@ -232,7 +230,13 @@ function LiveLogsView() {
         }
       />
 
-      <div className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5">
+      <div
+        role="log"
+        aria-live={paused ? 'off' : 'polite'}
+        aria-relevant="additions"
+        aria-label="实时运行日志"
+        className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-lg border border-slate-800 bg-zinc-950 p-4 font-mono text-xs space-y-1.5"
+      >
         {filteredLogs.length === 0 ? (
           <div className="py-16 text-center text-zinc-400">暂无日志</div>
         ) : (
@@ -266,37 +270,26 @@ function LiveLogsView() {
 
 export function LogsCenterPanel({
   mode,
-  approvals,
-  onRefreshAll,
   notify,
 }: {
   mode: 'logs' | 'records';
-  approvals: PendingApprovalBatch[];
-  onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   if (mode === 'logs') {
     return <LiveLogsView />;
   }
-  return (
-    <ExecutionRecordsView
-      approvals={approvals}
-      onRefreshAll={onRefreshAll}
-      notify={notify}
-    />
-  );
+  return <ExecutionRecordsView notify={notify} />;
 }
 
 function ExecutionRecordsView({
-  approvals,
-  onRefreshAll,
   notify,
 }: {
-  approvals: PendingApprovalBatch[];
-  onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [recordTab, setRecordTab] = useState<'batches' | 'media'>('batches');
+  const recordsTabPrefix = useId();
+  const batchesPanelId = `${recordsTabPrefix}-panel-batches`;
+  const mediaPanelId = `${recordsTabPrefix}-panel-media`;
   const [history, setHistory] = useState<[string, SyncExecutionStats][]>([]);
   const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(null);
   const [onlyEffective, setOnlyEffective] = useState(true);
@@ -316,8 +309,8 @@ function ExecutionRecordsView({
       ]);
       setHistory(hist);
       if (media) setMediaData(media);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -435,11 +428,23 @@ function ExecutionRecordsView({
 
         {/* 标签页切换：执行批次 vs 媒体变更明细 */}
         <UnderlineTabs
+          ariaLabel="执行记录视图"
+          idPrefix={recordsTabPrefix}
           active={recordTab}
           onChange={setRecordTab}
           tabs={[
-            { key: 'batches', label: '执行批次记录', count: filteredHistory.length },
-            { key: 'media', label: '媒体增删明细', count: allMediaActivities.length },
+            {
+              key: 'batches',
+              label: '执行批次记录',
+              count: filteredHistory.length,
+              panelId: batchesPanelId,
+            },
+            {
+              key: 'media',
+              label: '媒体增删明细',
+              count: allMediaActivities.length,
+              panelId: mediaPanelId,
+            },
           ]}
           right={
             <button type="button" onClick={loadRecords} className={btnSecondaryCls}>
@@ -449,7 +454,11 @@ function ExecutionRecordsView({
         />
 
         {recordTab === 'batches' ? (
-          <div className="space-y-4">
+          <TabPanel
+            id={batchesPanelId}
+            labelledBy={`${recordsTabPrefix}-tab-batches`}
+            className="space-y-4 focus:outline-none"
+          >
             <Toolbar
               left={
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -642,10 +651,14 @@ function ExecutionRecordsView({
                 </table>
               </div>
             </Panel>
-          </div>
+          </TabPanel>
         ) : (
           /* Tab 2: 媒体增删明细 */
-          <div className="space-y-4">
+          <TabPanel
+            id={mediaPanelId}
+            labelledBy={`${recordsTabPrefix}-tab-media`}
+            className="space-y-4 focus:outline-none"
+          >
             <Toolbar
               left={
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -791,7 +804,7 @@ function ExecutionRecordsView({
                 )}
               </div>
             </Panel>
-          </div>
+          </TabPanel>
         )}
 
         {detail && (

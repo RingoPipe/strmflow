@@ -11,7 +11,6 @@ import {
   Radio,
   RefreshCw,
   Server,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
@@ -25,10 +24,10 @@ import type {
   MediaActivityRecord,
   ModuleTabKey,
   OverviewResp,
-  PendingApprovalBatch,
   SyncTask,
 } from '../types';
 import { api } from '../api';
+import { getErrorMessage } from '../utils/error';
 import {
   Panel,
   Skeleton,
@@ -196,7 +195,6 @@ export function DashboardPanel({
   config,
   drives,
   tasks,
-  approvals,
   onNavigate,
   onRefreshAll,
   notify,
@@ -205,7 +203,6 @@ export function DashboardPanel({
   config: AppConfig;
   drives: DriveRecord[];
   tasks: SyncTask[];
-  approvals: PendingApprovalBatch[];
   onNavigate: (tab: ModuleTabKey) => void;
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
@@ -239,8 +236,8 @@ export function DashboardPanel({
     setBusy(key);
     try {
       await fn();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }

@@ -168,7 +168,12 @@ async fn main() -> Result<()> {
         ));
     }
 
-    let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, cfg.google.qps_limit)?;
+    let gdrive = GoogleDriveHub::new_with_policy(
+        &cfg.google.proxy_url,
+        cfg.google.qps_limit,
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    )?;
     let dispatcher = IntegrationDispatcher::new_with_policy(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
@@ -200,9 +205,7 @@ async fn main() -> Result<()> {
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
-        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
-        )),
+        workflow_webhook_semaphore: coord.workflow_semaphore(),
         shutdown_rx: shutdown_rx.clone(),
     };
 

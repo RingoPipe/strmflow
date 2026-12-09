@@ -21,7 +21,6 @@ import type {
   DriveRecord,
   SyncTask,
   WorkflowDefinition,
-  WorkflowEdge,
   WorkflowNode,
   WorkflowNodeRun,
   WorkflowRunRecord,
@@ -45,6 +44,7 @@ import {
   textareaCls,
   useConfirm,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
@@ -235,9 +235,9 @@ export function WorkflowsPanel({
           setDraft(null);
           setRuns([]);
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (isAbortError(e)) return;
-        notify('error', e.message);
+        notify('error', getErrorMessage(e));
       }
     },
     [activeId, loadRuns, notify]
@@ -323,8 +323,8 @@ export function WorkflowsPanel({
         notify('success', `已创建工作流「${created.name}」`);
       }
       await loadWorkflows(created.id);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     }
   };
 
@@ -337,8 +337,8 @@ export function WorkflowsPanel({
       setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
       setDirty(false);
       notify('success', '工作流已保存');
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -362,8 +362,8 @@ export function WorkflowsPanel({
       setRightMode('runs');
       const list = await api.listWorkflows();
       setWorkflows(list);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setRunning(false);
       onTriggerJobPoll();
@@ -520,8 +520,8 @@ export function WorkflowsPanel({
         setRevealedTokens((prev) => ({ ...prev, [draft.id]: updated.webhook_token }));
       }
       notify('success', '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存');
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setRotatingToken(false);
     }

@@ -7,20 +7,16 @@ import {
   Wrench,
   Cloud,
   FolderPlus,
-  FolderSync,
   GitCompare,
   HardDrive,
   Loader2,
   RefreshCw,
-  Trash2,
   X,
 } from 'lucide-react';
 import {
   FilterSelect,
   SearchField,
   btnGhostCls,
-  btnSecondaryCls,
-  inputCls,
   selectInlineCls,
 } from '../UiPrimitives';
 import type { FilePaneController } from './hooks/useFilePaneState';
@@ -29,8 +25,6 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
   const {
     paneLabel,
     isActivePane,
-    compact,
-    selectedMediumId,
     setSelectedMediumId,
     activeMedium,
     listing,

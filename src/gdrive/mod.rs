@@ -23,8 +23,9 @@ pub use pool::{AccountCallGuard, PoolErrorKind};
 pub use tree::{PooledPullPlan, PooledPullResult, TimeShard};
 
 use crate::models::{AccountHealthSnapshot, GoogleAccount};
+use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use reqwest::{Client, Proxy};
 use rsa::pkcs1v15::SigningKey;
 use sha2::Sha256;
@@ -58,6 +59,7 @@ struct CachedSigningKey {
 struct HubInner {
     proxy_url: String,
     qps_limit: f64,
+    outbound_policy: Arc<RwLock<OutboundPolicy>>,
     account_slots: HashMap<String, Instant>,
     client: Client,
     transfer_client: Client,
@@ -70,6 +72,8 @@ struct HubInner {
     retry_backoff_override_ms: Option<u64>,
     #[cfg(test)]
     test_drive_api_base: Option<String>,
+    #[cfg(test)]
+    test_token_uri_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,13 +206,30 @@ struct CachedToken {
 
 
 impl GoogleDriveHub {
+    #[allow(dead_code)]
     pub fn new(proxy_url: &str, qps_limit: f64) -> Result<Self> {
-        let client = Self::build_http_client(proxy_url)?;
-        let transfer_client = Self::build_transfer_http_client(proxy_url)?;
+        Self::new_with_policy(proxy_url, qps_limit, false, &[])
+    }
+
+    pub fn new_with_policy(
+        proxy_url: &str,
+        qps_limit: f64,
+        block_private_outbound: bool,
+        allowlist: &[String],
+    ) -> Result<Self> {
+        let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(
+            block_private_outbound,
+            allowlist,
+        )));
+        let trimmed_proxy = proxy_url.trim();
+        let client = Self::build_http_client(trimmed_proxy, outbound_policy.clone())?;
+        let transfer_client =
+            Self::build_transfer_http_client(trimmed_proxy, outbound_policy.clone())?;
         Ok(Self {
             state: Arc::new(Mutex::new(HubInner {
-                proxy_url: proxy_url.to_string(),
+                proxy_url: trimmed_proxy.to_string(),
                 qps_limit: qps_limit.max(0.5),
+                outbound_policy,
                 account_slots: HashMap::new(),
                 client,
                 transfer_client,
@@ -221,6 +242,8 @@ impl GoogleDriveHub {
                 retry_backoff_override_ms: None,
                 #[cfg(test)]
                 test_drive_api_base: None,
+                #[cfg(test)]
+                test_token_uri_override: None,
             })),
         })
     }
@@ -228,6 +251,11 @@ impl GoogleDriveHub {
     #[cfg(test)]
     pub fn set_test_drive_api_base(&self, base_url: impl Into<String>) {
         self.state.lock().test_drive_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_token_uri_override(&self, token_uri: impl Into<String>) {
+        self.state.lock().test_token_uri_override = Some(token_uri.into());
     }
 
     #[cfg(test)]
@@ -241,15 +269,25 @@ impl GoogleDriveHub {
         );
     }
 
-    fn build_http_client(proxy_url: &str) -> Result<Client> {
+    fn build_http_client(
+        proxy_url: &str,
+        outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    ) -> Result<Client> {
+        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
         let mut builder = Client::builder()
             .gzip(true)
+            .redirect(build_redirect_policy(outbound_policy.clone()))
+            .dns_resolver(resolver)
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(256)
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Gzip)");
         let trimmed = proxy_url.trim();
         if !trimmed.is_empty() {
+            outbound_policy
+                .read()
+                .validate_proxy_url(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
             let proxy = Proxy::all(trimmed)
                 .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
             builder = builder.proxy(proxy);
@@ -257,8 +295,14 @@ impl GoogleDriveHub {
         Ok(builder.build()?)
     }
 
-    fn build_transfer_http_client(proxy_url: &str) -> Result<Client> {
+    fn build_transfer_http_client(
+        proxy_url: &str,
+        outbound_policy: Arc<RwLock<OutboundPolicy>>,
+    ) -> Result<Client> {
+        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
         let mut builder = Client::builder()
+            .redirect(build_redirect_policy(outbound_policy.clone()))
+            .dns_resolver(resolver)
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(120))
             .pool_idle_timeout(Duration::from_secs(90))
@@ -266,6 +310,10 @@ impl GoogleDriveHub {
             .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Streaming)");
         let trimmed = proxy_url.trim();
         if !trimmed.is_empty() {
+            outbound_policy
+                .read()
+                .validate_proxy_url(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
             let proxy = Proxy::all(trimmed)
                 .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
             builder = builder.proxy(proxy);
@@ -273,16 +321,46 @@ impl GoogleDriveHub {
         Ok(builder.build()?)
     }
 
-    pub fn reconfigure(&self, proxy_url: &str, qps_limit: f64) -> Result<()> {
-        let mut guard = self.state.lock();
-        guard.qps_limit = qps_limit.max(0.5);
-        if guard.proxy_url != proxy_url.trim() {
-            let new_client = Self::build_http_client(proxy_url)?;
-            let new_transfer_client = Self::build_transfer_http_client(proxy_url)?;
-            guard.client = new_client;
-            guard.transfer_client = new_transfer_client;
-            guard.proxy_url = proxy_url.trim().to_string();
+    pub fn reconfigure(
+        &self,
+        proxy_url: &str,
+        qps_limit: f64,
+        block_private_outbound: bool,
+        allowlist: &[String],
+    ) -> Result<()> {
+        let new_policy = OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
+        let trimmed = proxy_url.trim();
+        if !trimmed.is_empty() {
+            new_policy
+                .validate_proxy_url(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
         }
+
+        let mut guard = self.state.lock();
+        let prev_policy = {
+            let mut policy_guard = guard.outbound_policy.write();
+            std::mem::replace(&mut *policy_guard, new_policy)
+        };
+        if guard.proxy_url != trimmed {
+            let rebuilt = (|| -> Result<(Client, Client)> {
+                let client = Self::build_http_client(trimmed, guard.outbound_policy.clone())?;
+                let transfer_client =
+                    Self::build_transfer_http_client(trimmed, guard.outbound_policy.clone())?;
+                Ok((client, transfer_client))
+            })();
+            match rebuilt {
+                Ok((client, transfer_client)) => {
+                    guard.client = client;
+                    guard.transfer_client = transfer_client;
+                    guard.proxy_url = trimmed.to_string();
+                }
+                Err(err) => {
+                    *guard.outbound_policy.write() = prev_policy;
+                    return Err(err);
+                }
+            }
+        }
+        guard.qps_limit = qps_limit.max(0.5);
         Ok(())
     }
 
@@ -926,9 +1004,9 @@ mod tests {
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.email = "sa-sf-1@demo.iam.gserviceaccount.com".into();
         acc.sa_private_key = pem1;
-        acc.sa_token_uri = format!("{}/token", base_url);
 
         let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        hub.set_test_token_uri_override(format!("{}/token", base_url));
 
         // 1. Concurrent cache misses must deduplicate to a single OAuth POST
         let mut tasks = Vec::new();
@@ -1008,9 +1086,9 @@ mod tests {
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.email = "sa-err-retry@demo.iam.gserviceaccount.com".into();
         acc.sa_private_key = "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".into();
-        acc.sa_token_uri = format!("{}/token", base_url);
 
         let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        hub.set_test_token_uri_override(format!("{}/token", base_url));
         let err = hub
             .get_access_token(&acc, false)
             .await
@@ -1414,7 +1492,8 @@ mod tests {
 
         let base_url = spawn_axum_mock_server(router).await;
         let hub = GoogleDriveHub::new("", 100.0).unwrap();
-        let acc = make_sa_account_with_token_uri("sa-401", false, format!("{}/token", base_url));
+        hub.set_test_token_uri_override(format!("{}/token", base_url));
+        let acc = make_sa_account_with_token_uri("sa-401", false, String::new());
         let url = format!("{}/api/resource", base_url);
 
         // Seed stale token and verify GET refreshes on 401
@@ -2175,7 +2254,7 @@ mod tests {
         let mut acc = make_acc("sa-dl-refresh", true);
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.sa_private_key = pem;
-        acc.sa_token_uri = format!("http://{}/token", tok_addr);
+        acc.sa_token_uri = String::new();
 
         let payload: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 13) % 251) as u8).collect();
         let split_at = 24 * 1024usize;
@@ -2238,6 +2317,7 @@ mod tests {
 
         let hub = GoogleDriveHub::new("", 50.0).unwrap();
         hub.set_test_retry_backoff_ms(5);
+        hub.set_test_token_uri_override(format!("http://{}/token", tok_addr));
         hub.seed_test_access_token(&acc.id, "stale-tok");
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2303,7 +2383,7 @@ mod tests {
         let mut rw_acc = make_acc("sa-up-refresh", false);
         rw_acc.auth_type = GoogleAuthType::ServiceAccount;
         rw_acc.sa_private_key = pem;
-        rw_acc.sa_token_uri = format!("http://{}/token", tok_addr);
+        rw_acc.sa_token_uri = String::new();
 
         #[derive(Clone, Default)]
         struct RecoveryState {
@@ -2437,6 +2517,7 @@ mod tests {
 
         let hub = GoogleDriveHub::new("", 50.0).unwrap();
         hub.set_test_retry_backoff_ms(5);
+        hub.set_test_token_uri_override(format!("http://{}/token", tok_addr));
         hub.seed_test_access_token(&rw_acc.id, "stale-up-tok");
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2710,8 +2791,170 @@ mod tests {
 
         // 5. Dedicated transfer client survives reconfigure
         let _tc1 = hub.get_transfer_client();
-        hub.reconfigure("http://127.0.0.1:8888", 10.0).unwrap();
+        hub.reconfigure("http://127.0.0.1:8888", 10.0, false, &[])
+            .unwrap();
         let _tc2 = hub.get_transfer_client();
-        hub.reconfigure("", 10.0).unwrap();
+        hub.reconfigure("", 10.0, false, &[]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream_error_body() {
+        // 1. Direct validator checks
+        assert_eq!(
+            crate::models::validate_google_token_uri("").unwrap(),
+            "https://oauth2.googleapis.com/token"
+        );
+        assert_eq!(
+            crate::models::validate_google_token_uri("https://oauth2.googleapis.com/token")
+                .unwrap(),
+            "https://oauth2.googleapis.com/token"
+        );
+        assert_eq!(
+            crate::models::validate_google_token_uri("https://accounts.google.com/o/oauth2/token")
+                .unwrap(),
+            "https://accounts.google.com/o/oauth2/token"
+        );
+        for bad in [
+            "http://oauth2.googleapis.com/token",
+            "https://oauth2.googleapis.com/token?extra=1",
+            "https://oauth2.googleapis.com.evil.example/token",
+            "http://127.0.0.1:8080/token",
+            "https://127.0.0.1/token",
+            "http://10.0.0.1/token",
+            "http://192.168.1.10/token",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            assert!(
+                crate::models::validate_google_token_uri(bad).is_err(),
+                "expected token_uri to be rejected: {}",
+                bad
+            );
+        }
+
+        // 2. Runtime re-validation in get_access_token blocks persisted malicious sa_token_uri
+        // without touching the mock server.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let base_url = spawn_mock_http_server(move |_| {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            (
+                400,
+                r#"{"error":"invalid_grant","secret":"INTERNAL_METADATA_SECRET_LEAK_MARKER"}"#
+                    .to_string(),
+                0,
+            )
+        })
+        .await;
+
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        for disallowed_uri in [
+            format!("{}/token", base_url),
+            "http://10.0.0.5:8080/token".to_string(),
+            "http://169.254.169.254/latest/meta-data/".to_string(),
+            "http://metadata.google.internal/computeMetadata/v1/".to_string(),
+        ] {
+            let acc = make_sa_account_with_token_uri("sa-disallowed", true, disallowed_uri.clone());
+            let err = hub
+                .get_access_token(&acc, true)
+                .await
+                .expect_err("disallowed sa_token_uri must be rejected at runtime");
+            assert!(
+                err.to_string().contains("Disallowed Service Account token_uri"),
+                "unexpected error for {}: {}",
+                disallowed_uri,
+                err
+            );
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "disallowed sa_token_uri must never reach outbound HTTP server"
+        );
+
+        // 3. Upstream non-success response bodies must NOT be echoed in returned errors,
+        // while still preserving HTTP status and AuthDead classification.
+        hub.set_test_token_uri_override(format!("{}/token", base_url));
+        let valid_acc = make_sa_account_with_token_uri("sa-redact", true, String::new());
+        let err = hub
+            .get_access_token(&valid_acc, true)
+            .await
+            .expect_err("400 response must fail");
+        let err_msg = err.to_string();
+        assert!(
+            err_msg.contains("400"),
+            "error should retain HTTP status code, got: {}",
+            err_msg
+        );
+        assert!(
+            !err_msg.contains("INTERNAL_METADATA_SECRET_LEAK_MARKER"),
+            "raw upstream body must not be echoed in token error: {}",
+            err_msg
+        );
+        assert!(
+            !err_msg.contains("invalid_grant"),
+            "raw upstream JSON must not be echoed in token error: {}",
+            err_msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error(&err_msg),
+            PoolErrorKind::AuthDead,
+            "400 token refresh failure must still classify as AuthDead"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_gdrive_hub_enforces_outbound_policy_on_proxy_and_reconfigure() {
+        // Cloud metadata proxy is blocked unconditionally even in default mode
+        assert!(GoogleDriveHub::new_with_policy(
+            "http://169.254.169.254:80",
+            4.0,
+            false,
+            &[],
+        )
+        .is_err());
+        assert!(GoogleDriveHub::new_with_policy(
+            "http://metadata.google.internal:80",
+            4.0,
+            false,
+            &[],
+        )
+        .is_err());
+
+        // Loopback/private proxy is blocked in strict mode unless allowlisted
+        assert!(GoogleDriveHub::new_with_policy(
+            "http://127.0.0.1:7890",
+            4.0,
+            true,
+            &[],
+        )
+        .is_err());
+        assert!(GoogleDriveHub::new_with_policy(
+            "http://10.0.0.1:7890",
+            4.0,
+            true,
+            &[],
+        )
+        .is_err());
+        assert!(GoogleDriveHub::new_with_policy(
+            "http://10.0.0.1:7890",
+            4.0,
+            true,
+            &["10.0.0.1".to_string()],
+        )
+        .is_ok());
+
+        // reconfigure rejects disallowed proxy URLs without mutating existing state
+        let hub = GoogleDriveHub::new_with_policy("", 4.0, true, &[]).unwrap();
+        assert!(hub
+            .reconfigure("http://127.0.0.1:7890", 8.0, true, &[])
+            .is_err());
+        assert!(hub
+            .reconfigure("http://169.254.169.254:80", 8.0, false, &[])
+            .is_err());
+        assert!(hub
+            .reconfigure("http://192.168.1.5:7890", 8.0, true, &["192.168.1.5".to_string()])
+            .is_ok());
     }
 }

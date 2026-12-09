@@ -34,6 +34,7 @@ import {
   permsToScopeMode,
   type DriveScopeChoice,
 } from '../oauthScopeHelpers';
+import { getErrorMessage } from '../../../utils/error';
 
 interface EditingAccountState {
   id: string;
@@ -184,8 +185,8 @@ export function EditAccountModal({
       onClose();
       notify('success', '账号凭证已更新');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -225,8 +226,8 @@ export function EditAccountModal({
       setEditingAcc((prev) => ({ ...prev, reauthUrl: res.url }));
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '生成重新授权链接失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '生成重新授权链接失败'));
     } finally {
       setBusy('');
     }
@@ -246,8 +247,8 @@ export function EditAccountModal({
       onClose();
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '回调换取令牌失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '回调换取令牌失败'));
     } finally {
       setBusy('');
     }
@@ -279,8 +280,8 @@ export function EditAccountModal({
         notify('info', `共享盘角色调整完成：成功 ${okCnt}/${totalCnt}，详见下方逐盘结果`);
       }
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '调整共享盘角色失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '调整共享盘角色失败'));
     } finally {
       setBusy('');
     }

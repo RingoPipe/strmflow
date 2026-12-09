@@ -49,8 +49,6 @@ import type {
   RegexMappingRule,
   SaCleanupReport,
   SaCleanupReq,
-  SaProvisionRevokeReport,
-  SaProvisionRevokeReq,
   SaProvisionRunReport,
   SaProvisionRunReq,
   SyncExecutionStats,
@@ -269,8 +267,6 @@ export const api = {
       '/api/accounts/import-sa',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
-  listAccountHealth: (opts?: ApiRequestOptions) =>
-    req<AccountHealthSnapshot[]>('/api/accounts/health', { signal: opts?.signal }),
   resetAccountHealth: (id: string) =>
     req<{ ok: boolean }>(`/api/accounts/${id}/reset-health`, { method: 'POST' }),
 
@@ -361,11 +357,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  revokeSaProvision: (payload: SaProvisionRevokeReq) =>
-    req<SaProvisionRevokeReport>('/api/sa-provision/revoke', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
   listOrgGroups: (accountId: string, opts?: ApiRequestOptions) => {
     const qs = new URLSearchParams({ account_id: accountId });
     return req<OrgGroupBrief[]>(`/api/sa-provision/org-groups?${qs.toString()}`, {
@@ -433,8 +424,6 @@ export const api = {
       }
     );
   },
-  recalibrateDrive: (id: string) =>
-    req<DriveRecord>(`/api/drives/${id}/recalibrate`, { method: 'POST' }),
   runDriveIncremental: (id: string, dryRun = false) =>
     req<SyncExecutionStats[]>(`/api/drives/${id}/incremental?dry_run=${dryRun}`, {
       method: 'POST',
@@ -727,11 +716,6 @@ export const api = {
     return `/api/fm/raw?${sp.toString()}`;
   },
   fmSync: (payload: FmSyncSelectedReq) =>
-    req<FmSyncSelectedResp>('/api/fm/sync', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  fmGenerateStrm: (payload: FmSyncSelectedReq) =>
     req<FmSyncSelectedResp>('/api/fm/sync', {
       method: 'POST',
       body: JSON.stringify(payload),

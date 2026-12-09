@@ -11,6 +11,7 @@ import {
   selectCls,
 } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
+import { getErrorMessage } from '../../utils/error';
 
 export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
   const {
@@ -47,8 +48,8 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                 setShowAddModal(false);
                 notify('success', '已添加网盘');
                 await onRefreshAll();
-              } catch (e: any) {
-                notify('error', e.message);
+              } catch (e: unknown) {
+                notify('error', getErrorMessage(e));
               }
             }}
             className={btnPrimaryCls}
