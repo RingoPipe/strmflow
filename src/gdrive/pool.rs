@@ -94,6 +94,8 @@ impl GoogleDriveHub {
             || low.contains("invalid_client")
             || low.contains("token refresh failed (400")
             || low.contains("token refresh failed (401")
+            || low.contains("http 401")
+            || low.contains("(401")
         {
             return PoolErrorKind::AuthDead;
         }
@@ -127,6 +129,11 @@ impl GoogleDriveHub {
             || low.contains("timed out")
             || low.contains("timeout")
             || low.contains("connection")
+            || low.contains("interrupted")
+            || low.contains("unexpected eof")
+            || low.contains("incomplete")
+            || low.contains("reset by peer")
+            || low.contains("broken pipe")
         {
             return PoolErrorKind::Transient;
         }
@@ -301,7 +308,7 @@ impl GoogleDriveHub {
                     return Ok(val);
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = format!("{:#}", e);
                     let kind = Self::classify_error(&msg);
                     guard.mark_error();
                     self.record_pool_error(
