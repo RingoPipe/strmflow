@@ -3,6 +3,9 @@ import { Plus, Save, Send, Trash2 } from 'lucide-react';
 import type { AppConfig, OutboundWebhookConfig, WebhookFormat } from '../types';
 import { api } from '../api';
 import {
+  FieldInput,
+  FieldSelect,
+  FieldTextarea,
   FormRow,
   HeadersEditor,
   Modal,
@@ -75,8 +78,11 @@ export function NotifyPipelinesPanel({
     if (editWh.idx >= 0) list[editWh.idx] = editWh.item;
     else list.push(editWh.item);
     const next = { ...draft, outbound_webhooks: list };
-    setDraft(next);
     await onSaveConfig(next);
+    const cleanedList = list.map((item) =>
+      item.clear_secret ? { ...item, clear_secret: false } : item
+    );
+    setDraft({ ...draft, outbound_webhooks: cleanedList });
     setEditWh(null);
     notify('success', '下游 Webhook 已保存');
   };
@@ -156,16 +162,17 @@ export function NotifyPipelinesPanel({
                 />
               </div>
             </FormRow>
-            <FormRow label="Bot Token" required>
+            <FormRow label="Bot Token" tip="已保存的密钥不会回显，留空保存将保留原值">
               <SecretInput
                 value={draft.telegram.bot_token}
                 onChange={(v) =>
                   setDraft({ ...draft, telegram: { ...draft.telegram, bot_token: v } })
                 }
+                placeholder="留空保持不变"
               />
             </FormRow>
             <FormRow label="Chat ID" required>
-              <input
+              <FieldInput
                 value={draft.telegram.chat_id}
                 onChange={(e) =>
                   setDraft({ ...draft, telegram: { ...draft.telegram, chat_id: e.target.value } })
@@ -175,7 +182,7 @@ export function NotifyPipelinesPanel({
               />
             </FormRow>
             <FormRow label="用户白名单 ID" tip="逗号分隔">
-              <input
+              <FieldInput
                 value={draft.telegram.user_whitelist}
                 onChange={(e) =>
                   setDraft({
@@ -199,7 +206,7 @@ export function NotifyPipelinesPanel({
                 />
               </div>
             </FormRow>
-            <FormRow label="推送事件">
+            <FormRow label="推送事件" group>
               <div className="flex flex-wrap gap-5 pt-1">
                 <Switch
                   checked={draft.telegram.notify_realtime_strm}
@@ -244,7 +251,7 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
             <FormRow label="屏蔽词过滤" tip="分号分隔，支持正则表达式">
-              <input
+              <FieldInput
                 value={draft.telegram.filter_words}
                 onChange={(e) =>
                   setDraft({
@@ -273,7 +280,7 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
             <FormRow label="接入模式">
-              <select
+              <FieldSelect
                 value={draft.wechat.mode}
                 onChange={(e) =>
                   setDraft({ ...draft, wechat: { ...draft.wechat, mode: e.target.value } })
@@ -282,12 +289,12 @@ export function NotifyPipelinesPanel({
               >
                 <option value="app">自建应用 (CorpID + Secret + AgentId)</option>
                 <option value="webhook_bot">群机器人 (Webhook Key)</option>
-              </select>
+              </FieldSelect>
             </FormRow>
             {draft.wechat.mode !== 'webhook_bot' ? (
               <>
                 <FormRow label="CorpID" required>
-                  <input
+                  <FieldInput
                     value={draft.wechat.corpid}
                     onChange={(e) =>
                       setDraft({ ...draft, wechat: { ...draft.wechat, corpid: e.target.value } })
@@ -295,16 +302,17 @@ export function NotifyPipelinesPanel({
                     className={`${inputCls} font-mono text-xs`}
                   />
                 </FormRow>
-                <FormRow label="AppSecret" required>
+                <FormRow label="AppSecret" tip="已保存的密钥不会回显，留空保存将保留原值">
                   <SecretInput
                     value={draft.wechat.appsecret}
                     onChange={(v) =>
                       setDraft({ ...draft, wechat: { ...draft.wechat, appsecret: v } })
                     }
+                    placeholder="留空保持不变"
                   />
                 </FormRow>
                 <FormRow label="AgentId" required>
-                  <input
+                  <FieldInput
                     value={draft.wechat.agentid}
                     onChange={(e) =>
                       setDraft({ ...draft, wechat: { ...draft.wechat, agentid: e.target.value } })
@@ -313,7 +321,7 @@ export function NotifyPipelinesPanel({
                   />
                 </FormRow>
                 <FormRow label="接收成员">
-                  <input
+                  <FieldInput
                     value={draft.wechat.touser}
                     onChange={(e) =>
                       setDraft({ ...draft, wechat: { ...draft.wechat, touser: e.target.value } })
@@ -323,7 +331,7 @@ export function NotifyPipelinesPanel({
                   />
                 </FormRow>
                 <FormRow label="API 代理地址">
-                  <input
+                  <FieldInput
                     value={draft.wechat.proxy_url}
                     onChange={(e) =>
                       setDraft({
@@ -336,16 +344,17 @@ export function NotifyPipelinesPanel({
                 </FormRow>
               </>
             ) : (
-              <FormRow label="Webhook Key" required>
+              <FormRow label="Webhook Key" tip="已保存的密钥不会回显，留空保存将保留原值">
                 <SecretInput
                   value={draft.wechat.bot_webhook_key}
                   onChange={(v) =>
                     setDraft({ ...draft, wechat: { ...draft.wechat, bot_webhook_key: v } })
                   }
+                  placeholder="留空保持不变"
                 />
               </FormRow>
             )}
-            <FormRow label="推送事件">
+            <FormRow label="推送事件" group>
               <div className="flex flex-wrap gap-5 pt-1">
                 <Switch
                   checked={draft.wechat.notify_realtime_strm}
@@ -384,7 +393,7 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
             <FormRow label="屏蔽词过滤">
-              <input
+              <FieldInput
                 value={draft.wechat.filter_words}
                 onChange={(e) =>
                   setDraft({ ...draft, wechat: { ...draft.wechat, filter_words: e.target.value } })
@@ -413,7 +422,7 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
             <FormRow label="名称">
-              <input
+              <FieldInput
                 value={draft.custom_notify.name}
                 onChange={(e) =>
                   setDraft({
@@ -425,7 +434,7 @@ export function NotifyPipelinesPanel({
               />
             </FormRow>
             <FormRow label="请求方法">
-              <select
+              <FieldSelect
                 value={draft.custom_notify.method}
                 onChange={(e) =>
                   setDraft({
@@ -437,10 +446,10 @@ export function NotifyPipelinesPanel({
               >
                 <option value="POST">POST</option>
                 <option value="GET">GET</option>
-              </select>
+              </FieldSelect>
             </FormRow>
             <FormRow label="请求 URL" required>
-              <input
+              <FieldInput
                 value={draft.custom_notify.url}
                 onChange={(e) =>
                   setDraft({
@@ -451,7 +460,11 @@ export function NotifyPipelinesPanel({
                 className={`${inputCls} font-mono text-xs`}
               />
             </FormRow>
-            <FormRow label="请求头">
+            <FormRow
+              label="请求头"
+              tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值；删除整行可移除"
+              group
+            >
               <HeadersEditor
                 headers={draft.custom_notify.headers}
                 onChange={(h) =>
@@ -464,7 +477,7 @@ export function NotifyPipelinesPanel({
             </FormRow>
             {draft.custom_notify.method !== 'GET' && (
               <FormRow label="Body 模板" tip="可用占位符: {{title}}, {{content}}">
-                <textarea
+                <FieldTextarea
                   rows={4}
                   value={draft.custom_notify.body_template}
                   onChange={(e) =>
@@ -510,6 +523,7 @@ export function NotifyPipelinesPanel({
                     <td className={tableTdCls}>
                       <Switch
                         checked={wh.enabled}
+                        ariaLabel={`启用 Webhook ${wh.name}`}
                         onChange={async (v) => {
                           const list = [...draft.outbound_webhooks];
                           list[idx] = { ...wh, enabled: v };
@@ -536,6 +550,7 @@ export function NotifyPipelinesPanel({
                         </button>
                         <button
                           type="button"
+                          aria-label={`删除 Webhook ${wh.name}`}
                           onClick={async () => {
                             const next = {
                               ...draft,
@@ -573,7 +588,7 @@ export function NotifyPipelinesPanel({
           }
         >
           <FormRow label="名称" required>
-            <input
+            <FieldInput
               value={editWh.item.name}
               onChange={(e) =>
                 setEditWh({ ...editWh, item: { ...editWh.item, name: e.target.value } })
@@ -582,7 +597,7 @@ export function NotifyPipelinesPanel({
             />
           </FormRow>
           <FormRow label="接收 URL" required>
-            <input
+            <FieldInput
               value={editWh.item.url}
               onChange={(e) =>
                 setEditWh({ ...editWh, item: { ...editWh.item, url: e.target.value } })
@@ -591,7 +606,7 @@ export function NotifyPipelinesPanel({
             />
           </FormRow>
           <FormRow label="报文格式">
-            <select
+            <FieldSelect
               value={editWh.item.format}
               onChange={(e) =>
                 setEditWh({
@@ -604,16 +619,59 @@ export function NotifyPipelinesPanel({
               <option value="native_json">标准批量 JSON (HMAC 签名)</option>
               <option value="clouddrive2_compat">CloudDrive2 0.9.8 兼容格式</option>
               <option value="custom_template">自定义 Body 模板</option>
-            </select>
+            </FieldSelect>
           </FormRow>
-          <FormRow label="签名密钥">
-            <SecretInput
-              value={editWh.item.secret}
-              onChange={(v) => setEditWh({ ...editWh, item: { ...editWh.item, secret: v } })}
-            />
+          <FormRow
+            label="签名密钥"
+            tip={
+              editWh.idx >= 0
+                ? '已保存的密钥不会回显，留空保存将保留原值；如需关闭 HMAC 签名请点击右侧清除按钮'
+                : '可选，填写后发送请求将附带 HMAC 签名'
+            }
+          >
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1">
+                <SecretInput
+                  value={editWh.item.secret}
+                  onChange={(v) =>
+                    setEditWh({
+                      ...editWh,
+                      item: { ...editWh.item, secret: v, clear_secret: false },
+                    })
+                  }
+                  placeholder={
+                    editWh.item.clear_secret
+                      ? '保存后将清除密钥并关闭 HMAC 签名'
+                      : editWh.idx >= 0
+                        ? '留空保持不变'
+                        : '可选，用于 HMAC 签名'
+                  }
+                />
+              </div>
+              {editWh.idx >= 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditWh({
+                      ...editWh,
+                      item: {
+                        ...editWh.item,
+                        secret: '',
+                        clear_secret: !editWh.item.clear_secret,
+                      },
+                    })
+                  }
+                  className={`${
+                    editWh.item.clear_secret ? btnDangerCls : btnSecondaryCls
+                  } whitespace-nowrap`}
+                >
+                  {editWh.item.clear_secret ? '取消清除' : '清除密钥'}
+                </button>
+              )}
+            </div>
           </FormRow>
           <FormRow label="超时 (秒)">
-            <input
+            <FieldInput
               type="number"
               value={editWh.item.timeout_seconds}
               onChange={(e) =>
@@ -625,7 +683,7 @@ export function NotifyPipelinesPanel({
               className={`${inputCls} font-mono text-xs w-32`}
             />
           </FormRow>
-          <FormRow label="行为选项">
+          <FormRow label="行为选项" group>
             <div className="flex flex-wrap gap-5 pt-1">
               <Switch
                 checked={editWh.item.notify_unmatched}
@@ -669,7 +727,7 @@ export function NotifyPipelinesPanel({
                     </button>
                   ))}
                 </div>
-                <textarea
+                <FieldTextarea
                   rows={4}
                   value={editWh.item.custom_body_template}
                   onChange={(e) =>
@@ -683,13 +741,17 @@ export function NotifyPipelinesPanel({
               </div>
             </FormRow>
           )}
-          <FormRow label="自定义请求头">
+          <FormRow
+            label="自定义请求头"
+            tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值"
+            group
+          >
             <HeadersEditor
               headers={editWh.item.headers || {}}
               onChange={(h) => setEditWh({ ...editWh, item: { ...editWh.item, headers: h } })}
             />
           </FormRow>
-          <FormRow label="正则路径替换">
+          <FormRow label="正则路径替换" group>
             <RegexRulesEditor
               rules={editWh.item.regex_mappings || []}
               onChange={(next) =>
@@ -698,7 +760,7 @@ export function NotifyPipelinesPanel({
               showTester={false}
             />
           </FormRow>
-          <FormRow label="前缀替换">
+          <FormRow label="前缀替换" group>
             <PathRulesEditor
               rules={editWh.item.path_mappings}
               onChange={(next) =>
@@ -706,7 +768,7 @@ export function NotifyPipelinesPanel({
               }
             />
           </FormRow>
-          <FormRow label="模拟推送测试">
+          <FormRow label="模拟推送测试" group>
             <div className="flex gap-1.5">
               <select
                 value={testAction}

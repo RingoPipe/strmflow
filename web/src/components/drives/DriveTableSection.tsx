@@ -54,7 +54,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
   return (
         <div className="space-y-3">
           {(driveActiveJobs.length > 0 || Object.keys(pendingJobs).length > 0) && (
-            <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-3.5 space-y-2.5">
+            <div className="rounded-xl border border-blue-200/85 dark:border-blue-900/70 bg-blue-50/65 dark:bg-blue-950/30 p-3.5 space-y-2.5 animate-tab-enter">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 font-semibold text-blue-900 dark:text-blue-200">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
@@ -88,10 +88,10 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                   return (
                     <div
                       key={job.id}
-                      className={`rounded-md border bg-white dark:bg-zinc-900/90 p-2.5 space-y-1.5 ${
+                      className={`rounded-lg border surface-card p-3 space-y-2 transition-colors duration-150 ${
                         isPaused
                           ? 'border-amber-300/90 dark:border-amber-700/80'
-                          : 'border-blue-200/80 dark:border-blue-800/70'
+                          : 'border-blue-200/85 dark:border-blue-800/70'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">

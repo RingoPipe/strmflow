@@ -6,6 +6,7 @@ mod gdrive;
 mod integrations;
 mod metadata;
 mod models;
+mod outbound;
 mod strm;
 mod workflow;
 
@@ -65,17 +66,26 @@ async fn main() -> Result<()> {
     let cfg = db.load_config()?;
 
     let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, cfg.google.qps_limit)?;
-    let dispatcher = IntegrationDispatcher::new()?;
+    let dispatcher = IntegrationDispatcher::new_with_policy(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    )?;
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     spawn_background_schedulers(coord.clone());
 
     let api_state = ApiState {
-        coord,
+        coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         import_root,
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
     };
 
     let app = build_router(api_state).layer(CompressionLayer::new());
@@ -92,6 +102,7 @@ async fn main() -> Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    coord.shutdown_log_writer().await;
     Ok(())
 }
 

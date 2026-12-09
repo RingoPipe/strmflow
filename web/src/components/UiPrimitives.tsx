@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, forwardRef, useContext, useId, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Check,
@@ -8,6 +8,7 @@ import {
   HelpCircle,
   Play,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -15,41 +16,41 @@ import type { PathRule, RegexMappingRule } from '../types';
 import { api } from '../api';
 
 export const inputCls =
-  'w-full h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all';
+  'w-full h-9 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const textareaCls =
-  'w-full rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-3 text-[13.5px] leading-relaxed text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all';
+  'w-full rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 p-3 text-[13.5px] leading-relaxed text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const selectCls =
-  'w-full h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all';
+  'w-full h-9 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const selectInlineCls =
-  'h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none transition-all shrink-0';
+  'h-9 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150 shrink-0';
 
 export const btnPrimaryCls =
-  'inline-flex items-center justify-center gap-1.5 h-9 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 text-[13px] leading-none font-medium text-white shadow-sm transition-colors shrink-0';
+  'inline-flex items-center justify-center gap-1.5 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-blue-600/15 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0';
 
 export const btnSecondaryCls =
-  'inline-flex items-center justify-center gap-1.5 h-9 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 text-[13px] leading-none font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+  'inline-flex items-center justify-center gap-1.5 h-9 rounded-lg border border-slate-200/95 dark:border-zinc-700/90 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/90 hover:border-slate-300 dark:hover:border-zinc-600 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-slate-700 dark:text-zinc-200 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0';
 
 // Crisp bordered mini-button for table row actions so actions never bleed into text
 export const btnGhostCls =
-  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-slate-200 dark:border-zinc-700/80 bg-slate-50/80 dark:bg-zinc-800/70 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800 dark:hover:text-blue-400 disabled:opacity-40 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/75 dark:bg-zinc-800/65 hover:bg-blue-50/90 hover:border-blue-200/90 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800/80 dark:hover:text-blue-400 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const btnDangerCls =
-  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/70 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 transition-colors shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const tableThCls =
-  'px-4 py-3 text-left text-xs font-semibold text-slate-500 dark:text-zinc-400 bg-slate-50/90 dark:bg-zinc-900/90 border-b border-slate-200 dark:border-zinc-800 whitespace-nowrap';
+  'px-4 py-3 text-left text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50/85 dark:bg-zinc-900/95 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap';
 
 export const tableTdCls =
-  'px-4 py-3.5 text-[13.5px] leading-snug text-slate-800 dark:text-zinc-200 border-b border-slate-100 dark:border-zinc-800/70 align-middle';
+  'px-4 py-3.5 text-[13.5px] leading-snug text-slate-800 dark:text-zinc-200 border-b border-slate-100/90 dark:border-zinc-800/60 align-middle tabular-nums';
 
 export const stickyActionThCls =
-  'px-4 py-3 text-right text-xs font-semibold text-slate-500 dark:text-zinc-400 bg-slate-50/90 dark:bg-zinc-900/90 border-b border-slate-200 dark:border-zinc-800 whitespace-nowrap sticky right-0 z-10';
+  'px-4 py-3 text-right text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-900 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.12)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
 
 export const stickyActionTdCls =
-  'px-4 py-3.5 text-right border-b border-slate-100 dark:border-zinc-800/70 align-middle whitespace-nowrap sticky right-0 bg-white dark:bg-zinc-900 group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 transition-colors';
+  'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-white dark:bg-[#121216] group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
 
 export function Toolbar({
   left,
@@ -85,23 +86,31 @@ export function Panel({
 }) {
   return (
     <div
-      className={`w-full rounded-lg border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-sm ${className}`}
+      className={`w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`}
     >
       {(title || right) && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 ${
-            collapsed ? '' : 'border-b border-slate-200/80 dark:border-zinc-800'
+          className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 ${
+            collapsed ? '' : 'border-b border-slate-200/75 dark:border-zinc-800/85'
           }`}
         >
           {title && (
-            <div className="text-sm font-semibold leading-snug text-slate-800 dark:text-zinc-100">
+            <div className="text-[13.5px] font-semibold leading-snug tracking-tight text-slate-800 dark:text-zinc-100">
               {title}
             </div>
           )}
-          {right && <div className="flex items-center gap-2">{right}</div>}
+          {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
         </div>
       )}
-      {!collapsed && <div className={noPad ? '' : 'p-5'}>{children}</div>}
+      {!collapsed && (
+        <div
+          className={
+            noPad ? `overflow-hidden ${title || right ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5'
+          }
+        >
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -118,8 +127,8 @@ export function UnderlineTabs<T extends string>({
   right?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-zinc-800">
-      <div className="flex flex-wrap items-center gap-6">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 dark:border-zinc-800/90">
+      <div className="flex flex-wrap items-center gap-5">
         {tabs.map((t) => {
           const isAct = active === t.key;
           return (
@@ -127,27 +136,31 @@ export function UnderlineTabs<T extends string>({
               key={t.key}
               type="button"
               onClick={() => onChange(t.key)}
-              className={`relative pb-2.5 pt-1 text-[13px] font-medium transition-colors flex items-center gap-1.5 ${
+              className={`relative pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 isAct
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <span>{t.label}</span>
               {t.count !== undefined && (
                 <span
-                  className={`rounded-full px-1.5 py-0 text-[11px] font-mono ${
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                     isAct
                       ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-300'
-                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400'
+                      : 'bg-slate-100 dark:bg-zinc-800/90 text-slate-500 dark:text-zinc-400'
                   }`}
                 >
                   {t.count}
                 </span>
               )}
-              {isAct && (
-                <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400 rounded-full" />
-              )}
+              <span
+                className={`absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-200 ${
+                  isAct
+                    ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-x-100'
+                    : 'bg-transparent opacity-0 scale-x-75'
+                }`}
+              />
             </button>
           );
         })}
@@ -160,11 +173,161 @@ export function UnderlineTabs<T extends string>({
 export function Tooltip({ text }: { text: string }) {
   return (
     <span className="group relative inline-flex items-center align-middle ml-1">
-      <HelpCircle className="h-3.5 w-3.5 text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-help" />
-      <span className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 transition-opacity z-50 absolute left-5 top-1/2 -translate-y-1/2 w-64 rounded-md bg-slate-800 dark:bg-zinc-800 border border-slate-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-lg leading-relaxed">
+      <HelpCircle className="h-3.5 w-3.5 text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-help transition-colors duration-150" />
+      <span className="pointer-events-none invisible opacity-0 -translate-x-1 group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 z-50 absolute left-5 top-1/2 -translate-y-1/2 w-64 rounded-lg bg-slate-900/95 dark:bg-zinc-800/95 border border-slate-700/80 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-popover leading-relaxed">
         {text}
       </span>
     </span>
+  );
+}
+
+export interface FormFieldContextValue {
+  controlId: string;
+  labelId: string;
+  hintId?: string;
+  required?: boolean;
+  group?: boolean;
+}
+
+export const FormFieldContext = createContext<FormFieldContextValue | null>(null);
+
+export function useFormField(): FormFieldContextValue | null {
+  return useContext(FormFieldContext);
+}
+
+export const FieldInput = forwardRef<
+  HTMLInputElement,
+  React.InputHTMLAttributes<HTMLInputElement>
+>(function FieldInput({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+  return (
+    <input
+      ref={ref}
+      id={resolvedId}
+      aria-describedby={resolvedDescribedBy}
+      aria-required={resolvedRequired}
+      className={className ?? inputCls}
+      {...rest}
+    />
+  );
+});
+
+export const FieldSelect = forwardRef<
+  HTMLSelectElement,
+  React.SelectHTMLAttributes<HTMLSelectElement>
+>(function FieldSelect({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+  return (
+    <select
+      ref={ref}
+      id={resolvedId}
+      aria-describedby={resolvedDescribedBy}
+      aria-required={resolvedRequired}
+      className={className ?? selectCls}
+      {...rest}
+    />
+  );
+});
+
+export const FieldTextarea = forwardRef<
+  HTMLTextAreaElement,
+  React.TextareaHTMLAttributes<HTMLTextAreaElement>
+>(function FieldTextarea({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+  return (
+    <textarea
+      ref={ref}
+      id={resolvedId}
+      aria-describedby={resolvedDescribedBy}
+      aria-required={resolvedRequired}
+      className={className ?? textareaCls}
+      {...rest}
+    />
+  );
+});
+
+export interface FilterSelectProps
+  extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'aria-label'> {
+  label: string;
+}
+
+export function FilterSelect({
+  label,
+  className = selectInlineCls,
+  children,
+  ...rest
+}: FilterSelectProps) {
+  return (
+    <select aria-label={label} className={className} {...rest}>
+      {children}
+    </select>
+  );
+}
+
+export interface SearchFieldProps {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+  placeholder?: string;
+  className?: string;
+  inputClassName?: string;
+  clearLabel?: string;
+  onClear?: () => void;
+}
+
+export function SearchField({
+  value,
+  onChange,
+  label,
+  placeholder,
+  className = 'w-56',
+  inputClassName,
+  clearLabel = '清空搜索',
+  onClear,
+}: SearchFieldProps) {
+  return (
+    <div className={`relative ${className}`}>
+      <Search
+        aria-hidden="true"
+        className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+      />
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-7' : ''}`}
+      />
+      {value && (
+        <button
+          type="button"
+          aria-label={clearLabel}
+          title={clearLabel}
+          onClick={() => {
+            if (onClear) {
+              onClear();
+            } else {
+              onChange('');
+            }
+          }}
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -174,6 +337,7 @@ export function FormRow({
   tip,
   extra,
   fullWidth = false,
+  group = false,
   children,
 }: {
   label: string;
@@ -181,39 +345,123 @@ export function FormRow({
   tip?: string;
   extra?: React.ReactNode;
   fullWidth?: boolean;
+  group?: boolean;
   children: React.ReactNode;
 }) {
+  const baseId = useId();
+  const controlId = `${baseId}-control`;
+  const labelId = `${baseId}-label`;
+  const hintId = extra ? `${baseId}-hint` : undefined;
+  const ctxValue: FormFieldContextValue = {
+    controlId,
+    labelId,
+    hintId,
+    required,
+    group,
+  };
+
+  if (group) {
+    return (
+      <FormFieldContext.Provider value={ctxValue}>
+        <fieldset
+          aria-describedby={hintId}
+          className="min-w-0 border-0 p-0 m-0"
+        >
+          <legend id={labelId} className="sr-only">
+            {label}
+          </legend>
+          <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
+            <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
+              <span aria-hidden="true">{label}</span>
+              {required && (
+                <span className="text-red-500 ml-0.5" aria-hidden="true">
+                  *
+                </span>
+              )}
+              {tip && <Tooltip text={tip} />}
+            </div>
+            <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
+              {children}
+              {extra && (
+                <div id={hintId} className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                  {extra}
+                </div>
+              )}
+            </div>
+          </div>
+        </fieldset>
+      </FormFieldContext.Provider>
+    );
+  }
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
-      <label className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
-        <span>{label}</span>
-        {required && <span className="text-red-500 ml-0.5">*</span>}
-        {tip && <Tooltip text={tip} />}
-      </label>
-      <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
-        {children}
-        {extra && (
-          <div className="mt-1 text-xs text-slate-500 dark:text-zinc-400">{extra}</div>
-        )}
+    <FormFieldContext.Provider value={ctxValue}>
+      <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
+        <label
+          id={labelId}
+          htmlFor={controlId}
+          className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center"
+        >
+          <span>{label}</span>
+          {required && (
+            <span className="text-red-500 ml-0.5" aria-hidden="true">
+              *
+            </span>
+          )}
+          {tip && <Tooltip text={tip} />}
+        </label>
+        <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
+          {children}
+          {extra && (
+            <div id={hintId} className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+              {extra}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </FormFieldContext.Provider>
   );
 }
 
-export function StatusDot({ on, label }: { on: boolean; label?: string }) {
+export function StatusDot({
+  on,
+  label,
+  pulse = false,
+}: {
+  on: boolean;
+  label?: string;
+  pulse?: boolean;
+}) {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs leading-none">
-      <span
-        className={`h-2 w-2 rounded-full shrink-0 ${
-          on ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-600'
-        }`}
-      />
+      <span className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center">
+        {on && pulse && (
+          <span
+            aria-hidden="true"
+            className="status-pulse-ring absolute inset-0 rounded-full bg-emerald-500/60"
+          />
+        )}
+        <span
+          className={`relative h-2 w-2 rounded-full transition-colors duration-200 ${
+            on ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-600'
+          }`}
+        />
+      </span>
       {label && (
-        <span className={on ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400'}>
+        <span className={on ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}>
           {label}
         </span>
       )}
     </span>
+  );
+}
+
+export function Skeleton({ className = '' }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`skeleton-shimmer rounded-md ${className}`}
+    />
   );
 }
 
@@ -239,26 +487,38 @@ export function SecretInput({
   value,
   onChange,
   placeholder,
+  id,
+  ariaLabel,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
+  id?: string;
+  ariaLabel?: string;
 }) {
   const [visible, setVisible] = useState(false);
   const [copied, setCopied] = useState(false);
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
   return (
     <div className="relative flex items-center">
       <input
+        id={resolvedId}
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
+        aria-label={ariaLabel}
+        aria-describedby={field?.hintId}
+        aria-required={field && !field.group && field.required ? true : undefined}
         className={`${inputCls} pr-20 font-mono text-xs`}
       />
       <div className="absolute right-1 flex items-center gap-0.5">
         <button
           type="button"
           title={visible ? '隐藏' : '显示'}
+          aria-label={visible ? '隐藏' : '显示'}
+          aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
           className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
         >
@@ -268,6 +528,7 @@ export function SecretInput({
           <button
             type="button"
             title="复制"
+            aria-label="复制"
             onClick={() => {
               navigator.clipboard.writeText(value);
               setCopied(true);
@@ -286,6 +547,7 @@ export function SecretInput({
           <button
             type="button"
             title="清空"
+            aria-label="清空"
             onClick={() => onChange('')}
             className="rounded p-1 text-slate-400 hover:text-red-500"
           >
@@ -301,34 +563,57 @@ export function Switch({
   checked,
   onChange,
   label,
+  ariaLabel,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
+  ariaLabel?: string;
 }) {
+  const field = useFormField();
+  const localLabelId = useId();
+  const bindRowControl = Boolean(field && !field.group && !ariaLabel);
+  const labelledBy = ariaLabel
+    ? undefined
+    : bindRowControl && label
+    ? `${field!.labelId} ${localLabelId}`
+    : label
+    ? localLabelId
+    : bindRowControl
+    ? field!.labelId
+    : undefined;
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button
         type="button"
         role="switch"
+        id={bindRowControl ? field!.controlId : undefined}
         aria-checked={checked}
+        aria-label={ariaLabel}
+        aria-labelledby={labelledBy}
+        aria-describedby={bindRowControl ? field!.hintId : undefined}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors ${
+        className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 ${
           checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'
         }`}
       >
         <span
-          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
             checked ? 'translate-x-4' : 'translate-x-0'
           }`}
         />
       </button>
-      {label && <span className="text-[13px] text-slate-700 dark:text-zinc-300">{label}</span>}
+      {label && (
+        <span id={localLabelId} className="text-[13px] text-slate-700 dark:text-zinc-300">
+          {label}
+        </span>
+      )}
     </label>
   );
 }
 
 export function Modal({
+  open = true,
   title,
   widthCls = 'max-w-3xl',
   onClose,
@@ -336,6 +621,7 @@ export function Modal({
   footer,
   children,
 }: {
+  open?: boolean;
   title: string;
   widthCls?: string;
   onClose: () => void;
@@ -345,13 +631,13 @@ export function Modal({
 }) {
   return (
     <Dialog.Root
-      open
+      open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) onClose();
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px] p-4">
+        <Dialog.Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
           <Dialog.Content
             aria-modal="true"
             aria-describedby={undefined}
@@ -363,17 +649,19 @@ export function Modal({
               event.preventDefault();
               onClose();
             }}
-            className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden focus:outline-none`}
+            className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out`}
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
               <Dialog.Title asChild>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{title}</h3>
+                <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+                  {title}
+                </h3>
               </Dialog.Title>
               <Dialog.Close asChild>
                 <button
                   type="button"
                   aria-label={closeLabel}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -381,7 +669,7 @@ export function Modal({
             </div>
             <div className="flex-1 overflow-y-auto p-5">{children}</div>
             {footer && (
-              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900">
+              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-slate-50/75 dark:bg-zinc-900/85">
                 {footer}
               </div>
             )}
@@ -415,9 +703,10 @@ export function PathRulesEditor({
               onChange(next);
             }}
             placeholder={fromPlaceholder}
+            aria-label={`${fromPlaceholder} ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-slate-400 font-mono">→</span>
+          <span className="text-xs text-slate-400 font-mono" aria-hidden="true">→</span>
           <input
             value={r.to_prefix}
             onChange={(e) => {
@@ -426,10 +715,13 @@ export function PathRulesEditor({
               onChange(next);
             }}
             placeholder={toPlaceholder}
+            aria-label={`${toPlaceholder} ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <button
             type="button"
+            aria-label={`删除第 ${idx + 1} 条前缀映射`}
+            title="删除前缀映射"
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
             className={btnDangerCls}
           >
@@ -491,9 +783,10 @@ export function RegexRulesEditor({
               onChange(next);
             }}
             placeholder="正则表达式 (如 ^/pilipili2/(.*)$)"
+            aria-label={`正则表达式 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-slate-400 font-mono">⇒</span>
+          <span className="text-xs text-slate-400 font-mono" aria-hidden="true">⇒</span>
           <input
             value={r.replacement}
             onChange={(e) => {
@@ -502,10 +795,13 @@ export function RegexRulesEditor({
               onChange(next);
             }}
             placeholder="替换值 (如 /gd2/$1)"
+            aria-label={`替换值 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <button
             type="button"
+            aria-label={`删除第 ${idx + 1} 条正则规则`}
+            title="删除正则规则"
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
             className={btnDangerCls}
           >
@@ -529,6 +825,7 @@ export function RegexRulesEditor({
               value={samplePath}
               onChange={(e) => setSamplePath(e.target.value)}
               placeholder="输入测试路径..."
+              aria-label="测试路径"
               className={`${inputCls} font-mono text-xs flex-1`}
             />
             <button type="button" onClick={runPreview} className={btnSecondaryCls}>
@@ -589,16 +886,20 @@ export function HeadersEditor({
             value={k}
             onChange={(e) => updateKey(k, e.target.value, v)}
             placeholder="Header 名称"
+            aria-label={`Header 名称 ${i + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <input
             value={v}
             onChange={(e) => onChange({ ...headers, [k]: e.target.value })}
             placeholder="Header 值"
+            aria-label={`Header 值 ${i + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <button
             type="button"
+            aria-label={`删除第 ${i + 1} 条请求头`}
+            title="删除请求头"
             onClick={() => {
               const next = { ...headers };
               delete next[k];

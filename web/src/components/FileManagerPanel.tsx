@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Columns2,
   FolderPlus,
-  Loader2,
   RefreshCw,
   PanelTop,
 } from 'lucide-react';
@@ -13,7 +12,7 @@ import type {
 } from '../types';
 import { api } from '../api';
 import { AddCustomRootModal } from './FileManagerModals';
-import { btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import { Skeleton, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
 
@@ -80,17 +79,17 @@ export function FileManagerPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-slate-300 dark:border-zinc-700 overflow-hidden bg-white dark:bg-zinc-900">
+          <div className="inline-flex rounded-lg border border-slate-200/95 dark:border-zinc-700/90 p-0.5 surface-card shadow-card">
             <button
               type="button"
               onClick={() => {
                 setDualPane(false);
                 setActivePaneId('left');
               }}
-              className={`inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 !dualPane
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
               }`}
             >
               <PanelTop className="h-3.5 w-3.5" />
@@ -99,10 +98,10 @@ export function FileManagerPanel({
             <button
               type="button"
               onClick={() => setDualPane(true)}
-              className={`inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 dualPane
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
               }`}
             >
               <Columns2 className="h-3.5 w-3.5" />
@@ -133,12 +132,19 @@ export function FileManagerPanel({
 
       {/* Panes */}
       {loadingMedia && media.length === 0 ? (
-        <div className="py-20 text-center text-xs text-slate-400">
-          <Loader2 className="h-5 w-5 animate-spin mx-auto mb-2 text-blue-500" />
-          正在扫描本地与网盘存储介质...
+        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-5 space-y-3">
+          <div className="flex items-center gap-2.5">
+            <Skeleton className="h-8 w-64 rounded-lg" />
+            <Skeleton className="h-8 w-24 rounded-lg ml-auto" />
+          </div>
+          <div className="space-y-2.5 pt-2">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <Skeleton key={idx} className="h-9 w-full rounded-lg" />
+            ))}
+          </div>
         </div>
       ) : media.length === 0 ? (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-10 text-center text-xs text-slate-400">
+        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-10 text-center text-xs text-slate-400">
           暂未检测到可用存储介质，请先添加本地目录或接入 Google Drive 网盘。
         </div>
       ) : (

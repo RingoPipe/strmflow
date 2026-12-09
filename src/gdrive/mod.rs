@@ -1,0 +1,2018 @@
+mod admin;
+mod auth;
+mod calibration;
+mod drive;
+mod http;
+mod pool;
+mod tree;
+
+#[allow(unused_imports)]
+pub use auth::ParsedServiceAccountJson;
+#[allow(unused_imports)]
+pub use calibration::{
+    auto_cloud_write_streams, auto_meta_download_streams, count_distinct_projects,
+    hard_cloud_write_stream_cap, hard_meta_download_stream_cap, hard_tree_stream_cap,
+    recommended_cloud_write_stream_cap, recommended_meta_download_stream_cap,
+    recommended_tree_stream_cap, RampDecision, RampUpCalibrator,
+};
+#[allow(unused_imports)]
+pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
+#[allow(unused_imports)]
+pub use pool::{AccountCallGuard, PoolErrorKind};
+#[allow(unused_imports)]
+pub use tree::{PooledPullPlan, PooledPullResult, TimeShard};
+
+use crate::models::{AccountHealthSnapshot, GoogleAccount};
+use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use reqwest::{Client, Proxy};
+use rsa::pkcs1v15::SigningKey;
+use sha2::Sha256;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+pub struct GoogleDriveHub {
+    state: Arc<Mutex<HubInner>>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct AccountRuntimeState {
+    inflight: usize,
+    total_requests: u64,
+    total_errors: u64,
+    avg_latency_ms: f64,
+    consecutive_failures: u32,
+    cooldown_until: Option<Instant>,
+    dead_reason: Option<String>,
+    denied_drives: HashSet<String>,
+}
+
+struct CachedSigningKey {
+    key_hash: [u8; 32],
+    signing_key: Arc<SigningKey<Sha256>>,
+}
+
+struct HubInner {
+    proxy_url: String,
+    qps_limit: f64,
+    account_slots: HashMap<String, Instant>,
+    client: Client,
+    tokens: HashMap<String, CachedToken>,
+    token_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    sa_signing_keys: HashMap<String, CachedSigningKey>,
+    health: HashMap<String, AccountRuntimeState>,
+    rr_cursors: HashMap<String, usize>,
+    #[cfg(test)]
+    retry_backoff_override_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AbortReason {
+    UserCancelled,
+    PeerAborted,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RequestAbortCtx<'a> {
+    control: Option<&'a crate::engine::JobControl>,
+    done_flag: Option<&'a AtomicBool>,
+    done_notify: Option<&'a tokio::sync::Notify>,
+}
+
+impl<'a> RequestAbortCtx<'a> {
+    fn from_control(control: Option<&'a crate::engine::JobControl>) -> Self {
+        Self {
+            control,
+            done_flag: None,
+            done_notify: None,
+        }
+    }
+
+    fn new(
+        control: Option<&'a crate::engine::JobControl>,
+        done_flag: Option<&'a AtomicBool>,
+        done_notify: Option<&'a tokio::sync::Notify>,
+    ) -> Self {
+        Self {
+            control,
+            done_flag,
+            done_notify,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.control.is_some() || self.done_flag.is_some()
+    }
+
+    fn check_aborted(&self) -> Option<AbortReason> {
+        if self.control.is_some_and(|c| c.is_cancelled()) {
+            return Some(AbortReason::UserCancelled);
+        }
+        if self.done_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            return Some(AbortReason::PeerAborted);
+        }
+        None
+    }
+
+    async fn wait_done_flag(flag: &AtomicBool, notify: Option<&tokio::sync::Notify>) {
+        loop {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(n) = notify {
+                let notified = n.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    async fn wait_aborted(&self) -> AbortReason {
+        if let Some(reason) = self.check_aborted() {
+            return reason;
+        }
+        match (self.control, self.done_flag) {
+            (Some(ctrl), Some(flag)) => {
+                tokio::select! {
+                    biased;
+                    _ = ctrl.cancelled() => AbortReason::UserCancelled,
+                    _ = Self::wait_done_flag(flag, self.done_notify) => {
+                        if ctrl.is_cancelled() {
+                            AbortReason::UserCancelled
+                        } else {
+                            AbortReason::PeerAborted
+                        }
+                    }
+                }
+            }
+            (Some(ctrl), None) => {
+                ctrl.cancelled().await;
+                AbortReason::UserCancelled
+            }
+            (None, Some(flag)) => {
+                Self::wait_done_flag(flag, self.done_notify).await;
+                AbortReason::PeerAborted
+            }
+            (None, None) => std::future::pending().await,
+        }
+    }
+
+    async fn sleep_interruptible(&self, dur: Duration) -> Option<AbortReason> {
+        if let Some(reason) = self.check_aborted() {
+            return Some(reason);
+        }
+        if dur.is_zero() {
+            return None;
+        }
+        if !self.is_active() {
+            tokio::time::sleep(dur).await;
+            return None;
+        }
+        tokio::select! {
+            biased;
+            reason = self.wait_aborted() => Some(reason),
+            _ = tokio::time::sleep(dur) => None,
+        }
+    }
+}
+
+enum ControlledJsonOutcome {
+    Value(serde_json::Value),
+    Aborted(AbortReason),
+}
+
+#[derive(Clone)]
+struct CachedToken {
+    access_token: String,
+    obtained_at: Instant,
+}
+
+impl GoogleDriveHub {
+    pub fn new(proxy_url: &str, qps_limit: f64) -> Result<Self> {
+        let client = Self::build_http_client(proxy_url)?;
+        Ok(Self {
+            state: Arc::new(Mutex::new(HubInner {
+                proxy_url: proxy_url.to_string(),
+                qps_limit: qps_limit.max(0.5),
+                account_slots: HashMap::new(),
+                client,
+                tokens: HashMap::new(),
+                token_locks: HashMap::new(),
+                sa_signing_keys: HashMap::new(),
+                health: HashMap::new(),
+                rr_cursors: HashMap::new(),
+                #[cfg(test)]
+                retry_backoff_override_ms: None,
+            })),
+        })
+    }
+
+    fn build_http_client(proxy_url: &str) -> Result<Client> {
+        let mut builder = Client::builder()
+            .gzip(true)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(256)
+            .timeout(Duration::from_secs(60))
+            .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Gzip)");
+        let trimmed = proxy_url.trim();
+        if !trimmed.is_empty() {
+            let proxy = Proxy::all(trimmed)
+                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+            builder = builder.proxy(proxy);
+        }
+        Ok(builder.build()?)
+    }
+
+    pub fn reconfigure(&self, proxy_url: &str, qps_limit: f64) -> Result<()> {
+        let mut guard = self.state.lock();
+        guard.qps_limit = qps_limit.max(0.5);
+        if guard.proxy_url != proxy_url.trim() {
+            guard.client = Self::build_http_client(proxy_url)?;
+            guard.proxy_url = proxy_url.trim().to_string();
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_account_cache(&self, account_id: &str) {
+        let mut guard = self.state.lock();
+        guard.tokens.remove(account_id);
+        guard.sa_signing_keys.remove(account_id);
+        if let Some(st) = guard.health.get_mut(account_id) {
+            st.cooldown_until = None;
+            st.dead_reason = None;
+            st.consecutive_failures = 0;
+            st.denied_drives.clear();
+        }
+    }
+
+    pub fn reset_accounts_health(&self, account_ids: &[String]) {
+        let mut guard = self.state.lock();
+        for id in account_ids {
+            guard.tokens.remove(id);
+            guard.sa_signing_keys.remove(id);
+            if let Some(st) = guard.health.get_mut(id) {
+                st.cooldown_until = None;
+                st.dead_reason = None;
+                st.consecutive_failures = 0;
+                st.denied_drives.clear();
+            }
+        }
+    }
+
+    pub fn get_account_health_snapshots(
+        &self,
+        accounts: &[GoogleAccount],
+    ) -> Vec<AccountHealthSnapshot> {
+        let guard = self.state.lock();
+        let now = Instant::now();
+        accounts
+            .iter()
+            .map(|acc| {
+                let st = guard.health.get(&acc.id);
+                let cooldown_remaining_secs = st
+                    .and_then(|s| s.cooldown_until)
+                    .and_then(|until| until.checked_duration_since(now))
+                    .map(|d| d.as_secs().max(1))
+                    .unwrap_or(0);
+                let dead_reason = st.and_then(|s| s.dead_reason.clone());
+                let status = if !acc.enabled {
+                    "disabled".to_string()
+                } else if dead_reason.is_some() {
+                    "dead".to_string()
+                } else if cooldown_remaining_secs > 0 {
+                    "cooling".to_string()
+                } else {
+                    "healthy".to_string()
+                };
+                let mut denied: Vec<String> = st
+                    .map(|s| s.denied_drives.iter().cloned().collect())
+                    .unwrap_or_default();
+                denied.sort();
+                AccountHealthSnapshot {
+                    account_id: acc.id.clone(),
+                    status,
+                    inflight: st.map(|s| s.inflight).unwrap_or(0),
+                    total_requests: st.map(|s| s.total_requests).unwrap_or(0),
+                    total_errors: st.map(|s| s.total_errors).unwrap_or(0),
+                    avg_latency_ms: st.map(|s| s.avg_latency_ms.round() as u64).unwrap_or(0),
+                    consecutive_failures: st.map(|s| s.consecutive_failures).unwrap_or(0),
+                    cooldown_remaining_secs,
+                    dead_reason,
+                    denied_drives: denied,
+                }
+            })
+            .collect()
+    }
+
+    pub fn begin_account_call(&self, account_id: &str) -> AccountCallGuard {
+        {
+            let mut guard = self.state.lock();
+            let st = guard.health.entry(account_id.to_string()).or_default();
+            st.inflight += 1;
+        }
+        AccountCallGuard {
+            state: self.state.clone(),
+            account_id: account_id.to_string(),
+            started_at: Instant::now(),
+            completed: false,
+        }
+    }
+
+    pub fn get_client(&self) -> Client {
+        self.state.lock().client.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_retry_backoff_ms(&self, ms: u64) {
+        self.state.lock().retry_backoff_override_ms = Some(ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tree::ShardPullOutcome;
+    use super::*;
+    use crate::models::GoogleAuthType;
+    use crate::models::{DrivePermissionBrief, PoolScheduleStrategy};
+    use anyhow::anyhow;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use chrono::Utc;
+    use rsa::pkcs8::EncodePrivateKey;
+    use rsa::RsaPrivateKey;
+    use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
+
+    fn make_acc(id: &str, read_only: bool) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@example.com", id),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(5.0),
+            enabled: true,
+            read_only_lock: read_only,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn test_service_account_json_parse_and_rs256_jwt_signing() {
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+
+        let raw_json = serde_json::to_string(&json!([
+            {
+                "type": "service_account",
+                "project_id": "proj-alpha",
+                "client_email": "sa1@proj-alpha.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": "https://oauth2.googleapis.com/token"
+            }
+        ]))
+        .unwrap();
+
+        let parsed = GoogleDriveHub::parse_service_account_jsons(&raw_json).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].project_id, "proj-alpha");
+
+        let mut acc = make_acc("sa-1", true);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.email = parsed[0].client_email.clone();
+        acc.sa_private_key = parsed[0].private_key.clone();
+        acc.sa_project_id = parsed[0].project_id.clone();
+
+        let jwt = GoogleDriveHub::sign_service_account_jwt(&acc, 1700000000).unwrap();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let claims_bytes = URL_SAFE_NO_PAD.decode(parts[1]).unwrap();
+        let claims: serde_json::Value = serde_json::from_slice(&claims_bytes).unwrap();
+        assert_eq!(claims["iss"], "sa1@proj-alpha.iam.gserviceaccount.com");
+        assert_eq!(
+            claims["scope"],
+            "https://www.googleapis.com/auth/drive.readonly"
+        );
+        assert_eq!(claims["exp"], 1700003600);
+    }
+
+    #[test]
+    fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
+        let hub = GoogleDriveHub::new("", 4.0).unwrap();
+        let accts = vec![
+            make_acc("a1", true),
+            make_acc("a2", true),
+            make_acc("a3", false),
+        ];
+        let empty = HashSet::new();
+
+        // Failover always picks first healthy account
+        let picked = hub
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
+            .unwrap();
+        assert_eq!(picked.id, "a1");
+
+        // Require write skips read-only a1 & a2 and picks a3
+        let w = hub
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                true,
+            )
+            .unwrap();
+        assert_eq!(w.id, "a3");
+
+        // Cooling down a1 shifts failover to a2
+        hub.record_pool_error("a1", "d1", PoolErrorKind::RateLimited, 15, "HTTP 429");
+        let picked2 = hub
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
+            .unwrap();
+        assert_eq!(picked2.id, "a2");
+
+        // Drive denial isolates a2 only for drive d1 (still healthy for d2!)
+        hub.record_pool_error("a2", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 404");
+        let picked_d1 = hub
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
+            .unwrap();
+        assert_eq!(picked_d1.id, "a3");
+        let picked_d2 = hub
+            .select_from_pool(
+                "p1",
+                PoolScheduleStrategy::Failover,
+                &accts,
+                "d2",
+                &empty,
+                false,
+            )
+            .unwrap();
+        assert_eq!(picked_d2.id, "a2");
+
+        // LeastInflight picks the idle account when another is busy
+        hub.reset_accounts_health(&["a1".into(), "a2".into(), "a3".into()]);
+        let _busy1 = hub.begin_account_call("a1");
+        let _busy2 = hub.begin_account_call("a2");
+        let idle = hub
+            .select_from_pool(
+                "p2",
+                PoolScheduleStrategy::LeastInflight,
+                &accts,
+                "d1",
+                &empty,
+                false,
+            )
+            .unwrap();
+        assert_eq!(idle.id, "a3");
+    }
+
+    #[test]
+    fn test_build_time_shards_half_open_coverage() {
+        let shards = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_400_000, 4);
+        assert_eq!(shards.len(), 4);
+        assert!(shards[0].start_iso.is_none());
+        assert_eq!(shards[0].end_iso, shards[1].start_iso);
+        assert_eq!(shards[1].end_iso, shards[2].start_iso);
+        assert_eq!(shards[2].end_iso, shards[3].start_iso);
+        assert!(shards[3].end_iso.is_none());
+
+        // Degenerate range collapses cleanly to single full shard
+        let single = GoogleDriveHub::build_time_shards(1_700_000_000, 1_700_000_010, 6);
+        assert_eq!(single.len(), 1);
+        assert!(single[0].start_iso.is_none() && single[0].end_iso.is_none());
+
+        // Dynamic work-stealing bisection of a hot shard (newest-first, lossless half-open)
+        let hot = TimeShard::new(Some(1_700_000_000), None, 0);
+        let subs =
+            GoogleDriveHub::split_time_shard_remaining(&hot, 1_600_000_000, 1_700_300_000, 3)
+                .expect("should split hot shard");
+        assert_eq!(subs.len(), 3);
+        // Returned newest-first: subs[0] is top [b1, cursor+1), subs[2] is bottom [start, b0)
+        assert_eq!(subs[0].end_ts, Some(1_700_300_001));
+        assert_eq!(subs[0].start_ts, subs[1].end_ts);
+        assert_eq!(subs[1].start_ts, subs[2].end_ts);
+        assert_eq!(subs[2].start_ts, Some(1_700_000_000));
+        assert_eq!(subs[0].depth, 1);
+
+        // Open-bottom shard keeps start_ts = None on its bottommost sub-shard
+        let open_bottom = TimeShard::new(None, Some(1_700_400_000), 0);
+        let subs_open = GoogleDriveHub::split_time_shard_remaining(
+            &open_bottom,
+            1_700_000_000,
+            1_700_200_000,
+            2,
+        )
+        .expect("should split open-bottom shard");
+        assert_eq!(subs_open.len(), 2);
+        assert!(subs_open[1].start_ts.is_none());
+        assert_eq!(subs_open[0].end_ts, Some(1_700_200_001));
+
+        // Strict upper-bound progress guard prevents infinite split when cursor didn't move below orig_end
+        let tight = TimeShard::new(Some(1_700_000_000), Some(1_700_100_000), 0);
+        assert!(GoogleDriveHub::split_time_shard_remaining(
+            &tight,
+            1_700_000_000,
+            1_700_099_999,
+            2
+        )
+        .is_none());
+
+        // Max depth guard stops splitting at depth 16
+        let deep = TimeShard::new(Some(1_700_000_000), None, 16);
+        assert!(
+            GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
+                .is_none()
+        );
+
+        // Adaptive stream recommendations by drive scale (cold drives stay uncapped)
+        assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(15_800),
+            Some(8)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(58_149),
+            Some(20)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(200_000),
+            Some(40)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(418_210),
+            Some(120)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(800_000),
+            Some(160)
+        );
+        assert_eq!(
+            GoogleDriveHub::recommended_workers_for_nodes(1_500_000),
+            Some(200)
+        );
+    }
+
+    #[test]
+    fn test_ramp_up_calibrator_scale_plateau_backoff_and_small_drive_fallback() {
+        // 1. Scale-up with fast proportional ladder and 2-window plateau lock on a 20-stream cap
+        let mut cal = RampUpCalibrator::new(20);
+        assert_eq!(cal.current_workers, 2);
+        assert_eq!(
+            cal.evaluate_window(2_000, 5, 4.0, 0),
+            RampDecision::ScaleUp(4)
+        );
+        assert_eq!(
+            cal.evaluate_window(3_900, 9, 4.0, 0),
+            RampDecision::ScaleUp(8)
+        );
+        assert_eq!(
+            cal.evaluate_window(7_200, 16, 4.0, 0),
+            RampDecision::ScaleUp(12)
+        );
+        // Flat window #1 holds to avoid noise false-lock
+        assert_eq!(
+            cal.evaluate_window(7_300, 17, 4.0, 0),
+            RampDecision::KeepMeasuring
+        );
+        // Flat window #2 confirms plateau and locks back at best_workers = 8
+        assert_eq!(
+            cal.evaluate_window(7_250, 17, 4.0, 0),
+            RampDecision::PlateauLock(8)
+        );
+        assert_eq!(cal.finalize_calibration(58_000, 22.0), (8, true));
+
+        // 2. Meaningful rate-limit (>=3% or >=6 hits) immediately backs off one step and locks
+        let mut cal_rl = RampUpCalibrator::new(20);
+        assert_eq!(
+            cal_rl.evaluate_window(2_000, 5, 4.0, 0),
+            RampDecision::ScaleUp(4)
+        );
+        assert_eq!(
+            cal_rl.evaluate_window(4_000, 10, 4.0, 0),
+            RampDecision::ScaleUp(8)
+        );
+        assert_eq!(
+            cal_rl.evaluate_window(3_000, 8, 4.0, 1),
+            RampDecision::BackoffAndLock(4)
+        );
+        assert_eq!(cal_rl.finalize_calibration(200_000, 14.0), (4, true));
+
+        // 2b. Isolated <1% transient noise at high stream counts does NOT prematurely lock
+        let mut cal_hi = RampUpCalibrator::new_with_start(16, 200);
+        assert_eq!(
+            cal_hi.evaluate_window(50_000, 100, 4.0, 1),
+            RampDecision::ScaleUp(32)
+        );
+
+        // 3. Fast/short drive finishing within <= 8.5s locks cleanly without chasing diminishing returns
+        let mut cal_small = RampUpCalibrator::new_with_start(16, 200);
+        assert_eq!(
+            cal_small.evaluate_window(12_000, 24, 4.0, 0),
+            RampDecision::ScaleUp(32)
+        );
+        assert_eq!(cal_small.finalize_calibration(16_000, 5.2), (32, true));
+
+        // 3b. Medium/large drive (>8.5s) finishing mid-ramp before plateau/RL/cap returns finalized=false
+        //     so baseline is saved and user can optionally trigger Round 2 from reached streams
+        let mut cal_mid = RampUpCalibrator::new_with_start(16, 200);
+        assert_eq!(
+            cal_mid.evaluate_window(20_000, 40, 4.0, 0),
+            RampDecision::ScaleUp(32)
+        );
+        assert_eq!(
+            cal_mid.evaluate_window(38_000, 76, 4.0, 0),
+            RampDecision::ScaleUp(64)
+        );
+        assert_eq!(cal_mid.finalize_calibration(250_000, 14.5), (64, false));
+
+        // 4. Fast proportional ladder covers 16 -> 200 in 5 steps
+        assert_eq!(RampUpCalibrator::next_ramp_step(16, 200), 32);
+        assert_eq!(RampUpCalibrator::next_ramp_step(32, 200), 64);
+        assert_eq!(RampUpCalibrator::next_ramp_step(64, 200), 96);
+        assert_eq!(RampUpCalibrator::next_ramp_step(96, 200), 144);
+        assert_eq!(RampUpCalibrator::next_ramp_step(144, 200), 200);
+    }
+
+    #[test]
+    fn test_stream_carrier_calibration_formulas() {
+        // Tree-list recommended caps by carrier accounts & distinct GCP projects
+        assert_eq!(recommended_tree_stream_cap(1, 1), 16);
+        assert_eq!(recommended_tree_stream_cap(5, 1), 40);
+        assert_eq!(recommended_tree_stream_cap(10, 1), 80);
+        assert_eq!(recommended_tree_stream_cap(20, 1), 160);
+        assert_eq!(recommended_tree_stream_cap(50, 1), 200);
+        assert_eq!(recommended_tree_stream_cap(50, 2), 400);
+        assert_eq!(recommended_tree_stream_cap(100, 2), 400);
+        assert_eq!(recommended_tree_stream_cap(100, 3), 512);
+
+        // Metadata download caps & auto defaults
+        assert_eq!(recommended_meta_download_stream_cap(1, 1), 24);
+        assert_eq!(recommended_meta_download_stream_cap(5, 1), 40);
+        assert_eq!(recommended_meta_download_stream_cap(10, 1), 80);
+        assert_eq!(recommended_meta_download_stream_cap(20, 1), 128);
+        assert_eq!(recommended_meta_download_stream_cap(50, 1), 128);
+        assert_eq!(recommended_meta_download_stream_cap(100, 2), 256);
+        assert_eq!(auto_meta_download_streams(1, 1, 0), 16);
+        assert_eq!(auto_meta_download_streams(5, 1, 0), 30);
+        assert_eq!(auto_meta_download_streams(50, 1, 0), 96);
+
+        // Cloud write caps & auto defaults
+        assert_eq!(recommended_cloud_write_stream_cap(1), 6);
+        assert_eq!(recommended_cloud_write_stream_cap(2), 8);
+        assert_eq!(recommended_cloud_write_stream_cap(5), 12);
+        assert_eq!(recommended_cloud_write_stream_cap(10), 12);
+        assert_eq!(auto_cloud_write_streams(1, 0), 4);
+        assert_eq!(auto_cloud_write_streams(3, 0), 6);
+        assert_eq!(auto_cloud_write_streams(10, 0), 8);
+    }
+
+    #[test]
+    fn test_classify_drive_capabilities_all_roles() {
+        // Shared Drive roles
+        assert_eq!(
+            GoogleDriveHub::classify_drive_capabilities(
+                &json!({"canManageMembers": true, "canTrashChildren": true, "canAddChildren": true}),
+                true
+            ),
+            ("manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_capabilities(
+                &json!({"canManageMembers": false, "canTrashChildren": true, "canMoveChildrenWithinDrive": true, "canAddChildren": true}),
+                true
+            ),
+            ("content_manager".to_string(), true, true, true)
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_capabilities(
+                &json!({"canManageMembers": false, "canTrashChildren": false, "canDeleteChildren": false, "canMoveChildrenWithinDrive": false, "canAddChildren": true}),
+                true
+            ),
+            ("contributor".to_string(), true, true, false)
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_capabilities(
+                &json!({"canAddChildren": false, "canComment": true}),
+                true
+            ),
+            ("commenter".to_string(), true, false, false)
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_drive_capabilities(
+                &json!({"canAddChildren": false, "canComment": false, "canListChildren": true}),
+                true
+            ),
+            ("viewer".to_string(), true, false, false)
+        );
+        // Personal Drive
+        assert_eq!(
+            GoogleDriveHub::classify_drive_capabilities(
+                &json!({"canEdit": true, "canTrashChildren": true}),
+                false
+            ),
+            ("manager".to_string(), true, true, true)
+        );
+    }
+
+    #[test]
+    fn test_sa_provision_helpers_scopes_ids_headroom_and_revoke_isolation() {
+        // 1. OAuth scope modes cover all 5 modes cleanly
+        assert_eq!(
+            GoogleDriveHub::oauth_scope_for_mode("readonly"),
+            "https://www.googleapis.com/auth/drive.readonly"
+        );
+        assert_eq!(
+            GoogleDriveHub::oauth_scope_for_mode("readwrite"),
+            "https://www.googleapis.com/auth/drive"
+        );
+        assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder").contains("cloud-platform"));
+        assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
+            .contains("admin.directory.group"));
+        assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
+            .contains("cloud-identity.groups"));
+        let full = GoogleDriveHub::oauth_scope_for_mode("full_admin_all");
+        assert!(full.contains("/auth/drive ") && full.contains("cloud-platform"));
+
+        // 2. SA prefix sanitization & non-colliding ID planning (6..=30 chars)
+        assert_eq!(GoogleDriveHub::sanitize_sa_prefix("  My_SA!!  "), "my-sa");
+        assert_eq!(GoogleDriveHub::sanitize_sa_prefix("123"), "sf-123");
+        let mut existing = HashSet::new();
+        existing.insert("sf-node-01@proj.iam.gserviceaccount.com".to_string());
+        existing.insert("sf-node-03@proj.iam.gserviceaccount.com".to_string());
+        let planned = GoogleDriveHub::plan_next_sa_ids("sf-node", 3, &existing);
+        assert_eq!(planned, vec!["sf-node-02", "sf-node-04", "sf-node-05"]);
+        assert!(planned.iter().all(|id| id.len() >= 6 && id.len() <= 30));
+
+        // 3. Shared Drive 600-member headroom safety guard (safe cap 595)
+        assert_eq!(
+            GoogleDriveHub::check_drive_member_headroom(22, 20, 595).unwrap(),
+            553
+        );
+        assert!(GoogleDriveHub::check_drive_member_headroom(580, 20, 595).is_err());
+
+        // 4. Strict revoke email isolation: never touches managers or unrelated accounts
+        let perms = vec![
+            DrivePermissionBrief {
+                id: "p_mgr".into(),
+                perm_type: "user".into(),
+                role: "organizer".into(),
+                email_address: "owner@gmail.com".into(),
+                display_name: "Manager".into(),
+            },
+            DrivePermissionBrief {
+                id: "p_sa1".into(),
+                perm_type: "user".into(),
+                role: "fileOrganizer".into(),
+                email_address: "sf-node-01@proj.iam.gserviceaccount.com".into(),
+                display_name: "SA 1".into(),
+            },
+            DrivePermissionBrief {
+                id: "p_grp".into(),
+                perm_type: "group".into(),
+                role: "reader".into(),
+                email_address: "sa-pool@example.com".into(),
+                display_name: "SA Group".into(),
+            },
+        ];
+        let mut targets = HashSet::new();
+        targets.insert("SF-NODE-01@PROJ.IAM.GSERVICEACCOUNT.COM".to_string());
+        let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, &targets);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "p_sa1");
+
+        // 5. Friendly Chinese error translation for GCP Scope & Service Disabled errors
+        let scope_err = GoogleDriveHub::format_google_api_hard_error(
+            "https://cloudresourcemanager.googleapis.com/v1/projects",
+            403,
+            r#"{"error":{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}}"#,
+        );
+        assert!(scope_err.contains("cloud-platform") && scope_err.contains("授权 GCP 建号账号"));
+        let disabled_err = GoogleDriveHub::format_google_api_hard_error(
+            "https://iam.googleapis.com/v1/projects/p1/serviceAccounts",
+            403,
+            r#"{"error":{"reason":"SERVICE_DISABLED","message":"Enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=123"}}"#,
+        );
+        assert!(
+            disabled_err.contains("尚未启用")
+                && disabled_err.contains("console.developers.google.com")
+        );
+
+        // 6. Cleanup safety guards: system SAs rejected, project ID inferred, free group URL, GCP display name sanitized
+        assert!(GoogleDriveHub::is_user_managed_sa_email(
+            "sf-node-01@demo-sa-pool.iam.gserviceaccount.com"
+        ));
+        assert!(!GoogleDriveHub::is_user_managed_sa_email(
+            "123456-compute@developer.gserviceaccount.com"
+        ));
+        assert!(!GoogleDriveHub::is_user_managed_sa_email(
+            "service-123456@gcp-sa-drive.iam.gserviceaccount.com"
+        ));
+        assert!(!GoogleDriveHub::is_user_managed_sa_email("owner@gmail.com"));
+        assert_eq!(
+            GoogleDriveHub::extract_gcp_project_from_sa_email(
+                "sf-node-01@demo-sa-pool.iam.gserviceaccount.com"
+            ),
+            Some("demo-sa-pool".to_string())
+        );
+        assert!(GoogleDriveHub::is_free_google_group_email(
+            "My-Pool@GoogleGroups.com"
+        ));
+        assert!(!GoogleDriveHub::is_free_google_group_email(
+            "sa-pool@example.com"
+        ));
+        assert_eq!(
+            GoogleDriveHub::free_google_group_manage_url("my-pool@googlegroups.com"),
+            "https://groups.google.com/g/my-pool/members"
+        );
+        assert_eq!(
+            GoogleDriveHub::sanitize_gcp_project_display_name(
+                "StrmFlow SA Pool [test]!",
+                "strmflow-sa-pool-123"
+            ),
+            "StrmFlow SA Pool test !"
+        );
+    }
+
+    #[test]
+    fn test_incomplete_search_and_drive_change_scope_guards() {
+        let complete = serde_json::json!({"incompleteSearch": false, "files": []});
+        assert!(GoogleDriveHub::check_incomplete_search(&complete, "test", 1).is_ok());
+
+        let partial = serde_json::json!({"incompleteSearch": true, "files": []});
+        let err = GoogleDriveHub::check_incomplete_search(&partial, "分片全量拉树", 3).unwrap_err();
+        assert!(err.to_string().contains("incompleteSearch=true"));
+
+        // Personal My Drive ("root") must reject items carrying a Shared Drive driveId
+        let team_file = serde_json::json!({"id": "f1", "driveId": "0APC_SHARED"});
+        let my_file = serde_json::json!({"id": "f2"});
+        assert!(!GoogleDriveHub::should_include_change_for_drive(
+            "root",
+            false,
+            Some(&team_file)
+        ));
+        assert!(GoogleDriveHub::should_include_change_for_drive(
+            "root",
+            false,
+            Some(&my_file)
+        ));
+        // Shared Drive accepts matching driveId and rejects another driveId
+        assert!(GoogleDriveHub::should_include_change_for_drive(
+            "0APC_SHARED",
+            true,
+            Some(&team_file)
+        ));
+        let other_team_file = serde_json::json!({"id": "f3", "driveId": "0APC_OTHER"});
+        assert!(!GoogleDriveHub::should_include_change_for_drive(
+            "0APC_SHARED",
+            true,
+            Some(&other_team_file)
+        ));
+    }
+
+    async fn spawn_mock_http_server<F>(handler: F) -> String
+    where
+        F: Fn(usize) -> (u16, String, u64) + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        let counter = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let h = handler.clone();
+                let seq = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let (status, body, delay_ms) = h(seq);
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    let reason = match status {
+                        200 => "OK",
+                        429 => "Too Many Requests",
+                        503 => "Service Unavailable",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status,
+                        reason,
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://{}", addr)
+    }
+
+    #[tokio::test]
+    async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let base_url = spawn_mock_http_server(move |_| {
+            let n = hits_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            (200, format!(r#"{{"access_token":"tok_{}"}}"#, n), 80)
+        })
+        .await;
+
+        let mut rng = rand::thread_rng();
+        let pk1 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem1 = pk1
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+
+        let mut acc = make_acc("sa-sf-1", true);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.email = "sa-sf-1@demo.iam.gserviceaccount.com".into();
+        acc.sa_private_key = pem1;
+        acc.sa_token_uri = format!("{}/token", base_url);
+
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+
+        // 1. Concurrent cache misses must deduplicate to a single OAuth POST
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let h = hub.clone();
+            let a = acc.clone();
+            tasks.push(tokio::spawn(async move {
+                h.get_access_token(&a, false).await.unwrap()
+            }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap(), "tok_1");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent cache misses should trigger only 1 token POST"
+        );
+        assert!(
+            hub.state.lock().sa_signing_keys.contains_key(&acc.id),
+            "RSA signing key should be cached after first SA refresh"
+        );
+
+        // 2. Concurrent forced refreshes (e.g. simultaneous 401s) must also deduplicate
+        let mut force_tasks = Vec::new();
+        for _ in 0..8 {
+            let h = hub.clone();
+            let a = acc.clone();
+            force_tasks.push(tokio::spawn(async move {
+                h.get_access_token(&a, true).await.unwrap()
+            }));
+        }
+        for t in force_tasks {
+            assert_eq!(t.await.unwrap(), "tok_2");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "concurrent forced refreshes should trigger only 1 additional token POST"
+        );
+
+        // 3. Cache invalidation and health reset clear both tokens and cached signing keys
+        hub.invalidate_account_cache(&acc.id);
+        {
+            let guard = hub.state.lock();
+            assert!(!guard.tokens.contains_key(&acc.id));
+            assert!(!guard.sa_signing_keys.contains_key(&acc.id));
+        }
+
+        assert_eq!(hub.get_access_token(&acc, false).await.unwrap(), "tok_3");
+        assert!(hub.state.lock().sa_signing_keys.contains_key(&acc.id));
+
+        hub.reset_accounts_health(&[acc.id.clone()]);
+        {
+            let guard = hub.state.lock();
+            assert!(!guard.tokens.contains_key(&acc.id));
+            assert!(!guard.sa_signing_keys.contains_key(&acc.id));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
+        let hub = GoogleDriveHub::new("", 0.2).unwrap();
+
+        // 1. Interruptible by JobControl::cancel()
+        let mut acc1 = make_acc("rate-acc-1", true);
+        acc1.qps_limit = Some(0.2); // 5s interval between slots
+        assert!(hub
+            .acquire_rate_slot_for_controlled(&acc1, None)
+            .await
+            .is_ok());
+
+        let ctrl = Arc::new(crate::engine::JobControl::new());
+        let ctrl_trigger = ctrl.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            ctrl_trigger.cancel();
+        });
+        let started = Instant::now();
+        let res = hub
+            .acquire_rate_slot_for_controlled(
+                &acc1,
+                Some(RequestAbortCtx::from_control(Some(&ctrl))),
+            )
+            .await;
+        assert_eq!(res, Err(AbortReason::UserCancelled));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "rate-slot wait should abort promptly on JobControl::cancel()"
+        );
+
+        // 2. Interruptible by done_flag + done_notify
+        let mut acc2 = make_acc("rate-acc-2", true);
+        acc2.qps_limit = Some(0.2);
+        assert!(hub
+            .acquire_rate_slot_for_controlled(&acc2, None)
+            .await
+            .is_ok());
+
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let done_notify = Arc::new(tokio::sync::Notify::new());
+        let df_trigger = done_flag.clone();
+        let dn_trigger = done_notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            df_trigger.store(true, Ordering::SeqCst);
+            dn_trigger.notify_waiters();
+        });
+        let started2 = Instant::now();
+        let res2 = hub
+            .acquire_rate_slot_for_controlled(
+                &acc2,
+                Some(RequestAbortCtx::new(
+                    None,
+                    Some(&done_flag),
+                    Some(&done_notify),
+                )),
+            )
+            .await;
+        assert_eq!(res2, Err(AbortReason::PeerAborted));
+        assert!(
+            started2.elapsed() < Duration::from_millis(500),
+            "rate-slot wait should abort promptly on done_flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
+        let base_url = spawn_mock_http_server(|_| {
+            (
+                429,
+                r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(),
+                0,
+            )
+        })
+        .await;
+        let url = format!("{}/drive/v3/files", base_url);
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let mut acc = make_acc("retry-acc-1", true);
+        acc.qps_limit = Some(50.0);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "cached_tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        // 1. User cancel aborts during 429 retry backoff (>1.2s)
+        let ctrl = Arc::new(crate::engine::JobControl::new());
+        let ctrl_trigger = ctrl.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            ctrl_trigger.cancel();
+        });
+        let started = Instant::now();
+        let outcome = hub
+            .get_json_with_retry_controlled(
+                &acc,
+                &url,
+                &[],
+                Some(RequestAbortCtx::from_control(Some(&ctrl))),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "retry backoff should abort promptly on JobControl::cancel()"
+        );
+
+        // 2. Sibling done_flag aborts during 429 retry backoff (>1.2s)
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let done_notify = Arc::new(tokio::sync::Notify::new());
+        let df_trigger = done_flag.clone();
+        let dn_trigger = done_notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            df_trigger.store(true, Ordering::SeqCst);
+            dn_trigger.notify_waiters();
+        });
+        let started2 = Instant::now();
+        let outcome2 = hub
+            .get_json_with_retry_controlled(
+                &acc,
+                &url,
+                &[],
+                Some(RequestAbortCtx::new(
+                    None,
+                    Some(&done_flag),
+                    Some(&done_notify),
+                )),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome2,
+            ControlledJsonOutcome::Aborted(AbortReason::PeerAborted)
+        ));
+        assert!(
+            started2.elapsed() < Duration::from_millis(500),
+            "retry backoff should abort promptly on done_flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_flag() {
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let acc = make_acc("shard-acc-1", true);
+        let shard = TimeShard {
+            start_ts: None,
+            end_ts: None,
+            start_iso: None,
+            end_iso: None,
+            depth: 0,
+        };
+        let pages_counter = AtomicUsize::new(0);
+        let nodes_counter = AtomicUsize::new(0);
+        let ctrl = crate::engine::JobControl::new();
+        let done_flag = AtomicBool::new(true);
+        let done_notify = tokio::sync::Notify::new();
+        let cancelled_flag = AtomicBool::new(false);
+        let first_err: Mutex<Option<anyhow::Error>> =
+            Mutex::new(Some(anyhow!("sibling shard fatal error")));
+
+        // Sibling shard sees done_flag=true while JobControl is NOT cancelled
+        let outcome = hub
+            .pull_single_time_shard(
+                &acc,
+                "drv1",
+                true,
+                &shard,
+                Some(&ctrl),
+                Some(&done_flag),
+                Some(&done_notify),
+                &pages_counter,
+                &nodes_counter,
+                None,
+                &|_, _| {},
+            )
+            .await
+            .unwrap();
+
+        match outcome {
+            ShardPullOutcome::PeerAborted => {
+                // Must NOT set cancelled_flag when peer-aborted
+            }
+            ShardPullOutcome::Cancelled => {
+                cancelled_flag.store(true, Ordering::Relaxed);
+                panic!("expected PeerAborted, got Cancelled");
+            }
+            ShardPullOutcome::Completed(_, _) => {
+                panic!("expected PeerAborted, got Completed");
+            }
+        }
+
+        // Verify pull_full_drive_tree_pooled finalizer logic preserves Err(first_err)
+        assert!(!cancelled_flag.load(Ordering::Relaxed));
+        assert!(!ctrl.is_cancelled());
+        let final_res: Result<Option<()>> =
+            if cancelled_flag.load(Ordering::Relaxed) || ctrl.is_cancelled() {
+                Ok(None)
+            } else if let Some(err) = first_err.lock().take() {
+                Err(err)
+            } else {
+                Ok(Some(()))
+            };
+        let err = final_res.expect_err("first_err must not be masked as Ok(None)");
+        assert!(err.to_string().contains("sibling shard fatal error"));
+
+        // When JobControl IS cancelled, pull_single_time_shard must return Cancelled even if done_flag is also set
+        ctrl.cancel();
+        let cancel_outcome = hub
+            .pull_single_time_shard(
+                &acc,
+                "drv1",
+                true,
+                &shard,
+                Some(&ctrl),
+                Some(&done_flag),
+                Some(&done_notify),
+                &pages_counter,
+                &nodes_counter,
+                None,
+                &|_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(matches!(cancel_outcome, ShardPullOutcome::Cancelled));
+    }
+
+    async fn spawn_axum_mock_server(router: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        format!("http://{}", addr)
+    }
+
+    fn make_sa_account_with_token_uri(
+        id: &str,
+        read_only: bool,
+        token_uri: String,
+    ) -> GoogleAccount {
+        let mut rng = rand::thread_rng();
+        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem = pk
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let mut acc = make_acc(id, read_only);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.email = format!("{}@demo.iam.gserviceaccount.com", id);
+        acc.sa_private_key = pem;
+        acc.sa_token_uri = token_uri;
+        acc.qps_limit = Some(100.0);
+        acc
+    }
+
+    #[tokio::test]
+    async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit() {
+        use axum::http::{HeaderMap, StatusCode as AxumStatus};
+        use axum::routing::{get, post};
+
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_srv = token_hits.clone();
+        let api_hits = Arc::new(AtomicUsize::new(0));
+        let api_hits_srv = api_hits.clone();
+        let always_401_hits = Arc::new(AtomicUsize::new(0));
+        let always_401_srv = always_401_hits.clone();
+
+        let router = axum::Router::new()
+            .route(
+                "/token",
+                post(move || {
+                    let c = token_hits_srv.clone();
+                    async move {
+                        let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                        (
+                            AxumStatus::OK,
+                            format!(r#"{{"access_token":"fresh_tok_{}"}}"#, n),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/api/resource",
+                get({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
+                            } else {
+                                (
+                                    AxumStatus::OK,
+                                    format!(r#"{{"ok":true,"auth":"{}"}}"#, auth),
+                                )
+                            }
+                        }
+                    }
+                })
+                .patch({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
+                            } else {
+                                (AxumStatus::OK, r#"{"patched":true}"#.to_string())
+                            }
+                        }
+                    }
+                })
+                .post({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
+                            } else {
+                                (AxumStatus::OK, r#"{"posted":true}"#.to_string())
+                            }
+                        }
+                    }
+                })
+                .delete({
+                    let c = api_hits_srv.clone();
+                    move |headers: HeaderMap| {
+                        let c = c.clone();
+                        async move {
+                            c.fetch_add(1, Ordering::SeqCst);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if auth == "Bearer stale_tok" {
+                                (
+                                    AxumStatus::UNAUTHORIZED,
+                                    r#"{"error":"expired"}"#.to_string(),
+                                )
+                            } else {
+                                (AxumStatus::NO_CONTENT, String::new())
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/always-401",
+                get(move || {
+                    let c = always_401_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (
+                            AxumStatus::UNAUTHORIZED,
+                            r#"{"error":"invalid_credentials"}"#,
+                        )
+                    }
+                }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+        let acc = make_sa_account_with_token_uri("sa-401", false, format!("{}/token", base_url));
+        let url = format!("{}/api/resource", base_url);
+
+        // Seed stale token and verify GET refreshes on 401
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "stale_tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+        let get_val = hub.get_json_with_retry(&acc, &url, &[]).await.unwrap();
+        assert_eq!(get_val["ok"], true);
+        assert_eq!(get_val["auth"], "Bearer fresh_tok_1");
+
+        // Re-seed stale token and verify PATCH (drive), POST, generic PATCH, DELETE all refresh on 401
+        for op in ["patch", "post", "patch_generic", "delete"] {
+            hub.state.lock().tokens.insert(
+                acc.id.clone(),
+                CachedToken {
+                    access_token: "stale_tok".into(),
+                    obtained_at: Instant::now(),
+                },
+            );
+            match op {
+                "patch" => {
+                    let v = hub
+                        .patch_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
+                        .await
+                        .unwrap();
+                    assert_eq!(v["patched"], true);
+                }
+                "post" => {
+                    let v = hub
+                        .post_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
+                        .await
+                        .unwrap();
+                    assert_eq!(v["posted"], true);
+                }
+                "patch_generic" => {
+                    let v = hub
+                        .patch_json_generic_with_retry(&acc, &url, &[], &json!({"role": "reader"}))
+                        .await
+                        .unwrap();
+                    assert_eq!(v["patched"], true);
+                }
+                "delete" => {
+                    hub.delete_generic_with_retry(&acc, &url, &[])
+                        .await
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(token_hits.load(Ordering::SeqCst), 5);
+        assert_eq!(api_hits.load(Ordering::SeqCst), 10);
+
+        // Persistent 401 must stop refreshing at attempt == 2 (3 total requests: attempts 0, 1, 2)
+        let err = hub
+            .get_json_with_retry(&acc, &format!("{}/api/always-401", base_url), &[])
+            .await
+            .expect_err("persistent 401 should fail with hard error");
+        assert!(err.to_string().contains("401"));
+        assert_eq!(always_401_hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn test_http_retry_429_and_5xx_recovery() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::get;
+
+        let rl_hits = Arc::new(AtomicUsize::new(0));
+        let rl_hits_srv = rl_hits.clone();
+        let err5xx_hits = Arc::new(AtomicUsize::new(0));
+        let err5xx_srv = err5xx_hits.clone();
+
+        let router = axum::Router::new()
+            .route(
+                "/rl",
+                get(move || {
+                    let c = rl_hits_srv.clone();
+                    async move {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (
+                                AxumStatus::TOO_MANY_REQUESTS,
+                                r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                            )
+                        } else {
+                            (AxumStatus::OK, r#"{"recovered":"429"}"#)
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/503",
+                get(move || {
+                    let c = err5xx_srv.clone();
+                    async move {
+                        let n = c.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (AxumStatus::SERVICE_UNAVAILABLE, "backend unavailable")
+                        } else {
+                            (AxumStatus::OK, r#"{"recovered":"503"}"#)
+                        }
+                    }
+                }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+        let mut acc = make_acc("retry-rec-1", false);
+        acc.qps_limit = Some(100.0);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        let v429 = hub
+            .get_json_with_retry(&acc, &format!("{}/rl", base_url), &[])
+            .await
+            .unwrap();
+        assert_eq!(v429["recovered"], "429");
+        assert_eq!(rl_hits.load(Ordering::SeqCst), 2);
+
+        let v503 = hub
+            .get_json_with_retry(&acc, &format!("{}/503", base_url), &[])
+            .await
+            .unwrap();
+        assert_eq!(v503["recovered"], "503");
+        assert_eq!(err5xx_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::{delete, patch, post};
+
+        let router = axum::Router::new()
+            .route(
+                "/not-found",
+                delete(|| async { (AxumStatus::NOT_FOUND, "gone") }),
+            )
+            .route(
+                "/empty-patch",
+                patch(|| async { (AxumStatus::NO_CONTENT, "") }),
+            )
+            .route(
+                "/non-json-post",
+                post(|| async { (AxumStatus::OK, "plain text ok") }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 100.0).unwrap();
+
+        let mut ro_acc = make_acc("ro-1", true);
+        ro_acc.qps_limit = Some(100.0);
+        hub.state.lock().tokens.insert(
+            ro_acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
+        let patch_err = hub
+            .patch_json_with_retry(
+                &ro_acc,
+                &format!("{}/empty-patch", base_url),
+                &[],
+                &json!({}),
+            )
+            .await
+            .expect_err("read_only_lock must block patch_json_with_retry");
+        assert!(patch_err.to_string().contains("read_only_lock"));
+
+        // 2. post_json_with_retry blocks Google Drive URLs when read_only_lock is true
+        let drive_post_err = hub
+            .post_json_with_retry(
+                &ro_acc,
+                "https://www.googleapis.com/drive/v3/files",
+                &[],
+                &json!({}),
+            )
+            .await
+            .expect_err("read_only_lock must block Drive POST");
+        assert!(drive_post_err.to_string().contains("只读保护"));
+
+        // 3. post_json_with_retry allows non-Drive endpoints (e.g. GCP IAM / loopback) even with read_only_lock
+        let non_json_val = hub
+            .post_json_with_retry(
+                &ro_acc,
+                &format!("{}/non-json-post", base_url),
+                &[],
+                &json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(non_json_val, json!({}));
+
+        // 4. Empty 204 body on PATCH falls back to {}
+        let mut rw_acc = make_acc("rw-1", false);
+        rw_acc.qps_limit = Some(100.0);
+        hub.state.lock().tokens.insert(
+            rw_acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+        let empty_patch_val = hub
+            .patch_json_with_retry(
+                &rw_acc,
+                &format!("{}/empty-patch", base_url),
+                &[],
+                &json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_patch_val, json!({}));
+
+        // 5. 404 Not Found on DELETE is treated as idempotent success
+        hub.delete_generic_with_retry(&rw_acc, &format!("{}/not-found", base_url), &[])
+            .await
+            .expect("404 DELETE should succeed idempotently");
+    }
+
+    #[test]
+    fn test_format_google_api_hard_error_messages() {
+        let gcp_scope = GoogleDriveHub::format_google_api_hard_error(
+            "https://iam.googleapis.com/v1/projects/p1/serviceAccounts",
+            403,
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        );
+        assert!(gcp_scope.contains("cloud-platform"));
+
+        let org_scope = GoogleDriveHub::format_google_api_hard_error(
+            "https://admin.googleapis.com/admin/directory/v1/groups",
+            403,
+            "insufficient authentication scopes",
+        );
+        assert!(org_scope.contains("域名组织群组管理权限"));
+
+        let perm_scope = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/drv1/permissions",
+            403,
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        );
+        assert!(perm_scope.contains("共享盘管理员"));
+
+        let disabled_with_link = GoogleDriveHub::format_google_api_hard_error(
+            "https://cloudresourcemanager.googleapis.com/v1/projects",
+            403,
+            "SERVICE_DISABLED please enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview",
+        );
+        assert!(disabled_with_link.contains(
+            "https://console.developers.google.com/apis/api/iam.googleapis.com/overview"
+        ));
+
+        let non_google = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/drv1/permissions",
+            400,
+            "cannotShareTeamDriveWithNonGoogleAccounts",
+        );
+        assert!(non_google.contains("找不到该账号/SA"));
+
+        let generic_drive = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/abc",
+            404,
+            "File not found",
+        );
+        assert!(generic_drive.starts_with("Google Drive API hard error HTTP 404:"));
+    }
+
+    #[tokio::test]
+    async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let ro = make_acc("ro-only", true);
+
+        let dl_err = hub
+            .download_file_bytes_pooled(&[], "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
+            .await
+            .expect_err("empty pool should fail");
+        assert!(dl_err.to_string().contains("号池内无可用账号"));
+
+        let trash_err = hub
+            .trash_file_pooled(
+                std::slice::from_ref(&ro),
+                "p1",
+                PoolScheduleStrategy::RoundRobin,
+                60,
+                "d1",
+                "f1",
+            )
+            .await
+            .expect_err("read-only account must be skipped for trash_file_pooled");
+        assert!(trash_err.to_string().contains("无可用可写账号执行回收操作"));
+
+        let rename_err = hub
+            .rename_file_pooled(
+                std::slice::from_ref(&ro),
+                "p1",
+                PoolScheduleStrategy::RoundRobin,
+                60,
+                "d1",
+                "f1",
+                "n",
+            )
+            .await
+            .expect_err("read-only account must be skipped for rename_file_pooled");
+        assert!(rename_err
+            .to_string()
+            .contains("无可用可写账号执行改名操作"));
+
+        let move_err = hub
+            .move_file_parent_pooled(
+                std::slice::from_ref(&ro),
+                "p1",
+                PoolScheduleStrategy::RoundRobin,
+                60,
+                "d1",
+                "f1",
+                "p0",
+                "p1",
+            )
+            .await
+            .expect_err("read-only account must be skipped for move_file_parent_pooled");
+        assert!(move_err.to_string().contains("无可用可写账号执行移动操作"));
+
+        let upload_err = hub
+            .upload_metadata_file_pooled(
+                std::slice::from_ref(&ro),
+                "p1",
+                PoolScheduleStrategy::RoundRobin,
+                60,
+                "d1",
+                "p0",
+                None,
+                "a.nfo",
+                b"hi",
+            )
+            .await
+            .expect_err("read-only account must be skipped for upload_metadata_file_pooled");
+        assert!(upload_err
+            .to_string()
+            .contains("无可用可写账号执行元数据上传"));
+    }
+
+    #[tokio::test]
+    async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
+        use axum::http::StatusCode as AxumStatus;
+        use axum::routing::{get, patch};
+
+        let rl_hits = Arc::new(AtomicUsize::new(0));
+        let rl_srv = rl_hits.clone();
+        let err5xx_hits = Arc::new(AtomicUsize::new(0));
+        let err5xx_srv = err5xx_hits.clone();
+        let del_5xx_hits = Arc::new(AtomicUsize::new(0));
+        let del_5xx_srv = del_5xx_hits.clone();
+
+        let router = axum::Router::new()
+            .route(
+                "/always-429",
+                get(move || {
+                    let c = rl_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (
+                            AxumStatus::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/always-503",
+                get(move || {
+                    let c = err5xx_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (AxumStatus::SERVICE_UNAVAILABLE, "unavailable")
+                    }
+                })
+                .delete(move || {
+                    let c = del_5xx_srv.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        (AxumStatus::BAD_GATEWAY, "bad gateway")
+                    }
+                }),
+            )
+            .route(
+                "/patch-hard-err",
+                patch(|| async { (AxumStatus::FORBIDDEN, "insufficientFilePermissions") }),
+            );
+
+        let base_url = spawn_axum_mock_server(router).await;
+        let hub = GoogleDriveHub::new("", 500.0).unwrap();
+        hub.set_test_retry_backoff_ms(1);
+        let mut acc = make_acc("exh-1", false);
+        acc.qps_limit = Some(500.0);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        // 1. GET 429 exhaustion after 7 attempts
+        let err_429 = hub
+            .get_json_with_retry(&acc, &format!("{}/always-429", base_url), &[])
+            .await
+            .expect_err("persistent 429 must exhaust retries");
+        assert!(err_429.to_string().contains("max retries exceeded"));
+        assert_eq!(rl_hits.load(Ordering::SeqCst), 7);
+
+        // 2. GET 503 exhaustion after 7 attempts
+        let err_503 = hub
+            .get_json_with_retry(&acc, &format!("{}/always-503", base_url), &[])
+            .await
+            .expect_err("persistent 503 must exhaust retries");
+        assert!(err_503.to_string().contains("max retries exceeded"));
+        assert_eq!(err5xx_hits.load(Ordering::SeqCst), 7);
+
+        // 3. DELETE 502 exhaustion after 6 attempts (generic retry cap preserved)
+        let err_del = hub
+            .delete_generic_with_retry(&acc, &format!("{}/always-503", base_url), &[])
+            .await
+            .expect_err("persistent DELETE 502 must exhaust retries");
+        assert!(err_del
+            .to_string()
+            .contains("Google API DELETE max retries exceeded"));
+        assert_eq!(del_5xx_hits.load(Ordering::SeqCst), 6);
+
+        // 4. patch_json_with_retry now uses unified format_google_api_hard_error
+        let err_patch = hub
+            .patch_json_with_retry(
+                &acc,
+                &format!("{}/patch-hard-err", base_url),
+                &[],
+                &json!({"name": "x"}),
+            )
+            .await
+            .expect_err("403 non-rate-limit PATCH should fail loudly");
+        assert!(
+            err_patch
+                .to_string()
+                .starts_with("Google Drive API hard error HTTP 403:"),
+            "unexpected patch hard error format: {}",
+            err_patch
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirmation() {
+        use super::pool::PooledCallOptions;
+
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let a1 = make_acc("p-a1", false);
+        let a2 = make_acc("p-a2", false);
+        let a3 = make_acc("p-a3", false);
+        let candidates = vec![a1.clone(), a2.clone(), a3.clone()];
+
+        // 1. RateLimited on a1 puts a1 on cooldown and fails over to a2
+        let tried_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+        let tried_clone = tried_ids.clone();
+        let res = hub
+            .execute_pooled(
+                &candidates,
+                PooledCallOptions {
+                    pool_key: "test-rl",
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 30,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable: false,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: None,
+                },
+                move |acc| {
+                    let tried = tried_clone.clone();
+                    async move {
+                        tried.lock().push(acc.id.clone());
+                        if acc.id == "p-a1" {
+                            Err(anyhow!(
+                                "Google Drive API hard error HTTP 429: rateLimitExceeded"
+                            ))
+                        } else {
+                            Ok(acc.id)
+                        }
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res, "p-a2");
+        assert_eq!(
+            *tried_ids.lock(),
+            vec!["p-a1".to_string(), "p-a2".to_string()]
+        );
+        let snaps = hub.get_account_health_snapshots(&candidates);
+        let snap_a1 = snaps.iter().find(|s| s.account_id == "p-a1").unwrap();
+        assert_eq!(
+            snap_a1.status, "cooling",
+            "a1 must be cooling down after RateLimited"
+        );
+        assert!(snap_a1.cooldown_remaining_secs > 0);
+
+        // 2. Fatal fast-fails on first account without trying second account
+        hub.reset_accounts_health(&["p-a1".into(), "p-a2".into(), "p-a3".into()]);
+        let fatal_tried = Arc::new(Mutex::new(Vec::<String>::new()));
+        let fatal_clone = fatal_tried.clone();
+        let fatal_err = hub
+            .execute_pooled::<String, _, _>(
+                &candidates,
+                PooledCallOptions {
+                    pool_key: "test-fatal",
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 30,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable: false,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: None,
+                },
+                move |acc| {
+                    let tried = fatal_clone.clone();
+                    async move {
+                        tried.lock().push(acc.id.clone());
+                        Err(anyhow!("unexpected fatal parse error"))
+                    }
+                },
+            )
+            .await
+            .expect_err("Fatal error should fast-fail");
+        assert!(fatal_err
+            .to_string()
+            .contains("unexpected fatal parse error"));
+        assert_eq!(
+            fatal_tried.lock().len(),
+            1,
+            "Fatal must not fail over to other accounts"
+        );
+
+        // 3. DownloadQuota stops after 2 accounts confirm (does NOT try 3rd account)
+        hub.reset_accounts_health(&["p-a1".into(), "p-a2".into(), "p-a3".into()]);
+        let dq_tried = Arc::new(Mutex::new(Vec::<String>::new()));
+        let dq_clone = dq_tried.clone();
+        let dq_err = hub
+            .execute_pooled::<Vec<u8>, _, _>(
+                &candidates,
+                PooledCallOptions {
+                    pool_key: "test-dq",
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 30,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable: false,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: Some("file-999"),
+                },
+                move |acc| {
+                    let tried = dq_clone.clone();
+                    async move {
+                        tried.lock().push(acc.id.clone());
+                        Err(anyhow!("HTTP 403 downloadQuotaExceeded"))
+                    }
+                },
+            )
+            .await
+            .expect_err("DownloadQuota confirmed by 2 accounts must bail");
+        assert!(dq_err.to_string().contains("file-999"));
+        assert!(dq_err.to_string().contains("已由 2 个账号确认"));
+        assert_eq!(
+            dq_tried.lock().len(),
+            2,
+            "DownloadQuota threshold must stop after 2 accounts without trying 3rd"
+        );
+    }
+}

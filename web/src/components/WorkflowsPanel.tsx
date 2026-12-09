@@ -210,6 +210,8 @@ export function WorkflowsPanel({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [revealedTokens, setRevealedTokens] = useState<Record<string, string>>({});
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -326,7 +328,15 @@ export function WorkflowsPanel({
         ...payload,
       });
       setShowTemplates(false);
-      notify('success', `已创建工作流「${created.name}」`);
+      if (created.webhook_token) {
+        setRevealedTokens((prev) => ({ ...prev, [created.id]: created.webhook_token }));
+        notify(
+          'success',
+          `已创建工作流「${created.name}」，Webhook 密钥仅展示一次，请及时复制保存`
+        );
+      } else {
+        notify('success', `已创建工作流「${created.name}」`);
+      }
       await loadWorkflows(created.id);
     } catch (e: any) {
       notify('error', e.message);
@@ -507,9 +517,31 @@ export function WorkflowsPanel({
     });
   }, [draft, selectedNode, newConnPort]);
 
+  const rotateWebhookToken = async () => {
+    if (!draft) return;
+    if (!confirm('重置 Webhook 密钥后，旧触发地址将立即失效，确认继续吗？')) return;
+    setRotatingToken(true);
+    try {
+      const updated = await api.rotateWorkflowToken(draft.id);
+      if (updated.webhook_token) {
+        setRevealedTokens((prev) => ({ ...prev, [draft.id]: updated.webhook_token }));
+      }
+      notify('success', '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存');
+    } catch (e: any) {
+      notify('error', e.message);
+    } finally {
+      setRotatingToken(false);
+    }
+  };
+
   const publicBase = (config.server.public_url || window.location.origin).replace(/\/+$/, '');
+  const visibleWebhookToken = draft
+    ? revealedTokens[draft.id] || draft.webhook_token || ''
+    : '';
   const webhookUrl = draft
-    ? `${publicBase}/api/workflows/${draft.id}/trigger?token=${encodeURIComponent(draft.webhook_token || '')}`
+    ? visibleWebhookToken
+      ? `${publicBase}/api/workflows/${draft.id}/trigger?token=${encodeURIComponent(visibleWebhookToken)}`
+      : `${publicBase}/api/workflows/${draft.id}/trigger?token=<已隐藏，点击重置获取新密钥>`
     : '';
 
   return (
@@ -973,18 +1005,36 @@ export function WorkflowsPanel({
                           value={webhookUrl}
                           className={`${inputCls} font-mono text-[11px] bg-slate-50 dark:bg-zinc-950`}
                         />
+                        {visibleWebhookToken && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(webhookUrl);
+                              notify('success', '已复制 Webhook 触发 URL');
+                            }}
+                            className={btnGhostCls}
+                            title="复制 URL"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(webhookUrl);
-                            notify('success', '已复制 Webhook 触发 URL');
-                          }}
+                          disabled={rotatingToken}
+                          onClick={rotateWebhookToken}
                           className={btnGhostCls}
-                          title="复制 URL"
+                          title="重置 Webhook 密钥"
                         >
-                          <Copy className="h-3.5 w-3.5" />
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`}
+                          />
                         </button>
                       </div>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        {visibleWebhookToken
+                          ? '此密钥仅在创建或重置后展示一次，请及时复制保存。'
+                          : '出于安全原因，已有密钥不回显；保存工作流时将自动保留现有密钥，如需获取新地址请点击右侧重置按钮。'}
+                      </p>
                     </div>
                   </div>
                 ) : (
@@ -1234,18 +1284,35 @@ export function WorkflowsPanel({
                             value={webhookUrl}
                             className={`${inputCls} font-mono text-[11px] bg-slate-50 dark:bg-zinc-950`}
                           />
+                          {visibleWebhookToken && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(webhookUrl);
+                                notify('success', '已复制触发地址');
+                              }}
+                              className={btnGhostCls}
+                              title="复制触发地址"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => {
-                              navigator.clipboard.writeText(webhookUrl);
-                              notify('success', '已复制触发地址');
-                            }}
+                            disabled={rotatingToken}
+                            onClick={rotateWebhookToken}
                             className={btnGhostCls}
+                            title="重置 Webhook 密钥"
                           >
-                            <Copy className="h-3.5 w-3.5" />
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${rotatingToken ? 'animate-spin' : ''}`}
+                            />
                           </button>
                         </div>
                         <p className="text-[11px] text-slate-400">
+                          {visibleWebhookToken
+                            ? '当前密钥仅展示一次，请及时复制保存。'
+                            : '已有密钥已隐藏，留空保存不会清除；点击右侧按钮可重置生成新密钥。'}{' '}
                           支持 POST JSON 请求体，下游条件节点和通知模板可通过 <code>{'{{payload}}'}</code> 引用；加 <code>&amp;async=true</code> 可异步立即返回。
                         </p>
                       </div>
