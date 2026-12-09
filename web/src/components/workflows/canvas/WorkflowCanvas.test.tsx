@@ -1,0 +1,256 @@
+import { useState } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { WorkflowEdge, WorkflowNode } from '../../../types';
+import { autoLayoutGraph } from '../../../utils/workflowHelpers';
+import { WorkflowCanvas } from '../../WorkflowCanvas';
+
+function dispatchPointer(
+  target: Window | Document | Node | Element,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  init: { pointerId?: number; clientX?: number; clientY?: number }
+) {
+  const ev = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+  });
+  Object.defineProperty(ev, 'pointerId', { value: init.pointerId ?? 1 });
+  fireEvent(target, ev);
+}
+
+function dispatchWheel(
+  target: Window | Document | Node | Element,
+  init: { ctrlKey?: boolean; deltaY?: number; clientX?: number; clientY?: number }
+) {
+  const ev = new WheelEvent('wheel', {
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: init.ctrlKey ?? false,
+    deltaY: init.deltaY ?? 0,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+  });
+  fireEvent(target, ev);
+}
+
+function parseTransform(el: HTMLElement): { panX: number; panY: number; zoom: number } {
+  const raw = el.style.transform;
+  const match = raw.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)\s*scale\(([-\d.]+)\)/);
+  if (!match) {
+    throw new Error(`Unexpected transform style: ${raw}`);
+  }
+  return {
+    panX: Number(match[1]),
+    panY: Number(match[2]),
+    zoom: Number(match[3]),
+  };
+}
+
+function makeSampleNodes(): WorkflowNode[] {
+  return [
+    {
+      id: 'n1',
+      kind: 'trigger_manual',
+      label: '手动触发',
+      x: 100,
+      y: 100,
+      config: {},
+      on_error: 'stop',
+    },
+    {
+      id: 'n2',
+      kind: 'notify_message',
+      label: '推送消息',
+      x: 420,
+      y: 220,
+      config: { title: 'Hi', body: 'Done' },
+      on_error: 'continue',
+    },
+  ];
+}
+
+describe('WorkflowCanvas drag commit, cursor-anchored zoom, pinch, and post-render fitView', () => {
+  it('commits snapped node coordinates once on pointerup after 30 pointermove events', () => {
+    const onMoveNode = vi.fn();
+    render(
+      <WorkflowCanvas
+        nodes={makeSampleNodes()}
+        edges={[]}
+        selectedNodeId={null}
+        selectedEdgeId={null}
+        nodeRunMap={{}}
+        driveNameById={{}}
+        taskNameById={{}}
+        onSelectNode={vi.fn()}
+        onSelectEdge={vi.fn()}
+        onMoveNode={onMoveNode}
+        onConnect={vi.fn()}
+        onDeleteNode={vi.fn()}
+        onDeleteEdge={vi.fn()}
+        onAutoLayout={vi.fn()}
+      />
+    );
+
+    const nodeCard = screen.getByRole('button', { name: /节点：手动触发/ });
+    dispatchPointer(nodeCard, 'pointerdown', { pointerId: 1, clientX: 200, clientY: 200 });
+
+    for (let i = 1; i <= 30; i++) {
+      dispatchPointer(window, 'pointermove', {
+        pointerId: 1,
+        clientX: 200 + i * 5,
+        clientY: 200 + i * 3,
+      });
+    }
+
+    // Zero parent state commits during the drag
+    expect(onMoveNode).toHaveBeenCalledTimes(0);
+
+    // Local preview reflects the dragged position (100 + 150 = 250, 100 + 90 = 190)
+    expect(nodeCard.style.left).toBe('250px');
+    expect(nodeCard.style.top).toBe('190px');
+
+    dispatchPointer(window, 'pointerup', { pointerId: 1, clientX: 350, clientY: 290 });
+
+    // Exactly one commit on pointerup with snapped coordinates
+    expect(onMoveNode).toHaveBeenCalledTimes(1);
+    expect(onMoveNode).toHaveBeenCalledWith('n1', 250, 190);
+  });
+
+  it('anchors Ctrl+Wheel zoom around the pointer and supports two-pointer touch pinch', () => {
+    render(
+      <WorkflowCanvas
+        nodes={makeSampleNodes()}
+        edges={[]}
+        selectedNodeId={null}
+        selectedEdgeId={null}
+        nodeRunMap={{}}
+        driveNameById={{}}
+        taskNameById={{}}
+        onSelectNode={vi.fn()}
+        onSelectEdge={vi.fn()}
+        onMoveNode={vi.fn()}
+        onConnect={vi.fn()}
+        onDeleteNode={vi.fn()}
+        onDeleteEdge={vi.fn()}
+        onAutoLayout={vi.fn()}
+      />
+    );
+
+    const canvas = screen.getByRole('region', { name: '工作流画布' });
+    expect(canvas.className).toContain('touch-none');
+
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      x: 100,
+      y: 50,
+      left: 100,
+      top: 50,
+      right: 1100,
+      bottom: 650,
+      width: 1000,
+      height: 600,
+      toJSON: () => ({}),
+    });
+
+    const transformLayer = screen.getByTestId('workflow-canvas-transform');
+    const before = parseTransform(transformLayer);
+
+    // Pointer at clientX=400, clientY=250 -> local (300, 200)
+    const clientX = 400;
+    const clientY = 250;
+    const localX = clientX - 100;
+    const localY = clientY - 50;
+    const worldXBefore = (localX - before.panX) / before.zoom;
+    const worldYBefore = (localY - before.panY) / before.zoom;
+
+    dispatchWheel(canvas, { ctrlKey: true, deltaY: -120, clientX, clientY });
+
+    const afterWheel = parseTransform(transformLayer);
+    expect(afterWheel.zoom).toBeGreaterThan(before.zoom);
+    const screenXAfter = worldXBefore * afterWheel.zoom + afterWheel.panX;
+    const screenYAfter = worldYBefore * afterWheel.zoom + afterWheel.panY;
+    expect(Math.abs(screenXAfter - localX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(screenYAfter - localY)).toBeLessThanOrEqual(1);
+
+    // Two-pointer pinch zoom out/in around midpoint (500, 350) -> local (400, 300)
+    const pinchMidClientX = 500;
+    const pinchMidClientY = 350;
+    const pinchLocalX = pinchMidClientX - 100;
+    const pinchLocalY = pinchMidClientY - 50;
+    const pinchWorldX = (pinchLocalX - afterWheel.panX) / afterWheel.zoom;
+    const pinchWorldY = (pinchLocalY - afterWheel.panY) / afterWheel.zoom;
+
+    dispatchPointer(canvas, 'pointerdown', { pointerId: 10, clientX: 450, clientY: 350 });
+    dispatchPointer(canvas, 'pointerdown', { pointerId: 11, clientX: 550, clientY: 350 });
+    // Spread fingers from distance 100 to distance 140
+    dispatchPointer(window, 'pointermove', { pointerId: 10, clientX: 430, clientY: 350 });
+    dispatchPointer(window, 'pointermove', { pointerId: 11, clientX: 570, clientY: 350 });
+
+    const afterPinch = parseTransform(transformLayer);
+    expect(afterPinch.zoom).toBeGreaterThan(afterWheel.zoom);
+    const pinchScreenX = pinchWorldX * afterPinch.zoom + afterPinch.panX;
+    const pinchScreenY = pinchWorldY * afterPinch.zoom + afterPinch.panY;
+    expect(Math.abs(pinchScreenX - pinchLocalX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(pinchScreenY - pinchLocalY)).toBeLessThanOrEqual(1);
+
+    dispatchPointer(window, 'pointerup', { pointerId: 10, clientX: 430, clientY: 350 });
+    dispatchPointer(window, 'pointerup', { pointerId: 11, clientX: 570, clientY: 350 });
+  });
+
+  it('fits the post-layout bounding box after auto-layout without stale coordinates and includes dark-mode hover styles on node delete button', () => {
+    function Harness() {
+      const [nodes, setNodes] = useState<WorkflowNode[]>([
+        { id: 'n1', kind: 'trigger_manual', label: 'A', x: 2400, y: 1800, config: {}, on_error: 'stop' },
+        { id: 'n2', kind: 'notify_message', label: 'B', x: 2900, y: 2100, config: {}, on_error: 'stop' },
+      ]);
+      const edges: WorkflowEdge[] = [{ id: 'e1', source: 'n1', source_port: 'out', target: 'n2' }];
+      return (
+        <WorkflowCanvas
+          nodes={nodes}
+          edges={edges}
+          selectedNodeId="n1"
+          selectedEdgeId={null}
+          nodeRunMap={{}}
+          driveNameById={{}}
+          taskNameById={{}}
+          onSelectNode={vi.fn()}
+          onSelectEdge={vi.fn()}
+          onMoveNode={vi.fn()}
+          onConnect={vi.fn()}
+          onDeleteNode={vi.fn()}
+          onDeleteEdge={vi.fn()}
+          onAutoLayout={() => setNodes((prev) => autoLayoutGraph(prev, edges))}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    // Dark-mode hover styles on node delete button
+    const deleteBtn = screen.getByRole('button', { name: '删除节点 A' });
+    expect(deleteBtn.className).toContain('dark:hover:bg-rose-950/60');
+    expect(deleteBtn.className).toContain('dark:hover:text-rose-400');
+
+    const canvas = screen.getByRole('region', { name: '工作流画布' });
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 600,
+      width: 1000,
+      height: 600,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '自动排版' }));
+
+    // Post-layout nodes are at (40, 50) and (352, 50). fitView should center them cleanly (positive panX, panY)
+    const transformLayer = screen.getByTestId('workflow-canvas-transform');
+    const afterLayout = parseTransform(transformLayer);
+    expect(afterLayout.panX).toBeGreaterThan(0);
+    expect(afterLayout.panY).toBeGreaterThan(0);
+  });
+});

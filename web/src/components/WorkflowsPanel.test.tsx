@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowsPanel } from './WorkflowsPanel';
@@ -116,5 +116,144 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       expect(saveCall?.body.nodes[0].x).toBe(40);
       expect(saveCall?.body.nodes[0].y).toBe(50);
     });
+  });
+
+  it('supports toolbar Undo/Redo and Ctrl+Z/Ctrl+Shift+Z across add, move, edge, layout, and delete', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({
+      id: 'wf-undo',
+      name: 'Undo Flow',
+      nodes: [
+        {
+          id: 'n1',
+          kind: 'trigger_manual',
+          label: '手动触发',
+          x: 60,
+          y: 120,
+          config: {},
+          on_error: 'stop',
+        },
+        {
+          id: 'n2',
+          kind: 'notify_message',
+          label: '推送消息',
+          x: 400,
+          y: 260,
+          config: { title: 'Hi', body: 'Done' },
+          on_error: 'continue',
+        },
+      ],
+      edges: [{ id: 'e1', source: 'n1', source_port: 'out', target: 'n2' }],
+    });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-undo/runs': () => [],
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const undoBtn = await screen.findByRole('button', { name: '撤销' });
+    const redoBtn = screen.getByRole('button', { name: '重做' });
+    expect(undoBtn).toBeDisabled();
+    expect(redoBtn).toBeDisabled();
+
+    // Workflow list item is a semantic <button>
+    const sidebarRow = screen.getByRole('button', { name: /Undo Flow/ });
+    expect(sidebarRow.tagName).toBe('BUTTON');
+
+    // Add a node via the accessible Add Node popover
+    await user.click(screen.getByRole('button', { name: /添加节点/ }));
+    const menu = screen.getByRole('menu', { name: '添加节点菜单' });
+    expect(menu).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: '延时等待' }));
+    expect(screen.getByRole('button', { name: /节点：延时等待/ })).toBeInTheDocument();
+    expect(undoBtn).toBeEnabled();
+
+    // Undo addition via toolbar button
+    await user.click(undoBtn);
+    expect(screen.queryByRole('button', { name: /节点：延时等待/ })).not.toBeInTheDocument();
+    expect(redoBtn).toBeEnabled();
+
+    // Redo addition via Ctrl+Shift+Z
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true });
+    expect(screen.getByRole('button', { name: /节点：延时等待/ })).toBeInTheDocument();
+
+    // Auto-layout then undo via Ctrl+Z
+    await user.click(screen.getByRole('button', { name: '自动排版' }));
+    const n1Node = screen.getByRole('button', { name: /节点：手动触发/ });
+    expect(n1Node.style.left).toBe('40px');
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(screen.getByRole('button', { name: /节点：手动触发/ }).style.left).toBe('60px');
+
+    // Delete node n2, then undo to restore both node and its edge
+    await user.click(screen.getByRole('button', { name: '删除节点 推送消息' }));
+    expect(screen.queryByRole('button', { name: /节点：推送消息/ })).not.toBeInTheDocument();
+    await user.click(undoBtn);
+    expect(screen.getByRole('button', { name: /节点：推送消息/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /连线：手动触发 到 推送消息/ })).toBeInTheDocument();
+
+    // Dirty state registers beforeunload listener
+    const unloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+  });
+
+  it('manages focus, search filtering, Escape dismissal, and outside-click dismissal in Add Node popover', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-pop', name: 'Popover Flow' });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-pop/runs': () => [],
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const trigger = await screen.findByRole('button', { name: /添加节点/ });
+    await user.click(trigger);
+
+    const searchInput = screen.getByLabelText('搜索节点');
+    await waitFor(() => {
+      expect(searchInput).toHaveFocus();
+    });
+
+    // Search filters menu items
+    await user.type(searchInput, 'Emby');
+    expect(screen.getByRole('menuitem', { name: 'Emby 强制刷新' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '手动触发' })).not.toBeInTheDocument();
+
+    // Escape closes menu and returns focus to trigger
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu', { name: '添加节点菜单' })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+
+    // Reopen and dismiss via outside pointerdown
+    await user.click(trigger);
+    expect(screen.getByRole('menu', { name: '添加节点菜单' })).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu', { name: '添加节点菜单' })).not.toBeInTheDocument();
   });
 });
