@@ -1,0 +1,297 @@
+#![allow(clippy::field_reassign_with_default)]
+
+use super::super::wechat::{CachedWeChatToken, WeChatTokenKey};
+use super::super::*;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[tokio::test]
+async fn test_wechat_security_no_secret_leak_in_errors_or_debug() {
+    // 1. Redacted Debug on cache key and cached token
+    let key = WeChatTokenKey {
+        proxy: "https://qyapi.weixin.qq.com".into(),
+        corpid: "corp-debug".into(),
+        appsecret: "SUPER_SECRET_APPSECRET_999".into(),
+    };
+    let key_dbg = format!("{:?}", key);
+    assert!(
+        !key_dbg.contains("SUPER_SECRET_APPSECRET_999"),
+        "WeChatTokenKey Debug must not leak appsecret: {}",
+        key_dbg
+    );
+    assert!(key_dbg.contains("[REDACTED]"));
+
+    let cached = CachedWeChatToken {
+        access_token: "SUPER_SECRET_ACCESS_TOKEN_888".into(),
+        expires_at: Instant::now() + Duration::from_secs(600),
+    };
+    let cached_dbg = format!("{:?}", cached);
+    assert!(
+        !cached_dbg.contains("SUPER_SECRET_ACCESS_TOKEN_888"),
+        "CachedWeChatToken Debug must not leak access_token: {}",
+        cached_dbg
+    );
+    assert!(cached_dbg.contains("[REDACTED]"));
+
+    // Bind and immediately drop a TCP listener to get a guaranteed-refused local port
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let dead_base = format!("http://{}", closed_addr);
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(dead_base.clone());
+
+    // 2. get_wechat_access_token transport error must not leak corpsecret
+    let mut wc = WeChatChannelConfig::default();
+    wc.enabled = true;
+    wc.mode = "app".into();
+    wc.corpid = "corp-leak".into();
+    wc.appsecret = "SECRET_CORPSECRET_XYZ".into();
+    wc.proxy_url = dead_base.clone();
+
+    let err = dispatcher
+        .send_wechat(&wc, "hello")
+        .await
+        .expect_err("dead port must fail");
+    let err_str = err.to_string();
+    assert!(
+        !err_str.contains("SECRET_CORPSECRET_XYZ"),
+        "gettoken transport error leaked corpsecret: {}",
+        err_str
+    );
+
+    // 3. send_wechat message/send transport error must not leak access_token
+    dispatcher.wechat_token_cache.write().insert(
+        WeChatTokenKey {
+            proxy: dead_base.clone(),
+            corpid: "corp-leak".into(),
+            appsecret: "SECRET_CORPSECRET_XYZ".into(),
+        },
+        CachedWeChatToken {
+            access_token: "SECRET_ACCESS_TOKEN_ABC".into(),
+            expires_at: Instant::now() + Duration::from_secs(600),
+        },
+    );
+    let send_err = dispatcher
+        .send_wechat(&wc, "hello")
+        .await
+        .expect_err("dead port must fail");
+    let send_err_str = send_err.to_string();
+    assert!(
+        !send_err_str.contains("SECRET_ACCESS_TOKEN_ABC"),
+        "message/send transport error leaked access_token: {}",
+        send_err_str
+    );
+
+    // 4. webhook_bot transport error must not leak bot_webhook_key
+    let mut bot_wc = WeChatChannelConfig::default();
+    bot_wc.enabled = true;
+    bot_wc.mode = "webhook_bot".into();
+    bot_wc.bot_webhook_key = "SECRET_WEBHOOK_BOT_KEY_777".into();
+    bot_wc.proxy_url = dead_base.clone();
+    let bot_err = dispatcher
+        .send_wechat(&bot_wc, "hello")
+        .await
+        .expect_err("dead port must fail");
+    let bot_err_str = bot_err.to_string();
+    assert!(
+        !bot_err_str.contains("SECRET_WEBHOOK_BOT_KEY_777"),
+        "webhook_bot transport error leaked key: {}",
+        bot_err_str
+    );
+
+    // 5. Telegram transport error must not leak bot_token
+    let mut tg = TelegramChannelConfig::default();
+    tg.enabled = true;
+    tg.bot_token = "SECRET_TELEGRAM_BOT_TOKEN_555".into();
+    tg.chat_id = "12345".into();
+    let tg_err = dispatcher
+        .send_telegram(&dispatcher.lan_client, &tg, "hello")
+        .await
+        .expect_err("dead port must fail");
+    let tg_err_str = tg_err.to_string();
+    assert!(
+        !tg_err_str.contains("SECRET_TELEGRAM_BOT_TOKEN_555"),
+        "Telegram transport error leaked bot_token: {}",
+        tg_err_str
+    );
+}
+
+#[tokio::test]
+async fn test_wechat_token_cache_single_flight_compare_and_evict_40001_and_bounding() {
+    use axum::{
+        extract::Query,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let send_hits = Arc::new(AtomicUsize::new(0));
+    let min_valid_token_gen = Arc::new(AtomicUsize::new(1));
+
+    let app = Router::new()
+        .route(
+            "/cgi-bin/gettoken",
+            get({
+                let h = token_hits.clone();
+                move || async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    let n = h.fetch_add(1, Ordering::SeqCst) + 1;
+                    Json(json!({
+                        "errcode": 0,
+                        "errmsg": "ok",
+                        "access_token": format!("tok-gen-{}", n),
+                        "expires_in": 7200
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/message/send",
+            post({
+                let h = send_hits.clone();
+                let min_gen = min_valid_token_gen.clone();
+                move |Query(q): Query<HashMap<String, String>>| async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    let tok = q.get("access_token").cloned().unwrap_or_default();
+                    let gen = tok
+                        .strip_prefix("tok-gen-")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if gen < min_gen.load(Ordering::SeqCst) {
+                        Json(json!({ "errcode": 40001, "errmsg": "invalid credential" }))
+                    } else {
+                        Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let mut wc = WeChatChannelConfig::default();
+    wc.enabled = true;
+    wc.mode = "app".into();
+    wc.corpid = "corp-sf".into();
+    wc.appsecret = "sec-sf".into();
+    wc.agentid = "1000002".into();
+    wc.proxy_url = base_url.clone();
+
+    // 1. Cold-cache single-flight: 6 concurrent sends must trigger only 1 /cgi-bin/gettoken call
+    let mut futs = Vec::new();
+    for i in 0..6 {
+        let d = dispatcher.clone();
+        let w = wc.clone();
+        futs.push(tokio::spawn(async move {
+            d.send_wechat(&w, &format!("msg-{}", i)).await
+        }));
+    }
+    for f in futs {
+        assert_eq!(f.await.unwrap().unwrap(), "企业微信应用消息推送成功");
+    }
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        1,
+        "6 concurrent cold sends must single-flight to exactly 1 gettoken call"
+    );
+    assert_eq!(send_hits.load(Ordering::SeqCst), 6);
+
+    // 2. Compare-and-evict: stale token must NOT evict newer cached token
+    dispatcher.invalidate_wechat_token(&base_url, "corp-sf", "sec-sf", "tok-gen-0");
+    assert!(
+        dispatcher
+            .wechat_token_cache
+            .read()
+            .contains_key(&WeChatTokenKey {
+                proxy: base_url.clone(),
+                corpid: "corp-sf".into(),
+                appsecret: "sec-sf".into(),
+            }),
+        "invalidate_wechat_token must not evict a newer token"
+    );
+
+    // 3. Concurrent errcode 40001 (superseded token): 4 concurrent sends fail with 40001
+    //    and single-flight refresh to tok-gen-2 with exactly 1 additional gettoken call.
+    min_valid_token_gen.store(2, Ordering::SeqCst);
+    let mut retry_futs = Vec::new();
+    for i in 0..4 {
+        let d = dispatcher.clone();
+        let w = wc.clone();
+        retry_futs.push(tokio::spawn(async move {
+            d.send_wechat(&w, &format!("retry-40001-{}", i)).await
+        }));
+    }
+    for f in retry_futs {
+        assert_eq!(f.await.unwrap().unwrap(), "企业微信应用消息推送成功");
+    }
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        2,
+        "4 concurrent 40001 retries must single-flight to exactly 1 additional gettoken call"
+    );
+
+    // 4. Cache pruning & bounding: expired entries are pruned and live entries stay <= MAX
+    {
+        let mut guard = dispatcher.wechat_token_cache.write();
+        guard.insert(
+            WeChatTokenKey {
+                proxy: base_url.clone(),
+                corpid: "expired-corp".into(),
+                appsecret: "expired-sec".into(),
+            },
+            CachedWeChatToken {
+                access_token: "tok-expired".into(),
+                expires_at: Instant::now() - Duration::from_secs(10),
+            },
+        );
+        for i in 0..IntegrationDispatcher::WECHAT_TOKEN_CACHE_MAX_ENTRIES {
+            guard.insert(
+                WeChatTokenKey {
+                    proxy: base_url.clone(),
+                    corpid: format!("corp-pad-{}", i),
+                    appsecret: "pad-sec".into(),
+                },
+                CachedWeChatToken {
+                    access_token: format!("tok-pad-{}", i),
+                    expires_at: Instant::now() + Duration::from_secs(100 + i as u64),
+                },
+            );
+        }
+    }
+    let mut new_wc = wc.clone();
+    new_wc.corpid = "corp-new-bounded".into();
+    dispatcher
+        .send_wechat(&new_wc, "bound check")
+        .await
+        .unwrap();
+    {
+        let guard = dispatcher.wechat_token_cache.read();
+        assert!(
+            guard.len() <= IntegrationDispatcher::WECHAT_TOKEN_CACHE_MAX_ENTRIES,
+            "cache size {} exceeded max {}",
+            guard.len(),
+            IntegrationDispatcher::WECHAT_TOKEN_CACHE_MAX_ENTRIES
+        );
+        assert!(
+            !guard.contains_key(&WeChatTokenKey {
+                proxy: base_url.clone(),
+                corpid: "expired-corp".into(),
+                appsecret: "expired-sec".into(),
+            }),
+            "expired cache entry must be pruned on insert"
+        );
+    }
+
+    server_handle.abort();
+}

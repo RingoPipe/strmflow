@@ -8,6 +8,7 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
+  ActiveJob,
   DriveRecord,
   GoogleAccount,
 } from '../types';
@@ -40,6 +41,8 @@ export function AccountPoolTab({
   healthList,
   driveRoles = [],
   drives = [],
+  activeJobs = [],
+  onTriggerJobPoll,
   onRefreshAll,
   notify,
 }: {
@@ -48,6 +51,8 @@ export function AccountPoolTab({
   healthList: AccountHealthSnapshot[];
   driveRoles?: AccountDriveRole[];
   drives?: DriveRecord[];
+  activeJobs?: ActiveJob[];
+  onTriggerJobPoll?: () => void;
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
@@ -146,6 +151,8 @@ export function AccountPoolTab({
           initialTab={ctrl.authModalState.initialTab}
           accounts={accounts}
           drives={drives}
+          activeJobs={activeJobs}
+          onTriggerJobPoll={onTriggerJobPoll}
           onClose={() => ctrl.setAuthModalState(null)}
           onRefreshAll={onRefreshAll}
           notify={notify}

@@ -14,7 +14,7 @@ import {
 import { DuplicatesTable } from './DuplicatesTable';
 import type { DriveTreeController } from './useDriveTree';
 
-export function DuplicatesTabSection({ ctrl }: { ctrl: DriveTreeController }) {
+export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
   const {
     drives,
     dupDriveId,
