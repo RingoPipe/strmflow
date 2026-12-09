@@ -1,0 +1,265 @@
+use crate::engine::SyncCoordinator;
+use crate::gdrive::GoogleDriveHub;
+use crate::models::{DriveRecord, GcpProjectBrief, GoogleAccount, OrgGroupBrief};
+use anyhow::{anyhow, bail, Result};
+use std::collections::{BTreeMap, HashSet};
+
+impl SyncCoordinator {
+    /// Lists active GCP projects for `gcp_account_id`. If `inspect_project_id` is given (or if there is <= 3 projects),
+    /// enriches with `existing_sa_count` and `drive_api_enabled` so the UI can render anti-abuse warnings upfront.
+    pub async fn list_gcp_projects_with_stats(
+        &self,
+        gcp_account_id: &str,
+        inspect_project_id: Option<&str>,
+    ) -> Result<Vec<GcpProjectBrief>> {
+        let acc = self
+            .db
+            .get_account(gcp_account_id.trim())?
+            .ok_or_else(|| anyhow!("GCP 建号账号不存在"))?;
+        if acc.is_service_account() {
+            bail!("GCP 建号账号必须为人类 OAuth 账号（授权模式需含 GCP SA 自动签发权限）");
+        }
+        let mut projects = self.gdrive.list_gcp_projects(&acc).await?;
+        let target_pid = inspect_project_id
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let auto_inspect_all = projects.len() <= 3;
+
+        for p in &mut projects {
+            let should_inspect = match target_pid {
+                Some(pid) => p.project_id == pid,
+                None => auto_inspect_all,
+            };
+            if !should_inspect {
+                continue;
+            }
+            if let Ok(sas) = self
+                .gdrive
+                .list_project_service_accounts(&acc, &p.project_id)
+                .await
+            {
+                p.existing_sa_count = Some(sas.len());
+            }
+            if let Ok(enabled) = self
+                .gdrive
+                .is_gcp_service_enabled(&acc, &p.project_id, "drive.googleapis.com")
+                .await
+            {
+                p.drive_api_enabled = Some(enabled);
+            }
+        }
+        Ok(projects)
+    }
+
+    /// Lists Cloud Identity / Google Workspace groups under the admin account's custom domain.
+    pub async fn list_org_groups_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<OrgGroupBrief>> {
+        let acc = self
+            .db
+            .get_account(account_id.trim())?
+            .ok_or_else(|| anyhow!("请选择域名群组管理员账号"))?;
+        let domain = acc
+            .email
+            .trim()
+            .split_once('@')
+            .map(|(_, d)| d.trim().to_lowercase())
+            .filter(|d| !d.is_empty() && d != "gmail.com" && d != "googlemail.com")
+            .unwrap_or_default();
+        self.gdrive.org_list_groups(&acc, &domain).await
+    }
+
+    /// Saves a free `@googlegroups.com` email into local KV history (most-recent-first, max 30).
+    pub fn record_free_group_history(&self, email: &str) -> Result<()> {
+        let norm = email.trim().to_ascii_lowercase();
+        if !GoogleDriveHub::is_free_google_group_email(&norm) {
+            return Ok(());
+        }
+        let mut items = self.list_free_group_history()?;
+        items.retain(|x| !x.eq_ignore_ascii_case(&norm));
+        items.insert(0, norm);
+        items.truncate(30);
+        let raw = serde_json::to_string(&items)?;
+        self.db.set_kv("free_group_history", &raw)
+    }
+
+    pub fn list_free_group_history(&self) -> Result<Vec<String>> {
+        let Some(raw) = self.db.get_kv("free_group_history")? else {
+            return Ok(Vec::new());
+        };
+        let list: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        Ok(list
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| GoogleDriveHub::is_free_google_group_email(s))
+            .collect())
+    }
+
+    async fn collect_free_groups_from_drive(
+        &self,
+        admin_acc: &GoogleAccount,
+        drv: &DriveRecord,
+        by_email: &mut BTreeMap<String, (Vec<String>, bool)>,
+    ) {
+        let Ok(perms) = self
+            .gdrive
+            .list_drive_permissions(admin_acc, &drv.drive_id)
+            .await
+        else {
+            return;
+        };
+        for p in perms {
+            let em = p.email_address.trim().to_ascii_lowercase();
+            if !p.perm_type.eq_ignore_ascii_case("group")
+                || !GoogleDriveHub::is_free_google_group_email(&em)
+            {
+                continue;
+            }
+            let entry = by_email
+                .entry(em.clone())
+                .or_insert_with(|| (Vec::new(), false));
+            if !entry.0.contains(&drv.drive_name) {
+                entry.0.push(drv.drive_name.clone());
+            }
+            let _ = self.record_free_group_history(&em);
+        }
+    }
+
+    /// Discovers existing free `@googlegroups.com` groups by combining local KV history with
+    /// optional Shared Drive `permissions.list` reverse-lookup (when `drive_admin_account_id` is provided).
+    pub async fn list_free_groups_for_account(
+        &self,
+        drive_admin_account_id: Option<&str>,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut by_email: BTreeMap<String, (Vec<String>, bool)> = BTreeMap::new();
+        for email in self.list_free_group_history()? {
+            by_email.entry(email).or_insert_with(|| (Vec::new(), true));
+        }
+
+        if let Some(admin_id) = drive_admin_account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(admin_acc) = self.db.get_account(admin_id)? {
+                let drives = self.db.list_drives()?;
+                for drv in drives.into_iter().filter(|d| d.is_team_drive) {
+                    self.collect_free_groups_from_drive(&admin_acc, &drv, &mut by_email)
+                        .await;
+                }
+            }
+        }
+
+        let mut out: Vec<serde_json::Value> = by_email
+            .into_iter()
+            .map(|(email, (drive_names, from_history))| {
+                let manage_url = GoogleDriveHub::free_google_group_manage_url(&email);
+                let source = if !drive_names.is_empty() {
+                    "drive_permissions"
+                } else if from_history {
+                    "local_history"
+                } else {
+                    "unknown"
+                };
+                serde_json::json!({
+                    "email": email,
+                    "drive_names": drive_names,
+                    "source": source,
+                    "manage_url": manage_url,
+                })
+            })
+            .collect();
+        // Sort drive-discovered groups first (most drives first), then alphabetically
+        out.sort_by(|a, b| {
+            let la = a["drive_names"].as_array().map(|v| v.len()).unwrap_or(0);
+            let lb = b["drive_names"].as_array().map(|v| v.len()).unwrap_or(0);
+            lb.cmp(&la).then_with(|| {
+                a["email"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["email"].as_str().unwrap_or(""))
+            })
+        });
+        Ok(out)
+    }
+
+    /// Deletes a pool locally, optionally also deleting its exclusively-owned local SA accounts
+    /// (never deletes OAuth accounts, SAs shared with other pools, or primary drive accounts).
+    pub fn delete_pool_with_options(
+        &self,
+        pool_id: &str,
+        delete_sa_members: bool,
+    ) -> Result<(usize, Vec<String>)> {
+        let pid = pool_id.trim();
+        let pool = self
+            .db
+            .get_pool(pid)?
+            .ok_or_else(|| anyhow!("号池 '{}' 不存在", pid))?;
+        let all_pools = self.db.list_pools()?;
+        let all_drives = self.db.list_drives()?;
+
+        let unbound_drives: Vec<String> = all_drives
+            .iter()
+            .filter(|d| d.pool_id == pid)
+            .map(|d| d.drive_name.clone())
+            .collect();
+
+        let deleted_sas = if delete_sa_members {
+            self.delete_exclusive_pool_sas(pid, &pool.account_ids, &all_pools, &all_drives)?
+        } else {
+            0
+        };
+
+        self.db.delete_pool(pid)?;
+        self.emit_log(
+            "INFO",
+            "AccountPool",
+            format!(
+                "已删除号池 '{}'（同步清理本地 SA {} 个，解绑网盘 {} 个）",
+                pool.name,
+                deleted_sas,
+                unbound_drives.len()
+            ),
+        );
+        Ok((deleted_sas, unbound_drives))
+    }
+
+    fn delete_exclusive_pool_sas(
+        &self,
+        pid: &str,
+        account_ids: &[String],
+        all_pools: &[crate::models::AccountPool],
+        all_drives: &[DriveRecord],
+    ) -> Result<usize> {
+        let other_pool_members: HashSet<String> = all_pools
+            .iter()
+            .filter(|p| p.id != pid)
+            .flat_map(|p| p.account_ids.iter().cloned())
+            .collect();
+        let primary_drive_accounts: HashSet<String> = all_drives
+            .iter()
+            .flat_map(|d| {
+                let mut ids = vec![d.account_id.clone()];
+                if !d.watch_account_id.trim().is_empty() {
+                    ids.push(d.watch_account_id.clone());
+                }
+                ids
+            })
+            .collect();
+
+        let mut deleted_sas = 0usize;
+        for aid in account_ids {
+            if other_pool_members.contains(aid) || primary_drive_accounts.contains(aid) {
+                continue;
+            }
+            if let Some(acc) = self.db.get_account(aid)? {
+                if acc.is_service_account() {
+                    self.db.delete_account(aid)?;
+                    self.gdrive.invalidate_account_cache(aid);
+                    deleted_sas += 1;
+                }
+            }
+        }
+        Ok(deleted_sas)
+    }
+}

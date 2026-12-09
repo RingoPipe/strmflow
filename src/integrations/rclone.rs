@@ -1,0 +1,259 @@
+use crate::models::{RcloneTarget, RegexMappingRule};
+use crate::outbound::truncate_body_for_log;
+use anyhow::{bail, Result};
+use futures::stream::{self, StreamExt};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+
+use super::http::{clamp_timeout_secs, join_url};
+use super::mapping::{apply_combined_mappings, parent_dir_str};
+use super::IntegrationDispatcher;
+
+pub const MAX_RCLONE_REFRESH_DIRS: usize = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RcloneRefreshHint {
+    pub path: String,
+    pub is_dir: bool,
+    pub is_deleted: bool,
+}
+
+pub(super) fn plan_rclone_refreshes(
+    shared_regex: &[RegexMappingRule],
+    target: &RcloneTarget,
+    hints: &[RcloneRefreshHint],
+) -> Vec<(String, bool)> {
+    let has_mapping_rules = !shared_regex.is_empty()
+        || !target.regex_mappings.is_empty()
+        || !target.mappings.is_empty();
+    let mut by_dir: HashMap<String, bool> = HashMap::new();
+    for h in hints {
+        let (mapped, matched) = apply_combined_mappings(
+            &h.path,
+            shared_regex,
+            &target.regex_mappings,
+            &target.mappings,
+        );
+        // Multi-drive safety: when mapping rules are configured on this Rclone target/shared set,
+        // skip paths that did not match any mapping rule so foreign-drive paths are never refreshed.
+        if has_mapping_rules && !matched {
+            continue;
+        }
+        let parent = parent_dir_str(&mapped).trim_matches('/').to_string();
+        // Refresh parent directory non-recursively so large library roots never trigger full recursive walks
+        by_dir.entry(parent).or_insert(false);
+
+        // For alive/moved-in directories, recursively refresh only nested show/season subtrees
+        // (depth >= 2, i.e., contains '/'). Shallow top-level library roots (e.g. "Anime", "Movie")
+        // stay non-recursive to prevent accidental whole-library VFS scans.
+        if h.is_dir && !h.is_deleted {
+            let self_dir = mapped.trim_matches('/').to_string();
+            if !self_dir.is_empty() {
+                if self_dir.contains('/') {
+                    by_dir.insert(self_dir, true);
+                } else {
+                    by_dir.entry(self_dir).or_insert(false);
+                }
+            }
+        }
+    }
+
+    let mut recursive_dirs: Vec<String> = by_dir
+        .iter()
+        .filter(|&(_, &rec)| rec)
+        .map(|(d, _)| d.clone())
+        .collect();
+    recursive_dirs.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+
+    let mut kept_recursive: Vec<String> = Vec::new();
+    for d in recursive_dirs {
+        let covered = kept_recursive.iter().any(|anc| {
+            if anc.is_empty() {
+                !d.is_empty()
+            } else {
+                d.starts_with(&format!("{}/", anc))
+            }
+        });
+        if !covered {
+            kept_recursive.push(d);
+        }
+    }
+
+    let mut non_rec: Vec<String> = by_dir
+        .into_iter()
+        .filter_map(|(d, rec)| (!rec).then_some(d))
+        .filter(|d| {
+            !kept_recursive.iter().any(|anc| {
+                if anc.is_empty() {
+                    !d.is_empty()
+                } else {
+                    d == anc || d.starts_with(&format!("{}/", anc))
+                }
+            })
+        })
+        .collect();
+
+    // If a massive cross-directory storm produces too many non-recursive directories,
+    // fold >= 3 sibling directories under the same non-empty parent into that parent.
+    if kept_recursive.len() + non_rec.len() > MAX_RCLONE_REFRESH_DIRS {
+        let mut by_parent: HashMap<String, Vec<String>> = HashMap::new();
+        for d in non_rec {
+            let p = parent_dir_str(&d).trim_matches('/').to_string();
+            by_parent.entry(p).or_default().push(d);
+        }
+        let mut folded = HashSet::new();
+        for (p, children) in by_parent {
+            if !p.is_empty() && children.len() >= 3 {
+                folded.insert(p);
+            } else {
+                for c in children {
+                    folded.insert(c);
+                }
+            }
+        }
+        non_rec = folded.into_iter().collect();
+    }
+
+    let mut out: Vec<(String, bool)> = kept_recursive.iter().map(|d| (d.clone(), true)).collect();
+    non_rec.sort();
+    for d in non_rec {
+        out.push((d, false));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // Hard cap to prevent unbounded Rclone RC flooding while holding drive_lock
+    if out.len() > MAX_RCLONE_REFRESH_DIRS {
+        out.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.matches('/').count().cmp(&b.0.matches('/').count()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        out.truncate(MAX_RCLONE_REFRESH_DIRS);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    out
+}
+
+pub(super) async fn notify_rclone(
+    dispatcher: &IntegrationDispatcher,
+    shared_regex: &[RegexMappingRule],
+    targets: &[RcloneTarget],
+    hints: &[RcloneRefreshHint],
+    force_sync_wait: bool,
+) -> Vec<String> {
+    let mut logs = Vec::new();
+    if hints.is_empty() {
+        return logs;
+    }
+    for target in targets
+        .iter()
+        .filter(|t| t.enabled && !t.host.trim().is_empty())
+    {
+        let planned = plan_rclone_refreshes(shared_regex, target, hints);
+        if planned.is_empty() {
+            continue;
+        }
+        let sync_mode = force_sync_wait || target.wait_sync;
+        let ep = if target.endpoint.trim().is_empty() {
+            "/vfs/refresh"
+        } else {
+            target.endpoint.trim()
+        };
+        let base_ep = join_url(&target.host, ep);
+        let url = if sync_mode || base_ep.contains("_async=") {
+            base_ep
+        } else if base_ep.contains('?') {
+            format!("{}&_async=true", base_ep)
+        } else {
+            format!("{}?_async=true", base_ep)
+        };
+        if let Err(e) = dispatcher.validate_outbound_url(&url) {
+            logs.push(format!("Rclone [{}] URL 校验失败: {}", target.name, e));
+            continue;
+        }
+
+        let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 180);
+        let client = dispatcher.lan_client.clone();
+        let t_name = target.name.clone();
+        let t_user = target.username.clone();
+        let t_pass = target.password.clone();
+        let target_logs: Vec<String> = stream::iter(planned)
+            .map(|(dir, recursive)| {
+                let client = client.clone();
+                let url = url.clone();
+                let t_name = t_name.clone();
+                let t_user = t_user.clone();
+                let t_pass = t_pass.clone();
+                async move {
+                    let mut req = client.post(&url).timeout(timeout).json(&json!({
+                        "dir": dir,
+                        "recursive": if recursive { "true" } else { "false" }
+                    }));
+                    if !t_user.is_empty() {
+                        req = req.basic_auth(&t_user, Some(&t_pass));
+                    }
+                    match req.send().await {
+                        Ok(r) if r.status().is_success() => format!(
+                            "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
+                            t_name, dir, recursive, sync_mode
+                        ),
+                        Ok(r) => format!("Rclone [{}] HTTP {} dir='{}'", t_name, r.status(), dir),
+                        Err(e) => format!("Rclone [{}] 请求异常: {}", t_name, e),
+                    }
+                }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        logs.extend(target_logs);
+    }
+    logs
+}
+
+pub(super) async fn test_or_full_refresh_rclone(
+    dispatcher: &IntegrationDispatcher,
+    target: &RcloneTarget,
+    full_refresh: bool,
+) -> Result<String> {
+    let ep = if full_refresh {
+        if target.endpoint.trim().is_empty() {
+            "/vfs/refresh"
+        } else {
+            target.endpoint.trim()
+        }
+    } else {
+        "/rc/noop"
+    };
+    let url = join_url(&target.host, ep);
+    dispatcher.validate_outbound_url(&url)?;
+    let payload = if full_refresh {
+        json!({ "dir": "", "recursive": "true", "_async": true })
+    } else {
+        json!({ "ping": "strmflow" })
+    };
+    let mut req = dispatcher
+        .lan_client
+        .post(&url)
+        .timeout(clamp_timeout_secs(target.timeout_seconds, 5, 120))
+        .json(&payload);
+    if !target.username.is_empty() {
+        req = req.basic_auth(&target.username, Some(&target.password));
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    let txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        tracing::warn!(
+            target_name = %target.name,
+            status = status.as_u16(),
+            body_snippet = %truncate_body_for_log(&txt, 256),
+            "Rclone request returned non-success status"
+        );
+        bail!("Rclone [{}] 返回 HTTP {}", target.name, status);
+    }
+    Ok(if full_refresh {
+        format!("Rclone [{}] 已触发全盘强制刷新", target.name)
+    } else {
+        format!("Rclone [{}] RC 连通正常 ({})", target.name, status)
+    })
+}

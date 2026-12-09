@@ -3,10 +3,11 @@ use crate::filemanager;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::{EmbyTestResult, IntegrationDispatcher};
 use crate::metadata::gc_after_strm_deleted;
+use crate::metrics::MetricsRuntimeOverrides;
 use crate::models::*;
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, Query, State},
+    extract::{ConnectInfo, MatchedPath, Path as AxumPath, Query, State},
     http::{header, HeaderMap, Request, StatusCode, Uri},
     middleware::{self, Next},
     response::{
@@ -17,12 +18,14 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
+use metrics_exporter_prometheus::PrometheusHandle;
 use parking_lot::Mutex;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -155,6 +158,8 @@ pub struct ApiState {
     pub oauth_states: Arc<Mutex<HashMap<String, PendingOAuthState>>>,
     pub allowed_local_roots: Vec<PathBuf>,
     pub auth_sessions: Arc<Mutex<HashMap<String, AuthSession>>>,
+    pub metrics_handle: PrometheusHandle,
+    pub metrics_overrides: MetricsRuntimeOverrides,
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
@@ -296,6 +301,7 @@ pub fn build_router(mut state: ApiState) -> Router {
         // Multi-medium File Manager
         .route("/fm/media", get(fm_list_media))
         .route("/fm/roots", post(fm_add_root))
+        .route("/fm/roots/init", post(fm_init_root))
         .route("/fm/roots/:id", delete(fm_delete_root))
         .route("/fm/list", get(fm_list_dir))
         .route("/fm/search", get(fm_search))
@@ -320,6 +326,7 @@ pub fn build_router(mut state: ApiState) -> Router {
         ));
 
     Router::new()
+        .route("/metrics", get(get_metrics))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/status", get(auth_status))
@@ -328,8 +335,120 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route("/api/workflows/:id/trigger", post(trigger_workflow_webhook))
         .nest("/api", protected_api)
         .route("/gd-webhook", post(handle_gd_webhook))
+        .route_layer(middleware::from_fn(http_metrics_middleware))
         .fallback(fallback_router)
         .with_state(state)
+}
+
+async fn http_metrics_middleware(req: Request<Body>, next: Next) -> Response {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+
+    // Exclude Prometheus self-scrapes from HTTP request metrics to avoid feedback loops.
+    if route == "/metrics" {
+        return next.run(req).await;
+    }
+
+    let method = crate::metrics::normalize_http_method(req.method().as_str());
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status_class = crate::metrics::http_status_class(resp.status().as_u16());
+    crate::metrics::record_http_request(method, route, status_class, started.elapsed());
+    resp
+}
+
+async fn get_metrics(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
+    // Non-blocking read from in-memory RwLock config cache (never touches SQLite writer Mutex).
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Metrics endpoint failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+
+    let enabled = st
+        .metrics_overrides
+        .enabled
+        .unwrap_or(cfg.server.metrics_enabled);
+    if !enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let is_loopback = connect_info
+        .map(|ConnectInfo(addr)| match addr.ip() {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        })
+        .unwrap_or(false);
+
+    let loopback_only = st
+        .metrics_overrides
+        .loopback_only
+        .unwrap_or(cfg.server.metrics_loopback_only);
+    if loopback_only && !is_loopback {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    let configured_metrics_token = st
+        .metrics_overrides
+        .token
+        .as_deref()
+        .unwrap_or(cfg.server.metrics_token.as_str())
+        .trim();
+    let required_token: Option<&str> = if !configured_metrics_token.is_empty() {
+        Some(configured_metrics_token)
+    } else if cfg.auth.enabled {
+        // When no dedicated metrics_token is configured and auth is enabled,
+        // require auth.api_token on all interfaces including loopback so local
+        // reverse proxies (127.0.0.1/::1) cannot expose /metrics unauthenticated
+        // (fails closed if auth.api_token is empty).
+        Some(cfg.auth.api_token.as_str())
+    } else {
+        None
+    };
+
+    if let Some(expected_token) = required_token {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if expected_token.is_empty()
+            || !constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+        {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                "Unauthorized",
+            )
+                .into_response();
+        }
+    }
+
+    crate::metrics::refresh_scrape_gauges(st.coord.started_at, st.coord.db.wal_size_bytes());
+    let body = st.metrics_handle.render();
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 fn generate_session_token() -> String {
@@ -976,6 +1095,7 @@ fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.auth.api_token.clear();
     cfg.oauth_draft.client_id.clear();
     cfg.oauth_draft.client_secret.clear();
+    cfg.server.metrics_token.clear();
     cfg.server.gd_webhook_secret.clear();
     cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
     cfg.emby_webhook.callback_secret.clear();
@@ -1085,6 +1205,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
     }
+    if incoming.server.metrics_token.trim().is_empty() {
+        incoming.server.metrics_token = existing.server.metrics_token.clone();
+    }
     if incoming.telegram.bot_token.trim().is_empty() {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
@@ -1138,6 +1261,244 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     incoming
 }
 
+fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| format!("{} must be a valid http:// or https:// URL", field))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(format!(
+                "{} has unsupported URL scheme '{}' (only http and https are permitted)",
+                field, scheme
+            ));
+        }
+    }
+    if parsed
+        .host_str()
+        .map(|h| h.trim().is_empty())
+        .unwrap_or(true)
+    {
+        return Err(format!("{} must include a valid host", field));
+    }
+    Ok(())
+}
+
+fn validate_proxy_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    let parsed =
+        url::Url::parse(trimmed).map_err(|_| format!("{} must be a valid proxy URL", field))?;
+    match parsed.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => {}
+        scheme => {
+            return Err(format!(
+                "{} has unsupported proxy scheme '{}' (only http, https, socks5, socks5h are permitted)",
+                field, scheme
+            ));
+        }
+    }
+    if parsed
+        .host_str()
+        .map(|h| h.trim().is_empty())
+        .unwrap_or(true)
+    {
+        return Err(format!("{} must include a valid host", field));
+    }
+    Ok(())
+}
+
+fn validate_safe_path_no_traversal(
+    field: &str,
+    raw: &str,
+    allow_empty: bool,
+) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        if allow_empty {
+            return Ok(());
+        }
+        return Err(format!("{} must not be empty", field));
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    for comp in Path::new(&normalized).components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!("{} must not contain '..' path traversal", field));
+        }
+    }
+    Ok(())
+}
+
+fn validate_strm_base_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+        return Err(format!("{} contains invalid control characters", field));
+    }
+    Ok(())
+}
+
+fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    if !cfg.google.qps_limit.is_finite()
+        || cfg.google.qps_limit < 0.1
+        || cfg.google.qps_limit > 1000.0
+    {
+        return Err("google.qps_limit must be between 0.1 and 1000.0".to_string());
+    }
+    if cfg.google.list_delay_ms > 60_000 {
+        return Err("google.list_delay_ms must be <= 60000".to_string());
+    }
+    if cfg.server.debounce_seconds > 86_400 {
+        return Err("server.debounce_seconds must be <= 86400".to_string());
+    }
+    if cfg.server.rclone_wait_seconds > 3_600 {
+        return Err("server.rclone_wait_seconds must be <= 3600".to_string());
+    }
+    if cfg.server.fallback_poll_minutes > 43_200 {
+        return Err("server.fallback_poll_minutes must be <= 43200".to_string());
+    }
+    if cfg.logging.log_max_size_mb > 10_240
+        || (cfg.logging.log_save_enabled && cfg.logging.log_max_size_mb == 0)
+    {
+        return Err(
+            "logging.log_max_size_mb must be between 1 and 10240 when log_save_enabled is true"
+                .to_string(),
+        );
+    }
+    if cfg.logging.retention_days > 3_650
+        || (cfg.logging.cleanup_enabled && cfg.logging.retention_days == 0)
+    {
+        return Err(
+            "logging.retention_days must be between 1 and 3650 when cleanup_enabled is true"
+                .to_string(),
+        );
+    }
+    if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
+        return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
+    }
+
+    validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
+    validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url)?;
+    validate_strm_base_url_optional(
+        "strm_defaults.default_cloud_base_url",
+        &cfg.strm_defaults.default_cloud_base_url,
+    )?;
+    validate_http_url_optional("wechat.proxy_url", &cfg.wechat.proxy_url)?;
+    validate_http_url_optional("custom_notify.url", &cfg.custom_notify.url)?;
+
+    for (idx, srv) in cfg.emby_servers.iter().enumerate() {
+        validate_http_url_optional(&format!("emby_servers[{}].host", idx), &srv.host)?;
+        validate_http_url_optional(
+            &format!("emby_servers[{}].public_host", idx),
+            &srv.public_host,
+        )?;
+    }
+    for (idx, rc) in cfg.rclone_targets.iter().enumerate() {
+        validate_http_url_optional(&format!("rclone_targets[{}].host", idx), &rc.host)?;
+    }
+    for (idx, al) in cfg.alist_targets.iter().enumerate() {
+        validate_http_url_optional(&format!("alist_targets[{}].host", idx), &al.host)?;
+    }
+    for (idx, wh) in cfg.outbound_webhooks.iter().enumerate() {
+        validate_http_url_optional(&format!("outbound_webhooks[{}].url", idx), &wh.url)?;
+    }
+    for (idx, rule) in cfg.mount_checks.iter().enumerate() {
+        validate_http_url_optional(
+            &format!("mount_checks[{}].sign_file_url", idx),
+            &rule.sign_file_url,
+        )?;
+    }
+
+    validate_safe_path_no_traversal(
+        "strm_defaults.default_strm_output_root",
+        &cfg.strm_defaults.default_strm_output_root,
+        true,
+    )?;
+    validate_safe_path_no_traversal("logging.log_dir", &cfg.logging.log_dir, true)?;
+    for (idx, root) in cfg.file_manager_roots.iter().enumerate() {
+        validate_safe_path_no_traversal(
+            &format!("file_manager_roots[{}].path", idx),
+            &root.path,
+            false,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
+    if !task.max_delete_ratio.is_finite()
+        || task.max_delete_ratio < 0.0
+        || task.max_delete_ratio > 1.0
+    {
+        return Err("max_delete_ratio must be between 0.0 and 1.0".to_string());
+    }
+    if task.max_delete_count > 1_000_000 {
+        return Err("max_delete_count must be <= 1000000".to_string());
+    }
+    if task.num_threads > 512 {
+        return Err("num_threads must be <= 512".to_string());
+    }
+    if task.meta_download_cap > 512 {
+        return Err("meta_download_cap must be <= 512".to_string());
+    }
+    if task.meta_upload_streams > 512 {
+        return Err("meta_upload_streams must be <= 512".to_string());
+    }
+    if task.meta_upload_cap > 512 {
+        return Err("meta_upload_cap must be <= 512".to_string());
+    }
+    if task.poll_interval_seconds > 2_592_000 {
+        return Err("poll_interval_seconds must be <= 2592000".to_string());
+    }
+    if task.full_sync_interval_hours > 8_760 {
+        return Err("full_sync_interval_hours must be <= 8760".to_string());
+    }
+    if task.min_video_size_mb > 1_048_576 {
+        return Err("min_video_size_mb must be <= 1048576".to_string());
+    }
+
+    validate_safe_path_no_traversal("strm_output_dir", &task.strm_output_dir, false)?;
+    validate_safe_path_no_traversal("local_mount_root", &task.local_mount_root, true)?;
+    validate_safe_path_no_traversal("cloud_monitor_path", &task.cloud_monitor_path, true)?;
+    validate_strm_base_url_optional("cloud_base_url", &task.cloud_base_url)?;
+
+    for (idx, m) in task.folder_mappings.iter().enumerate() {
+        validate_safe_path_no_traversal(
+            &format!("folder_mappings[{}].cloud_path", idx),
+            &m.cloud_path,
+            true,
+        )?;
+        validate_safe_path_no_traversal(
+            &format!("folder_mappings[{}].strm_sub_dir", idx),
+            &m.strm_sub_dir,
+            true,
+        )?;
+        validate_safe_path_no_traversal(
+            &format!("folder_mappings[{}].local_mount_path", idx),
+            &m.local_mount_path,
+            true,
+        )?;
+    }
+
+    Ok(())
+}
+
 async fn get_config(State(st): State<ApiState>) -> ApiResult<AppConfig> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
     Ok(Json(redact_config(cfg)))
@@ -1149,6 +1510,7 @@ async fn put_config(
 ) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
     let cfg = merge_preserved_config_secrets(incoming, &existing);
+    validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
     for root in &cfg.file_manager_roots {
         if !root.path.trim().is_empty() {
@@ -1178,7 +1540,6 @@ async fn put_config(
             }
         }
     }
-
     st.coord
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
@@ -4107,6 +4468,12 @@ fn validate_task_local_roots(
         filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
             .map_err(fm_err)?;
     }
+    for m in &task.folder_mappings {
+        let sub = m.strm_sub_dir.trim();
+        if !sub.is_empty() && (Path::new(sub).is_absolute() || sub.contains(':')) {
+            filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
+        }
+    }
     Ok(())
 }
 
@@ -4114,6 +4481,7 @@ async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st.coord, &task)?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
@@ -4129,6 +4497,7 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st.coord, &task)?;
     task.id = id;
     st.coord.db.upsert_task(&task).map_err(internal_err)?;
@@ -4370,7 +4739,16 @@ async fn handle_emby_inbound_webhook(
     Query(q): Query<EmbyWebhookQuery>,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let cfg = st.coord.db.load_config().unwrap_or_default();
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Emby webhook failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
     if !verify_emby_webhook_secret(&cfg.emby_webhook.callback_secret, &q.token) {
         return StatusCode::FORBIDDEN;
     }
@@ -4829,9 +5207,20 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
 
-    let cfg = st.coord.db.load_config().unwrap_or_default();
+    let cfg = match st.coord.db.load_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(
+                "Google Drive webhook failed to load configuration; rejecting request fail-closed: {}",
+                err
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
     let expected_secret = cfg.server.gd_webhook_secret.trim();
-    if !expected_secret.is_empty() && channel_token != expected_secret {
+    if !expected_secret.is_empty()
+        && !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
+    {
         return StatusCode::FORBIDDEN;
     }
 
@@ -5244,6 +5633,14 @@ async fn fm_add_root(
     cfg.file_manager_roots.push(item.clone());
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
     Ok(Json(item))
+}
+
+async fn fm_init_root(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmInitRootReq>,
+) -> ApiResult<serde_json::Value> {
+    let created_path = filemanager::init_local_root(&st.coord, &req.path).map_err(fm_err)?;
+    Ok(Json(json!({ "ok": true, "path": created_path })))
 }
 
 async fn fm_delete_root(
@@ -5731,6 +6128,9 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
@@ -6231,6 +6631,9 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
@@ -6427,6 +6830,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: import_root2,
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
@@ -6495,6 +6901,8 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
                 .unwrap_or_else(|_| tmp.path().to_path_buf()),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -7503,6 +7911,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install test prometheus recorder"),
+            metrics_overrides: MetricsRuntimeOverrides::default(),
             import_root,
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -7861,6 +8272,470 @@ mod tests {
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
         );
+    }
+
+    async fn call_router(state: ApiState, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+        let mut app = build_router(state);
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("router call");
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("read response body");
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    fn parse_prom_metric_value(body: &str, line_prefix: &str) -> Option<f64> {
+        body.lines()
+            .find(|l| !l.starts_with('#') && l.starts_with(line_prefix))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok())
+    }
+
+    #[tokio::test]
+    async fn test_metrics_endpoint_auth_loopback_and_overrides() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        // Enable UI auth with a DIFFERENT token to verify /metrics is decoupled from auth_guard_middleware.
+        cfg.auth.enabled = true;
+        cfg.auth.api_token = "ui-only-token".to_string();
+        cfg.server.metrics_enabled = true;
+        cfg.server.metrics_token = "prom-scrape-secret".to_string();
+        cfg.server.metrics_loopback_only = false;
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Missing bearer token -> 401
+        let req_no_auth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, hdrs, _) = call_router(state.clone(), req_no_auth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        // 2. UI token (wrong for /metrics) -> 401
+        let req_ui_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer ui-only-token")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_ui_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Matching metrics bearer token -> 200 with Prometheus content-type
+        let req_ok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (st, hdrs, body) = call_router(state.clone(), req_ok).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/plain; version=0.0.4; charset=utf-8")
+        );
+        assert!(body.contains("strmflow_process_uptime_seconds"));
+
+        // 4. Loopback-only restriction: non-loopback rejected with 401, loopback accepted with 200
+        let mut loopback_state = state.clone();
+        loopback_state.metrics_overrides.loopback_only = Some(true);
+
+        let mut req_remote = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        req_remote
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 45678))));
+        let (st, _, _) = call_router(loopback_state.clone(), req_remote).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let mut req_local = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        req_local
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45678))));
+        let (st, _, _) = call_router(loopback_state, req_local).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 5. Disabled via CLI override -> 404
+        let mut disabled_state = state.clone();
+        disabled_state.metrics_overrides.enabled = Some(false);
+        let req_disabled = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(header::AUTHORIZATION, "Bearer prom-scrape-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(disabled_state, req_disabled).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 6. Secret redaction & preservation on blank update
+        let redacted = redact_config(cfg.clone());
+        assert!(redacted.server.metrics_token.is_empty());
+        let preserved = merge_preserved_config_secrets(redacted, &cfg);
+        assert_eq!(preserved.server.metrics_token, "prom-scrape-secret");
+    }
+
+    #[tokio::test]
+    async fn test_metrics_endpoint_fail_closed_defaults() {
+        // Legacy serialized ServerConfig without metrics_* fields must deserialize fail-closed.
+        let legacy_server: ServerConfig = serde_json::from_value(json!({
+            "public_url": "",
+            "gd_webhook_path": "/gd-webhook",
+            "gd_webhook_secret": "sec"
+        }))
+        .unwrap();
+        assert!(legacy_server.metrics_enabled);
+        assert!(legacy_server.metrics_loopback_only);
+        assert!(legacy_server.metrics_token.is_empty());
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        assert!(cfg.auth.enabled);
+        assert!(cfg.server.metrics_loopback_only);
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Unauthenticated scrape with no ConnectInfo -> 401
+        let req_no_ci = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_no_ci).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 2. Unauthenticated scrape from remote IP -> 401
+        let mut req_remote_unauth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_remote_unauth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55555))));
+        let (st, _, _) = call_router(state.clone(), req_remote_unauth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Default config (metrics_loopback_only = true, metrics_token = "", auth.enabled = true):
+        //    unauthenticated loopback clients (IPv4, IPv6, and IPv4-mapped IPv6) are rejected with
+        //    401 + WWW-Authenticate (preventing local reverse proxy bypass), while loopback clients
+        //    with Bearer auth.api_token succeed with 200.
+        let v4_mapped_loopback = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        for peer in [
+            SocketAddr::from(([127, 0, 0, 1], 55556)),
+            SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 55559)),
+            SocketAddr::new(std::net::IpAddr::V6(v4_mapped_loopback), 55560),
+        ] {
+            let mut req_unauth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_unauth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(state.clone(), req_unauth).await;
+            assert_eq!(
+                st,
+                StatusCode::UNAUTHORIZED,
+                "expected 401 for unauthenticated loopback peer {}",
+                peer
+            );
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+
+            let mut req_auth = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", cfg.auth.api_token),
+                )
+                .body(Body::empty())
+                .unwrap();
+            req_auth.extensions_mut().insert(ConnectInfo(peer));
+            let (st, _, body) = call_router(state.clone(), req_auth).await;
+            assert_eq!(
+                st,
+                StatusCode::OK,
+                "expected 200 for authenticated loopback peer {}",
+                peer
+            );
+            assert!(body.contains("strmflow_process_uptime_seconds"));
+        }
+
+        // 4. Authenticated with auth.api_token from remote IP -> still 401 due to default loopback_only
+        let mut req_remote_auth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_remote_auth
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55557))));
+        let (st, _, _) = call_router(state.clone(), req_remote_auth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 5. Explicit metrics_loopback_only = false + empty metrics_token + auth.enabled = true:
+        //    unauthenticated requests (remote, missing ConnectInfo, and loopback) are rejected with
+        //    401 + WWW-Authenticate, while valid auth.api_token succeeds.
+        let mut non_loopback_state = state.clone();
+        non_loopback_state.metrics_overrides.loopback_only = Some(false);
+        let mut req_remote_no_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_remote_no_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55562))));
+        let (st, hdrs, _) = call_router(non_loopback_state.clone(), req_remote_no_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        let req_no_ci_unauth = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(non_loopback_state.clone(), req_no_ci_unauth).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let mut req_remote_api_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_remote_api_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 10], 55563))));
+        let (st, _, _) = call_router(non_loopback_state.clone(), req_remote_api_tok).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let mut req_loopback_no_tok = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        req_loopback_no_tok
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 55564))));
+        let (st, hdrs, _) = call_router(non_loopback_state, req_loopback_no_tok).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        // 6. Auth enabled with empty api_token and empty metrics_token ->
+        //    fail closed (401) for both remote and loopback clients.
+        let tmp_empty = tempfile::TempDir::new().unwrap();
+        let mut empty_tok_cfg = AppConfig::default();
+        empty_tok_cfg.auth.enabled = true;
+        empty_tok_cfg.auth.api_token.clear();
+        empty_tok_cfg.server.metrics_loopback_only = false;
+        let empty_tok_state = build_test_api_state(tmp_empty.path(), &empty_tok_cfg);
+        for peer in [
+            SocketAddr::from(([203, 0, 113, 10], 55561)),
+            SocketAddr::from(([127, 0, 0, 1], 55565)),
+        ] {
+            let mut req_empty = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap();
+            req_empty.extensions_mut().insert(ConnectInfo(peer));
+            let (st, hdrs, _) = call_router(empty_tok_state.clone(), req_empty).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                hdrs.get(header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+        }
+
+        // 7. Explicit opt-out: auth disabled + loopback_only disabled + no metrics_token -> 200
+        let tmp_open = tempfile::TempDir::new().unwrap();
+        let mut open_cfg = AppConfig::default();
+        open_cfg.auth.enabled = false;
+        open_cfg.server.metrics_loopback_only = false;
+        let open_state = build_test_api_state(tmp_open.path(), &open_cfg);
+        let req_open = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(open_state, req_open).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // 1. Trigger HTTP middleware on both outer and nested routes
+        let req_auth_status = Request::builder()
+            .method("GET")
+            .uri("/api/auth/status")
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_auth_status).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let req_sys_status = Request::builder()
+            .method("GET")
+            .uri("/api/system/status")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let (st, _, _) = call_router(state.clone(), req_sys_status).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 2. Trigger Google Drive metrics (AccountCallGuard, rate slot wait, retries, pool error)
+        let call_ok = state.coord.gdrive.begin_account_call("acc_metrics_1");
+        call_ok.mark_success();
+        let call_err = state.coord.gdrive.begin_account_call("acc_metrics_1");
+        call_err.mark_error();
+        state.coord.gdrive.record_pool_error(
+            "acc_metrics_1",
+            "drv_metrics_1",
+            crate::gdrive::PoolErrorKind::RateLimited,
+            10,
+            "429 rateLimitExceeded",
+        );
+        crate::metrics::record_gdrive_rate_slot_wait(Duration::from_millis(25));
+        crate::metrics::record_gdrive_retry("GET", "429");
+        crate::metrics::record_gdrive_retry("POST", "403_rate_limit");
+        crate::metrics::record_gdrive_retry("PATCH", "5xx");
+
+        // 3. Trigger Sync & Workflow metrics
+        crate::metrics::record_sync_run("full_tree", "success", 1.25);
+        crate::metrics::record_workflow_run("success", 0.42);
+
+        // 4. Trigger SQLite reader, writer, and pending approval batch gauge
+        let _ = state.coord.db.list_drives().unwrap();
+        let batch = PendingApprovalBatch {
+            id: "batch-metrics-test".into(),
+            task_id: "task-1".into(),
+            task_name: "Task 1".into(),
+            created_at: Utc::now(),
+            reason: "test".into(),
+            delete_strm_paths: vec!["/tmp/a.strm".into()],
+            delete_folder_paths: vec![],
+        };
+        state.coord.db.save_pending_approval(&batch).unwrap();
+
+        // Scrape /metrics (default config requires loopback peer + auth.api_token when metrics_token is unset)
+        let mut req_metrics = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req_metrics
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45679))));
+        let (st, _, body) = call_router(state.clone(), req_metrics).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Clean up pending approval batch
+        let _ = state.coord.db.take_pending_approval("batch-metrics-test");
+
+        // Verify all expected metric families appear in Prometheus output
+        for expected in [
+            "strmflow_http_requests_total",
+            "strmflow_http_request_duration_seconds_bucket",
+            "strmflow_gdrive_api_calls_total",
+            "strmflow_gdrive_api_call_duration_seconds_bucket",
+            "strmflow_gdrive_rate_slot_wait_seconds_bucket",
+            "strmflow_gdrive_retries_total",
+            "strmflow_gdrive_pool_errors_total",
+            "strmflow_sync_runs_total",
+            "strmflow_sync_duration_seconds_bucket",
+            "strmflow_workflow_runs_total",
+            "strmflow_workflow_duration_seconds_bucket",
+            "strmflow_pending_approval_batches",
+            "strmflow_sqlite_reader_wait_seconds_bucket",
+            "strmflow_sqlite_active_readers",
+            "strmflow_sqlite_writer_wait_seconds_bucket",
+            "strmflow_sqlite_wal_size_bytes",
+            "strmflow_process_uptime_seconds",
+        ] {
+            assert!(
+                body.contains(expected),
+                "expected metric `{}` in /metrics output:\n{}",
+                expected,
+                body
+            );
+        }
+
+        // Verify matched route patterns are recorded and /metrics self-scrapes are excluded
+        assert!(body.contains("route=\"/api/auth/status\""));
+        assert!(body.contains("route=\"/api/system/status\""));
+        assert!(!body.contains("route=\"/metrics\""));
+
+        // Verify every exported sample line uses `strmflow_` prefix and snake_case naming
+        for line in body.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let metric_name = line.split(|c| c == '{' || c == ' ').next().unwrap_or("");
+            assert!(
+                metric_name.starts_with("strmflow_"),
+                "metric `{}` must start with strmflow_",
+                metric_name
+            );
+            assert!(
+                metric_name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "metric `{}` must be snake_case",
+                metric_name
+            );
+        }
     }
 
     #[test]
@@ -9075,6 +9950,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_active_job_guard_gauge_tracks_lifecycle_to_zero() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let kind = "metrics_test_job";
+        let prefix = format!("strmflow_active_jobs{{kind=\"{}\"}}", kind);
+
+        let guard = state
+            .coord
+            .begin_job(kind, "t1", "Target 1", "Testing", "running");
+        let body_active = state.metrics_handle.render();
+        assert_eq!(
+            parse_prom_metric_value(&body_active, &prefix),
+            Some(1.0),
+            "active job gauge should be 1 while ActiveJobGuard is alive"
+        );
+
+        drop(guard);
+        let body_after = state.metrics_handle.render();
+        assert_eq!(
+            parse_prom_metric_value(&body_after, &prefix),
+            Some(0.0),
+            "active job gauge should return to 0 when ActiveJobGuard is dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_incremental_overflow_counter_monotonic_beyond_500_history_cap() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Fill sync_history beyond the 500-row cap
+        for i in 0..505usize {
+            let stats = SyncExecutionStats {
+                task_id: format!("task-{}", i),
+                task_name: "CapTest".into(),
+                mode: "incremental".into(),
+                ..Default::default()
+            };
+            state.coord.db.append_history(&stats).unwrap();
+        }
+        let (_, hist_total) = state.coord.db.count_completed_runs().unwrap();
+        assert_eq!(hist_total, 500, "sync_history should remain capped at 500");
+
+        let before = parse_prom_metric_value(
+            &state.metrics_handle.render(),
+            "strmflow_sync_incremental_overflow_total",
+        )
+        .unwrap_or(0.0);
+
+        // Simulate INCREMENTAL_BACKLOG_OVERFLOW fallback after history cap is reached
+        crate::metrics::record_sync_incremental_overflow();
+
+        let after = parse_prom_metric_value(
+            &state.metrics_handle.render(),
+            "strmflow_sync_incremental_overflow_total",
+        )
+        .unwrap_or(0.0);
+        assert_eq!(
+            after,
+            before + 1.0,
+            "strmflow_sync_incremental_overflow_total must increment monotonically beyond 500-row history cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Hold an active SQLite write transaction on Database.writer
+        let writer_guard = state.coord.db.lock_writer_raw();
+        writer_guard.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let mut req = Request::builder()
+            .method("GET")
+            .uri("/metrics")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", cfg.auth.api_token),
+            )
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45680))));
+        let scrape_fut = call_router(state.clone(), req);
+        let (st, _, body) = tokio::time::timeout(Duration::from_millis(500), scrape_fut)
+            .await
+            .expect("GET /metrics must not block on held SQLite writer Mutex");
+
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("strmflow_sqlite_wal_size_bytes"));
+        assert!(body.contains("strmflow_process_uptime_seconds"));
+
+        writer_guard.execute_batch("ROLLBACK").unwrap();
+        drop(writer_guard);
+    }
+
+    #[tokio::test]
     async fn test_import_bench_db_confinement_readonly_and_name_validation() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let data_dir = tmp.path().join("data");
@@ -9285,6 +10261,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
+            metrics_handle: crate::metrics::install_prometheus_recorder()
+                .expect("install prometheus recorder"),
+            metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             allowed_local_roots: Vec::new(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -9848,5 +10827,888 @@ mod tests {
             "concurrent fan-out must not exceed SYNC_ALL_INCREMENTAL_CONCURRENCY"
         );
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    fn sample_valid_sync_task(strm_dir: &Path) -> SyncTask {
+        SyncTask {
+            id: "task-valid-1".into(),
+            name: "Movies Sync".into(),
+            enabled: true,
+            drive_id: "drive-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "folder-1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_dir.to_string_lossy().to_string(),
+            folder_mappings: vec![TaskFolderMapping {
+                cloud_path: "/Movies/4K".into(),
+                cloud_folder_id: "folder-4k".into(),
+                strm_sub_dir: "Movies/4K".into(),
+                local_mount_path: String::new(),
+            }],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 4,
+            meta_download_cap: 8,
+            meta_upload_streams: 2,
+            meta_upload_cap: 4,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: "http://127.0.0.1:19798".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: "mkv;mp4".into(),
+            min_video_size_mb: 10,
+            exclude_keywords: "sample".into(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: "nfo;jpg".into(),
+            conflict_policy: MetaConflictPolicy::CloudOverwrite,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: "nfo;srt".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 100,
+            max_delete_ratio: 0.25,
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_http_protected_vs_public_routes_and_auth_failure_modes() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let cfg = db.load_config().unwrap();
+        let token = cfg.auth.api_token.clone();
+        assert!(cfg.auth.enabled);
+
+        // Protected routes reject missing auth, wrong Bearer token, and non-Bearer schemes with 401
+        for uri in [
+            "/api/config",
+            "/api/overview",
+            "/api/tasks",
+            "/api/drives",
+            "/api/workflows",
+            "/api/logs",
+            "/api/system/status",
+        ] {
+            let unauth = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                unauth.status(),
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated GET {} must return 401",
+                uri
+            );
+
+            let wrong_bearer = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, "Bearer wrong-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                wrong_bearer.status(),
+                StatusCode::UNAUTHORIZED,
+                "wrong Bearer token on GET {} must return 401",
+                uri
+            );
+
+            let malformed_scheme = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Basic {}", token))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                malformed_scheme.status(),
+                StatusCode::UNAUTHORIZED,
+                "non-Bearer auth scheme on GET {} must return 401",
+                uri
+            );
+
+            let valid = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                valid.status(),
+                StatusCode::OK,
+                "valid Bearer token on GET {} must return 200",
+                uri
+            );
+        }
+
+        // Public routes remain reachable without API Bearer auth
+        let status_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+
+        let oauth_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/oauth/callback?code=abc&state=unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oauth_resp.status(), StatusCode::BAD_REQUEST);
+
+        let emby_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(emby_resp.status(), StatusCode::FORBIDDEN);
+
+        let gd_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", "wrong")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_resp.status(), StatusCode::FORBIDDEN);
+
+        // Empty configured api_token with auth enabled must fail closed with 401
+        let mut empty_tok_cfg = cfg;
+        empty_tok_cfg.auth.api_token.clear();
+        db.save_config(&empty_tok_cfg).unwrap();
+        let empty_tok_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_tok_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_http_query_token_rejected_and_session_cookie_for_browser_routes() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "admin".to_string();
+        cfg.auth.password = hash_password("QueryCookieTest1!");
+        db.save_config(&cfg).unwrap();
+        let token = cfg.auth.api_token.clone();
+
+        // Query-string ?token=<valid> must be rejected across all protected routes and methods
+        for (method, uri) in [
+            ("GET", format!("/api/config?token={}", token)),
+            ("GET", format!("/api/overview?token={}", token)),
+            ("PUT", format!("/api/config?token={}", token)),
+            ("POST", format!("/api/tasks?token={}", token)),
+            ("GET", format!("/api/events?token={}", token)),
+            (
+                "GET",
+                format!("/api/emby/poster/missing-srv/item1?token={}", token),
+            ),
+            ("GET", format!("/api/fm/raw?token={}", token)),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(&uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "{} {} must reject query token auth",
+                method,
+                uri
+            );
+        }
+
+        // Log in to obtain an HttpOnly session cookie for browser routes
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "username": "admin", "password": "QueryCookieTest1!" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let session_cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("login should set HttpOnly session cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Browser GET routes authenticate via HttpOnly session cookie and reject invalid cookies
+        let events_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events_ok.status(), StatusCode::OK);
+        let ctype = events_ok
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            ctype.contains("text/event-stream"),
+            "SSE endpoint should return text/event-stream, got {}",
+            ctype
+        );
+
+        let events_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events_bad.status(), StatusCode::UNAUTHORIZED);
+
+        // Poster proxy passes auth middleware with valid session cookie (returns 404 for unknown server)
+        let poster_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/emby/poster/missing-srv/item1")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(poster_ok.status(), StatusCode::NOT_FOUND);
+
+        let poster_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/emby/poster/missing-srv/item1")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(poster_bad.status(), StatusCode::UNAUTHORIZED);
+
+        // /api/fm/raw passes auth middleware with valid session cookie (returns 400 for missing params)
+        let fm_raw_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/fm/raw")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fm_raw_ok.status(), StatusCode::BAD_REQUEST);
+
+        let fm_raw_bad = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/fm/raw")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fm_raw_bad.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_http_webhooks_fail_closed_on_config_error_and_secret_mismatch() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let valid_cfg = db.load_config().unwrap();
+
+        // Corrupt config: both webhooks must fail closed with 503
+        db.corrupt_kv_for_test("config", "{broken-json").unwrap();
+
+        let emby_503 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby?token=any")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"Event":"library.deleted","Item":{"Name":"X","Path":"/tmp/a.strm"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(emby_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let gd_503 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", "any")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Restore valid config: GD webhook enforces secret with 403 and returns 204 for unknown channel
+        db.save_config(&valid_cfg).unwrap();
+
+        let gd_403 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", "wrong-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_403.status(), StatusCode::FORBIDDEN);
+
+        let gd_204 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Token", &valid_cfg.server.gd_webhook_secret)
+                    .header("X-Goog-Channel-Id", "unknown-channel")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn test_http_put_config_validation_rejects_invalid_bounds_urls_and_paths() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let base_cfg = db.load_config().unwrap();
+        let token = base_cfg.auth.api_token.clone();
+
+        type ConfigMutator = fn(&mut AppConfig);
+        let invalid_cases: Vec<(&str, ConfigMutator)> = vec![
+            ("qps_limit too low", |c| c.google.qps_limit = 0.0),
+            ("qps_limit too high", |c| c.google.qps_limit = 5000.0),
+            ("debounce_seconds out of bounds", |c| {
+                c.server.debounce_seconds = 100_000
+            }),
+            ("rclone_wait_seconds out of bounds", |c| {
+                c.server.rclone_wait_seconds = 10_000
+            }),
+            ("log_max_size_mb zero", |c| c.logging.log_max_size_mb = 0),
+            ("retention_days zero", |c| c.logging.retention_days = 0),
+            ("public_url invalid scheme", |c| {
+                c.server.public_url = "file:///etc/passwd".into()
+            }),
+            ("google proxy_url invalid scheme", |c| {
+                c.google.proxy_url = "ftp://proxy.local:21".into()
+            }),
+            ("emby host invalid scheme", |c| {
+                c.emby_servers.push(EmbyServerConfig {
+                    id: "e1".into(),
+                    name: "BadEmby".into(),
+                    enabled: true,
+                    host: "javascript:alert(1)".into(),
+                    public_host: String::new(),
+                    api_key: "k".into(),
+                    time_delay: 1,
+                    refresh_on_strm: true,
+                    refresh_on_metadata: true,
+                    refresh_on_wash: true,
+                    path_mappings: vec![],
+                });
+            }),
+            ("rclone host invalid scheme", |c| {
+                c.rclone_targets.push(RcloneTarget {
+                    id: "rc1".into(),
+                    name: "BadRclone".into(),
+                    enabled: true,
+                    host: "file:///etc/shadow".into(),
+                    endpoint: "/vfs/refresh".into(),
+                    username: String::new(),
+                    password: String::new(),
+                    clear_password: false,
+                    timeout_seconds: 10,
+                    wait_sync: false,
+                    regex_mappings: vec![],
+                    mappings: vec![],
+                });
+            }),
+            ("alist host invalid scheme", |c| {
+                c.alist_targets.push(AlistTarget {
+                    id: "al1".into(),
+                    name: "BadAlist".into(),
+                    enabled: true,
+                    host: "gopher://127.0.0.1:70".into(),
+                    token: String::new(),
+                    timeout_seconds: 60,
+                    regex_mappings: vec![],
+                    mappings: vec![],
+                });
+            }),
+            ("outbound webhook invalid scheme", |c| {
+                c.outbound_webhooks.push(OutboundWebhookConfig {
+                    id: "wh1".into(),
+                    name: "BadHook".into(),
+                    enabled: true,
+                    url: "ftp://example.com/hook".into(),
+                    timeout_seconds: 60,
+                    secret: String::new(),
+                    clear_secret: false,
+                    format: WebhookFormat::NativeJson,
+                    notify_unmatched: true,
+                    expand_folder_delete: false,
+                    headers: HashMap::new(),
+                    custom_body_template: String::new(),
+                    path_mappings: vec![],
+                    regex_mappings: vec![],
+                });
+            }),
+            ("default_cloud_base_url control chars", |c| {
+                c.strm_defaults.default_cloud_base_url = "smb://nas.local/media\n/etc/passwd".into()
+            }),
+            ("default_strm_output_root traversal", |c| {
+                c.strm_defaults.default_strm_output_root = "/tmp/../etc".into()
+            }),
+            ("log_dir traversal", |c| {
+                c.logging.log_dir = "../../etc".into()
+            }),
+            ("file_manager_roots traversal", |c| {
+                c.file_manager_roots.push(FileManagerRoot {
+                    id: "fm1".into(),
+                    name: "BadRoot".into(),
+                    path: "/data/../secret".into(),
+                });
+            }),
+        ];
+
+        for (label, mutate) in invalid_cases {
+            let mut candidate = base_cfg.clone();
+            mutate(&mut candidate);
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/config")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(serde_json::to_string(&candidate).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "PUT /api/config must reject {} with 400",
+                label
+            );
+        }
+
+        // Valid config update succeeds with 200 (including custom media-player scheme and zero logging bounds when disabled)
+        let mut valid_update = redact_config(base_cfg.clone());
+        valid_update.google.qps_limit = 8.0;
+        valid_update.server.public_url = "https://strmflow.example.com".into();
+        valid_update.strm_defaults.default_cloud_base_url = "smb://nas.local/media".into();
+        valid_update.logging.log_save_enabled = false;
+        valid_update.logging.log_max_size_mb = 0;
+        valid_update.logging.cleanup_enabled = false;
+        valid_update.logging.retention_days = 0;
+        let ok_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&valid_update).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let saved = db.load_config().unwrap();
+        assert_eq!(saved.google.qps_limit, 8.0);
+        assert_eq!(
+            saved.strm_defaults.default_cloud_base_url,
+            "smb://nas.local/media"
+        );
+        assert_eq!(saved.auth.api_token, token);
+    }
+
+    #[tokio::test]
+    async fn test_http_task_create_and_update_validation() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let token = db.load_config().unwrap().auth.api_token;
+        let strm_tmp = tempfile::TempDir::new().unwrap();
+        let strm_dir = strm_tmp.path().join("strm_out");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        let base_task = sample_valid_sync_task(&strm_dir);
+
+        type TaskMutator = fn(&mut SyncTask);
+        let invalid_cases: Vec<(&str, TaskMutator)> = vec![
+            ("negative max_delete_ratio", |t| t.max_delete_ratio = -0.1),
+            ("max_delete_ratio > 1.0", |t| t.max_delete_ratio = 1.5),
+            ("num_threads > 512", |t| t.num_threads = 513),
+            ("meta_download_cap > 512", |t| t.meta_download_cap = 513),
+            ("empty strm_output_dir", |t| t.strm_output_dir.clear()),
+            ("traversal in strm_output_dir", |t| {
+                t.strm_output_dir = "/tmp/strm/../escape".into()
+            }),
+            ("traversal in local_mount_root", |t| {
+                t.local_mount_root = "/mnt/../escape".into()
+            }),
+            ("traversal in folder_mappings.strm_sub_dir", |t| {
+                t.folder_mappings[0].strm_sub_dir = "../escape".into()
+            }),
+            ("control chars in cloud_base_url", |t| {
+                t.cloud_base_url = "smb://nas.local/media\r\ninjected".into()
+            }),
+        ];
+
+        for (label, mutate) in invalid_cases {
+            let mut candidate = base_task.clone();
+            mutate(&mut candidate);
+            let body = serde_json::to_string(&candidate).unwrap();
+
+            let create_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/tasks")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(body.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                create_resp.status(),
+                StatusCode::BAD_REQUEST,
+                "POST /api/tasks must reject {} with 400",
+                label
+            );
+
+            let update_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri("/api/tasks/task-valid-1")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                update_resp.status(),
+                StatusCode::BAD_REQUEST,
+                "PUT /api/tasks/:id must reject {} with 400",
+                label
+            );
+        }
+
+        // Absolute strm_sub_dir override pointing to a protected system directory is rejected by root confinement (403)
+        let mut protected_override = base_task.clone();
+        protected_override.folder_mappings[0].strm_sub_dir = "/etc".into();
+        let protected_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(
+                        serde_json::to_string(&protected_override).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(protected_resp.status(), StatusCode::FORBIDDEN);
+
+        // Valid create and update succeed with 200 (including multi-SA 320 caps, custom schemes, and absolute strm_sub_dir override)
+        let create_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&base_task).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_ok.status(), StatusCode::OK);
+
+        let override_dir = strm_tmp.path().join("strm_4k");
+        let mut updated = base_task;
+        updated.name = "Movies Sync Updated".into();
+        updated.num_threads = 320;
+        updated.meta_download_cap = 320;
+        updated.cloud_link_type = CloudLinkType::Custom;
+        updated.cloud_base_url = "smb://nas.local/media".into();
+        updated.folder_mappings[0].strm_sub_dir = override_dir.to_string_lossy().to_string();
+        let update_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/tasks/task-valid-1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&updated).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_ok.status(), StatusCode::OK);
+
+        let list_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/tasks")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let tasks = read_json_body(list_resp).await;
+        assert_eq!(tasks[0]["name"], "Movies Sync Updated");
+    }
+
+    #[tokio::test]
+    async fn test_http_outbound_test_endpoints_reject_invalid_schemes_and_metadata_ips() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let token = db.load_config().unwrap().auth.api_token;
+
+        let bad_urls = [
+            "file:///etc/passwd",
+            "ftp://127.0.0.1:21/test",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ];
+
+        for bad_url in bad_urls {
+            let cases: Vec<(&str, serde_json::Value)> = vec![
+                (
+                    "/api/emby/test",
+                    json!({
+                        "id": "e1",
+                        "name": "Emby",
+                        "enabled": true,
+                        "host": bad_url,
+                        "public_host": "",
+                        "api_key": "emby-key",
+                        "path_mappings": [],
+                        "refresh_mode": "partial",
+                        "wait_after_rclone_seconds": 1
+                    }),
+                ),
+                (
+                    "/api/test/rclone",
+                    json!({
+                        "id": "rc1",
+                        "name": "Rclone",
+                        "enabled": true,
+                        "host": bad_url,
+                        "endpoint": "/vfs/refresh",
+                        "username": "",
+                        "password": "",
+                        "timeout_seconds": 5,
+                        "wait_sync": false,
+                        "regex_mappings": [],
+                        "mappings": []
+                    }),
+                ),
+                (
+                    "/api/test/alist",
+                    json!({
+                        "id": "al1",
+                        "name": "Alist",
+                        "enabled": true,
+                        "host": bad_url,
+                        "token": "tok",
+                        "regex_mappings": [],
+                        "mappings": []
+                    }),
+                ),
+                (
+                    "/api/test/mount-check",
+                    json!({
+                        "id": "mc1",
+                        "name": "MountCheck",
+                        "enabled": true,
+                        "sign_file": "",
+                        "sign_file_url": bad_url
+                    }),
+                ),
+                (
+                    "/api/test/notify",
+                    json!({
+                        "channel": "custom",
+                        "config": {
+                            "custom_notify": {
+                                "enabled": true,
+                                "name": "Custom",
+                                "method": "POST",
+                                "url": bad_url,
+                                "headers": {},
+                                "body_template": "{}"
+                            }
+                        }
+                    }),
+                ),
+                (
+                    "/api/test/outbound-webhook",
+                    json!({
+                        "hook": {
+                            "id": "wh1",
+                            "name": "Hook",
+                            "enabled": true,
+                            "url": bad_url,
+                            "timeout_seconds": 60,
+                            "secret": "",
+                            "format": "native_json",
+                            "headers": {}
+                        },
+                        "test_path": "/Movies/test.strm",
+                        "action": "create"
+                    }),
+                ),
+            ];
+
+            for (uri, payload) in cases {
+                let resp = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                            .body(Body::from(payload.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::BAD_REQUEST,
+                    "POST {} must reject {} with 400",
+                    uri,
+                    bad_url
+                );
+            }
+        }
     }
 }

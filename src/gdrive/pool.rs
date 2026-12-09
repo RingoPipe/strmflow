@@ -17,7 +17,9 @@ pub struct AccountCallGuard {
 impl AccountCallGuard {
     pub fn mark_success(mut self) {
         self.completed = true;
-        let ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
+        let elapsed = self.started_at.elapsed();
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        crate::metrics::record_gdrive_api_call("success", elapsed);
         let mut guard = self.state.lock();
         let st = guard.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
@@ -33,6 +35,8 @@ impl AccountCallGuard {
 
     pub fn mark_error(mut self) {
         self.completed = true;
+        let elapsed = self.started_at.elapsed();
+        crate::metrics::record_gdrive_api_call("error", elapsed);
         let mut guard = self.state.lock();
         let st = guard.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
@@ -45,6 +49,7 @@ impl AccountCallGuard {
 impl Drop for AccountCallGuard {
     fn drop(&mut self) {
         if !self.completed {
+            crate::metrics::record_gdrive_api_call("aborted", self.started_at.elapsed());
             let mut guard = self.state.lock();
             if let Some(st) = guard.health.get_mut(&self.account_id) {
                 st.inflight = st.inflight.saturating_sub(1);
@@ -134,6 +139,7 @@ impl GoogleDriveHub {
         cooldown_base_secs: u64,
         raw_err: &str,
     ) {
+        crate::metrics::record_gdrive_pool_error(kind);
         let mut guard = self.state.lock();
         let st = guard.health.entry(account_id.to_string()).or_default();
         let base = cooldown_base_secs.max(5);

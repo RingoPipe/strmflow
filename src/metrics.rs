@@ -1,0 +1,307 @@
+use crate::gdrive::PoolErrorKind;
+use anyhow::{anyhow, Result};
+use metrics::{
+    counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram, Unit,
+};
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use parking_lot::Mutex;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Standard Prometheus histogram buckets (in seconds) covering sub-millisecond DB/HTTP
+/// operations up to 60-second sync and workflow runs.
+const SECONDS_BUCKETS: &[f64] = &[
+    0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
+];
+
+static PROMETHEUS_HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
+static PROMETHEUS_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Optional CLI / environment overrides for the `/metrics` endpoint access controls.
+#[derive(Debug, Clone, Default)]
+pub struct MetricsRuntimeOverrides {
+    pub enabled: Option<bool>,
+    pub token: Option<String>,
+    pub loopback_only: Option<bool>,
+}
+
+/// Installs the global Prometheus metrics recorder once per process and returns a cloneable
+/// `PrometheusHandle` for rendering `/metrics` scrapes.
+pub fn install_prometheus_recorder() -> Result<PrometheusHandle> {
+    if let Some(handle) = PROMETHEUS_HANDLE.get() {
+        return Ok(handle.clone());
+    }
+
+    let _init_guard = PROMETHEUS_INIT_LOCK.lock();
+    if let Some(handle) = PROMETHEUS_HANDLE.get() {
+        return Ok(handle.clone());
+    }
+
+    let handle = PrometheusBuilder::new()
+        .set_buckets_for_metric(Matcher::Suffix("_seconds".to_string()), SECONDS_BUCKETS)
+        .map_err(|e| anyhow!("Failed to configure Prometheus histogram buckets: {}", e))?
+        .install_recorder()
+        .map_err(|e| anyhow!("Failed to install Prometheus metrics recorder: {}", e))?;
+
+    register_metric_descriptions();
+
+    let _ = PROMETHEUS_HANDLE.set(handle.clone());
+    Ok(handle)
+}
+
+fn register_metric_descriptions() {
+    // HTTP server metrics
+    describe_counter!(
+        "strmflow_http_requests_total",
+        Unit::Count,
+        "Total HTTP requests served by StrmFlow grouped by method, matched route, and status class"
+    );
+    describe_histogram!(
+        "strmflow_http_request_duration_seconds",
+        Unit::Seconds,
+        "HTTP request latency in seconds grouped by method, matched route, and status class"
+    );
+
+    // Google Drive API metrics
+    describe_counter!(
+        "strmflow_gdrive_api_calls_total",
+        Unit::Count,
+        "Total Google Drive account calls grouped by outcome"
+    );
+    describe_histogram!(
+        "strmflow_gdrive_api_call_duration_seconds",
+        Unit::Seconds,
+        "Google Drive account call duration in seconds grouped by outcome"
+    );
+    describe_histogram!(
+        "strmflow_gdrive_rate_slot_wait_seconds",
+        Unit::Seconds,
+        "Time spent waiting for a per-account Google Drive QPS rate slot in seconds"
+    );
+    describe_counter!(
+        "strmflow_gdrive_retries_total",
+        Unit::Count,
+        "Total Google Drive API retry attempts grouped by HTTP method and retry reason"
+    );
+    describe_counter!(
+        "strmflow_gdrive_pool_errors_total",
+        Unit::Count,
+        "Total Google Drive account pool errors grouped by PoolErrorKind"
+    );
+
+    // Sync & workflow metrics
+    describe_counter!(
+        "strmflow_sync_runs_total",
+        Unit::Count,
+        "Total completed sync executions grouped by mode and outcome"
+    );
+    describe_histogram!(
+        "strmflow_sync_duration_seconds",
+        Unit::Seconds,
+        "Sync execution duration in seconds grouped by mode"
+    );
+    describe_counter!(
+        "strmflow_sync_incremental_overflow_total",
+        Unit::Count,
+        "Total incremental sync backlog overflows that triggered full tree rebuild fallback"
+    );
+    describe_counter!(
+        "strmflow_workflow_runs_total",
+        Unit::Count,
+        "Total completed workflow executions grouped by status"
+    );
+    describe_histogram!(
+        "strmflow_workflow_duration_seconds",
+        Unit::Seconds,
+        "Workflow execution duration in seconds grouped by status"
+    );
+
+    // Live gauges
+    describe_gauge!(
+        "strmflow_active_jobs",
+        Unit::Count,
+        "Currently running background jobs grouped by job kind"
+    );
+    describe_gauge!(
+        "strmflow_pending_approval_batches",
+        Unit::Count,
+        "Number of pending deletion approval batches awaiting operator action"
+    );
+
+    // SQLite & process metrics
+    describe_histogram!(
+        "strmflow_sqlite_reader_wait_seconds",
+        Unit::Seconds,
+        "Time spent waiting to acquire a read-only SQLite connection from ReaderPool"
+    );
+    describe_gauge!(
+        "strmflow_sqlite_active_readers",
+        Unit::Count,
+        "Number of currently checked-out SQLite reader connections"
+    );
+    describe_histogram!(
+        "strmflow_sqlite_writer_wait_seconds",
+        Unit::Seconds,
+        "Time spent waiting to acquire the SQLite writer Mutex"
+    );
+    describe_gauge!(
+        "strmflow_sqlite_wal_size_bytes",
+        Unit::Bytes,
+        "Current size of the SQLite write-ahead log (WAL) file in bytes"
+    );
+    describe_gauge!(
+        "strmflow_process_uptime_seconds",
+        Unit::Seconds,
+        "Elapsed uptime of the StrmFlow server process in seconds"
+    );
+}
+
+/// Normalizes an HTTP method string to a strictly bounded label set.
+pub fn normalize_http_method(method: &str) -> &'static str {
+    match method {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "HEAD" => "HEAD",
+        "OPTIONS" => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+/// Maps an HTTP status code to a bounded status class label (`1xx`..`5xx`).
+pub fn http_status_class(status: u16) -> &'static str {
+    match status {
+        100..=199 => "1xx",
+        200..=299 => "2xx",
+        300..=399 => "3xx",
+        400..=499 => "4xx",
+        500..=599 => "5xx",
+        _ => "other",
+    }
+}
+
+pub fn record_http_request(
+    method: &'static str,
+    route: String,
+    status_class: &'static str,
+    duration: Duration,
+) {
+    counter!(
+        "strmflow_http_requests_total",
+        "method" => method,
+        "route" => route.clone(),
+        "status_class" => status_class
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_http_request_duration_seconds",
+        "method" => method,
+        "route" => route,
+        "status_class" => status_class
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_gdrive_api_call(outcome: &'static str, duration: Duration) {
+    counter!("strmflow_gdrive_api_calls_total", "outcome" => outcome).increment(1);
+    histogram!(
+        "strmflow_gdrive_api_call_duration_seconds",
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_gdrive_rate_slot_wait(wait: Duration) {
+    histogram!("strmflow_gdrive_rate_slot_wait_seconds").record(wait.as_secs_f64());
+}
+
+pub fn record_gdrive_retry(method: &'static str, reason: &'static str) {
+    counter!(
+        "strmflow_gdrive_retries_total",
+        "method" => method,
+        "reason" => reason
+    )
+    .increment(1);
+}
+
+pub fn pool_error_kind_label(kind: PoolErrorKind) -> &'static str {
+    match kind {
+        PoolErrorKind::RateLimited => "rate_limited",
+        PoolErrorKind::DailyQuota => "daily_quota",
+        PoolErrorKind::DownloadQuota => "download_quota",
+        PoolErrorKind::AuthDead => "auth_dead",
+        PoolErrorKind::DriveDenied => "drive_denied",
+        PoolErrorKind::Transient => "transient",
+        PoolErrorKind::Fatal => "fatal",
+    }
+}
+
+pub fn record_gdrive_pool_error(kind: PoolErrorKind) {
+    counter!(
+        "strmflow_gdrive_pool_errors_total",
+        "kind" => pool_error_kind_label(kind)
+    )
+    .increment(1);
+}
+
+pub fn record_sync_run(mode: &'static str, outcome: &'static str, duration_secs: f64) {
+    counter!(
+        "strmflow_sync_runs_total",
+        "mode" => mode,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!("strmflow_sync_duration_seconds", "mode" => mode).record(duration_secs.max(0.0));
+}
+
+pub fn record_sync_incremental_overflow() {
+    counter!("strmflow_sync_incremental_overflow_total").increment(1);
+}
+
+pub fn record_workflow_run(status: &str, duration_secs: f64) {
+    let status_label: &'static str = match status {
+        "success" => "success",
+        "partial" => "partial",
+        "failed" => "failed",
+        _ => "other",
+    };
+    counter!("strmflow_workflow_runs_total", "status" => status_label).increment(1);
+    histogram!("strmflow_workflow_duration_seconds", "status" => status_label)
+        .record(duration_secs.max(0.0));
+}
+
+pub fn inc_active_job(kind: &str) {
+    gauge!("strmflow_active_jobs", "kind" => kind.to_string()).increment(1.0);
+}
+
+pub fn dec_active_job(kind: &str) {
+    gauge!("strmflow_active_jobs", "kind" => kind.to_string()).decrement(1.0);
+}
+
+pub fn set_pending_approval_batches(count: usize) {
+    gauge!("strmflow_pending_approval_batches").set(count as f64);
+}
+
+pub fn record_sqlite_reader_wait(wait: Duration) {
+    histogram!("strmflow_sqlite_reader_wait_seconds").record(wait.as_secs_f64());
+}
+
+pub fn inc_sqlite_active_readers() {
+    gauge!("strmflow_sqlite_active_readers").increment(1.0);
+}
+
+pub fn dec_sqlite_active_readers() {
+    gauge!("strmflow_sqlite_active_readers").decrement(1.0);
+}
+
+pub fn record_sqlite_writer_wait(wait: Duration) {
+    histogram!("strmflow_sqlite_writer_wait_seconds").record(wait.as_secs_f64());
+}
+
+/// Refreshes lightweight scrape-time gauges without acquiring any SQLite locks.
+pub fn refresh_scrape_gauges(started_at: Instant, wal_size_bytes: u64) {
+    gauge!("strmflow_process_uptime_seconds").set(started_at.elapsed().as_secs_f64());
+    gauge!("strmflow_sqlite_wal_size_bytes").set(wal_size_bytes as f64);
+}
