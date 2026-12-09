@@ -135,7 +135,7 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
 
-            let files_url = self.api_url("/drive/v3/files");
+            let files_url = self.drive_v3_url("/files");
             let val = match self
                 .get_json_with_retry_controlled(
                     acc,
@@ -290,7 +290,7 @@ impl GoogleDriveHub {
         } else {
             q.push(("corpora", "user".to_string()));
         }
-        let files_url = self.api_url("/drive/v3/files");
+        let files_url = self.drive_v3_url("/files");
         let val = self.get_json_with_retry(acc, &files_url, &q).await?;
         let ts = val
             .get("files")
@@ -424,7 +424,7 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
             let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
-            let files_url = self.api_url("/drive/v3/files");
+            let files_url = self.drive_v3_url("/files");
             let val = match self
                 .get_json_with_retry_controlled(
                     acc,

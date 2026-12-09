@@ -25,9 +25,10 @@ describe('api legacy token cleanup', () => {
 
 describe('api req() wrapper', () => {
   it('sends same-origin credentials and no-store cache without Authorization header', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true, username: 'admin' }));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true }));
     const res = await api.authStatus();
-    expect(res).toEqual({ auth_enabled: true, username: 'admin' });
+    expect(res).toEqual({ auth_enabled: true });
+    expect(res.username).toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/auth/status');
     expect((init?.headers as Record<string, string>)['Authorization']).toBeUndefined();
