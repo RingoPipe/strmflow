@@ -1,9 +1,12 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const renderCounts = vi.hoisted(() => ({
   workflows: 0,
   logs: 0,
+  fileManager: 0,
+  filePanes: { left: 0, right: 0 } as Record<string, number>,
 }));
 
 vi.mock('./components/WorkflowsPanel', () => ({
@@ -20,6 +23,51 @@ vi.mock('./components/LogsCenterPanel', () => ({
   },
 }));
 
+vi.mock('./components/FileManagerPanel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./components/FileManagerPanel')>();
+  const { Profiler } = await import('react');
+  const RealFileManagerPanel = actual.FileManagerPanel;
+  return {
+    FileManagerPanel: function TrackedFileManagerPanel(
+      props: React.ComponentProps<typeof RealFileManagerPanel>
+    ) {
+      return (
+        <Profiler
+          id="file-manager-panel"
+          onRender={() => {
+            renderCounts.fileManager += 1;
+          }}
+        >
+          <RealFileManagerPanel {...props} />
+        </Profiler>
+      );
+    },
+  };
+});
+
+vi.mock('./components/file-manager/FilePaneView', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./components/file-manager/FilePaneView')>();
+  const { Profiler } = await import('react');
+  const RealFilePaneView = actual.FilePaneView;
+  return {
+    FilePaneView: function TrackedFilePaneView(
+      props: React.ComponentProps<typeof RealFilePaneView>
+    ) {
+      return (
+        <Profiler
+          id={`file-pane-${props.paneId}`}
+          onRender={() => {
+            renderCounts.filePanes[props.paneId] =
+              (renderCounts.filePanes[props.paneId] ?? 0) + 1;
+          }}
+        >
+          <RealFilePaneView {...props} />
+        </Profiler>
+      );
+    },
+  };
+});
+
 import { App } from './App';
 import { ConfirmProvider } from './components/UiPrimitives';
 import { setActiveJobsSnapshot } from './stores/activeJobsStore';
@@ -31,6 +79,8 @@ import {
   makeAccount,
   makeConfig,
   makeDrive,
+  makeFmEntry,
+  makeMedium,
   makeOverview,
   makeTask,
 } from './test/fixtures';
@@ -80,6 +130,8 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
   beforeEach(() => {
     renderCounts.workflows = 0;
     renderCounts.logs = 0;
+    renderCounts.fileManager = 0;
+    renderCounts.filePanes = { left: 0, right: 0 };
   });
 
   afterEach(() => {
@@ -171,5 +223,86 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(screen.getByText('拉取变更')).toBeInTheDocument();
     expect(screen.getByText('模拟告警提示')).toBeInTheDocument();
     expect(renderCounts.logs).toBe(baselineRenders);
+  });
+
+  it('does not re-render FileManagerPanel or dual-pane FilePaneView on overview polling updates or unrelated App re-renders', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/files');
+
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+    const gdMedium = makeMedium({
+      id: 'gdrive:drv-1',
+      medium: 'gdrive',
+      group: 'gdrive',
+      drive_id: 'drv-1',
+      label: 'Media Drive',
+      subtitle: 'Media Drive',
+      root_path: '/',
+    });
+
+    installFetchRouter({
+      ...buildRoutes(),
+      'GET /api/fm/media': () => [gdMedium, localMedium],
+      'GET /api/fm/list': (req) => ({
+        medium: req.url.includes('medium=gdrive') ? 'gdrive' : 'local',
+        drive_id: req.url.includes('medium=gdrive') ? 'drv-1' : '',
+        current_path: req.url.includes('medium=gdrive') ? '/' : '/data/strm',
+        current_id: req.url.includes('medium=gdrive') ? 'drv-1' : '/data/strm',
+        source: req.url.includes('medium=gdrive') ? 'tree' : 'local',
+        read_only: false,
+        breadcrumbs: [{ name: 'Root', path: '/', id: 'root' }],
+        entries: [makeFmEntry({ id: 'e1', name: 'Interstellar.mkv', path: '/Interstellar.mkv' })],
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('Interstellar.mkv')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /双栏分屏/ }));
+    await waitFor(() => {
+      expect(screen.getAllByText('Interstellar.mkv')).toHaveLength(2);
+    });
+
+    const baselinePanel = renderCounts.fileManager;
+    const baselineLeft = renderCounts.filePanes.left;
+    const baselineRight = renderCounts.filePanes.right;
+    expect(baselinePanel).toBeGreaterThan(0);
+    expect(baselineLeft).toBeGreaterThan(0);
+    expect(baselineRight).toBeGreaterThan(0);
+
+    // 1. Identical overview poll snapshot -> zero re-renders
+    act(() => {
+      setOverviewSnapshot(makeOverview({ total_indexed_nodes: 1000, uptime_display: '1h' }));
+    });
+    expect(renderCounts.fileManager).toBe(baselinePanel);
+    expect(renderCounts.filePanes.left).toBe(baselineLeft);
+    expect(renderCounts.filePanes.right).toBe(baselineRight);
+
+    // 2. Updated overview poll snapshot -> zero re-renders of FileManagerPanel or either FilePaneView
+    act(() => {
+      setOverviewSnapshot(makeOverview({ total_indexed_nodes: 9876, uptime_display: '4h 12m' }));
+    });
+    expect(screen.getByText(/已索引 9,876 节点/)).toBeInTheDocument();
+    expect(renderCounts.fileManager).toBe(baselinePanel);
+    expect(renderCounts.filePanes.left).toBe(baselineLeft);
+    expect(renderCounts.filePanes.right).toBe(baselineRight);
+
+    // 3. Unrelated App state change (dark mode toggle) -> zero re-renders of FileManagerPanel or panes
+    await user.click(screen.getByRole('button', { name: /切换深色主题|切换浅色主题/ }));
+    expect(renderCounts.fileManager).toBe(baselinePanel);
+    expect(renderCounts.filePanes.left).toBe(baselineLeft);
+    expect(renderCounts.filePanes.right).toBe(baselineRight);
   });
 });
