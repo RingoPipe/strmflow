@@ -1,0 +1,301 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AccountDriveRole, DriveRecord, GoogleAccount } from '../../../../types';
+import { TooltipProvider } from '../../../UiPrimitives';
+import { EditAccountModal, type EditAccountModalProps } from '../EditAccountModal';
+
+const {
+  saveAccountMock,
+  generateOAuthUrlMock,
+  exchangeOAuthCodeMock,
+  updateAccountDriveRolesMock,
+} = vi.hoisted(() => ({
+  saveAccountMock: vi.fn(),
+  generateOAuthUrlMock: vi.fn(),
+  exchangeOAuthCodeMock: vi.fn(),
+  updateAccountDriveRolesMock: vi.fn(),
+}));
+
+vi.mock('../../../../api', () => ({
+  api: {
+    saveAccount: saveAccountMock,
+    generateOAuthUrl: generateOAuthUrlMock,
+    exchangeOAuthCode: exchangeOAuthCodeMock,
+    updateAccountDriveRoles: updateAccountDriveRolesMock,
+  },
+}));
+
+function makeAccount(overrides: Partial<GoogleAccount> = {}): GoogleAccount {
+  return {
+    id: 'acc-1',
+    name: '主 OAuth 账号',
+    email: 'owner@example.com',
+    auth_type: 'oauth',
+    client_id: 'cid-orig',
+    client_secret: 'csec-orig',
+    refresh_token: 'rtok-orig',
+    oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
+    qps_limit: 6,
+    enabled: true,
+    read_only_lock: true,
+    created_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeDrive(overrides: Partial<DriveRecord> = {}): DriveRecord {
+  return {
+    drive_id: 'drv-1',
+    account_id: 'acc-1',
+    drive_name: '影视共享盘 A',
+    remark: '',
+    is_team_drive: true,
+    start_page_token: '100',
+    watch_channel_id: '',
+    watch_resource_id: '',
+    watch_expiration: null,
+    total_nodes: 1000,
+    last_full_sync_at: null,
+    last_inc_sync_at: null,
+    ...overrides,
+  };
+}
+
+function renderModal(overrides: Partial<EditAccountModalProps> = {}) {
+  const adminAccount = makeAccount({
+    id: 'acc-admin',
+    name: '管理员账号',
+    email: 'admin@example.com',
+    read_only_lock: false,
+    oauth_scopes: 'https://www.googleapis.com/auth/drive',
+  });
+  const account = overrides.account ?? makeAccount();
+  const props: EditAccountModalProps = {
+    account,
+    accounts: [account, adminAccount],
+    drives: [
+      makeDrive({ drive_id: 'drv-1', drive_name: '影视共享盘 A' }),
+      makeDrive({ drive_id: 'drv-2', drive_name: '备份共享盘 B' }),
+      makeDrive({ drive_id: 'root', drive_name: '我的云端硬盘', is_team_drive: false }),
+    ],
+    accountDriveRoles: [
+      {
+        account_id: account.id,
+        drive_id: 'drv-1',
+        role: 'reader',
+        can_read: true,
+        can_upload: false,
+        can_trash_move: false,
+        error: '',
+        checked_at: '2026-01-01T00:00:00Z',
+      } as AccountDriveRole,
+    ],
+    onClose: vi.fn(),
+    onRefreshAll: vi.fn().mockResolvedValue(undefined),
+    notify: vi.fn(),
+    ...overrides,
+  };
+
+  const view = render(
+    <TooltipProvider>
+      <EditAccountModal {...props} />
+    </TooltipProvider>
+  );
+
+  return { ...view, props };
+}
+
+describe('EditAccountModal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    saveAccountMock.mockResolvedValue({});
+    generateOAuthUrlMock.mockResolvedValue({
+      url: 'https://accounts.google.com/o/oauth2/auth?x=1',
+    });
+    exchangeOAuthCodeMock.mockResolvedValue({ id: 'acc-1', name: '主 OAuth 账号' });
+    updateAccountDriveRolesMock.mockResolvedValue({
+      target_account_id: 'acc-1',
+      target_email: 'owner@example.com',
+      role: 'writer',
+      results: [
+        {
+          drive_id: 'drv-1',
+          drive_name: '影视共享盘 A',
+          ok: true,
+          action: 'updated',
+          effective_role: 'writer',
+          note: '',
+          error: '',
+        },
+      ],
+    });
+  });
+
+  it('validates empty remark name and saves OAuth account updates', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    expect(screen.getByText('编辑账号 - 主 OAuth 账号')).toBeInTheDocument();
+
+    const nameInput = screen.getByDisplayValue('主 OAuth 账号');
+    await user.clear(nameInput);
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    expect(props.notify).toHaveBeenCalledWith('error', '请填写账号备注名称');
+    expect(saveAccountMock).not.toHaveBeenCalled();
+
+    await user.type(nameInput, '主 OAuth 账号 v2');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          name: '主 OAuth 账号 v2',
+          auth_type: 'oauth',
+          qps_limit: 6,
+          enabled: true,
+          read_only_lock: true,
+        })
+      );
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(props.notify).toHaveBeenCalledWith('success', '账号凭证已更新');
+    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Service Account fields and omits OAuth scope section', () => {
+    const saAccount = makeAccount({
+      id: 'sa-1',
+      name: 'SA 节点 01',
+      email: 'sa01@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      oauth_scopes: '',
+      read_only_lock: true,
+    });
+
+    renderModal({ account: saAccount });
+
+    expect(screen.getByPlaceholderText('留空保持原私钥不变')).toBeInTheDocument();
+    expect(screen.getByText(/Service Account 通过本地私钥实时签发 JWT/)).toBeInTheDocument();
+    expect(screen.queryByText('OAuth 授权权限范围')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新授权' })).not.toBeInTheDocument();
+  });
+
+  it('handles OAuth scope changes, empty-scope validation, and reauth URL generation', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    // Selecting "不申请 Drive" with no other scopes triggers empty-scope warning
+    await user.click(screen.getByRole('button', { name: '不申请 Drive' }));
+    expect(screen.getByText('权限已变更 · 需重新授权')).toBeInTheDocument();
+    expect(
+      screen.getByText('请至少保留一项授权权限，否则无法生成有效的 Google OAuth 链接。')
+    ).toBeInTheDocument();
+
+    const saveReauthBtn = screen.getByRole('button', { name: '保存并生成授权链接' });
+    await user.click(saveReauthBtn);
+    expect(props.notify).toHaveBeenCalledWith('error', '请至少保留一项 OAuth 授权权限');
+    expect(generateOAuthUrlMock).not.toHaveBeenCalled();
+
+    // Enable readwrite scope and generate reauth URL
+    await user.click(screen.getByRole('button', { name: '读写与共享盘管理' }));
+    await user.click(screen.getByRole('button', { name: '保存并生成授权链接' }));
+
+    await waitFor(() => {
+      expect(generateOAuthUrlMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target_account_id: 'acc-1',
+          scope_mode: 'readwrite',
+          custom_scopes: ['https://www.googleapis.com/auth/drive'],
+        })
+      );
+    });
+
+    expect(
+      screen.getByText('重新授权链接已生成（完成后将自动原位更新当前账号）')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument();
+  });
+
+  it('supports manual callback URI preset and code exchange flow', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    await user.click(
+      screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
+    );
+    await user.click(screen.getByRole('button', { name: 'rclone 本地回调' }));
+    expect(screen.getByDisplayValue('http://127.0.0.1:53682/')).toBeInTheDocument();
+
+    // Empty callback input triggers validation error
+    await user.click(screen.getByRole('button', { name: '手动完成更新' }));
+    expect(props.notify).toHaveBeenCalledWith('error', '请粘贴回调 URL 或授权码');
+    expect(exchangeOAuthCodeMock).not.toHaveBeenCalled();
+
+    const callbackInput = screen.getByPlaceholderText(
+      '如回调页无法自动跳回，粘贴浏览器地址栏完整 URL 或 code=...'
+    );
+    await user.type(callbackInput, 'http://127.0.0.1:53682/?code=test-code');
+    await user.click(screen.getByRole('button', { name: '手动完成更新' }));
+
+    await waitFor(() => {
+      expect(exchangeOAuthCodeMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:53682/?code=test-code',
+        expect.objectContaining({
+          redirect_uri: 'http://127.0.0.1:53682/',
+          target_account_id: 'acc-1',
+        })
+      );
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(props.notify).toHaveBeenCalledWith(
+      'success',
+      '已原位更新账号「主 OAuth 账号」的授权权限与令牌'
+    );
+  });
+
+  it('updates shared drive roles and displays per-drive results', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    // Non-team drive should not appear in shared drives list
+    expect(screen.queryByText('我的云端硬盘')).not.toBeInTheDocument();
+    expect(screen.getByText('影视共享盘 A')).toBeInTheDocument();
+    expect(screen.getByText('备份共享盘 B')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByRole('button', { name: '应用到所选 (2)' })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: '清空' }));
+    expect(screen.getByRole('button', { name: '应用到所选 (0)' })).toBeDisabled();
+
+    await user.click(screen.getByLabelText(/影视共享盘 A/));
+    await user.click(screen.getByRole('button', { name: '应用到所选 (1)' }));
+
+    await waitFor(() => {
+      expect(updateAccountDriveRolesMock).toHaveBeenCalledWith(
+        'acc-1',
+        'acc-admin',
+        ['drv-1'],
+        'reader'
+      );
+    });
+    expect(screen.getByText('已更新')).toBeInTheDocument();
+    expect(props.notify).toHaveBeenCalledWith(
+      'success',
+      '已完成 1/1 个共享盘的云端角色调整并刷新缓存'
+    );
+  });
+
+  it('has no critical or serious accessibility violations', async () => {
+    const { container } = renderModal();
+    const results = await axe.run(container);
+    const seriousOrCritical = results.violations.filter(
+      (v) => v.impact === 'critical' || v.impact === 'serious'
+    );
+    expect(seriousOrCritical).toEqual([]);
+  });
+});
