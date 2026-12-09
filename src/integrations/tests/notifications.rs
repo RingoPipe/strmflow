@@ -1,0 +1,424 @@
+use super::super::*;
+use parking_lot::Mutex;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[tokio::test]
+async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
+    use axum::{
+        extract::Query,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let tg_hits = Arc::new(AtomicUsize::new(0));
+    let wc_token_hits = Arc::new(AtomicUsize::new(0));
+    let wc_send_hits = Arc::new(AtomicUsize::new(0));
+    let cm_hits = Arc::new(AtomicUsize::new(0));
+    let expire_next_code = Arc::new(AtomicUsize::new(0)); // 0 = ok, 42001 / 40014 = return that errcode once
+    let fail_custom = Arc::new(AtomicBool::new(false));
+    let token_seq = Arc::new(AtomicUsize::new(0));
+    let short_ttl = Arc::new(AtomicBool::new(false));
+
+    let app = Router::new()
+        .route(
+            "/botTEST_TOKEN/sendMessage",
+            post({
+                let h = tg_hits.clone();
+                move || async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/gettoken",
+            get({
+                let h = wc_token_hits.clone();
+                let seq = token_seq.clone();
+                let sttl = short_ttl.clone();
+                move || async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    let n = seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    let expires_in = if sttl.load(Ordering::SeqCst) {
+                        250
+                    } else {
+                        7200
+                    };
+                    Json(json!({
+                        "errcode": 0,
+                        "errmsg": "ok",
+                        "access_token": format!("tok-{}", n),
+                        "expires_in": expires_in
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/message/send",
+            post({
+                let h = wc_send_hits.clone();
+                let exp = expire_next_code.clone();
+                move |Query(_q): Query<HashMap<String, String>>| async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    let code = exp.swap(0, Ordering::SeqCst);
+                    if code != 0 {
+                        Json(json!({ "errcode": code, "errmsg": "token expired" }))
+                    } else {
+                        Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/custom-notify",
+            post({
+                let h = cm_hits.clone();
+                let fail = fail_custom.clone();
+                move || async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    } else {
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(base_url.clone());
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "TEST_TOKEN".into();
+    cfg.telegram.chat_id = "12345".into();
+    cfg.telegram.use_google_proxy = false;
+
+    cfg.wechat.enabled = true;
+    cfg.wechat.mode = "app".into();
+    cfg.wechat.corpid = "corp-1".into();
+    cfg.wechat.appsecret = "sec-1".into();
+    cfg.wechat.agentid = "1000002".into();
+    cfg.wechat.proxy_url = base_url.clone();
+
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "CustomHook".into();
+    cfg.custom_notify.url = format!("{}/custom-notify", base_url);
+
+    // 1. All 3 channels overlap concurrently and return in [Telegram, WeChat, Custom] order
+    let t0 = Instant::now();
+    let results = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", "Title", "Body")
+        .await;
+    let elapsed = t0.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(320),
+        "Telegram + WeChat + Custom (150ms each) must run concurrently (<320ms), took {:?}",
+        elapsed
+    );
+    assert_eq!(tg_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(wc_token_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(wc_send_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(cm_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        results,
+        vec![
+            "Telegram 消息推送成功".to_string(),
+            "企业微信应用消息推送成功".to_string(),
+            "CustomHook 推送成功".to_string(),
+        ]
+    );
+
+    // 2. Second WeChat message via cloned dispatcher reuses cached token (0 extra /cgi-bin/gettoken calls)
+    let cloned_dispatcher = dispatcher.clone();
+    let second_msg = cloned_dispatcher
+        .send_wechat(&cfg.wechat, "second message")
+        .await
+        .unwrap();
+    assert_eq!(second_msg, "企业微信应用消息推送成功");
+    assert_eq!(
+        wc_token_hits.load(Ordering::SeqCst),
+        1,
+        "second WeChat send must reuse cached access_token without hitting /cgi-bin/gettoken"
+    );
+    assert_eq!(wc_send_hits.load(Ordering::SeqCst), 2);
+
+    // 3. Expired token errcode 42001 invalidates cache, refreshes once, and retries once
+    expire_next_code.store(42001, Ordering::SeqCst);
+    let retried_42001 = dispatcher
+        .send_wechat(&cfg.wechat, "after 42001")
+        .await
+        .unwrap();
+    assert_eq!(retried_42001, "企业微信应用消息推送成功");
+    assert_eq!(wc_token_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(wc_send_hits.load(Ordering::SeqCst), 4);
+
+    // 4. Invalid token errcode 40014 also invalidates cache, refreshes once, and retries once
+    expire_next_code.store(40014, Ordering::SeqCst);
+    let retried_40014 = dispatcher
+        .send_wechat(&cfg.wechat, "after 40014")
+        .await
+        .unwrap();
+    assert_eq!(retried_40014, "企业微信应用消息推送成功");
+    assert_eq!(wc_token_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(wc_send_hits.load(Ordering::SeqCst), 6);
+
+    // 5. Partial failure isolation in broadcast_notification
+    fail_custom.store(true, Ordering::SeqCst);
+    let iso_results = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", "Title", "Body")
+        .await;
+    assert_eq!(iso_results.len(), 3);
+    assert_eq!(iso_results[0], "Telegram 消息推送成功");
+    assert_eq!(iso_results[1], "企业微信应用消息推送成功");
+    assert!(iso_results[2].contains("自定义通知发送失败"));
+
+    // 6. Token with expires_in <= 300s refresh margin is not reused
+    short_ttl.store(true, Ordering::SeqCst);
+    let mut short_wc = cfg.wechat.clone();
+    short_wc.corpid = "corp-short".into();
+    dispatcher.send_wechat(&short_wc, "short 1").await.unwrap();
+    let hits_after_first = wc_token_hits.load(Ordering::SeqCst);
+    dispatcher.send_wechat(&short_wc, "short 2").await.unwrap();
+    assert_eq!(
+        wc_token_hits.load(Ordering::SeqCst),
+        hits_after_first + 1,
+        "token with expires_in <= 300s must not be reused from cache"
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_get_post() {
+    use axum::{
+        body::Bytes,
+        extract::Query,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Unit tests for hit_filter_words (regex + invalid-regex literal fallback)
+    assert!(IntegrationDispatcher::hit_filter_words(
+        "Episode 01 [Trailer] added",
+        "\\[Trailer\\]"
+    ));
+    assert!(IntegrationDispatcher::hit_filter_words(
+        "Contains [unclosed literal",
+        "[unclosed"
+    ));
+    assert!(!IntegrationDispatcher::hit_filter_words(
+        "Normal movie sync",
+        "Trailer\nSample"
+    ));
+
+    let tg_hits = Arc::new(AtomicUsize::new(0));
+    let bot_hits = Arc::new(AtomicUsize::new(0));
+    let last_bot_key = Arc::new(Mutex::new(String::new()));
+    let last_get_query = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+    let last_post_body = Arc::new(Mutex::new(String::new()));
+    let last_custom_header = Arc::new(Mutex::new(String::new()));
+
+    let app = Router::new()
+        .route(
+            "/botTG_TOK/sendMessage",
+            post({
+                let h = tg_hits.clone();
+                move || async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        )
+        .route(
+            "/cgi-bin/webhook/send",
+            post({
+                let h = bot_hits.clone();
+                let lk = last_bot_key.clone();
+                move |Query(q): Query<HashMap<String, String>>,
+                      Json(body): Json<serde_json::Value>| async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    *lk.lock() = q.get("key").cloned().unwrap_or_default();
+                    assert_eq!(body["msgtype"], "text");
+                    Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                }
+            }),
+        )
+        .route(
+            "/custom-get",
+            get({
+                let lq = last_get_query.clone();
+                let lh = last_custom_header.clone();
+                move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                    *lq.lock() = q;
+                    *lh.lock() = headers
+                        .get("x-notify-auth")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/custom-post",
+            post({
+                let lb = last_post_body.clone();
+                let lh = last_custom_header.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    *lb.lock() = String::from_utf8_lossy(&body).to_string();
+                    *lh.lock() = headers
+                        .get("x-notify-auth")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{}/", addr);
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(base.clone());
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "TG_TOK".into();
+    cfg.telegram.chat_id = "999".into();
+    cfg.telegram.notify_realtime_strm = false;
+    cfg.telegram.notify_sync_task = true;
+    cfg.telegram.filter_words = "IGNORE_ME".into();
+
+    cfg.wechat.enabled = true;
+    cfg.wechat.mode = "webhook_bot".into();
+    cfg.wechat.proxy_url = base.clone();
+    cfg.wechat.bot_webhook_key = "bot-key-xyz".into();
+    cfg.wechat.notify_realtime_strm = true;
+    cfg.wechat.notify_sync_task = false;
+    cfg.wechat.filter_words = "SKIP_WC".into();
+
+    // 1. Category gating: realtime_strm sends to WeChat bot only, not Telegram
+    let res_rt = dispatcher
+        .broadcast_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "Sync",
+            "New ep",
+        )
+        .await;
+    assert_eq!(res_rt, vec!["企业微信群机器人推送成功"]);
+    assert_eq!(tg_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(bot_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(last_bot_key.lock().as_str(), "bot-key-xyz");
+
+    // 2. Filter words suppress matching non-test notifications
+    let res_filtered = dispatcher
+        .broadcast_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "sync_task",
+            "Title",
+            "Contains IGNORE_ME token",
+        )
+        .await;
+    assert!(res_filtered.is_empty());
+    assert_eq!(tg_hits.load(Ordering::SeqCst), 0);
+
+    // 3. Category "test" bypasses enabled=false and filter_words
+    cfg.telegram.enabled = false;
+    cfg.wechat.enabled = false;
+    let res_test = dispatcher
+        .broadcast_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "test",
+            "Test",
+            "IGNORE_ME and SKIP_WC",
+        )
+        .await;
+    assert_eq!(
+        res_test,
+        vec![
+            "Telegram 消息推送成功".to_string(),
+            "企业微信群机器人推送成功".to_string(),
+        ]
+    );
+
+    // 4. Empty webhook_bot key returns error
+    let mut empty_bot = cfg.wechat.clone();
+    empty_bot.bot_webhook_key.clear();
+    assert!(dispatcher.send_wechat(&empty_bot, "hi").await.is_err());
+
+    // 5. send_custom_notify GET and POST paths
+    let mut hdrs = HashMap::new();
+    hdrs.insert("X-Notify-Auth".into(), "secret-hdr".into());
+    let custom_get = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "BarkGet".into(),
+        url: format!("{}custom-get?t={{{{title}}}}&c={{{{content}}}}", base),
+        method: "GET".into(),
+        body_template: String::new(),
+        headers: hdrs.clone(),
+    };
+    let get_msg = dispatcher
+        .send_custom_notify(&custom_get, "Hello World", "Line 1&2")
+        .await
+        .unwrap();
+    assert_eq!(get_msg, "BarkGet 推送成功");
+    assert_eq!(
+        last_get_query.lock().get("t").map(String::as_str),
+        Some("Hello World")
+    );
+    assert_eq!(
+        last_get_query.lock().get("c").map(String::as_str),
+        Some("Line 1&2")
+    );
+    assert_eq!(last_custom_header.lock().as_str(), "secret-hdr");
+
+    let custom_post = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "HookPost".into(),
+        url: format!("{}custom-post", base),
+        method: "POST".into(),
+        body_template: r#"{"title":"{{title}}","body":"{{content}}"}"#.into(),
+        headers: hdrs,
+    };
+    let post_msg = dispatcher
+        .send_custom_notify(&custom_post, "Say \"Hi\"", "Line1\nLine2")
+        .await
+        .unwrap();
+    assert_eq!(post_msg, "HookPost 推送成功");
+    let parsed_post: serde_json::Value =
+        serde_json::from_str(last_post_body.lock().as_str()).unwrap();
+    assert_eq!(parsed_post["title"], "Say \"Hi\"");
+    assert_eq!(parsed_post["body"], "Line1\nLine2");
+
+    handle.abort();
+}
