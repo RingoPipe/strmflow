@@ -64,7 +64,7 @@ impl Drop for ReaderGuard<'_> {
 pub struct Database {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<ReaderPool>,
-    config_cache: Arc<RwLock<AppConfig>>,
+    config_cache: Arc<RwLock<std::result::Result<AppConfig, String>>>,
 }
 
 impl Database {
@@ -108,7 +108,7 @@ impl Database {
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(ReaderPool::new(reader_conns)),
-            config_cache: Arc::new(RwLock::new(initial_config)),
+            config_cache: Arc::new(RwLock::new(Ok(initial_config))),
         })
     }
 
@@ -132,14 +132,24 @@ impl Database {
             .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
             .optional()?;
         match raw {
-            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            Some(s) => serde_json::from_str::<AppConfig>(&s)
+                .context("Failed to deserialize persisted AppConfig from app_kv"),
             None => {
-                let cfg = AppConfig::default();
+                let (auth, generated_password) = AuthConfig::new_initial_from_env();
+                let mut cfg = AppConfig::default();
+                cfg.auth = auth;
                 let s = serde_json::to_string(&cfg)?;
                 conn.execute(
                     "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
                     params![s],
                 )?;
+                if let Some(initial_password) = generated_password {
+                    tracing::warn!(
+                        "Initialized first-run StrmFlow admin credentials (username: {}, password: {}). Save this password and change it after signing in.",
+                        cfg.auth.username,
+                        initial_password
+                    );
+                }
                 Ok(cfg)
             }
         }
@@ -351,7 +361,44 @@ impl Database {
     }
 
     pub fn load_config(&self) -> Result<AppConfig> {
-        Ok(self.config_cache.read().clone())
+        match &*self.config_cache.read() {
+            Ok(cfg) => Ok(cfg.clone()),
+            Err(err) => Err(anyhow::anyhow!("{}", err)),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn reload_config(&self) -> Result<AppConfig> {
+        let conn = self.read_conn();
+        let raw: Option<String> = match conn
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+        {
+            Ok(v) => v,
+            Err(e) => {
+                let msg = format!("Failed to load config from database: {}", e);
+                *self.config_cache.write() = Err(msg.clone());
+                return Err(anyhow::anyhow!(msg));
+            }
+        };
+        let Some(s) = raw else {
+            let msg = "Persisted config entry missing from app_kv".to_string();
+            *self.config_cache.write() = Err(msg.clone());
+            return Err(anyhow::anyhow!(msg));
+        };
+        match serde_json::from_str::<AppConfig>(&s) {
+            Ok(cfg) => {
+                *self.config_cache.write() = Ok(cfg.clone());
+                Ok(cfg)
+            }
+            Err(e) => {
+                let msg = format!("Failed to deserialize persisted AppConfig: {}", e);
+                *self.config_cache.write() = Err(msg.clone());
+                Err(anyhow::anyhow!(msg))
+            }
+        }
     }
 
     pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
@@ -361,7 +408,7 @@ impl Database {
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
             params![s],
         )?;
-        *self.config_cache.write() = cfg.clone();
+        *self.config_cache.write() = Ok(cfg.clone());
         Ok(())
     }
 
@@ -381,8 +428,12 @@ impl Database {
             params![key, val],
         )?;
         if key == "config" {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(val) {
-                *self.config_cache.write() = cfg;
+            match serde_json::from_str::<AppConfig>(val) {
+                Ok(cfg) => *self.config_cache.write() = Ok(cfg),
+                Err(e) => {
+                    *self.config_cache.write() =
+                        Err(format!("Failed to deserialize persisted AppConfig: {}", e));
+                }
             }
         }
         Ok(())
@@ -2173,8 +2224,9 @@ mod tests {
         let db = Database::open(&db_path).unwrap();
 
         let mut cfg = db.load_config().unwrap();
-        assert!(!cfg.auth.enabled);
-        cfg.auth.enabled = true;
+        assert!(cfg.auth.enabled);
+        assert!(is_password_hashed(&cfg.auth.password));
+        assert_ne!(cfg.auth.password, "admin123");
         cfg.auth.username = "operator".to_string();
         cfg.auth.api_token = "tok_secret_123".to_string();
         cfg.server.gd_webhook_path = "/custom-hook".to_string();
@@ -2215,5 +2267,21 @@ mod tests {
             .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
             .await;
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_corrupt_config_json_propagates_error_instead_of_default() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("corrupt_cfg.db");
+        let db = Database::open(&db_path).unwrap();
+
+        // Corrupting the config via set_kv must cause load_config() and reload_config() to fail closed.
+        db.set_kv("config", "{not valid json").unwrap();
+        assert!(db.load_config().is_err());
+        assert!(db.reload_config().is_err());
+
+        // Reopening a DB with corrupt config JSON must also return an error instead of resetting defaults.
+        drop(db);
+        assert!(Database::open(&db_path).is_err());
     }
 }
