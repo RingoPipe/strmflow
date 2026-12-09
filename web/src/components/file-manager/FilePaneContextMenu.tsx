@@ -253,7 +253,8 @@ export function FilePaneContextMenu({
                     }}
                     className={defaultItemCls}
                   >
-                    <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 复制到对侧栏
+                    <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />{' '}
+                    复制到对侧栏
                   </MenuItem>
                   {!readOnly && (
                     <MenuItem
@@ -263,7 +264,8 @@ export function FilePaneContextMenu({
                       }}
                       className={defaultItemCls}
                     >
-                      <MoveRight className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" /> 移动到对侧栏
+                      <MoveRight className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />{' '}
+                      移动到对侧栏
                     </MenuItem>
                   )}
                 </>
@@ -294,7 +296,11 @@ export function FilePaneContextMenu({
                     }}
                     className={defaultItemCls}
                   >
-                    <Wand2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" /> 智能批量重命名...
+                    <Wand2
+                      className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400"
+                      aria-hidden="true"
+                    />{' '}
+                    智能批量重命名...
                   </MenuItem>
                 </>
               )}
@@ -348,7 +354,8 @@ export function FilePaneContextMenu({
                     className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-red-50 dark:hover:bg-red-950/50 focus:bg-red-50 dark:focus:bg-red-950/50 data-[highlighted]:bg-red-50 dark:data-[highlighted]:bg-red-950/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-500 text-red-600 dark:text-red-400 text-left"
                   >
                     <span className="flex items-center gap-2">
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> {isGdrive ? '移入回收站' : '删除'}
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+                      {isGdrive ? '移入回收站' : '删除'}
                     </span>
                     <span className="text-[10px] opacity-70">Del</span>
                   </MenuItem>
@@ -414,7 +421,8 @@ export function FilePaneContextMenu({
                   }}
                   className={defaultItemCls}
                 >
-                  <GitCompare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" /> 对照本地 STRM
+                  <GitCompare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />{' '}
+                  对照本地 STRM
                 </MenuItem>
               ) : (
                 <MenuItem
