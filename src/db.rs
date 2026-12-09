@@ -69,7 +69,7 @@ impl Drop for ReaderGuard<'_> {
 pub struct Database {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<ReaderPool>,
-    config_cache: Arc<RwLock<AppConfig>>,
+    config_cache: Arc<RwLock<std::result::Result<AppConfig, String>>>,
     db_path: Arc<PathBuf>,
 }
 
@@ -118,7 +118,7 @@ impl Database {
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
             readers: Arc::new(ReaderPool::new(reader_conns)),
-            config_cache: Arc::new(RwLock::new(initial_config)),
+            config_cache: Arc::new(RwLock::new(Ok(initial_config))),
             db_path: Arc::new(path.to_path_buf()),
         })
     }
@@ -164,14 +164,24 @@ impl Database {
             .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| r.get(0))
             .optional()?;
         match raw {
-            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            Some(s) => serde_json::from_str::<AppConfig>(&s)
+                .context("Failed to deserialize persisted AppConfig from app_kv"),
             None => {
-                let cfg = AppConfig::default();
+                let (auth, generated_password) = AuthConfig::new_initial_from_env();
+                let mut cfg = AppConfig::default();
+                cfg.auth = auth;
                 let s = serde_json::to_string(&cfg)?;
                 conn.execute(
                     "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
                     params![s],
                 )?;
+                if let Some(initial_password) = generated_password {
+                    tracing::warn!(
+                        "Initialized first-run StrmFlow admin credentials (username: {}, password: {}). Save this password and change it after signing in.",
+                        cfg.auth.username,
+                        initial_password
+                    );
+                }
                 Ok(cfg)
             }
         }
@@ -383,7 +393,44 @@ impl Database {
     }
 
     pub fn load_config(&self) -> Result<AppConfig> {
-        Ok(self.config_cache.read().clone())
+        match &*self.config_cache.read() {
+            Ok(cfg) => Ok(cfg.clone()),
+            Err(err) => Err(anyhow::anyhow!("{}", err)),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn reload_config(&self) -> Result<AppConfig> {
+        let conn = self.read_conn();
+        let raw: Option<String> = match conn
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+        {
+            Ok(v) => v,
+            Err(e) => {
+                let msg = format!("Failed to load config from database: {}", e);
+                *self.config_cache.write() = Err(msg.clone());
+                return Err(anyhow::anyhow!(msg));
+            }
+        };
+        let Some(s) = raw else {
+            let msg = "Persisted config entry missing from app_kv".to_string();
+            *self.config_cache.write() = Err(msg.clone());
+            return Err(anyhow::anyhow!(msg));
+        };
+        match serde_json::from_str::<AppConfig>(&s) {
+            Ok(cfg) => {
+                *self.config_cache.write() = Ok(cfg.clone());
+                Ok(cfg)
+            }
+            Err(e) => {
+                let msg = format!("Failed to deserialize persisted AppConfig: {}", e);
+                *self.config_cache.write() = Err(msg.clone());
+                Err(anyhow::anyhow!(msg))
+            }
+        }
     }
 
     pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
@@ -393,7 +440,7 @@ impl Database {
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
             params![s],
         )?;
-        *self.config_cache.write() = cfg.clone();
+        *self.config_cache.write() = Ok(cfg.clone());
         Ok(())
     }
 
@@ -413,8 +460,12 @@ impl Database {
             params![key, val],
         )?;
         if key == "config" {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(val) {
-                *self.config_cache.write() = cfg;
+            match serde_json::from_str::<AppConfig>(val) {
+                Ok(cfg) => *self.config_cache.write() = Ok(cfg),
+                Err(e) => {
+                    *self.config_cache.write() =
+                        Err(format!("Failed to deserialize persisted AppConfig: {}", e));
+                }
             }
         }
         Ok(())
@@ -759,6 +810,30 @@ impl Database {
              SET pull_concurrency_mode = 'auto', pull_concurrency = 0, pull_calibrated_at = NULL
              WHERE drive_id = ?1",
             params![drive_id],
+        )?;
+        Ok(())
+    }
+
+    /// Updates only the Google Drive Push watch channel columns for a drive without touching
+    /// sync cursors (`start_page_token`), `total_nodes`, sync timestamps, or concurrency fields.
+    pub fn update_drive_watch_channel(
+        &self,
+        drive_id: &str,
+        watch_channel_id: &str,
+        watch_resource_id: &str,
+        watch_expiration: Option<i64>,
+    ) -> Result<()> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "UPDATE gd_drives
+             SET watch_channel_id = ?2, watch_resource_id = ?3, watch_expiration = ?4
+             WHERE drive_id = ?1",
+            params![
+                drive_id,
+                watch_channel_id,
+                watch_resource_id,
+                watch_expiration
+            ],
         )?;
         Ok(())
     }
@@ -2213,8 +2288,9 @@ mod tests {
         let db = Database::open(&db_path).unwrap();
 
         let mut cfg = db.load_config().unwrap();
-        assert!(!cfg.auth.enabled);
-        cfg.auth.enabled = true;
+        assert!(cfg.auth.enabled);
+        assert!(is_password_hashed(&cfg.auth.password));
+        assert_ne!(cfg.auth.password, "admin123");
         cfg.auth.username = "operator".to_string();
         cfg.auth.api_token = "tok_secret_123".to_string();
         cfg.server.gd_webhook_path = "/custom-hook".to_string();
@@ -2255,5 +2331,87 @@ mod tests {
             .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
             .await;
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_corrupt_config_json_propagates_error_instead_of_default() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("corrupt_cfg.db");
+        let db = Database::open(&db_path).unwrap();
+
+        // Corrupting the config via set_kv must cause load_config() and reload_config() to fail closed.
+        db.set_kv("config", "{not valid json").unwrap();
+        assert!(db.load_config().is_err());
+        assert!(db.reload_config().is_err());
+
+        // Reopening a DB with corrupt config JSON must also return an error instead of resetting defaults.
+        drop(db);
+        assert!(Database::open(&db_path).is_err());
+    }
+
+    #[test]
+    fn test_update_drive_watch_channel_preserves_sync_cursors_and_metadata() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("partial_watch.db")).unwrap();
+
+        let full_ts = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let inc_ts = DateTime::parse_from_rfc3339("2026-06-01T10:15:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let cal_ts = DateTime::parse_from_rfc3339("2026-06-01T09:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut drive = sample_drive("drv_watch", "WatchDrive");
+        drive.start_page_token = "tok_old".to_string();
+        drive.watch_channel_id = "ch_old".to_string();
+        drive.watch_resource_id = "res_old".to_string();
+        drive.watch_expiration = Some(1_700_000_000_000);
+        drive.total_nodes = 10;
+        db.upsert_drive(&drive).unwrap();
+
+        // Simulate a concurrent sync advancing start_page_token, total_nodes, timestamps, and concurrency fields.
+        let mut synced_drive = drive.clone();
+        synced_drive.start_page_token = "tok_newer_999".to_string();
+        synced_drive.total_nodes = 42_500;
+        synced_drive.last_full_sync_at = Some(full_ts);
+        synced_drive.last_inc_sync_at = Some(inc_ts);
+        synced_drive.pull_concurrency_mode = "manual".to_string();
+        synced_drive.pull_concurrency = 16;
+        synced_drive.pull_stream_cap = 32;
+        synced_drive.pull_calibrated_at = Some(cal_ts);
+        db.upsert_drive(&synced_drive).unwrap();
+
+        // Partial watch renewal update must only touch the 3 watch columns.
+        db.update_drive_watch_channel("drv_watch", "ch_new", "res_new", Some(1_800_000_000_000))
+            .unwrap();
+
+        let after_renew = db.get_drive("drv_watch").unwrap().unwrap();
+        assert_eq!(after_renew.watch_channel_id, "ch_new");
+        assert_eq!(after_renew.watch_resource_id, "res_new");
+        assert_eq!(after_renew.watch_expiration, Some(1_800_000_000_000));
+        assert_eq!(after_renew.start_page_token, "tok_newer_999");
+        assert_eq!(after_renew.total_nodes, 42_500);
+        assert_eq!(after_renew.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_renew.last_inc_sync_at, Some(inc_ts));
+        assert_eq!(after_renew.pull_concurrency_mode, "manual");
+        assert_eq!(after_renew.pull_concurrency, 16);
+        assert_eq!(after_renew.pull_stream_cap, 32);
+        assert_eq!(after_renew.pull_calibrated_at, Some(cal_ts));
+
+        // Clearing watch columns via partial update must also preserve sync state.
+        db.update_drive_watch_channel("drv_watch", "", "", None)
+            .unwrap();
+
+        let after_stop = db.get_drive("drv_watch").unwrap().unwrap();
+        assert!(after_stop.watch_channel_id.is_empty());
+        assert!(after_stop.watch_resource_id.is_empty());
+        assert_eq!(after_stop.watch_expiration, None);
+        assert_eq!(after_stop.start_page_token, "tok_newer_999");
+        assert_eq!(after_stop.total_nodes, 42_500);
+        assert_eq!(after_stop.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_stop.last_inc_sync_at, Some(inc_ts));
     }
 }

@@ -133,6 +133,121 @@ impl Default for StrmDefaultsConfig {
     }
 }
 
+pub const PASSWORD_HASH_PREFIX: &str = "pbkdf2_sha256$";
+const PBKDF2_ITERATIONS: u32 = 100_000;
+const INITIAL_PASSWORD_LEN: usize = 24;
+const INITIAL_PASSWORD_ALPHABET: &[u8] =
+    b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+pub fn generate_random_password() -> String {
+    use rand::{rngs::OsRng, RngCore};
+
+    let mut out = String::with_capacity(INITIAL_PASSWORD_LEN);
+    let mut buf = [0u8; 32];
+    let limit = (u8::MAX as usize / INITIAL_PASSWORD_ALPHABET.len()) * INITIAL_PASSWORD_ALPHABET.len();
+    while out.len() < INITIAL_PASSWORD_LEN {
+        OsRng.fill_bytes(&mut buf);
+        for &b in &buf {
+            if (b as usize) < limit {
+                out.push(INITIAL_PASSWORD_ALPHABET[(b as usize) % INITIAL_PASSWORD_ALPHABET.len()] as char);
+                if out.len() == INITIAL_PASSWORD_LEN {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts any key length");
+    mac.update(salt);
+    mac.update(&1u32.to_be_bytes());
+    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
+    let mut out = u;
+
+    for _ in 1..iterations {
+        let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts any key length");
+        mac.update(&u);
+        u = mac.finalize().into_bytes().into();
+        for i in 0..32 {
+            out[i] ^= u[i];
+        }
+    }
+    out
+}
+
+pub fn is_password_hashed(stored: &str) -> bool {
+    stored.starts_with(PASSWORD_HASH_PREFIX)
+}
+
+pub fn hash_password(plaintext: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+    use rand::{rngs::OsRng, RngCore};
+
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let dk = pbkdf2_hmac_sha256(plaintext.as_bytes(), &salt, PBKDF2_ITERATIONS);
+    format!(
+        "{}{}${}${}",
+        PASSWORD_HASH_PREFIX,
+        PBKDF2_ITERATIONS,
+        STANDARD_NO_PAD.encode(salt),
+        STANDARD_NO_PAD.encode(dk)
+    )
+}
+
+pub fn verify_password(candidate: &str, stored: &str) -> bool {
+    use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
+
+    if candidate.is_empty() || stored.is_empty() {
+        return false;
+    }
+    if let Some(rest) = stored.strip_prefix(PASSWORD_HASH_PREFIX) {
+        let mut parts = rest.split('$');
+        let (Some(iter_str), Some(salt_b64), Some(dk_b64), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let Ok(iterations) = iter_str.parse::<u32>() else {
+            return false;
+        };
+        if iterations == 0 {
+            return false;
+        }
+        let Ok(salt) = STANDARD_NO_PAD.decode(salt_b64) else {
+            return false;
+        };
+        let Ok(expected_dk) = STANDARD_NO_PAD.decode(dk_b64) else {
+            return false;
+        };
+        if expected_dk.len() != 32 {
+            return false;
+        }
+        let derived = pbkdf2_hmac_sha256(candidate.as_bytes(), &salt, iterations);
+        constant_time_eq(&derived, &expected_dk)
+    } else {
+        // Legacy plaintext password compatibility for existing installations.
+        constant_time_eq(candidate.as_bytes(), stored.as_bytes())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
     pub enabled: bool,
@@ -141,12 +256,40 @@ pub struct AuthConfig {
     pub api_token: String,
 }
 
+impl AuthConfig {
+    /// Initializes first-run authentication config.
+    /// Uses `STRMFLOW_ADMIN_PASSWORD` when set and non-empty; otherwise generates a
+    /// cryptographically random initial password and returns it for one-time startup logging.
+    pub fn new_initial_from_env() -> (Self, Option<String>) {
+        let env_password = std::env::var("STRMFLOW_ADMIN_PASSWORD")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let (raw_password, generated_password) = match env_password {
+            Some(pwd) => (pwd, None),
+            None => {
+                let pwd = generate_random_password();
+                (pwd.clone(), Some(pwd))
+            }
+        };
+        (
+            Self {
+                enabled: true,
+                username: "admin".to_string(),
+                password: hash_password(&raw_password),
+                api_token: Uuid::new_v4().to_string(),
+            },
+            generated_password,
+        )
+    }
+}
+
 impl Default for AuthConfig {
     fn default() -> Self {
+        let initial_password = generate_random_password();
         Self {
-            enabled: false,
+            enabled: true,
             username: "admin".to_string(),
-            password: "admin123".to_string(),
+            password: hash_password(&initial_password),
             api_token: Uuid::new_v4().to_string(),
         }
     }
@@ -1750,5 +1893,51 @@ fn extract_episode_badge(stem: &str) -> String {
         (false, true) => found_ep,
         (true, false) => quality.to_string(),
         (true, true) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_auth_config_default_is_enabled_with_random_salted_hash() {
+        let a = AuthConfig::default();
+        let b = AuthConfig::default();
+        assert!(a.enabled);
+        assert_eq!(a.username, "admin");
+        assert!(is_password_hashed(&a.password));
+        assert_ne!(a.password, "admin123");
+        assert!(!verify_password("admin123", &a.password));
+        assert!(!verify_password("", &a.password));
+        assert_ne!(a.password, b.password);
+        assert_ne!(a.api_token, b.api_token);
+    }
+
+    #[test]
+    fn test_password_hash_and_verify_salted_and_legacy() {
+        let h1 = hash_password("MyStrongP@ss1");
+        let h2 = hash_password("MyStrongP@ss1");
+        assert!(is_password_hashed(&h1));
+        assert_ne!(h1, h2, "each hash must use a fresh random salt");
+        assert!(verify_password("MyStrongP@ss1", &h1));
+        assert!(verify_password("MyStrongP@ss1", &h2));
+        assert!(!verify_password("WrongPass", &h1));
+        assert!(!verify_password("", &h1));
+        assert!(!verify_password("MyStrongP@ss1", ""));
+        assert!(!verify_password("MyStrongP@ss1", "pbkdf2_sha256$invalid"));
+
+        // Existing installations with legacy plaintext password remain verifiable.
+        assert!(verify_password("LegacyPlain123", "LegacyPlain123"));
+        assert!(!verify_password("LegacyPlain124", "LegacyPlain123"));
+        assert!(!verify_password("", ""));
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(constant_time_eq(b"", b""));
     }
 }
