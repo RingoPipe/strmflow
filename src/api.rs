@@ -1425,6 +1425,11 @@ fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
+    let cleanup_cron = cfg.logging.cleanup_cron.trim();
+    if cfg.logging.cleanup_enabled || !cleanup_cron.is_empty() {
+        crate::workflow::validate_cron_expr(cleanup_cron)
+            .map_err(|e| format!("日志清理 Cron 表达式无效: {}", e))?;
+    }
     if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
         return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
     }
@@ -1578,6 +1583,7 @@ async fn put_config(
             }
         }
     }
+
     st.coord
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
@@ -1587,6 +1593,7 @@ async fn put_config(
         &cfg.server.outbound_allowlist,
     );
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
+    st.coord.update_logging_config(cfg.logging.clone());
     if cfg.auth.api_token != existing.auth.api_token
         || cfg.auth.password != existing.auth.password
         || cfg.auth.username != existing.auth.username
@@ -5141,26 +5148,8 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 }
 
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
-    let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let dir = PathBuf::from(&cfg.logging.log_dir);
-    st.coord.flush_and_close_log_writer().await;
-    let removed = tokio::task::spawn_blocking(move || {
-        let mut removed = 0usize;
-        if dir.exists() {
-            if let Ok(rd) = std::fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
-                        removed += 1;
-                    }
-                }
-            }
-        }
-        removed
-    })
-    .await
-    .map_err(|e| internal_err(anyhow::anyhow!("log cleanup task failed: {}", e)))?;
-    // Close any handle that a concurrent emit_log may have reopened during remove_file
-    st.coord.flush_and_close_log_writer().await;
+    let dir = PathBuf::from(st.coord.logging_config().log_dir);
+    let removed = st.coord.clear_file_logs(dir).await;
     st.coord.emit_log(
         "INFO",
         "LogCleanup",
@@ -10308,6 +10297,72 @@ mod tests {
         );
 
         coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_put_config_validates_cleanup_cron_and_reloads_log_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = false;
+        cfg.logging.log_level = "info".to_string();
+        cfg.logging.cleanup_enabled = true;
+        cfg.logging.cleanup_cron = "0 3 * * *".to_string();
+
+        let reloaded_filters: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let reloaded_clone = Arc::clone(&reloaded_filters);
+        let reloader: crate::logging::LogFilterReloader = Arc::new(move |filter| {
+            reloaded_clone.lock().push(filter.to_string());
+            Ok(())
+        });
+
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        state.coord = state.coord.with_log_filter_reloader(reloader);
+
+        // Invalid cron expression must be rejected with 400 Bad Request
+        let mut bad_cfg = cfg.clone();
+        bad_cfg.logging.cleanup_cron = "not-a-valid-cron".to_string();
+        let err = put_config(State(state.clone()), Json(bad_cfg))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(reloaded_filters.lock().is_empty());
+
+        // Valid cron + updated log_level must succeed, update cached LoggingConfig, and reload filter
+        let mut good_cfg = cfg.clone();
+        good_cfg.logging.log_level = "debug".to_string();
+        good_cfg.logging.cleanup_cron = "15 4 * * *".to_string();
+        let Json(saved) = put_config(State(state.clone()), Json(good_cfg))
+            .await
+            .unwrap();
+        assert_eq!(saved.logging.log_level, "debug");
+        assert_eq!(state.coord.logging_config().log_level, "debug");
+        assert_eq!(state.coord.logging_config().cleanup_cron, "15 4 * * *");
+        assert_eq!(*reloaded_filters.lock(), vec!["debug".to_string()]);
+
+        // Switching to "quiet" reloads tracing filter to "warn"
+        let mut quiet_cfg = cfg.clone();
+        quiet_cfg.logging.log_level = "quiet".to_string();
+        let _ = put_config(State(state.clone()), Json(quiet_cfg.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            *reloaded_filters.lock(),
+            vec!["debug".to_string(), "warn".to_string()]
+        );
+
+        // Saving config without changing log_level must not trigger a redundant reload
+        let mut same_level_cfg = quiet_cfg;
+        same_level_cfg.logging.retention_days = 14;
+        let _ = put_config(State(state.clone()), Json(same_level_cfg))
+            .await
+            .unwrap();
+        assert_eq!(state.coord.logging_config().retention_days, 14);
+        assert_eq!(
+            *reloaded_filters.lock(),
+            vec!["debug".to_string(), "warn".to_string()]
+        );
+
+        state.coord.shutdown_log_writer().await;
     }
 
     async fn send_oauth_callback_request(state: ApiState, uri: &str) -> StatusCode {
