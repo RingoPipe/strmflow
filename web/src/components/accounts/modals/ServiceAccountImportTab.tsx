@@ -14,6 +14,7 @@ import {
   selectCls,
   textareaCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function ServiceAccountImportTab({
   pools,
@@ -48,8 +49,8 @@ export function ServiceAccountImportTab({
       setSaText(JSON.stringify(parsedObjs, null, 2));
       setLoadedFileCount(files.length);
       notify('info', `已读取 ${files.length} 个 SA JSON 文件，共 ${parsedObjs.length} 条记录`);
-    } catch (err: any) {
-      notify('error', `解析 JSON 文件失败：${err.message || err}`);
+    } catch (err: unknown) {
+      notify('error', `解析 JSON 文件失败：${getErrorMessage(err)}`);
     } finally {
       e.target.value = '';
     }
@@ -78,8 +79,8 @@ export function ServiceAccountImportTab({
       setSaText('');
       setLoadedFileCount(0);
       await onImported();
-    } catch (e: any) {
-      notify('error', e.message || 'SA 批量导入失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, 'SA 批量导入失败'));
     } finally {
       setBusy(false);
     }

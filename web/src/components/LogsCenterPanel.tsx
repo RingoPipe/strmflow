@@ -11,18 +11,17 @@ import {
   Pause,
   Play,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import type {
   DashboardMediaResp,
   MediaActivityRecord,
-  PendingApprovalBatch,
   RealtimeLogEvent,
   SyncExecutionStats,
 } from '../types';
 import { api } from '../api';
+import { getErrorMessage } from '../utils/error';
 import { clearSseLogs, useSseLogs } from '../stores/sseLogStore';
 import {
   FilterSelect,
@@ -31,9 +30,7 @@ import {
   SearchField,
   Toolbar,
   UnderlineTabs,
-  btnDangerCls,
   btnGhostCls,
-  btnPrimaryCls,
   btnSecondaryCls,
   selectInlineCls,
   stickyActionTdCls,
@@ -266,34 +263,20 @@ function LiveLogsView() {
 
 export function LogsCenterPanel({
   mode,
-  approvals,
-  onRefreshAll,
   notify,
 }: {
   mode: 'logs' | 'records';
-  approvals: PendingApprovalBatch[];
-  onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   if (mode === 'logs') {
     return <LiveLogsView />;
   }
-  return (
-    <ExecutionRecordsView
-      approvals={approvals}
-      onRefreshAll={onRefreshAll}
-      notify={notify}
-    />
-  );
+  return <ExecutionRecordsView notify={notify} />;
 }
 
 function ExecutionRecordsView({
-  approvals,
-  onRefreshAll,
   notify,
 }: {
-  approvals: PendingApprovalBatch[];
-  onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [recordTab, setRecordTab] = useState<'batches' | 'media'>('batches');
@@ -316,8 +299,8 @@ function ExecutionRecordsView({
       ]);
       setHistory(hist);
       if (media) setMediaData(media);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setLoading(false);
     }

@@ -1,18 +1,26 @@
-import {
-  AlertTriangle,
-  Layers,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
+import { Layers, RefreshCw } from 'lucide-react';
 import {
   Toolbar,
-  btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
   selectInlineCls,
 } from '../UiPrimitives';
 import { DuplicatesTable } from './DuplicatesTable';
 import type { DriveTreeController } from './useDriveTree';
+
+type DupFilter = DriveTreeController['dupFilter'];
+
+const DUP_FILTERS: readonly DupFilter[] = [
+  'all',
+  'dir_duplicate',
+  'file_size_mismatch',
+  'file_has_zero_byte',
+  'file_identical',
+];
+
+function isDupFilter(value: string): value is DupFilter {
+  return (DUP_FILTERS as readonly string[]).includes(value);
+}
 
 export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
   const {
@@ -50,7 +58,11 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
                 </select>
                 <select
                   value={dupFilter}
-                  onChange={(e) => setDupFilter(e.target.value as any)}
+                  onChange={(e) => {
+                    if (isDupFilter(e.target.value)) {
+                      setDupFilter(e.target.value);
+                    }
+                  }}
                   className={`${selectInlineCls} w-44`}
                 >
                   <option value="all">全部重名项 ({duplicates.length})</option>

@@ -38,6 +38,7 @@ import {
   findDefaultDriveAdminAccount,
 } from './accountFilters';
 import { useActiveJobPolling } from './useActiveJobPolling';
+import { getErrorMessage } from '../../utils/error';
 
 export interface SaCleanupFlowLayoutParts {
   content: React.ReactNode;
@@ -195,8 +196,8 @@ export function SaCleanupFlow({
       } else {
         notify('success', `已读取 ${list.length} 个域名群组`);
       }
-    } catch (e: any) {
-      notify('error', e.message || '读取域名群组失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '读取域名群组失败'));
     } finally {
       setLoadingOrgGroups(false);
     }
@@ -278,8 +279,8 @@ export function SaCleanupFlow({
           onPoolDeleted?.();
         }
       }
-    } catch (e: any) {
-      notify('error', e.message || '清理执行失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '清理执行失败'));
     } finally {
       setBusy('');
     }
@@ -311,8 +312,8 @@ export function SaCleanupFlow({
     try {
       const rep = await api.cleanupSaProvision(buildDirectReq(true));
       setReport(rep);
-    } catch (e: any) {
-      notify('error', e.message || '清理预览失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '清理预览失败'));
     } finally {
       setBusy('');
     }
@@ -341,8 +342,8 @@ export function SaCleanupFlow({
         `联动清理完成：收回共享盘 ${rep.drive_revoked}、移出群组 ${rep.org_group_members_removed}、删 GCP SA ${rep.gcp_sas_deleted}、删本地 SA ${rep.local_sas_deleted}`
       );
       await onCleaned();
-    } catch (e: any) {
-      notify('error', e.message || '执行联动清理失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '执行联动清理失败'));
     } finally {
       setBusy('');
     }

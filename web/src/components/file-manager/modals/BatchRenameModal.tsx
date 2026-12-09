@@ -13,6 +13,7 @@ import {
   btnSecondaryCls,
   inputCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 type BatchRenameMode = 'replace' | 'episode' | 'affix' | 'sequence';
 
@@ -179,8 +180,8 @@ export function BatchRenameModal({
           rule,
         });
         if (!cancelled) dispatch({ type: 'PREVIEW_SUCCESS', rows: res });
-      } catch (e: any) {
-        if (!cancelled) dispatch({ type: 'PREVIEW_ERROR', error: e.message || '预览失败' });
+      } catch (e: unknown) {
+        if (!cancelled) dispatch({ type: 'PREVIEW_ERROR', error: getErrorMessage(e, '预览失败') });
       }
     }, 180);
     return () => {
@@ -208,8 +209,8 @@ export function BatchRenameModal({
       }
       onDone();
       onClose();
-    } catch (e: any) {
-      notify('error', e.message || '批量重命名失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '批量重命名失败'));
     } finally {
       dispatch({ type: 'EXECUTE_END' });
     }

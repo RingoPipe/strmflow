@@ -25,6 +25,7 @@ import {
   useConfirm,
 } from './UiPrimitives';
 import { SaCleanupFlow } from './accounts/SaCleanupFlow';
+import { getErrorMessage } from '../utils/error';
 
 function auditStatusBadge(status: string): { label: string; cls: string } {
   switch (status) {
@@ -100,8 +101,8 @@ export function InvalidAccountAuditModal({
       } else {
         setFilterMode('abnormal');
       }
-    } catch (e: any) {
-      notify('error', e.message || '账号巡检失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '账号巡检失败'));
     } finally {
       setLoading(false);
     }
@@ -160,8 +161,8 @@ export function InvalidAccountAuditModal({
       );
       await onCleaned();
       await runAudit();
-    } catch (e: any) {
-      notify('error', e.message || '清理无效账号失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '清理无效账号失败'));
     } finally {
       setCleaning(false);
     }

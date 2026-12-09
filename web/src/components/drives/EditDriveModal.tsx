@@ -14,6 +14,7 @@ import {
   selectCls,
 } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
+import { getErrorMessage } from '../../utils/error';
 
 export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
   const {
@@ -67,8 +68,8 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                     setEditDrive(null);
                     notify(res.notice ? 'info' : 'success', res.notice || '已保存网盘配置');
                     await onRefreshAll();
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   } finally {
                     setSavingEdit(false);
                   }
@@ -233,8 +234,8 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                   notify('info', res.message);
                   await onRefreshAll();
                   scheduleJobPoll(200);
-                } catch (e: any) {
-                  notify('error', e.message);
+                } catch (e: unknown) {
+                  notify('error', getErrorMessage(e));
                 } finally {
                   setSavingEdit(false);
                 }
@@ -259,8 +260,8 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                   notify('info', res.message);
                   await onRefreshAll();
                   scheduleJobPoll(200);
-                } catch (e: any) {
-                  notify('error', e.message);
+                } catch (e: unknown) {
+                  notify('error', getErrorMessage(e));
                 } finally {
                   setSavingEdit(false);
                 }
