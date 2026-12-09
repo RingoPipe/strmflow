@@ -149,6 +149,7 @@ async fn main() -> Result<()> {
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::clone(&webhook_tasks),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -775,6 +776,7 @@ mod tests {
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
