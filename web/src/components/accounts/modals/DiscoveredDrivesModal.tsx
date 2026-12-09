@@ -74,7 +74,7 @@ export function DiscoveredDrivesModal({
             return (
               <tr key={sd.id}>
                 <td className={tableTdCls}>{sd.name}</td>
-                <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>{sd.id}</td>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{sd.id}</td>
                 <td className={`${tableTdCls} text-right`}>
                   {exists ? (
                     <div className="inline-flex items-center gap-2">
@@ -91,7 +91,7 @@ export function DiscoveredDrivesModal({
                             notify('error', e.message);
                           }
                         }}
-                        className="text-xs text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        className="text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       >
                         移除
                       </button>

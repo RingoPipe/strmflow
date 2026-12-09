@@ -73,7 +73,7 @@ export function FileManagerPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-zinc-100">文件管理</h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+          <p className="text-xs text-ink-muted mt-0.5">
             统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift 多选、拖放传档、批量重命名与完整同步。
           </p>
         </div>
@@ -144,7 +144,7 @@ export function FileManagerPanel({
           </div>
         </div>
       ) : media.length === 0 ? (
-        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-10 text-center text-xs text-slate-400">
+        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-10 text-center text-xs text-ink-muted">
           暂未检测到可用存储介质，请先添加本地目录或接入 Google Drive 网盘。
         </div>
       ) : (

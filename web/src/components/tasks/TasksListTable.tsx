@@ -172,7 +172,7 @@ export function TasksListTable({
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
+                  <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
                     暂无匹配的同步任务
                   </td>
                 </tr>
@@ -233,7 +233,7 @@ export function TasksListTable({
                         <div className="font-semibold text-slate-900 dark:text-zinc-100">
                           {t.name}
                         </div>
-                        <div className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                        <div className="mt-0.5 text-xs text-ink-muted">
                           {drv?.drive_name || (t.drive_id ? t.drive_id : '纯本地挂载目录')}
                         </div>
                         {t.drive_id && (
@@ -246,7 +246,7 @@ export function TasksListTable({
                                 {boundPool.name} ({poolSize})
                               </span>
                             ) : (
-                              <span className="inline-flex items-center rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
+                              <span className="inline-flex items-center rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
                                 单主账号
                               </span>
                             )}
@@ -270,7 +270,7 @@ export function TasksListTable({
                                 下载 {isAutoConc ? `自动 ${effMetaConc}流` : `手动 ${effMetaConc}流`}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                              <span className="inline-flex items-center rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
                                 仅 STRM
                               </span>
                             )}
@@ -296,7 +296,7 @@ export function TasksListTable({
                         </div>
                         <div
                           title={t.strm_output_dir}
-                          className="mt-1 font-mono text-[11px] text-slate-400 dark:text-zinc-500 truncate max-w-sm"
+                          className="mt-1 font-mono text-[11px] text-ink-muted truncate max-w-sm"
                         >
                           输出: {t.strm_output_dir}
                         </div>
@@ -307,7 +307,7 @@ export function TasksListTable({
                             ? '本地路径'
                             : `${t.cloud_link_type.toUpperCase()} 直链`}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-slate-400">
+                        <div className="mt-0.5 text-[11px] text-ink-muted">
                           {[
                             t.realtime_webhook_enabled && 'Webhook',
                             t.poll_interval_seconds > 0 && `${t.poll_interval_seconds}s轮询`,
@@ -361,7 +361,7 @@ export function TasksListTable({
                               {shortStatus}
                             </div>
                             {t.last_run_at && (
-                              <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                              <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
                                 {new Date(t.last_run_at).toLocaleString()}
                               </div>
                             )}

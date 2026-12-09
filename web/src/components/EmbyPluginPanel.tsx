@@ -167,7 +167,7 @@ export function EmbyPluginPanel({
             <tbody>
               {config.emby_servers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={8} className="py-10 text-center text-xs text-ink-muted">
                     暂未添加 Emby / Jellyfin 服务器
                   </td>
                 </tr>
@@ -188,13 +188,13 @@ export function EmbyPluginPanel({
                     <td className={`${tableTdCls} font-medium`}>
                       {srv.name}
                       {idx === 0 && (
-                        <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500">
+                        <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
                           主服
                         </span>
                       )}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{srv.host}</td>
-                    <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                       {srv.public_host || '-'}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{srv.time_delay}s</td>

@@ -183,7 +183,7 @@ export function StoragePanel({
             <tbody>
               {config.rclone_targets.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={7} className="py-10 text-center text-xs text-ink-muted">
                     暂无 Rclone RC 实例
                   </td>
                 </tr>
@@ -203,7 +203,7 @@ export function StoragePanel({
                     </td>
                     <td className={`${tableTdCls} font-medium`}>{rc.name}</td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{rc.host}</td>
-                    <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                       {rc.endpoint}
                     </td>
                     <td className={`${tableTdCls} text-xs`}>{rc.wait_sync ? '是' : '否'}</td>
@@ -278,7 +278,7 @@ export function StoragePanel({
             <tbody>
               {config.alist_targets.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={5} className="py-10 text-center text-xs text-ink-muted">
                     暂无 Alist 实例
                   </td>
                 </tr>
@@ -359,7 +359,7 @@ export function StoragePanel({
             <tbody>
               {config.mount_checks.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={5} className="py-10 text-center text-xs text-ink-muted">
                     暂无掉盘检测配置组
                   </td>
                 </tr>
