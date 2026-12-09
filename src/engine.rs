@@ -924,19 +924,30 @@ impl SyncCoordinator {
         let _ = self.log_tx.send(ev.clone());
 
         if logging_cfg.log_save_enabled {
-            let entry = LogWriteEntry {
-                log_dir: PathBuf::from(&logging_cfg.log_dir),
-                date: ev.timestamp.format("%Y-%m-%d").to_string(),
-                line: format!(
-                    "{} [{}][{}] {}",
-                    ev.timestamp.to_rfc3339(),
-                    level,
-                    scope,
-                    msg
-                ),
-                max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
-            };
-            self.log_writer.try_write(entry);
+            match crate::filemanager::validate_log_dir(self, &logging_cfg.log_dir) {
+                Ok(validated_dir) => {
+                    let entry = LogWriteEntry {
+                        log_dir: validated_dir,
+                        date: ev.timestamp.format("%Y-%m-%d").to_string(),
+                        line: format!(
+                            "{} [{}][{}] {}",
+                            ev.timestamp.to_rfc3339(),
+                            level,
+                            scope,
+                            msg
+                        ),
+                        max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
+                    };
+                    self.log_writer.try_write(entry);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        log_dir = %logging_cfg.log_dir,
+                        error = %err,
+                        "Skipping disk log write because logging.log_dir failed confinement validation"
+                    );
+                }
+            }
         }
     }
 
@@ -946,13 +957,37 @@ impl SyncCoordinator {
     }
 
     pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
-        self.log_writer.clear_files(log_dir).await
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => self.log_writer.clear_files(validated_dir).await,
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping clear_file_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
     }
 
     pub async fn cleanup_expired_logs(&self, log_dir: PathBuf, retention_days: u64) -> usize {
-        self.log_writer
-            .cleanup_expired(log_dir, retention_days)
-            .await
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => {
+                self.log_writer
+                    .cleanup_expired(validated_dir, retention_days)
+                    .await
+            }
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping cleanup_expired_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
     }
 
     pub async fn shutdown_log_writer(&self) {
@@ -9420,9 +9455,10 @@ mod tests {
     async fn test_emit_log_buffered_writer_persists_and_rotates() {
         let tmp_dir =
             std::env::temp_dir().join(format!("strmflow_log_writer_{}", Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
         let log_dir = tmp_dir.join("logs");
-        std::fs::create_dir_all(&tmp_dir).unwrap();
-        let db = Database::open(&tmp_dir.join("log.db")).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open(&data_dir.join("log.db")).unwrap();
         let mut cfg = AppConfig::default();
         cfg.logging.log_save_enabled = true;
         cfg.logging.log_dir = log_dir.to_string_lossy().to_string();

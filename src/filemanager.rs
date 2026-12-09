@@ -914,6 +914,27 @@ pub fn validate_configured_local_root(
     Ok(resolved)
 }
 
+/// Validates a configured `logging.log_dir` path against protected system paths,
+/// `--data-dir`, direct symlinks, and operator `STRMFLOW_ALLOWED_LOCAL_ROOTS`.
+pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}日志目录不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let path = Path::new(trimmed);
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        bail!(
+            "{}禁止将符号链接 '{}' 配置为日志目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    validate_configured_local_root(coord, trimmed, false)
+}
+
 pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
     let cfg = coord.db.load_config()?;
     let tasks = coord.db.list_tasks()?;
