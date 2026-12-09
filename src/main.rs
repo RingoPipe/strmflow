@@ -14,16 +14,17 @@ use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
-use crate::models::SyncTriggerMode;
+use crate::models::{DriveRecord, SyncTriggerMode};
 use anyhow::Result;
 use clap::Parser;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 use tower_http::compression::CompressionLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -35,7 +36,7 @@ use tracing_subscriber::EnvFilter;
 )]
 struct CliArgs {
     /// HTTP listen address (Web UI + REST API + GD Webhook)
-    #[arg(long, env = "STRMFLOW_LISTEN", default_value = "0.0.0.0:8686")]
+    #[arg(long, env = "STRMFLOW_LISTEN", default_value = "127.0.0.1:8686")]
     listen: String,
 
     /// Data directory storing SQLite database (`strmflow.db`)
@@ -92,15 +93,75 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+const WATCH_RENEW_WINDOW_MS: i64 = 24 * 3600 * 1000;
+
+#[derive(Clone, Default)]
+struct InFlightJobTracker {
+    active: Arc<Mutex<HashSet<String>>>,
+}
+
+struct InFlightJobGuard {
+    active: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for InFlightJobGuard {
+    fn drop(&mut self) {
+        self.active.lock().remove(&self.key);
+    }
+}
+
+impl InFlightJobTracker {
+    fn try_acquire(&self, key: impl Into<String>) -> Option<InFlightJobGuard> {
+        let key = key.into();
+        let mut active = self.active.lock();
+        if active.insert(key.clone()) {
+            Some(InFlightJobGuard {
+                active: Arc::clone(&self.active),
+                key,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn spawn_if_idle<F>(&self, key: impl Into<String>, fut: F) -> bool
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let Some(guard) = self.try_acquire(key) else {
+            return false;
+        };
+        tokio::spawn(async move {
+            let _guard = guard;
+            fut.await;
+        });
+        true
+    }
+}
+
+fn should_renew_watch_channel(drive: &DriveRecord, now_epoch_ms: i64) -> bool {
+    !drive.watch_channel_id.is_empty()
+        && drive
+            .watch_expiration
+            .is_some_and(|exp_ms| exp_ms.saturating_sub(now_epoch_ms) < WATCH_RENEW_WINDOW_MS)
+}
+
 fn spawn_background_schedulers(coord: SyncCoordinator) {
     tokio::spawn(async move {
         let mut last_task_poll: HashMap<String, Instant> = HashMap::new();
         let mut last_task_full: HashMap<String, Instant> = HashMap::new();
         let mut last_drive_fallback: HashMap<String, Instant> = HashMap::new();
         let mut fired_cron_minutes: HashMap<String, String> = HashMap::new();
+        let in_flight = InFlightJobTracker::default();
+
+        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // Consume the immediate initial tick so startup preserves the 15s delay before the first run.
+        ticker.tick().await;
 
         loop {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            ticker.tick().await;
             crate::workflow::tick_cron_workflows(&coord, &mut fired_cron_minutes);
             let Ok(cfg) = coord.db.load_config() else {
                 continue;
@@ -138,28 +199,40 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                         .unwrap_or(false); // Don't auto-fire full sync immediately on boot
                     last_task_full.entry(t.id.clone()).or_insert(now);
                     if due {
-                        last_task_full.insert(t.id.clone(), now);
                         let mode = if !t.drive_id.is_empty() {
                             SyncTriggerMode::FullTree
                         } else {
                             SyncTriggerMode::FullLocal
                         };
-                        let _ = coord.run_task_full_sync(&t.id, mode, false, false).await;
+                        let coord_bg = coord.clone();
+                        let task_id = t.id.clone();
+                        let key = format!("full_sync:{}", task_id);
+                        if in_flight.spawn_if_idle(key, async move {
+                            let _ = coord_bg
+                                .run_task_full_sync(&task_id, mode, false, false)
+                                .await;
+                        }) {
+                            last_task_full.insert(t.id.clone(), now);
+                        }
                     }
                 }
             }
 
             for did in drives_to_poll_now {
-                let _ = coord
-                    .run_drive_incremental_sync(&did, "ScheduledIncremental", false)
-                    .await;
+                let coord_bg = coord.clone();
+                let key = format!("inc_poll:{}", did);
+                in_flight.spawn_if_idle(key, async move {
+                    let _ = coord_bg
+                        .run_drive_incremental_sync(&did, "ScheduledIncremental", false)
+                        .await;
+                });
             }
 
             // 2. Safety Fallback Poll for Webhook-watched drives + 6-Day Auto Channel Renewal
             let fallback_secs = cfg.server.fallback_poll_minutes.saturating_mul(60);
             let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
 
-            for mut d in drives {
+            for d in drives {
                 if !d.watch_channel_id.is_empty() {
                     // Fallback poll every N minutes even with active webhook (100% zero missed events!)
                     if fallback_secs >= 60 {
@@ -169,70 +242,105 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                             .unwrap_or(false);
                         last_drive_fallback.entry(d.drive_id.clone()).or_insert(now);
                         if due {
-                            last_drive_fallback.insert(d.drive_id.clone(), now);
-                            let _ = coord
-                                .run_drive_incremental_sync(
-                                    &d.drive_id,
-                                    "WebhookFallbackPoll",
-                                    false,
-                                )
-                                .await;
+                            let coord_bg = coord.clone();
+                            let drive_id = d.drive_id.clone();
+                            let key = format!("fallback_poll:{}", drive_id);
+                            if in_flight.spawn_if_idle(key, async move {
+                                let _ = coord_bg
+                                    .run_drive_incremental_sync(
+                                        &drive_id,
+                                        "WebhookFallbackPoll",
+                                        false,
+                                    )
+                                    .await;
+                            }) {
+                                last_drive_fallback.insert(d.drive_id.clone(), now);
+                            }
                         }
                     }
 
                     // Auto-renew Google Watch channel 24h before expiration
-                    if let Some(exp_ms) = d.watch_expiration {
-                        if exp_ms - now_epoch_ms < 24 * 3600 * 1000
-                            && cfg.server.public_url.starts_with("https://")
-                        {
-                            let watch_acc_id = d.effective_watch_account_id().to_string();
-                            if let Ok(Some(acc)) = coord.db.get_account(&watch_acc_id) {
-                                let old_channel_id = d.watch_channel_id.clone();
-                                let old_resource_id = d.watch_resource_id.clone();
-                                let cb = format!(
-                                    "{}/{}",
-                                    cfg.server.public_url.trim_end_matches('/'),
-                                    cfg.server.gd_webhook_path.trim_start_matches('/')
-                                );
-                                // Register and persist the replacement channel BEFORE stopping the old one
-                                // so transient network/API errors never leave the drive without an active Push channel.
-                                if let Ok(reg) = coord
-                                    .gdrive
-                                    .register_watch_channel(
-                                        &acc,
-                                        &d.drive_id,
-                                        d.is_team_drive,
-                                        &d.start_page_token,
-                                        &cb,
-                                        &cfg.server.gd_webhook_secret,
-                                    )
-                                    .await
-                                {
-                                    d.watch_channel_id = reg.channel_id;
-                                    d.watch_resource_id = reg.resource_id;
-                                    d.watch_expiration = Some(reg.expiration_ms);
-                                    let _ = coord.db.upsert_drive(&d);
-                                    if !old_channel_id.is_empty()
-                                        && !old_resource_id.is_empty()
-                                        && old_channel_id != d.watch_channel_id
-                                    {
-                                        let _ = coord
-                                            .gdrive
-                                            .stop_watch_channel(
-                                                &acc,
-                                                &old_channel_id,
-                                                &old_resource_id,
-                                            )
-                                            .await;
-                                    }
-                                    coord.emit_log(
-                                        "SUCCESS",
-                                        "WatchRenew",
-                                        format!("网盘 '{}' Webhook 通道已自动续期", d.drive_name),
-                                    );
-                                }
+                    if should_renew_watch_channel(&d, now_epoch_ms)
+                        && cfg.server.public_url.starts_with("https://")
+                    {
+                        let coord_bg = coord.clone();
+                        let drive_id = d.drive_id.clone();
+                        let public_url = cfg.server.public_url.clone();
+                        let gd_webhook_path = cfg.server.gd_webhook_path.clone();
+                        let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
+                        let key = format!("watch_renew:{}", drive_id);
+                        in_flight.spawn_if_idle(key, async move {
+                            // Reload fresh drive state right before renewing so we use the latest
+                            // start_page_token and abort if the watch channel was stopped or
+                            // already renewed by an API call.
+                            let Ok(Some(fresh_drive)) = coord_bg.db.get_drive(&drive_id) else {
+                                return;
+                            };
+                            let fresh_now_ms = chrono::Utc::now().timestamp() * 1000;
+                            if !should_renew_watch_channel(&fresh_drive, fresh_now_ms) {
+                                return;
                             }
-                        }
+                            let watch_acc_id = fresh_drive.effective_watch_account_id().to_string();
+                            let Ok(Some(acc)) = coord_bg.db.get_account(&watch_acc_id) else {
+                                return;
+                            };
+                            let old_channel_id = fresh_drive.watch_channel_id.clone();
+                            let old_resource_id = fresh_drive.watch_resource_id.clone();
+                            let cb = format!(
+                                "{}/{}",
+                                public_url.trim_end_matches('/'),
+                                gd_webhook_path.trim_start_matches('/')
+                            );
+                            // Register and persist the replacement channel BEFORE stopping the old one
+                            // so transient network/API errors never leave the drive without an active Push channel.
+                            if let Ok(reg) = coord_bg
+                                .gdrive
+                                .register_watch_channel(
+                                    &acc,
+                                    &fresh_drive.drive_id,
+                                    fresh_drive.is_team_drive,
+                                    &fresh_drive.start_page_token,
+                                    &cb,
+                                    &gd_webhook_secret,
+                                )
+                                .await
+                            {
+                                if let Err(e) = coord_bg.db.update_drive_watch_channel(
+                                    &fresh_drive.drive_id,
+                                    &reg.channel_id,
+                                    &reg.resource_id,
+                                    Some(reg.expiration_ms),
+                                ) {
+                                    tracing::warn!(
+                                        "Failed to persist renewed watch channel for drive {}: {}",
+                                        fresh_drive.drive_id,
+                                        e
+                                    );
+                                    return;
+                                }
+                                if !old_channel_id.is_empty()
+                                    && !old_resource_id.is_empty()
+                                    && old_channel_id != reg.channel_id
+                                {
+                                    let _ = coord_bg
+                                        .gdrive
+                                        .stop_watch_channel(
+                                            &acc,
+                                            &old_channel_id,
+                                            &old_resource_id,
+                                        )
+                                        .await;
+                                }
+                                coord_bg.emit_log(
+                                    "SUCCESS",
+                                    "WatchRenew",
+                                    format!(
+                                        "网盘 '{}' Webhook 通道已自动续期",
+                                        fresh_drive.drive_name
+                                    ),
+                                );
+                            }
+                        });
                     }
                 }
             }
@@ -266,5 +374,178 @@ async fn shutdown_signal() {
         _ = terminate => {
             tracing::info!("Received SIGTERM, shutting down StrmFlow gracefully...");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    fn sample_drive(watch_channel_id: &str, watch_expiration: Option<i64>) -> DriveRecord {
+        DriveRecord {
+            drive_id: "drv1".to_string(),
+            account_id: "acc1".to_string(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".to_string(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Drive 1".to_string(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok1".to_string(),
+            watch_channel_id: watch_channel_id.to_string(),
+            watch_resource_id: if watch_channel_id.is_empty() {
+                String::new()
+            } else {
+                "res1".to_string()
+            },
+            watch_expiration,
+            total_nodes: 100,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_in_flight_tracker_deduplicates_and_releases_on_completion_and_panic() {
+        let tracker = InFlightJobTracker::default();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let runs = Arc::new(AtomicUsize::new(0));
+
+        // 1. Spawn a job and verify duplicate dispatches are skipped while it is running.
+        let started_c = Arc::clone(&started);
+        let release_c = Arc::clone(&release);
+        let runs_c = Arc::clone(&runs);
+        assert!(tracker.spawn_if_idle("full_sync:task1", async move {
+            runs_c.fetch_add(1, Ordering::SeqCst);
+            started_c.notify_one();
+            release_c.notified().await;
+        }));
+        started.notified().await;
+
+        assert!(!tracker.spawn_if_idle("full_sync:task1", async {}));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // Release the running job and wait for the drop guard to free the key.
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !tracker.active.lock().contains("full_sync:task1") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-flight key should be released after completion");
+
+        // 2. Verify a panicking task still releases its key via the drop guard.
+        assert!(tracker.spawn_if_idle("full_sync:task1", async {
+            panic!("simulated task panic");
+        }));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !tracker.active.lock().contains("full_sync:task1") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-flight key should be released after task panic");
+
+        // 3. Subsequent retry must succeed once the panic guard cleaned up.
+        let retry_done = Arc::new(Notify::new());
+        let retry_done_c = Arc::clone(&retry_done);
+        assert!(tracker.spawn_if_idle("full_sync:task1", async move {
+            retry_done_c.notify_one();
+        }));
+        tokio::time::timeout(Duration::from_secs(2), retry_done.notified())
+            .await
+            .expect("retry after panic should execute");
+    }
+
+    #[tokio::test]
+    async fn test_scheduler_ticks_remain_non_blocking_with_slow_jobs() {
+        let tracker = InFlightJobTracker::default();
+        let slow_release = Arc::new(Notify::new());
+        let slow_starts = Arc::new(AtomicUsize::new(0));
+        let fast_ticks = Arc::new(AtomicUsize::new(0));
+
+        let mut ticker = tokio::time::interval(Duration::from_millis(20));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        let started_at = Instant::now();
+        for _ in 0..5 {
+            ticker.tick().await;
+            fast_ticks.fetch_add(1, Ordering::SeqCst);
+
+            let slow_release_c = Arc::clone(&slow_release);
+            let slow_starts_c = Arc::clone(&slow_starts);
+            tracker.spawn_if_idle("inc_poll:drv1", async move {
+                slow_starts_c.fetch_add(1, Ordering::SeqCst);
+                slow_release_c.notified().await;
+            });
+        }
+        let elapsed = started_at.elapsed();
+
+        // All 5 ticks must complete promptly without waiting on the blocked job,
+        // and the slow job must only have been started once across all 5 ticks.
+        assert_eq!(fast_ticks.load(Ordering::SeqCst), 5);
+        assert_eq!(slow_starts.load(Ordering::SeqCst), 1);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "scheduler ticks blocked for {:?}",
+            elapsed
+        );
+
+        // Once the slow job finishes, the key is released and can be dispatched again.
+        slow_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !tracker.active.lock().contains("inc_poll:drv1") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("slow job key should be released");
+
+        let next_done = Arc::new(Notify::new());
+        let next_done_c = Arc::clone(&next_done);
+        assert!(tracker.spawn_if_idle("inc_poll:drv1", async move {
+            next_done_c.notify_one();
+        }));
+        tokio::time::timeout(Duration::from_secs(2), next_done.notified())
+            .await
+            .expect("job should be re-dispatchable after completion");
+    }
+
+    #[test]
+    fn test_should_renew_watch_channel_aborts_when_stopped_or_already_renewed() {
+        let now_ms = 1_700_000_000_000;
+
+        // Expiring in 2 hours -> should renew.
+        let expiring_soon = sample_drive("ch1", Some(now_ms + 2 * 3600 * 1000));
+        assert!(should_renew_watch_channel(&expiring_soon, now_ms));
+
+        // Stopped by API call before renewal task ran -> must abort.
+        let stopped = sample_drive("", Some(now_ms + 2 * 3600 * 1000));
+        assert!(!should_renew_watch_channel(&stopped, now_ms));
+
+        // Expiration cleared -> must abort.
+        let no_exp = sample_drive("ch1", None);
+        assert!(!should_renew_watch_channel(&no_exp, now_ms));
+
+        // Already renewed by API call (expires in 5 days) -> must abort.
+        let already_renewed = sample_drive("ch2", Some(now_ms + 5 * 24 * 3600 * 1000));
+        assert!(!should_renew_watch_channel(&already_renewed, now_ms));
     }
 }
