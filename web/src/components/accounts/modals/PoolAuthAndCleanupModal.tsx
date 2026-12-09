@@ -133,7 +133,9 @@ export function PoolAuthAndCleanupModal({
       <div className="space-y-4">
         <UnderlineTabs
           active={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            if (!busy) setTab(next);
+          }}
           tabs={[
             { key: 'grant', label: '批量授权（3 模式）' },
             { key: 'cleanup', label: '全链路安全清理（授权 / 群组 / SA / 本地）' },
@@ -164,7 +166,7 @@ export function PoolAuthAndCleanupModal({
             <div className="flex justify-end pt-1">
               <button
                 type="button"
-                disabled={grantBusy}
+                disabled={busy}
                 onClick={() => void handleRunPoolGrant()}
                 className={btnPrimaryCls}
               >

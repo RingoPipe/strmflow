@@ -135,6 +135,8 @@ export function SaCleanupFlow({
     onBusyChange?.(Boolean(busy));
   }, [busy, onBusyChange]);
 
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
+
   useEffect(() => {
     if (isPoolMode || !driveAdminId) return;
     api
