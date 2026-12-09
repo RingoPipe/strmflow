@@ -291,9 +291,7 @@ impl GoogleDriveHub {
             q.push(("corpora", "user".to_string()));
         }
         let files_url = self.drive_v3_url("/files");
-        let val = self
-            .get_json_with_retry(acc, &files_url, &q)
-            .await?;
+        let val = self.get_json_with_retry(acc, &files_url, &q).await?;
         let ts = val
             .get("files")
             .and_then(|v| v.as_array())

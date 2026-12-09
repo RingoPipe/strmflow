@@ -813,6 +813,98 @@ fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, Pat
     Ok((canon_ancestor, resolved))
 }
 
+/// Strips trailing path separators (`/` and `\`) and trailing `/.` / `\.` segments
+/// while preserving filesystem roots (`/` and Windows drive roots like `C:\`, `C:/`, `\\?\C:\`).
+/// This prevents POSIX `lstat()` (`std::fs::symlink_metadata`) from dereferencing a symlinked
+/// directory when a trailing slash is present (e.g. `/allowed/link_in/`).
+pub fn strip_trailing_separators(p: &Path) -> PathBuf {
+    let Some(s) = p.to_str() else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = p.as_os_str().as_bytes();
+            let trimmed = match bytes.iter().rposition(|&b| b != b'/') {
+                Some(last_non_slash) => &bytes[..=last_non_slash],
+                None if !bytes.is_empty() => &bytes[..1],
+                None => bytes,
+            };
+            return PathBuf::from(std::ffi::OsStr::from_bytes(trimmed));
+        }
+        #[cfg(not(unix))]
+        {
+            return p.to_path_buf();
+        }
+    };
+    if s.is_empty() {
+        return PathBuf::new();
+    }
+    let mut cur = s;
+    loop {
+        let next = cur.trim_end_matches(|c| c == '/' || c == '\\');
+        if let Some(without_dot) = next
+            .strip_suffix("/.")
+            .or_else(|| next.strip_suffix(r"\."))
+        {
+            if !without_dot.is_empty() {
+                cur = without_dot;
+                continue;
+            }
+        }
+        cur = next;
+        break;
+    }
+    if cur.is_empty() {
+        // Path was all separators (e.g. "/" or "///" or "\")
+        let first = if s.starts_with('\\') { "\\" } else { "/" };
+        return PathBuf::from(first);
+    }
+    // Preserve Windows drive root like "C:\", "C:/", "\\?\C:\"
+    if is_windows_drive_root_str(cur)
+        || cur
+            .strip_prefix(r"\\?\")
+            .or_else(|| cur.strip_prefix("//?/"))
+            .is_some_and(is_windows_drive_root_str)
+    {
+        if let Some(rest) = s.get(cur.len()..) {
+            if rest.starts_with('\\') {
+                return PathBuf::from(format!(r"{}\", cur));
+            }
+            if rest.starts_with('/') {
+                return PathBuf::from(format!("{}/", cur));
+            }
+        }
+        return PathBuf::from(cur);
+    }
+    PathBuf::from(cur)
+}
+
+/// Returns `true` if `p` itself is a symlink, safely stripping trailing separators
+/// so POSIX `lstat()` does not follow a trailing `/` on symlinked directories.
+pub fn is_direct_symlink(p: &Path) -> bool {
+    let stripped = strip_trailing_separators(p);
+    std::fs::symlink_metadata(&stripped)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Returns the canonical path of the default `./logs` directory relative to the
+/// process working directory (e.g. `/app/logs` in Docker).
+fn default_log_dir_canonical() -> Option<PathBuf> {
+    let default_raw = crate::models::LoggingConfig::default().log_dir;
+    let default_rel = Path::new(default_raw.trim());
+    let cwd = std::env::current_dir().ok()?;
+    let canon_cwd = canonicalize_clean(&cwd).ok()?;
+    let mut resolved = canon_cwd;
+    for comp in default_rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => resolved.push(seg),
+            _ => return None,
+        }
+    }
+    Some(resolved)
+}
+
 /// Validates a configured local root (for `POST /api/fm/roots`, `PUT /api/config`,
 /// `POST/PUT /api/tasks`, and `collect_allowed_local_roots`).
 /// Always blocks protected system paths and `--data-dir`. When `STRMFLOW_ALLOWED_LOCAL_ROOTS`
@@ -822,6 +914,15 @@ pub fn validate_configured_local_root(
     coord: &SyncCoordinator,
     raw_path: &str,
     require_existing: bool,
+) -> Result<PathBuf> {
+    validate_local_root_inner(coord, raw_path, require_existing, None)
+}
+
+fn validate_local_root_inner(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    require_existing: bool,
+    extra_allowed_exact: Option<&Path>,
 ) -> Result<PathBuf> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -842,8 +943,9 @@ pub fn validate_configured_local_root(
         Vec::new()
     };
 
-    if std::fs::symlink_metadata(path).is_ok() {
-        let canon = canonicalize_clean(path).map_err(|_| {
+    let stripped = strip_trailing_separators(path);
+    if std::fs::symlink_metadata(&stripped).is_ok() {
+        let canon = canonicalize_clean(&stripped).map_err(|_| {
             anyhow!(
                 "{}无法解析目录 '{}'",
                 ACCESS_DENIED_PREFIX,
@@ -867,7 +969,9 @@ pub fn validate_configured_local_root(
                 trimmed
             );
         }
+        let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| canon == extra);
         if operator_restricted
+            && !allowed_by_extra
             && (operator_bases.is_empty()
                 || !operator_bases.iter().any(|base| canon.starts_with(base)))
         {
@@ -899,7 +1003,9 @@ pub fn validate_configured_local_root(
             trimmed
         );
     }
+    let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| resolved == extra);
     if operator_restricted
+        && !allowed_by_extra
         && (operator_bases.is_empty()
             || !operator_bases
                 .iter()
@@ -912,6 +1018,28 @@ pub fn validate_configured_local_root(
         );
     }
     Ok(resolved)
+}
+
+/// Validates a configured `logging.log_dir` path against protected system paths,
+/// `--data-dir`, direct symlinks (including trailing-slash symlinks), and operator
+/// `STRMFLOW_ALLOWED_LOCAL_ROOTS`, while explicitly permitting the canonical default
+/// `./logs` directory so self-hosted / Docker deployments work out of the box when
+/// `STRMFLOW_ALLOWED_LOCAL_ROOTS` is set.
+pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}日志目录不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let path = Path::new(trimmed);
+    if is_direct_symlink(path) {
+        bail!(
+            "{}禁止将符号链接 '{}' 配置为日志目录",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
+    }
+    let default_log_dir = default_log_dir_canonical();
+    validate_local_root_inner(coord, trimmed, false, default_log_dir.as_deref())
 }
 
 pub fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<PathBuf>> {
@@ -3360,7 +3488,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
         let (ext, media_kind) = classify_media_kind(&name, false);
         let path_s = p.to_string_lossy().replace('\\', "/");
 
-        if media_kind == "image" {
+        if media_kind == "image" && ext != ".svg" {
             return Ok(FmPreviewResp {
                 name,
                 path: path_s,
@@ -3373,7 +3501,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
                 strm_target_note: None,
             });
         }
-        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" {
+        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" || ext == ".svg" {
             let bytes = std::fs::read(&p)?;
             let slice = if bytes.len() > MAX_TEXT_BYTES {
                 &bytes[..MAX_TEXT_BYTES]
@@ -3452,7 +3580,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
         .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
     let (ext, media_kind) = classify_media_kind(&node.name, node.is_dir);
 
-    if media_kind == "image" {
+    if media_kind == "image" && ext != ".svg" {
         return Ok(FmPreviewResp {
             name: node.name,
             path: full_p,
@@ -3465,7 +3593,7 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
             strm_target_note: None,
         });
     }
-    if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm")
+    if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm" || ext == ".svg")
         && node.size <= MAX_TEXT_BYTES as i64
     {
         let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
@@ -3570,7 +3698,6 @@ pub async fn read_raw_bytes(
             ".png" => "image/png",
             ".webp" => "image/webp",
             ".gif" => "image/gif",
-            ".svg" => "image/svg+xml",
             _ => "application/octet-stream",
         }
         .to_string()
@@ -6194,6 +6321,59 @@ mod tests {
         let err = init_local_root(&coord, &unconfigured.to_string_lossy()).unwrap_err();
         assert!(err.to_string().contains(ACCESS_DENIED_PREFIX));
         assert!(!unconfigured.exists());
+    }
+
+    #[test]
+    fn test_strip_trailing_separators_preserves_roots_and_detects_trailing_slash_symlinks() {
+        assert_eq!(strip_trailing_separators(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(strip_trailing_separators(Path::new("///")), PathBuf::from("/"));
+        assert_eq!(strip_trailing_separators(Path::new(r"C:\")), PathBuf::from(r"C:\"));
+        assert_eq!(strip_trailing_separators(Path::new(r"C:\\\")), PathBuf::from(r"C:\"));
+        assert_eq!(strip_trailing_separators(Path::new("C:/")), PathBuf::from("C:/"));
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"\\?\C:\")),
+            PathBuf::from(r"\\?\C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("/allowed/link_in/")),
+            PathBuf::from("/allowed/link_in")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("/allowed/link_in///")),
+            PathBuf::from("/allowed/link_in")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("/allowed/link_in/.")),
+            PathBuf::from("/allowed/link_in")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("./logs/")),
+            PathBuf::from("./logs")
+        );
+        assert_eq!(strip_trailing_separators(Path::new(".")), PathBuf::from("."));
+        assert_eq!(strip_trailing_separators(Path::new("")), PathBuf::from(""));
+
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let real_dir = tmp.path().join("real_dir");
+            let link_dir = tmp.path().join("link_in");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+            let with_slash = PathBuf::from(format!("{}/", link_dir.display()));
+            let with_dot = PathBuf::from(format!("{}/.", link_dir.display()));
+            assert!(is_direct_symlink(&link_dir));
+            assert!(
+                is_direct_symlink(&with_slash),
+                "trailing slash must not bypass symlink detection on POSIX"
+            );
+            assert!(
+                is_direct_symlink(&with_dot),
+                "trailing /. must not bypass symlink detection on POSIX"
+            );
+            assert!(!is_direct_symlink(&real_dir));
+        }
     }
 
     #[tokio::test]

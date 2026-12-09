@@ -488,4 +488,137 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     await user.keyboard('{Tab}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
+
+  it('renders inline directory path input with accessible focus-visible ring and border styles', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '跳转路径' }));
+    const pathInput = screen.getByRole('textbox', { name: '输入目录路径' });
+    expect(pathInput).toHaveClass(
+      'focus-visible:outline-none',
+      'focus-visible:border-blue-600',
+      'dark:focus-visible:border-blue-500',
+      'focus-visible:ring-2',
+      'focus-visible:ring-blue-500/40'
+    );
+    expect(pathInput).not.toHaveClass('focus:outline-none');
+  });
+
+  it('lazy-loads AddCustomRootModal and BatchRenameModal on demand', async () => {
+    const user = userEvent.setup();
+    setupFileManagerWithEntries();
+
+    expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
+
+    // Open lazy AddCustomRootModal from FileManagerPanel toolbar
+    await user.click(screen.getByRole('button', { name: /添加本地目录/ }));
+    expect(await screen.findByText(/添加本地常用目录/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+
+    // Select a file and open lazy BatchRenameModal from FilePaneModals
+    await user.click(screen.getByRole('checkbox', { name: '选择 Inception.mkv' }));
+    await user.click(screen.getByRole('button', { name: /智能重命名/ }));
+    expect(await screen.findByText(/智能批量重命名/)).toBeInTheDocument();
+  });
+});
+
+describe('FilePaneTable virtualization and memoized counts', () => {
+  it('renders bounded DOM rows for 2,100 entries in single and dual-pane modes while preserving counts, Shift-click range selection, and sorting', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+    const gdMedium = makeMedium({
+      id: 'gdrive:drv-1',
+      medium: 'gdrive',
+      group: 'gdrive',
+      drive_id: 'drv-1',
+      label: 'Media Drive',
+      subtitle: 'Media Drive',
+      root_path: '/',
+    });
+
+    const largeEntries = [
+      ...Array.from({ length: 100 }, (_, i) =>
+        makeFmEntry({
+          id: `dir-${i + 1}`,
+          name: `Folder-${String(i + 1).padStart(3, '0')}`,
+          path: `/Folder-${String(i + 1).padStart(3, '0')}`,
+          is_dir: true,
+          media_kind: 'folder',
+          size: 0,
+        })
+      ),
+      ...Array.from({ length: 2000 }, (_, i) =>
+        makeFmEntry({
+          id: `file-${i + 1}`,
+          name: `Movie-${String(i + 1).padStart(4, '0')}.mkv`,
+          path: `/Movie-${String(i + 1).padStart(4, '0')}.mkv`,
+          is_dir: false,
+          media_kind: 'video',
+          size: (i + 1) * 1024,
+        })
+      ),
+    ];
+
+    installFetchRouter({
+      'GET /api/fm/media': () => [gdMedium, localMedium],
+      'GET /api/fm/list': (req) => ({
+        medium: req.url.includes('medium=gdrive') ? 'gdrive' : 'local',
+        drive_id: req.url.includes('medium=gdrive') ? 'drv-1' : '',
+        current_path: req.url.includes('medium=gdrive') ? '/' : '/data/strm',
+        current_id: req.url.includes('medium=gdrive') ? 'drv-1' : '/data/strm',
+        source: req.url.includes('medium=gdrive') ? 'tree' : 'local',
+        read_only: false,
+        breadcrumbs: [{ name: 'Root', path: '/', id: 'root' }],
+        entries: largeEntries,
+      }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+      </ConfirmProvider>
+    );
+
+    // Wait for initial virtualized entries and memoized footer counts
+    expect(await screen.findByText('Folder-001')).toBeInTheDocument();
+    expect(screen.getByText(/共 2100 项（文件夹 100，文件 2000）/)).toBeInTheDocument();
+
+    // DOM row count is bounded to viewport + overscan (far below 2100)
+    const renderedRows = document.querySelectorAll('tbody tr[data-index]');
+    expect(renderedRows.length).toBeGreaterThan(0);
+    expect(renderedRows.length).toBeLessThan(80);
+
+    // Shift-click range selection across rows 0..3 selects 4 items
+    const firstRow = screen.getByText('Folder-001').closest('tr')!;
+    const fourthRow = screen.getByText('Folder-004').closest('tr')!;
+    fireEvent.click(firstRow);
+    fireEvent.click(fourthRow, { shiftKey: true });
+    expect(screen.getByText('已选 4 项')).toBeInTheDocument();
+
+    // Toggle name sort descending -> Folder-100 moves to top
+    await user.click(screen.getByRole('button', { name: '名称' }));
+    expect(await screen.findByText('Folder-100')).toBeInTheDocument();
+
+    // Dual-pane mode mounts two virtualized tables, still bounded well below 4200 rows
+    await user.click(screen.getByRole('button', { name: /双栏分屏/ }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/共 2100 项（文件夹 100，文件 2000）/)).toHaveLength(2);
+    });
+    const dualPaneRows = document.querySelectorAll('tbody tr[data-index]');
+    expect(dualPaneRows.length).toBeGreaterThan(0);
+    expect(dualPaneRows.length).toBeLessThan(160);
+  });
 });

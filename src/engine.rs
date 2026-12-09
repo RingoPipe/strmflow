@@ -246,6 +246,12 @@ impl AdaptiveSlotLimiter {
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
 
+#[derive(Debug, Clone)]
+struct LoggingRuntimeState {
+    config: LoggingConfig,
+    validated_log_dir: Result<PathBuf, String>,
+}
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -255,7 +261,8 @@ pub struct SyncCoordinator {
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
     log_writer: AsyncLogWriter,
-    logging_config: Arc<RwLock<LoggingConfig>>,
+    logging_state: Arc<RwLock<LoggingRuntimeState>>,
+    log_dir_warning_emitted: Arc<AtomicBool>,
     log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -867,7 +874,7 @@ impl SyncCoordinator {
             .map(|c| c.logging)
             .unwrap_or_default();
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
-        Self {
+        let coord = Self {
             db,
             gdrive,
             dispatcher,
@@ -875,7 +882,11 @@ impl SyncCoordinator {
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
             log_writer,
-            logging_config: Arc::new(RwLock::new(initial_logging)),
+            logging_state: Arc::new(RwLock::new(LoggingRuntimeState {
+                config: initial_logging,
+                validated_log_dir: Err("uninitialized".to_string()),
+            })),
+            log_dir_warning_emitted: Arc::new(AtomicBool::new(false)),
             log_filter_reloader: Arc::new(Mutex::new(None)),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -887,12 +898,28 @@ impl SyncCoordinator {
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             allowed_local_roots: Vec::new(),
-        }
+        };
+        coord.refresh_validated_log_dir();
+        coord
     }
 
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_local_roots = roots;
+        self.refresh_validated_log_dir();
         self
+    }
+
+    pub fn refresh_validated_log_dir(&self) {
+        let raw_log_dir = self.logging_state.read().config.log_dir.clone();
+        let validated = crate::filemanager::validate_log_dir(self, &raw_log_dir)
+            .map_err(|e| e.to_string());
+        {
+            let mut guard = self.logging_state.write();
+            if guard.config.log_dir == raw_log_dir {
+                guard.validated_log_dir = validated;
+            }
+        }
+        self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
     }
 
     #[allow(dead_code)]
@@ -911,17 +938,21 @@ impl SyncCoordinator {
     }
 
     pub fn logging_config(&self) -> LoggingConfig {
-        self.logging_config.read().clone()
+        self.logging_state.read().config.clone()
     }
 
     pub fn update_logging_config(&self, logging: LoggingConfig) {
         let new_level = logging.log_level.clone();
+        let validated = crate::filemanager::validate_log_dir(self, &logging.log_dir)
+            .map_err(|e| e.to_string());
         let prev_level = {
-            let mut guard = self.logging_config.write();
-            let prev = guard.log_level.clone();
-            *guard = logging;
+            let mut guard = self.logging_state.write();
+            let prev = guard.config.log_level.clone();
+            guard.config = logging;
+            guard.validated_log_dir = validated;
             prev
         };
+        self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
         if new_level != prev_level {
             self.reload_log_level(&new_level);
         }
@@ -1189,7 +1220,10 @@ impl SyncCoordinator {
 
     pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
         let msg = message.into();
-        let logging_cfg = self.logging_config.read().clone();
+        let (logging_cfg, validated_log_dir) = {
+            let guard = self.logging_state.read();
+            (guard.config.clone(), guard.validated_log_dir.clone())
+        };
         let level_upper = level.to_ascii_uppercase();
         if logging_cfg.log_level.eq_ignore_ascii_case("quiet")
             && level_upper != "ERROR"
@@ -1229,19 +1263,32 @@ impl SyncCoordinator {
         let _ = self.log_tx.send(ev.clone());
 
         if logging_cfg.log_save_enabled {
-            let entry = LogWriteEntry {
-                log_dir: PathBuf::from(&logging_cfg.log_dir),
-                date: ev.timestamp.format("%Y-%m-%d").to_string(),
-                line: format!(
-                    "{} [{}][{}] {}",
-                    ev.timestamp.to_rfc3339(),
-                    level,
-                    scope,
-                    msg
-                ),
-                max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
-            };
-            self.log_writer.try_write(entry);
+            match validated_log_dir {
+                Ok(validated_dir) => {
+                    let entry = LogWriteEntry {
+                        log_dir: validated_dir,
+                        date: ev.timestamp.format("%Y-%m-%d").to_string(),
+                        line: format!(
+                            "{} [{}][{}] {}",
+                            ev.timestamp.to_rfc3339(),
+                            level,
+                            scope,
+                            msg
+                        ),
+                        max_size_bytes: logging_cfg.log_max_size_mb.saturating_mul(1024 * 1024),
+                    };
+                    self.log_writer.try_write(entry);
+                }
+                Err(err) => {
+                    if !self.log_dir_warning_emitted.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            log_dir = %logging_cfg.log_dir,
+                            error = %err,
+                            "Skipping disk log write because logging.log_dir failed confinement validation"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1251,13 +1298,37 @@ impl SyncCoordinator {
     }
 
     pub async fn clear_file_logs(&self, log_dir: PathBuf) -> usize {
-        self.log_writer.clear_files(log_dir).await
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => self.log_writer.clear_files(validated_dir).await,
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping clear_file_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
     }
 
     pub async fn cleanup_expired_logs(&self, log_dir: PathBuf, retention_days: u64) -> usize {
-        self.log_writer
-            .cleanup_expired(log_dir, retention_days)
-            .await
+        let raw = log_dir.to_string_lossy();
+        match crate::filemanager::validate_log_dir(self, &raw) {
+            Ok(validated_dir) => {
+                self.log_writer
+                    .cleanup_expired(validated_dir, retention_days)
+                    .await
+            }
+            Err(err) => {
+                tracing::warn!(
+                    log_dir = %raw,
+                    error = %err,
+                    "Skipping cleanup_expired_logs because logging.log_dir failed confinement validation"
+                );
+                0
+            }
+        }
     }
 
     pub async fn shutdown_log_writer(&self) {
@@ -7310,7 +7381,7 @@ impl SyncCoordinator {
         let t0 = Instant::now();
         let batch = self
             .db
-            .take_pending_approval(batch_id)?
+            .get_pending_approval(batch_id)?
             .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
         let task = self.db.get_task(&batch.task_id)?;
         let strm_root = task
@@ -7354,6 +7425,13 @@ impl SyncCoordinator {
             let _drive_guard = lock.lock_owned().await;
         }
 
+        // Re-verify the batch is still present after acquiring the drive lock so concurrent
+        // approvals cannot double-execute.
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)?
+            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+
         let mut stats = SyncExecutionStats {
             task_id: batch.task_id.clone(),
             task_name: batch.task_name.clone(),
@@ -7363,6 +7441,7 @@ impl SyncCoordinator {
 
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
+        let batch_id_owned = batch_id.to_string();
         let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted) =
             tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize)> {
                 let mut strm_deleted = 0usize;
@@ -7391,7 +7470,14 @@ impl SyncCoordinator {
                 for sp_s in &delete_strm_paths {
                     let sp = PathBuf::from(sp_s);
                     if sp.exists() {
-                        let _ = std::fs::remove_file(&sp);
+                        std::fs::remove_file(&sp).map_err(|e| {
+                            anyhow!(
+                                "删除挂起批准批次 '{}' 的 STRM 文件失败 ({}): {}",
+                                batch_id_owned,
+                                sp.display(),
+                                e
+                            )
+                        })?;
                         strm_deleted += 1;
                         deleted_strms.push(sp);
                     }
@@ -7415,6 +7501,9 @@ impl SyncCoordinator {
         stats.strm_deleted = strm_deleted;
         stats.meta_deleted_or_gc = meta_deleted_or_gc;
         stats.folders_fast_deleted = folders_fast_deleted;
+        // Only remove the pending approval row once all local deletions succeeded so failed
+        // deletes never silently drop the approval batch.
+        let _ = self.db.take_pending_approval(batch_id)?;
         stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats)?;
         let outcome = if !stats.errors.is_empty() {
@@ -9513,6 +9602,127 @@ impl SyncCoordinator {
             configured.clamp(1, cap)
         }
     }
+}
+
+pub const WATCH_RENEW_WINDOW_MS: i64 = 24 * 3600 * 1000;
+
+pub fn should_renew_watch_channel(drive: &DriveRecord, now_epoch_ms: i64) -> bool {
+    !drive.watch_channel_id.is_empty()
+        && drive
+            .watch_expiration
+            .is_some_and(|exp_ms| exp_ms.saturating_sub(now_epoch_ms) < WATCH_RENEW_WINDOW_MS)
+}
+
+/// Renews a single drive's Google Drive Watch channel if it is within the 24-hour renewal window.
+/// Registers and persists the replacement channel BEFORE stopping the old one so transient
+/// network/API errors never leave the drive without an active Push channel.
+/// Returns `true` if the channel was renewed, `false` if skipped or failed.
+pub async fn renew_drive_watch_channel(
+    coord: &SyncCoordinator,
+    drive_id: &str,
+    public_url: &str,
+    gd_webhook_path: &str,
+    gd_webhook_secret: &str,
+) -> bool {
+    // Reload fresh drive state right before renewing so we use the latest
+    // start_page_token and abort if the watch channel was stopped or
+    // already renewed by an API call.
+    let Ok(Some(fresh_drive)) = coord.db.get_drive(drive_id) else {
+        return false;
+    };
+    let fresh_now_ms = chrono::Utc::now().timestamp() * 1000;
+    if !should_renew_watch_channel(&fresh_drive, fresh_now_ms) {
+        return false;
+    }
+    let watch_acc_id = fresh_drive.effective_watch_account_id().to_string();
+    let Ok(Some(acc)) = coord.db.get_account(&watch_acc_id) else {
+        return false;
+    };
+    let old_channel_id = fresh_drive.watch_channel_id.clone();
+    let old_resource_id = fresh_drive.watch_resource_id.clone();
+    let cb = format!(
+        "{}/{}",
+        public_url.trim_end_matches('/'),
+        gd_webhook_path.trim_start_matches('/')
+    );
+    // Register and persist the replacement channel BEFORE stopping the old one
+    // so transient network/API errors never leave the drive without an active Push channel.
+    if let Ok(reg) = coord
+        .gdrive
+        .register_watch_channel(
+            &acc,
+            &fresh_drive.drive_id,
+            fresh_drive.is_team_drive,
+            &fresh_drive.start_page_token,
+            &cb,
+            gd_webhook_secret,
+        )
+        .await
+    {
+        if let Err(e) = coord.db.update_drive_watch_channel(
+            &fresh_drive.drive_id,
+            &reg.channel_id,
+            &reg.resource_id,
+            Some(reg.expiration_ms),
+        ) {
+            tracing::warn!(
+                "Failed to persist renewed watch channel for drive {}: {}",
+                fresh_drive.drive_id,
+                e
+            );
+            return false;
+        }
+        if !old_channel_id.is_empty()
+            && !old_resource_id.is_empty()
+            && old_channel_id != reg.channel_id
+        {
+            let _ = coord
+                .gdrive
+                .stop_watch_channel(&acc, &old_channel_id, &old_resource_id)
+                .await;
+        }
+        coord.emit_log(
+            "SUCCESS",
+            "WatchRenew",
+            format!(
+                "网盘 '{}' Webhook 通道已自动续期",
+                fresh_drive.drive_name
+            ),
+        );
+        return true;
+    }
+    false
+}
+
+/// Runs a single synchronous pass over all drives to renew any watch channel within 24h of expiry.
+/// Returns the number of channels renewed.
+pub async fn renew_expiring_watch_channels(coord: &SyncCoordinator) -> usize {
+    let Ok(cfg) = coord.db.load_config() else {
+        return 0;
+    };
+    if !cfg.server.public_url.starts_with("https://") {
+        return 0;
+    }
+    let Ok(drives) = coord.db.list_drives() else {
+        return 0;
+    };
+    let now_epoch_ms = chrono::Utc::now().timestamp() * 1000;
+    let mut renewed = 0usize;
+    for d in drives {
+        if should_renew_watch_channel(&d, now_epoch_ms)
+            && renew_drive_watch_channel(
+                coord,
+                &d.drive_id,
+                &cfg.server.public_url,
+                &cfg.server.gd_webhook_path,
+                &cfg.server.gd_webhook_secret,
+            )
+            .await
+        {
+            renewed += 1;
+        }
+    }
+    renewed
 }
 
 #[cfg(test)]
@@ -11724,9 +11934,10 @@ mod tests {
     async fn test_emit_log_buffered_writer_persists_and_rotates() {
         let tmp_dir =
             std::env::temp_dir().join(format!("strmflow_log_writer_{}", Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
         let log_dir = tmp_dir.join("logs");
-        std::fs::create_dir_all(&tmp_dir).unwrap();
-        let db = Database::open(&tmp_dir.join("log.db")).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open(&data_dir.join("log.db")).unwrap();
         let mut cfg = AppConfig::default();
         cfg.logging.log_save_enabled = true;
         cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
@@ -11829,6 +12040,91 @@ mod tests {
         assert!(coord.log_writer.is_stopped());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_emit_log_warns_once_per_config_revision_on_invalid_log_dir() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allowed_dir = tmp.path().join("allowed");
+        let outside_a = tmp.path().join("outside_a");
+        let outside_b = tmp.path().join("outside_b");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_a).unwrap();
+        std::fs::create_dir_all(&outside_b).unwrap();
+
+        let db = Database::open(&data_dir.join("warn_once.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.logging.log_save_enabled = true;
+        cfg.logging.log_dir = outside_a.to_string_lossy().to_string();
+        db.save_config(&cfg).unwrap();
+
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allowed_dir]);
+
+        let buf = CaptureWriter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("info"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(buf.clone()),
+            );
+
+        tracing::subscriber::with_default(subscriber, || {
+            for i in 0..5 {
+                coord.emit_log("INFO", "WarnOnceTest", format!("msg-a-{}", i));
+            }
+            let first_output = String::from_utf8(buf.0.lock().clone()).unwrap();
+            let first_warn_count = first_output
+                .matches("Skipping disk log write because logging.log_dir failed confinement validation")
+                .count();
+            assert_eq!(
+                first_warn_count, 1,
+                "expected confinement warning to be logged exactly once for the first config revision"
+            );
+
+            let mut next_logging = coord.logging_config();
+            next_logging.log_dir = outside_b.to_string_lossy().to_string();
+            coord.update_logging_config(next_logging);
+
+            for i in 0..3 {
+                coord.emit_log("INFO", "WarnOnceTest", format!("msg-b-{}", i));
+            }
+            let second_output = String::from_utf8(buf.0.lock().clone()).unwrap();
+            let second_warn_count = second_output
+                .matches("Skipping disk log write because logging.log_dir failed confinement validation")
+                .count();
+            assert_eq!(
+                second_warn_count, 2,
+                "expected confinement warning to be logged once again after config update"
+            );
+        });
     }
 
     #[test]

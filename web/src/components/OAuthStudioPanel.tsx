@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -21,11 +21,10 @@ import type {
   OAuthAppDraft,
 } from '../types';
 import { api } from '../api';
-import { DirectSaCleanupModal, InvalidAccountAuditModal } from './AccountMaintenanceModals';
-import { AccountPoolTab, HealthBadge, ServiceAccountImportTab } from './AccountPoolTab';
-import { SaAutoProvisionTab } from './SaAutoProvisionTab';
+import { HealthBadge } from './account-pool/poolScalePresets';
 import {
   Panel,
+  Skeleton,
   Toolbar,
   UnderlineTabs,
   btnDangerCls,
@@ -44,13 +43,49 @@ import {
   hasOrgGroupScope,
   isServiceAccount,
 } from './accounts/accountFilters';
-import { AddAccountModal } from './accounts/modals/AddAccountModal';
-import {
-  DiscoveredDrivesModal,
-  type DiscoveredDrivesData,
-} from './accounts/modals/DiscoveredDrivesModal';
-import { EditAccountModal } from './accounts/modals/EditAccountModal';
+import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
 import { getErrorMessage } from '../utils/error';
+import { useActiveJobs } from '../stores/activeJobsStore';
+
+const AccountPoolTab = lazy(() =>
+  import('./AccountPoolTab').then((m) => ({ default: m.AccountPoolTab }))
+);
+const SaAutoProvisionTab = lazy(() =>
+  import('./SaAutoProvisionTab').then((m) => ({ default: m.SaAutoProvisionTab }))
+);
+const ServiceAccountImportTab = lazy(() =>
+  import('./accounts/modals/ServiceAccountImportTab').then((m) => ({
+    default: m.ServiceAccountImportTab,
+  }))
+);
+const AddAccountModal = lazy(() =>
+  import('./accounts/modals/AddAccountModal').then((m) => ({ default: m.AddAccountModal }))
+);
+const EditAccountModal = lazy(() =>
+  import('./accounts/modals/EditAccountModal').then((m) => ({ default: m.EditAccountModal }))
+);
+const DiscoveredDrivesModal = lazy(() =>
+  import('./accounts/modals/DiscoveredDrivesModal').then((m) => ({
+    default: m.DiscoveredDrivesModal,
+  }))
+);
+const InvalidAccountAuditModal = lazy(() =>
+  import('./AccountMaintenanceModals').then((m) => ({ default: m.InvalidAccountAuditModal }))
+);
+const DirectSaCleanupModal = lazy(() =>
+  import('./accounts/modals/DirectSaCleanupModal').then((m) => ({
+    default: m.DirectSaCleanupModal,
+  }))
+);
+
+function TabLoadingFallback() {
+  return (
+    <div className="space-y-3 py-4">
+      <Skeleton className="h-9 w-64" />
+      <Skeleton className="h-36 w-full" />
+    </div>
+  );
+}
 
 export function OAuthStudioPanel({
   config,
@@ -59,7 +94,7 @@ export function OAuthStudioPanel({
   accountHealth,
   accountDriveRoles = [],
   drives,
-  activeJobs = [],
+  activeJobs: activeJobsProp,
   onTriggerJobPoll,
   onSaveConfig: _onSaveConfig,
   onRefreshAll,
@@ -77,6 +112,8 @@ export function OAuthStudioPanel({
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const storeActiveJobs = useActiveJobs();
+  const activeJobs = activeJobsProp ?? storeActiveJobs;
   const [sectionTab, setSectionTab] = useState<'accounts' | 'pools' | 'auto_sa' | 'import_sa'>(
     'accounts'
   );
@@ -196,42 +233,48 @@ export function OAuthStudioPanel({
       />
 
       {sectionTab === 'pools' && (
-        <AccountPoolTab
-          accounts={accounts}
-          pools={pools}
-          healthList={accountHealth}
-          driveRoles={accountDriveRoles}
-          drives={drives}
-          activeJobs={activeJobs}
-          onTriggerJobPoll={onTriggerJobPoll}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <AccountPoolTab
+            accounts={accounts}
+            pools={pools}
+            healthList={accountHealth}
+            driveRoles={accountDriveRoles}
+            drives={drives}
+            activeJobs={activeJobs}
+            onTriggerJobPoll={onTriggerJobPoll}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        </Suspense>
       )}
 
       {sectionTab === 'auto_sa' && (
-        <SaAutoProvisionTab
-          accounts={accounts}
-          pools={pools}
-          drives={drives}
-          onOpenAddOAuth={(scopeMode) => {
-            setAddInitialScopeMode(scopeMode);
-            setShowAddModal(true);
-          }}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <SaAutoProvisionTab
+            accounts={accounts}
+            pools={pools}
+            drives={drives}
+            onOpenAddOAuth={(scopeMode) => {
+              setAddInitialScopeMode(scopeMode);
+              setShowAddModal(true);
+            }}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        </Suspense>
       )}
 
       {sectionTab === 'import_sa' && (
-        <ServiceAccountImportTab
-          pools={pools}
-          onImported={async () => {
-            await onRefreshAll();
-            setSectionTab('pools');
-          }}
-          notify={notify}
-        />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <ServiceAccountImportTab
+            pools={pools}
+            onImported={async () => {
+              await onRefreshAll();
+              setSectionTab('pools');
+            }}
+            notify={notify}
+          />
+        </Suspense>
       )}
 
       {sectionTab === 'accounts' && (
@@ -747,69 +790,71 @@ export function OAuthStudioPanel({
         </>
       )}
 
-      {/* 扫描到的共享盘选择弹窗 */}
-      {discovered && (
-        <DiscoveredDrivesModal
-          discovered={discovered}
-          drives={drives}
-          onClose={() => setDiscovered(null)}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+      <Suspense fallback={null}>
+        {/* 扫描到的共享盘选择弹窗 */}
+        {discovered && (
+          <DiscoveredDrivesModal
+            discovered={discovered}
+            drives={drives}
+            onClose={() => setDiscovered(null)}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
 
-      {/* 编辑已有账号弹窗 */}
-      {editingAccount && (
-        <EditAccountModal
-          key={editingAccount.id}
-          account={editingAccount}
-          accounts={accounts}
-          drives={drives}
-          accountDriveRoles={accountDriveRoles}
-          onClose={() => setEditingAccount(null)}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+        {/* 编辑已有账号弹窗 */}
+        {editingAccount && (
+          <EditAccountModal
+            key={editingAccount.id}
+            account={editingAccount}
+            accounts={accounts}
+            drives={drives}
+            accountDriveRoles={accountDriveRoles}
+            onClose={() => setEditingAccount(null)}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
 
-      {/* 添加账号三合一模态框 */}
-      {showAddModal && (
-        <AddAccountModal
-          config={config}
-          accounts={accounts}
-          initialScopeMode={addInitialScopeMode}
-          onClose={() => setShowAddModal(false)}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+        {/* 添加账号三合一模态框 */}
+        {showAddModal && (
+          <AddAccountModal
+            config={config}
+            accounts={accounts}
+            initialScopeMode={addInitialScopeMode}
+            onClose={() => setShowAddModal(false)}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
 
-      {/* 全部账号 · 无效账号巡检与清理弹窗 */}
-      {showAuditModal && (
-        <InvalidAccountAuditModal
-          onClose={() => setShowAuditModal(false)}
-          onCleaned={onRefreshAll}
-          notify={notify}
-        />
-      )}
+        {/* 全部账号 · 无效账号巡检与清理弹窗 */}
+        {showAuditModal && (
+          <InvalidAccountAuditModal
+            onClose={() => setShowAuditModal(false)}
+            onCleaned={onRefreshAll}
+            notify={notify}
+          />
+        )}
 
-      {/* 账号列表单/多选 SA 直通联动清理流弹窗 */}
-      {directCleanupSas && directCleanupSas.length > 0 && (
-        <DirectSaCleanupModal
-          selectedSas={directCleanupSas}
-          accounts={accounts}
-          pools={pools}
-          drives={drives}
-          activeJobs={activeJobs}
-          onTriggerJobPoll={onTriggerJobPoll}
-          onClose={() => setDirectCleanupSas(null)}
-          onCleaned={async () => {
-            setSelectedSaIds([]);
-            await onRefreshAll();
-          }}
-          notify={notify}
-        />
-      )}
+        {/* 账号列表单/多选 SA 直通联动清理流弹窗 */}
+        {directCleanupSas && directCleanupSas.length > 0 && (
+          <DirectSaCleanupModal
+            selectedSas={directCleanupSas}
+            accounts={accounts}
+            pools={pools}
+            drives={drives}
+            activeJobs={activeJobs}
+            onTriggerJobPoll={onTriggerJobPoll}
+            onClose={() => setDirectCleanupSas(null)}
+            onCleaned={async () => {
+              setSelectedSaIds([]);
+              await onRefreshAll();
+            }}
+            notify={notify}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }
