@@ -677,12 +677,11 @@ impl GoogleDriveHub {
         let initial_resp = self
             .download_file_stream_from_url_with_range(acc, url, file_id, None)
             .await?;
-        let mut expected_len: Option<u64> =
-            if initial_resp.status() == reqwest::StatusCode::OK {
-                initial_resp.content_length()
-            } else {
-                None
-            };
+        let mut expected_len: Option<u64> = if initial_resp.status() == reqwest::StatusCode::OK {
+            initial_resp.content_length()
+        } else {
+            None
+        };
 
         let parent = target
             .parent()
@@ -958,8 +957,9 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(anyhow::Error::new(e)
-                        .context("Resumable upload initiation network error"));
+                    return Err(
+                        anyhow::Error::new(e).context("Resumable upload initiation network error")
+                    );
                 }
             }
         }

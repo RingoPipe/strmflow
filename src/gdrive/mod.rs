@@ -2514,7 +2514,10 @@ mod tests {
         })
         .await
         .unwrap_or(false);
-        assert!(part_created, "expected .part file to be created before abort");
+        assert!(
+            part_created,
+            "expected .part file to be created before abort"
+        );
 
         handle.abort();
         let _ = handle.await;
@@ -2657,7 +2660,9 @@ mod tests {
                 let hits = token_hits_srv.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(serde_json::json!({ "access_token": "fresh-tok", "expires_in": 3600 }))
+                    axum::Json(
+                        serde_json::json!({ "access_token": "fresh-tok", "expires_in": 3600 }),
+                    )
                 }
             }),
         );
@@ -2787,7 +2792,9 @@ mod tests {
                 let hits = token_hits_srv.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }))
+                    axum::Json(
+                        serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }),
+                    )
                 }
             }),
         );
@@ -2921,7 +2928,11 @@ mod tests {
         async fn put_stall_no_range(AxState(st): AxState<RecoveryState>) -> impl IntoResponse {
             st.stall_puts.fetch_add(1, Ordering::SeqCst);
             // 308 without Range header => 0 bytes committed => must not skip ahead or infinite loop
-            (StatusCode::PERMANENT_REDIRECT, HeaderMap::new(), String::new())
+            (
+                StatusCode::PERMANENT_REDIRECT,
+                HeaderMap::new(),
+                String::new(),
+            )
         }
 
         let state = RecoveryState::default();
@@ -3190,7 +3201,10 @@ mod tests {
         assert_eq!(updated.id, "up-multi");
         assert_eq!(*state.received.lock(), data);
         assert_eq!(state.ranges.lock().len(), 2);
-        assert_eq!(state.init_methods.lock().last().map(String::as_str), Some("PATCH"));
+        assert_eq!(
+            state.init_methods.lock().last().map(String::as_str),
+            Some("PATCH")
+        );
 
         // 4. 0-byte empty file uses Content-Range: bytes */0
         let empty_path = tmp.path().join("empty.txt");

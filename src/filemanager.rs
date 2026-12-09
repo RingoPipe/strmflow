@@ -596,7 +596,10 @@ pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
     {
         return format!("//{}", rest);
     }
-    if let Some(rest) = raw.strip_prefix(r"\\?\").or_else(|| raw.strip_prefix("//?/")) {
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
         return rest.to_string();
     }
     raw.to_string()
@@ -810,7 +813,10 @@ fn resolve_nonexistent_path_from_ancestor(trimmed: &str) -> Result<(PathBuf, Pat
         )
     })?;
     if !canon_ancestor.is_dir() {
-        bail!("父路径 '{}' 不是目录", path_to_display_slash(&canon_ancestor));
+        bail!(
+            "父路径 '{}' 不是目录",
+            path_to_display_slash(&canon_ancestor)
+        );
     }
 
     let mut resolved = canon_ancestor.clone();
@@ -848,10 +854,7 @@ pub fn strip_trailing_separators(p: &Path) -> PathBuf {
     let mut cur = s;
     loop {
         let next = cur.trim_end_matches(|c| c == '/' || c == '\\');
-        if let Some(without_dot) = next
-            .strip_suffix("/.")
-            .or_else(|| next.strip_suffix(r"\."))
-        {
+        if let Some(without_dot) = next.strip_suffix("/.").or_else(|| next.strip_suffix(r"\.")) {
             if !without_dot.is_empty() {
                 cur = without_dot;
                 continue;
@@ -952,13 +955,8 @@ fn validate_local_root_inner(
 
     let stripped = strip_trailing_separators(path);
     if std::fs::symlink_metadata(&stripped).is_ok() {
-        let canon = canonicalize_clean(&stripped).map_err(|_| {
-            anyhow!(
-                "{}无法解析目录 '{}'",
-                ACCESS_DENIED_PREFIX,
-                trimmed
-            )
-        })?;
+        let canon = canonicalize_clean(&stripped)
+            .map_err(|_| anyhow!("{}无法解析目录 '{}'", ACCESS_DENIED_PREFIX, trimmed))?;
         if !canon.is_dir() {
             bail!("目录 '{}' 不是文件夹", trimmed);
         }
@@ -1071,7 +1069,12 @@ pub async fn collect_allowed_local_roots(coord: &SyncCoordinator) -> Result<Vec<
         }
     }
     if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
-        candidates.push(cfg.strm_defaults.default_strm_output_root.trim().to_string());
+        candidates.push(
+            cfg.strm_defaults
+                .default_strm_output_root
+                .trim()
+                .to_string(),
+        );
     }
 
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -1146,13 +1149,20 @@ fn resolve_allowed_existing_path_with_roots_for_data_dir(
             }
             // Check whether the non-existent path would even fall inside an allowed root
             // so outside probes always receive an access-denied error instead of NotFound.
-            let _ =
-                resolve_allowed_target_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
+            let _ = resolve_allowed_target_path_with_roots_for_data_dir(
+                data_dir,
+                trimmed,
+                allowed_roots,
+            )?;
             bail!("本地路径 '{}' 不存在", trimmed);
         }
     };
     if is_protected_system_path(&canon) {
-        bail!("{}禁止访问受保护的系统路径 '{}'", ACCESS_DENIED_PREFIX, trimmed);
+        bail!(
+            "{}禁止访问受保护的系统路径 '{}'",
+            ACCESS_DENIED_PREFIX,
+            trimmed
+        );
     }
     if is_in_data_dir_path(data_dir, &canon) {
         bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
@@ -1179,7 +1189,10 @@ fn resolve_allowed_existing_path_with_roots(
     )
 }
 
-pub async fn resolve_allowed_existing_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+pub async fn resolve_allowed_existing_path(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     resolve_allowed_existing_path_with_roots(coord, raw_path, &allowed_roots)
 }
@@ -1214,11 +1227,7 @@ fn resolve_allowed_target_path_with_roots_for_data_dir(
 
     let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor(trimmed)?;
     if is_in_data_dir_path(data_dir, &canon_ancestor) {
-        bail!(
-            "{}禁止访问应用数据目录 '{}'",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
+        bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
     if !is_path_within_allowed_roots_for_data_dir(data_dir, &resolved, allowed_roots) {
         bail!(
@@ -1242,7 +1251,10 @@ fn resolve_allowed_target_path_with_roots(
     )
 }
 
-pub async fn resolve_allowed_target_path(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
+pub async fn resolve_allowed_target_path(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+) -> Result<PathBuf> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     resolve_allowed_target_path_with_roots(coord, raw_path, &allowed_roots)
 }
@@ -1326,10 +1338,16 @@ fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String)
         }
     }
     // 3. E05 / EP05 / [05] / - 05
-    if let Ok(re) = Regex::new(r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$") {
+    if let Ok(re) = Regex::new(
+        r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$",
+    ) {
         if let Some(c) = re.captures(stem) {
             let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
-            let ep_s = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)).map(|m| m.as_str());
+            let ep_s = c
+                .get(2)
+                .or_else(|| c.get(3))
+                .or_else(|| c.get(4))
+                .map(|m| m.as_str());
             let e = ep_s.and_then(|v| v.parse::<i32>().ok());
             let tail = c[5].trim().to_string();
             return (title, None, e, tail);
@@ -1586,7 +1604,10 @@ async fn describe_drive_carrier(
         let w_cap = crate::gdrive::recommended_cloud_write_stream_cap(write_n.max(1));
         let w_auto = crate::gdrive::auto_cloud_write_streams(write_n.max(1), 0);
         if write_n > 1 {
-            format!("可写载体 {} 号 · 写流自动 {} 流 (上限 {} 流)", write_n, w_auto, w_cap)
+            format!(
+                "可写载体 {} 号 · 写流自动 {} 流 (上限 {} 流)",
+                write_n, w_auto, w_cap
+            )
         } else {
             format!("单可写号 · 写流自动 {} 流 (上限 {} 流)", w_auto, w_cap)
         }
@@ -1619,41 +1640,42 @@ pub async fn list_storage_media(coord: &SyncCoordinator) -> Result<Vec<FmStorage
     let mut media: Vec<FmStorageMedium> = Vec::new();
     let mut seen_local: HashSet<String> = HashSet::new();
 
-    let mut push_local = |id: String, group: &str, label: String, path_s: String, removable: bool| {
-        let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
-        let norm = if norm.is_empty() && path_s.trim().starts_with('/') {
-            "/".to_string()
-        } else {
-            norm
-        };
-        if norm.is_empty() || !seen_local.insert(norm.clone()) {
-            return;
-        }
-        let exists = Path::new(&norm).exists();
-        media.push(FmStorageMedium {
-            id,
-            medium: "local".into(),
-            group: group.into(),
-            label,
-            subtitle: if exists {
-                norm.clone()
+    let mut push_local =
+        |id: String, group: &str, label: String, path_s: String, removable: bool| {
+            let norm = path_s.trim().trim_end_matches(['/', '\\']).to_string();
+            let norm = if norm.is_empty() && path_s.trim().starts_with('/') {
+                "/".to_string()
             } else {
-                format!("{} (目录暂不存在)", norm)
-            },
-            root_path: norm,
-            drive_id: String::new(),
-            read_only: false,
-            removable,
-            exists,
-            account_name: String::new(),
-            account_email: String::new(),
-            pool_name: String::new(),
-            pool_size: 0,
-            pool_projects: 0,
-            read_stream_summary: String::new(),
-            write_stream_summary: String::new(),
-        });
-    };
+                norm
+            };
+            if norm.is_empty() || !seen_local.insert(norm.clone()) {
+                return;
+            }
+            let exists = Path::new(&norm).exists();
+            media.push(FmStorageMedium {
+                id,
+                medium: "local".into(),
+                group: group.into(),
+                label,
+                subtitle: if exists {
+                    norm.clone()
+                } else {
+                    format!("{} (目录暂不存在)", norm)
+                },
+                root_path: norm,
+                drive_id: String::new(),
+                read_only: false,
+                removable,
+                exists,
+                account_name: String::new(),
+                account_email: String::new(),
+                pool_name: String::new(),
+                pool_size: 0,
+                pool_projects: 0,
+                read_stream_summary: String::new(),
+                write_stream_summary: String::new(),
+            });
+        };
 
     // 1. User custom local roots first
     for r in &cfg.file_manager_roots {
@@ -1923,7 +1945,10 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
                 while !walk_id.is_empty() && walk_id != drive_id_w && guard < 64 {
                     guard += 1;
                     if let Some(node) = db.get_node(&walk_id)? {
-                        crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
+                        crumbs.push((
+                            node.id.clone(),
+                            Database::sanitize_drive_segment(&node.name),
+                        ));
                         walk_id = node.parent_id;
                     } else {
                         break;
@@ -1947,7 +1972,10 @@ pub async fn list_directory(coord: &SyncCoordinator, q: &FmListQuery) -> Result<
                 while !walk_id.is_empty() && walk_id != drive_id_r && guard < 64 {
                     guard += 1;
                     if let Some(node) = db.get_node(&walk_id)? {
-                        crumbs.push((node.id.clone(), Database::sanitize_drive_segment(&node.name)));
+                        crumbs.push((
+                            node.id.clone(),
+                            Database::sanitize_drive_segment(&node.name),
+                        ));
                         walk_id = node.parent_id;
                     } else {
                         break;
@@ -2187,7 +2215,12 @@ async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHi
     if let Ok(cfg) = coord.db.load_config() {
         let logs = coord
             .dispatcher
-            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &hints, true)
+            .notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &hints,
+                true,
+            )
             .await;
         for msg in logs {
             coord.emit_log("INFO", "Rclone", msg);
@@ -2510,18 +2543,12 @@ pub async fn execute_batch_rename(
             // Validate every item upfront before performing any filesystem mutation
             let mut validated: Vec<(PathBuf, PathBuf, PathBuf, String, String)> = Vec::new();
             for row in &all_items {
-                let _ = resolve_allowed_existing_path_with_roots(
-                    &coord_c,
-                    &row.id,
-                    &allowed_roots,
-                )?;
+                let _ =
+                    resolve_allowed_existing_path_with_roots(&coord_c, &row.id, &allowed_roots)?;
             }
             for row in &active_owned {
-                let src = resolve_allowed_existing_path_with_roots(
-                    &coord_c,
-                    &row.id,
-                    &allowed_roots,
-                )?;
+                let src =
+                    resolve_allowed_existing_path_with_roots(&coord_c, &row.id, &allowed_roots)?;
                 if is_protected_system_path(&src) {
                     bail!(
                         "{}禁止重命名受保护的系统路径 '{}'",
@@ -2556,7 +2583,8 @@ pub async fn execute_batch_rename(
                     Ok(_) => staged.push((src, tmp, final_dst, old_name, clean_new)),
                     Err(e) => {
                         out.failed += 1;
-                        out.errors.push(format!("{} -> {}: {}", old_name, clean_new, e));
+                        out.errors
+                            .push(format!("{} -> {}: {}", old_name, clean_new, e));
                     }
                 }
             }
@@ -2622,10 +2650,9 @@ pub async fn execute_batch_rename(
         })
         .await?;
     let (write_pool, _, _, _) =
-        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "批量重命名云端文件")
-            .await?;
-    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
-        .min(active.len().max(1));
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "批量重命名云端文件").await?;
+    let streams =
+        crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(active.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
     let write_pool = Arc::new(write_pool);
 
@@ -2767,11 +2794,7 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
                                 &allowed_roots,
                             )?;
                             if is_protected_system_path(&canon) {
-                                bail!(
-                                    "{}拒绝删除受保护的系统目录 '{}'",
-                                    ACCESS_DENIED_PREFIX,
-                                    raw
-                                );
+                                bail!("{}拒绝删除受保护的系统目录 '{}'", ACCESS_DENIED_PREFIX, raw);
                             }
                             let is_dir = meta.is_dir();
                             if is_dir {
@@ -2840,8 +2863,8 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
         .await?;
     let (write_pool, _, _, _) =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "删除云端文件").await?;
-    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
-        .min(item_meta.len().max(1));
+    let streams =
+        crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(item_meta.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
     let write_pool = Arc::new(write_pool);
 
@@ -3011,7 +3034,8 @@ pub async fn transfer_items(
                 if is_move {
                     if src_is_dir && dst.starts_with(&src) {
                         out.failed += 1;
-                        out.errors.push(format!("不能将 '{}' 移动到自身子目录", raw));
+                        out.errors
+                            .push(format!("不能将 '{}' 移动到自身子目录", raw));
                         continue;
                     }
                     let res = match std::fs::rename(&src, &dst) {
@@ -3033,7 +3057,8 @@ pub async fn transfer_items(
                     match res {
                         Ok(_) => {
                             out.succeeded += 1;
-                            out.messages.push(format!("已移动 {}", fname.to_string_lossy()));
+                            out.messages
+                                .push(format!("已移动 {}", fname.to_string_lossy()));
                         }
                         Err(e) => {
                             out.failed += 1;
@@ -3044,7 +3069,8 @@ pub async fn transfer_items(
                     match copy_local_recursive(&coord_c, &src, &dst, &allowed_roots) {
                         Ok(_) => {
                             out.succeeded += 1;
-                            out.messages.push(format!("已复制 {}", fname.to_string_lossy()));
+                            out.messages
+                                .push(format!("已复制 {}", fname.to_string_lossy()));
                         }
                         Err(e) => {
                             out.failed += 1;
@@ -3081,8 +3107,7 @@ pub async fn transfer_items(
                 let dst_acc = db
                     .get_account(&dst_drive.account_id)?
                     .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
-                let same_drive =
-                    !src_drive_id_q.is_empty() && src_drive_id_q == dst_drive.drive_id;
+                let same_drive = !src_drive_id_q.is_empty() && src_drive_id_q == dst_drive.drive_id;
                 let src_pair = if mutates_source && !same_drive {
                     let src_drive = db
                         .get_drive(&src_drive_id_q)?
@@ -3116,8 +3141,7 @@ pub async fn transfer_items(
             if same_drive {
                 Some(dst_write_acc.clone())
             } else {
-                let (src_drive, src_acc) =
-                    src_pair.ok_or_else(|| anyhow!("源网盘不存在"))?;
+                let (src_drive, src_acc) = src_pair.ok_or_else(|| anyhow!("源网盘不存在"))?;
                 let (src_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
                     coord,
                     &src_drive,
@@ -3218,14 +3242,8 @@ pub async fn transfer_items(
                 // Copy (same drive or cross-drive)
                 if node.is_dir {
                     // Recursive folder copy using SQLite subtree
-                    match copy_cloud_folder_recursive(
-                        coord,
-                        &dst_drive,
-                        &dst_acc,
-                        &node,
-                        &dst_fid,
-                    )
-                    .await
+                    match copy_cloud_folder_recursive(coord, &dst_drive, &dst_acc, &node, &dst_fid)
+                        .await
                     {
                         Ok((copied_cnt, new_root)) => {
                             if let Ok(Some(np)) = coord.db.resolve_node_path(&new_root.id).await {
@@ -3245,7 +3263,8 @@ pub async fn transfer_items(
                         }
                         Err(e) => {
                             out.failed += 1;
-                            out.errors.push(format!("复制目录 '{}' 失败: {}", node.name, e));
+                            out.errors
+                                .push(format!("复制目录 '{}' 失败: {}", node.name, e));
                         }
                     }
                 } else {
@@ -3362,30 +3381,28 @@ pub async fn transfer_items(
                 for (node, sub) in fetched_items {
                     if node.is_dir {
                         let folder_seg = Database::sanitize_drive_segment(&node.name);
-                        let folder_dst = match safe_join_under_root(&dst_dir, &folder_seg)
-                            .and_then(|p| {
+                        let folder_dst =
+                            match safe_join_under_root(&dst_dir, &folder_seg).and_then(|p| {
                                 resolve_allowed_target_path_with_roots(
                                     &coord_plan,
                                     &p.to_string_lossy(),
                                     &allowed_roots,
                                 )
                             }) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                tracing::warn!(
-                                    node_id = %node.id,
-                                    name = %node.name,
-                                    error = %e,
-                                    "Skipping unsafe folder path during transfer_items"
-                                );
-                                plan_failed += 1;
-                                plan_errors.push(format!(
-                                    "跳过不安全目录路径 '{}': {}",
-                                    node.name, e
-                                ));
-                                continue;
-                            }
-                        };
+                                Ok(p) => p,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        node_id = %node.id,
+                                        name = %node.name,
+                                        error = %e,
+                                        "Skipping unsafe folder path during transfer_items"
+                                    );
+                                    plan_failed += 1;
+                                    plan_errors
+                                        .push(format!("跳过不安全目录路径 '{}': {}", node.name, e));
+                                    continue;
+                                }
+                            };
                         std::fs::create_dir_all(&folder_dst)?;
                         let d_idx = dir_summaries.len();
                         dir_summaries.push((node.name.clone(), 0));
@@ -3395,33 +3412,31 @@ pub async fn transfer_items(
                                 continue;
                             }
                             if added >= 200 {
-                                plan_errors
-                                    .push("单次目录下载上限 200 个文件，已截断".into());
+                                plan_errors.push("单次目录下载上限 200 个文件，已截断".into());
                                 break;
                             }
-                            let target = match safe_join_under_root(&folder_dst, &rel).and_then(
-                                |p| {
+                            let target =
+                                match safe_join_under_root(&folder_dst, &rel).and_then(|p| {
                                     resolve_allowed_target_path_with_roots(
                                         &coord_plan,
                                         &p.to_string_lossy(),
                                         &allowed_roots,
                                     )
-                                },
-                            ) {
-                                Ok(p) => p,
-                                Err(e) => {
-                                    tracing::warn!(
-                                        node_id = %child.id,
-                                        rel = %rel,
-                                        error = %e,
-                                        "Skipping unsafe child path during transfer_items"
-                                    );
-                                    plan_failed += 1;
-                                    plan_errors
-                                        .push(format!("跳过不安全文件路径 '{}': {}", rel, e));
-                                    continue;
-                                }
-                            };
+                                }) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            node_id = %child.id,
+                                            rel = %rel,
+                                            error = %e,
+                                            "Skipping unsafe child path during transfer_items"
+                                        );
+                                        plan_failed += 1;
+                                        plan_errors
+                                            .push(format!("跳过不安全文件路径 '{}': {}", rel, e));
+                                        continue;
+                                    }
+                                };
                             if let Some(p) = target.parent() {
                                 let _ = std::fs::create_dir_all(p);
                             }
@@ -3530,7 +3545,8 @@ pub async fn transfer_items(
         }
         for (dname, cnt) in dir_summaries {
             out.succeeded += 1;
-            out.messages.push(format!("已下载目录 {} ({} 文件)", dname, cnt));
+            out.messages
+                .push(format!("已下载目录 {} ({} 文件)", dname, cnt));
         }
         return Ok(out);
     }
@@ -3621,10 +3637,8 @@ pub async fn transfer_items(
                         Ok(uploaded) => {
                             let np = db
                                 .run_blocking_write(move |db| {
-                                    let _ = db.record_self_upload(
-                                        &uploaded.id,
-                                        &uploaded.md5_checksum,
-                                    );
+                                    let _ =
+                                        db.record_self_upload(&uploaded.id, &uploaded.md5_checksum);
                                     let _ = db.upsert_node(&uploaded);
                                     Ok(db.resolve_node_path(&uploaded.id).ok().flatten())
                                 })
@@ -3921,7 +3935,8 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
                 strm_target_note: None,
             });
         }
-        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" || ext == ".svg" {
+        if media_kind == "strm" || media_kind == "text" || media_kind == "subtitle" || ext == ".svg"
+        {
             let file = tokio::fs::File::open(&p).await?;
             let mut bytes = Vec::with_capacity((size.max(0) as usize).min(MAX_TEXT_BYTES + 1));
             file.take((MAX_TEXT_BYTES + 1) as u64)
@@ -4044,7 +4059,9 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
     if (media_kind == "text" || media_kind == "subtitle" || media_kind == "strm" || ext == ".svg")
         && node.size <= MAX_TEXT_BYTES as i64
     {
-        let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
+        let bytes = coord
+            .download_cloud_file_bytes(&drive, &acc, &node.id)
+            .await?;
         let content = String::from_utf8_lossy(&bytes).to_string();
         let editable = !coord
             .resolve_drive_write_pool(&drive, &acc, None, false)
@@ -4083,11 +4100,8 @@ pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) 
         let coord_c = coord.clone();
         let item_id = req.item_id.clone();
         let p = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-            let p = resolve_allowed_target_path_with_roots(
-                &coord_c,
-                item_id.trim(),
-                &allowed_roots,
-            )?;
+            let p =
+                resolve_allowed_target_path_with_roots(&coord_c, item_id.trim(), &allowed_roots)?;
             if is_protected_system_path(&p) {
                 bail!("{}禁止写入受保护系统路径", ACCESS_DENIED_PREFIX);
             }
@@ -4183,11 +4197,8 @@ pub async fn open_raw_stream(
         let coord_c = coord.clone();
         let item_id = q.item_id.clone();
         let (p, name) = tokio::task::spawn_blocking(move || -> Result<(PathBuf, String)> {
-            let p = resolve_allowed_existing_path_with_roots(
-                &coord_c,
-                item_id.trim(),
-                &allowed_roots,
-            )?;
+            let p =
+                resolve_allowed_existing_path_with_roots(&coord_c, item_id.trim(), &allowed_roots)?;
             if !p.is_file() {
                 bail!("文件不存在或不是普通文件");
             }
@@ -4361,10 +4372,10 @@ pub async fn sync_selected_from_cloud(
         let chosen = mappings
             .iter()
             .find(|m| {
-                let pfx = SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+                let pfx =
+                    SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
                 !first_node_path.is_empty()
-                    && (first_node_path == pfx
-                        || first_node_path.starts_with(&format!("{}/", pfx)))
+                    && (first_node_path == pfx || first_node_path.starts_with(&format!("{}/", pfx)))
             })
             .cloned()
             .unwrap_or_else(|| mappings.into_iter().next().unwrap());
@@ -4796,24 +4807,21 @@ pub async fn sync_selected_from_cloud(
         let (read_accts, read_pkey, read_strat, _pc, read_cd) =
             coord.resolve_drive_read_pool(&drive, &acc).await;
         let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
-        let desired_conc = req
-            .concurrency
-            .filter(|c| *c > 0)
-            .unwrap_or_else(|| {
-                let (cfg, cap) = if !req.task_id.trim().is_empty() {
-                    (base_task.num_threads, base_task.meta_download_cap)
-                } else {
-                    (0, 0)
-                };
-                SyncCoordinator::resolve_meta_download_streams(
-                    cfg,
-                    read_accts.len(),
-                    read_projects,
-                    cap,
-                    false,
-                    pending_dls.len(),
-                )
-            });
+        let desired_conc = req.concurrency.filter(|c| *c > 0).unwrap_or_else(|| {
+            let (cfg, cap) = if !req.task_id.trim().is_empty() {
+                (base_task.num_threads, base_task.meta_download_cap)
+            } else {
+                (0, 0)
+            };
+            SyncCoordinator::resolve_meta_download_streams(
+                cfg,
+                read_accts.len(),
+                read_projects,
+                cap,
+                false,
+                pending_dls.len(),
+            )
+        });
         let eff_conc = desired_conc.max(1).min(pending_dls.len());
         let sem = Arc::new(Semaphore::new(eff_conc));
         let read_accts = Arc::new(read_accts);
@@ -4949,10 +4957,8 @@ pub async fn sync_selected_from_cloud(
                         Ok(updated) => {
                             let _ = db
                                 .run_blocking_write(move |db| {
-                                    let _ = db.record_self_upload(
-                                        &updated.id,
-                                        &updated.md5_checksum,
-                                    );
+                                    let _ =
+                                        db.record_self_upload(&updated.id, &updated.md5_checksum);
                                     let _ = db.upsert_node(&updated);
                                     Ok(())
                                 })
@@ -4986,7 +4992,12 @@ pub async fn sync_selected_from_cloud(
     if !req.dry_run && req.notify_rclone && !rclone_hints.is_empty() {
         let rc_logs = coord
             .dispatcher
-            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &rclone_hints, false)
+            .notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &rclone_hints,
+                false,
+            )
             .await;
         for msg in rc_logs {
             coord.emit_log("INFO", "Rclone", msg);
@@ -5053,12 +5064,14 @@ pub async fn compare_cloud_vs_local_strm(
             Path::new(&t.strm_output_dir),
             &m.strm_sub_dir,
         );
-        let monitor_prefix = SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
-        let sub_dir = if let Some(rel) = SyncCoordinator::strip_monitor_scope(&cloud_path, &monitor_prefix) {
-            base_strm.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
-        } else {
-            base_strm
-        };
+        let monitor_prefix =
+            SyncCoordinator::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
+        let sub_dir =
+            if let Some(rel) = SyncCoordinator::strip_monitor_scope(&cloud_path, &monitor_prefix) {
+                base_strm.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+            } else {
+                base_strm
+            };
         (
             sub_dir,
             parse_ext_set(&t.strm_exts),
@@ -5229,7 +5242,12 @@ pub async fn notify_refresh_paths(
             .collect();
         let logs = coord
             .dispatcher
-            .notify_rclone(&cfg.rclone_shared_mappings, &cfg.rclone_targets, &hints, true)
+            .notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &hints,
+                true,
+            )
             .await;
         for m in logs {
             coord.emit_log("INFO", "Rclone", m.clone());
@@ -5311,7 +5329,11 @@ pub async fn organize_local_dir(
         let mut all_files: Vec<PathBuf> = Vec::new();
         let mut all_dirs: Vec<PathBuf> = Vec::new();
 
-        for entry in WalkDir::new(&root).follow_links(false).into_iter().flatten() {
+        for entry in WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
             let p = entry.path().to_path_buf();
             if let Err(e) =
                 check_symlink_confined_for_data_dir(data_dir.as_deref(), &p, &allowed_roots)
@@ -5431,10 +5453,7 @@ pub async fn organize_local_dir(
             for d in all_dirs {
                 let is_empty_after = if dry_run {
                     std::fs::read_dir(&d)
-                        .map(|rd| {
-                            rd.flatten()
-                                .all(|e| deleted_paths.contains(&e.path()))
-                        })
+                        .map(|rd| rd.flatten().all(|e| deleted_paths.contains(&e.path())))
                         .unwrap_or(false)
                 } else {
                     std::fs::read_dir(&d)
@@ -5546,10 +5565,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_local_organize_dry_run_and_execute_protects_show_root_meta() {
-        let tmp = std::env::temp_dir().join(format!(
-            "strmflow_fm_org_{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("strmflow_fm_org_{}", uuid::Uuid::new_v4().simple()));
         let db_path = tmp.join("data").join("test.db");
         let media_root = tmp.join("media");
         let show = media_root.join("ShowA");
@@ -5947,20 +5964,40 @@ mod tests {
         assert!(!roots.iter().any(|r| is_protected_system_path(r)));
 
         // Valid existing and non-existent target paths succeed
-        assert!(resolve_allowed_existing_path(&coord, &allowed_file.to_string_lossy()).await.is_ok());
         assert!(
-            resolve_allowed_target_path(&coord, &allowed_root.join("new_dir/a.txt").to_string_lossy())
+            resolve_allowed_existing_path(&coord, &allowed_file.to_string_lossy())
                 .await
                 .is_ok()
         );
+        assert!(resolve_allowed_target_path(
+            &coord,
+            &allowed_root.join("new_dir/a.txt").to_string_lossy()
+        )
+        .await
+        .is_ok());
 
         // Outside path, data_dir, and `..` traversal are rejected
-        assert!(resolve_allowed_existing_path(&coord, &outside_secret.to_string_lossy()).await.is_err());
-        assert!(resolve_allowed_existing_path(&coord, &db_path.to_string_lossy()).await.is_err());
+        assert!(
+            resolve_allowed_existing_path(&coord, &outside_secret.to_string_lossy())
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_allowed_existing_path(&coord, &db_path.to_string_lossy())
+                .await
+                .is_err()
+        );
         let traversal = format!("{}/../outside/secret.txt", allowed_root.display());
-        assert!(resolve_allowed_existing_path(&coord, &traversal).await.is_err());
-        let non_exist_traversal = format!("{}/nonexistent/../../outside/new.txt", allowed_root.display());
-        assert!(resolve_allowed_target_path(&coord, &non_exist_traversal).await.is_err());
+        assert!(resolve_allowed_existing_path(&coord, &traversal)
+            .await
+            .is_err());
+        let non_exist_traversal = format!(
+            "{}/nonexistent/../../outside/new.txt",
+            allowed_root.display()
+        );
+        assert!(resolve_allowed_target_path(&coord, &non_exist_traversal)
+            .await
+            .is_err());
 
         // `.strm` preview must NOT probe files outside allowed roots
         let prev_out = preview_file(
@@ -5999,8 +6036,16 @@ mod tests {
             symlink(outside_dir.join("will_be_created.txt"), &dangling_link).unwrap();
 
             // Direct symlink escapes and dangling symlinks rejected
-            assert!(resolve_allowed_existing_path(&coord, &evil_file_link.to_string_lossy()).await.is_err());
-            assert!(resolve_allowed_target_path(&coord, &dangling_link.to_string_lossy()).await.is_err());
+            assert!(
+                resolve_allowed_existing_path(&coord, &evil_file_link.to_string_lossy())
+                    .await
+                    .is_err()
+            );
+            assert!(
+                resolve_allowed_target_path(&coord, &dangling_link.to_string_lossy())
+                    .await
+                    .is_err()
+            );
 
             // search_files skips escaping symlinks
             let search = search_files(
@@ -6169,7 +6214,11 @@ mod tests {
         assert!(roots.contains(&expected_default_strm));
 
         // Target resolution for initial sync / compare-strm inside non-existent configured root MUST succeed
-        assert!(resolve_allowed_target_path(&coord, &new_task_strm.to_string_lossy()).await.is_ok());
+        assert!(
+            resolve_allowed_target_path(&coord, &new_task_strm.to_string_lossy())
+                .await
+                .is_ok()
+        );
         assert!(resolve_allowed_target_path(
             &coord,
             &new_task_strm.join("Show/S01E01.strm").to_string_lossy()
@@ -6179,12 +6228,18 @@ mod tests {
         // Sibling outside the configured non-existent root is still rejected
         assert!(resolve_allowed_target_path(
             &coord,
-            &allow_base.join("unconfigured_other/a.strm").to_string_lossy()
+            &allow_base
+                .join("unconfigured_other/a.strm")
+                .to_string_lossy()
         )
         .await
         .is_err());
         // Outside dir is rejected
-        assert!(resolve_allowed_existing_path(&coord, &outside_dir.to_string_lossy()).await.is_err());
+        assert!(
+            resolve_allowed_existing_path(&coord, &outside_dir.to_string_lossy())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -6529,14 +6584,20 @@ mod tests {
         let copy_res = transfer_items(&coord, &req, false).await.unwrap();
         assert_eq!(copy_res.succeeded, 0);
         assert_eq!(copy_res.failed, 1);
-        assert_eq!(std::fs::read_to_string(&dst_file).unwrap(), "ORIGINAL_CONTENT");
+        assert_eq!(
+            std::fs::read_to_string(&dst_file).unwrap(),
+            "ORIGINAL_CONTENT"
+        );
         assert_eq!(std::fs::read_to_string(&src_file).unwrap(), "NEW_CONTENT");
 
         // Move collision must fail and preserve both files
         let move_res = transfer_items(&coord, &req, true).await.unwrap();
         assert_eq!(move_res.succeeded, 0);
         assert_eq!(move_res.failed, 1);
-        assert_eq!(std::fs::read_to_string(&dst_file).unwrap(), "ORIGINAL_CONTENT");
+        assert_eq!(
+            std::fs::read_to_string(&dst_file).unwrap(),
+            "ORIGINAL_CONTENT"
+        );
         assert_eq!(std::fs::read_to_string(&src_file).unwrap(), "NEW_CONTENT");
 
         // Broken symlink at destination must also be treated as a collision (via symlink_metadata)
@@ -6609,7 +6670,10 @@ mod tests {
 
         assert_eq!(res.succeeded, 0);
         assert_eq!(res.failed, 1);
-        assert!(src_a.exists(), "a.mkv must be rolled back to its original path");
+        assert!(
+            src_a.exists(),
+            "a.mkv must be rolled back to its original path"
+        );
         assert_eq!(std::fs::read_to_string(&src_a).unwrap(), "FILE_A");
         assert_eq!(std::fs::read_to_string(&existing_b).unwrap(), "FILE_B");
 
@@ -6767,7 +6831,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(is_access_denied_error(&err.to_string()), "batch_rename: {}", err);
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "batch_rename: {}",
+            err
+        );
 
         // 4) Cloud delete_items
         let err = delete_items(
@@ -6794,9 +6862,17 @@ mod tests {
             delete_source: false,
         };
         let err = transfer_items(&coord, &g2g_req, false).await.unwrap_err();
-        assert!(is_access_denied_error(&err.to_string()), "g2g copy: {}", err);
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "g2g copy: {}",
+            err
+        );
         let err = transfer_items(&coord, &g2g_req, true).await.unwrap_err();
-        assert!(is_access_denied_error(&err.to_string()), "g2g move: {}", err);
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "g2g move: {}",
+            err
+        );
 
         // 6) Cross-drive move from locked source drive to writable destination drive
         let cross_move_req = FmTransferReq {
@@ -6804,7 +6880,9 @@ mod tests {
             dst_folder_id: "drv-rw".into(),
             ..g2g_req.clone()
         };
-        let err = transfer_items(&coord, &cross_move_req, true).await.unwrap_err();
+        let err = transfer_items(&coord, &cross_move_req, true)
+            .await
+            .unwrap_err();
         assert!(
             is_access_denied_error(&err.to_string()),
             "cross-drive move from locked source: {}",
@@ -6819,13 +6897,17 @@ mod tests {
             delete_source: true,
             ..g2g_req.clone()
         };
-        let err = transfer_items(&coord, &empty_src_req, true).await.unwrap_err();
+        let err = transfer_items(&coord, &empty_src_req, true)
+            .await
+            .unwrap_err();
         assert!(
             is_access_denied_error(&err.to_string()),
             "empty src_drive_id move must be rejected: {}",
             err
         );
-        let err = transfer_items(&coord, &empty_src_req, false).await.unwrap_err();
+        let err = transfer_items(&coord, &empty_src_req, false)
+            .await
+            .unwrap_err();
         assert!(
             is_access_denied_error(&err.to_string()),
             "empty src_drive_id delete_source must be rejected: {}",
@@ -6840,13 +6922,17 @@ mod tests {
             delete_source: true,
             ..g2g_req.clone()
         };
-        let err = transfer_items(&coord, &spoofed_src_req, true).await.unwrap_err();
+        let err = transfer_items(&coord, &spoofed_src_req, true)
+            .await
+            .unwrap_err();
         assert!(
             is_access_denied_error(&err.to_string()),
             "spoofed src_drive_id move must be rejected: {}",
             err
         );
-        let err = transfer_items(&coord, &spoofed_src_req, false).await.unwrap_err();
+        let err = transfer_items(&coord, &spoofed_src_req, false)
+            .await
+            .unwrap_err();
         assert!(
             is_access_denied_error(&err.to_string()),
             "spoofed src_drive_id delete_source must be rejected: {}",
@@ -6865,7 +6951,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(is_access_denied_error(&err.to_string()), "save_content: {}", err);
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "save_content: {}",
+            err
+        );
 
         // 8) Local -> GDrive upload to locked drive
         let err = transfer_items(
@@ -6884,7 +6974,11 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(is_access_denied_error(&err.to_string()), "local->gdrive: {}", err);
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "local->gdrive: {}",
+            err
+        );
 
         // 9) Binding a pool with a writable account allows resolve_drive_writable_pool_or_err to succeed
         db.upsert_pool(&AccountPool {
@@ -6961,11 +7055,26 @@ mod tests {
 
     #[test]
     fn test_strip_trailing_separators_preserves_roots_and_detects_trailing_slash_symlinks() {
-        assert_eq!(strip_trailing_separators(Path::new("/")), PathBuf::from("/"));
-        assert_eq!(strip_trailing_separators(Path::new("///")), PathBuf::from("/"));
-        assert_eq!(strip_trailing_separators(Path::new(r"C:\")), PathBuf::from(r"C:\"));
-        assert_eq!(strip_trailing_separators(Path::new(r"C:\\\")), PathBuf::from(r"C:\"));
-        assert_eq!(strip_trailing_separators(Path::new("C:/")), PathBuf::from("C:/"));
+        assert_eq!(
+            strip_trailing_separators(Path::new("/")),
+            PathBuf::from("/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("///")),
+            PathBuf::from("/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"C:\")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"C:\\\")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("C:/")),
+            PathBuf::from("C:/")
+        );
         assert_eq!(
             strip_trailing_separators(Path::new(r"\\?\C:\")),
             PathBuf::from(r"\\?\C:\")
@@ -6986,7 +7095,10 @@ mod tests {
             strip_trailing_separators(Path::new("./logs/")),
             PathBuf::from("./logs")
         );
-        assert_eq!(strip_trailing_separators(Path::new(".")), PathBuf::from("."));
+        assert_eq!(
+            strip_trailing_separators(Path::new(".")),
+            PathBuf::from(".")
+        );
         assert_eq!(strip_trailing_separators(Path::new("")), PathBuf::from(""));
 
         #[cfg(unix)]
@@ -7056,7 +7168,10 @@ mod tests {
         assert_eq!(big_resp.preview_kind, "text");
         assert_eq!(big_resp.size, big_data.len() as i64);
         assert_eq!(big_resp.content.len(), MAX_TEXT_BYTES);
-        assert!(!big_resp.editable, "oversized text file must not be editable");
+        assert!(
+            !big_resp.editable,
+            "oversized text file must not be editable"
+        );
         assert!(big_resp.content.bytes().all(|b| b == b'A'));
 
         let small_resp = preview_file(
@@ -7183,7 +7298,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(std::fs::read_to_string(&note_path).unwrap(), "hello async world");
+        assert_eq!(
+            std::fs::read_to_string(&note_path).unwrap(),
+            "hello async world"
+        );
 
         // 3. list_directory
         let listed = list_directory(
@@ -7362,7 +7480,8 @@ mod tests {
                 shortcut_target_id: String::new(),
                 shortcut_target_mime: String::new(),
             })
-            .await.unwrap();
+            .await
+            .unwrap();
 
             let l2_id = format!("src_l2_{}", i);
             db.upsert_node(&CloudNode {
@@ -7379,7 +7498,8 @@ mod tests {
                 shortcut_target_id: String::new(),
                 shortcut_target_mime: String::new(),
             })
-            .await.unwrap();
+            .await
+            .unwrap();
 
             for j in 0..2usize {
                 db.upsert_node(&CloudNode {
@@ -7396,7 +7516,8 @@ mod tests {
                     shortcut_target_id: String::new(),
                     shortcut_target_mime: String::new(),
                 })
-                .await.unwrap();
+                .await
+                .unwrap();
             }
         }
 
@@ -7535,7 +7656,11 @@ mod tests {
             "every folder and file must reference an already-created parent"
         );
         let peak = max_in_flight.load(Ordering::SeqCst);
-        assert!(peak > 1, "expected parallel folder/file writes, peak={}", peak);
+        assert!(
+            peak > 1,
+            "expected parallel folder/file writes, peak={}",
+            peak
+        );
         assert!(
             peak <= expected_stream_cap,
             "peak in-flight {} exceeded auto_cloud_write_streams(2, 0) = {}",
@@ -7557,8 +7682,13 @@ mod tests {
         let persisted = coord
             .db
             .list_subtree_files_with_rel_path(&dst_drive.drive_id, &new_root.id)
-            .await.unwrap();
-        assert_eq!(persisted.len(), 32, "expected 32 descendant nodes persisted in SQLite");
+            .await
+            .unwrap();
+        assert_eq!(
+            persisted.len(),
+            32,
+            "expected 32 descendant nodes persisted in SQLite"
+        );
     }
 
     #[tokio::test]
@@ -7720,7 +7850,8 @@ mod tests {
             error: String::new(),
             checked_at: chrono::Utc::now(),
         })
-        .await.unwrap();
+        .await
+        .unwrap();
         db.upsert_account_drive_role(&crate::models::AccountDriveRole {
             account_id: acc_has_src.id.clone(),
             drive_id: "drv_src".into(),
@@ -7731,7 +7862,8 @@ mod tests {
             error: String::new(),
             checked_at: chrono::Utc::now(),
         })
-        .await.unwrap();
+        .await
+        .unwrap();
 
         let src_root = CloudNode {
             id: "src_root".into(),
@@ -7763,7 +7895,8 @@ mod tests {
                 shortcut_target_id: String::new(),
                 shortcut_target_mime: String::new(),
             })
-            .await.unwrap();
+            .await
+            .unwrap();
         }
 
         let copy_tokens = Arc::new(Mutex::new(HashSet::<String>::new()));
@@ -7881,7 +8014,8 @@ mod tests {
                 error: String::new(),
                 checked_at: chrono::Utc::now(),
             })
-            .await.unwrap();
+            .await
+            .unwrap();
         let before_folders = folder_calls.load(Ordering::SeqCst);
         let err =
             copy_cloud_folder_recursive(&coord, &dst_drive, &acc_no_src, &src_root, "dst_parent")
@@ -8001,7 +8135,8 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         })
-        .await.unwrap();
+        .await
+        .unwrap();
         db.upsert_node(&CloudNode {
             id: "src_f_stale_404".into(),
             drive_id: "drv_src".into(),
@@ -8016,7 +8151,8 @@ mod tests {
             shortcut_target_id: String::new(),
             shortcut_target_mime: String::new(),
         })
-        .await.unwrap();
+        .await
+        .unwrap();
 
         let seq = Arc::new(AtomicUsize::new(1));
         let app = Router::new()
@@ -8152,7 +8288,8 @@ mod tests {
         let dst_nodes = coord
             .db
             .list_subtree_files_with_rel_path(&dst_drive.drive_id, "dst_dir_1")
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(
             dst_nodes.iter().any(|(n, _)| n.name == "ok.mkv"),
             "already-succeeded copy ok.mkv should be persisted in SQLite before returning error"
