@@ -1,0 +1,171 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { SyncExecutionStats } from '../../types';
+import { ExecutionBatchesTab } from './ExecutionBatchesTab';
+
+function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
+  return {
+    task_id: 'task-1',
+    task_name: 'Movies Sync',
+    mode: 'RealtimeWebhook',
+    dry_run: false,
+    duration_ms: 1500,
+    strm_created: 0,
+    strm_updated: 0,
+    strm_deleted: 0,
+    folders_fast_deleted: 0,
+    meta_downloaded: 0,
+    meta_uploaded: 0,
+    meta_deleted_or_gc: 0,
+    duplicate_siblings_spared: 0,
+    wash_upgrades_refreshed: 0,
+    circuit_breaker_triggered: false,
+    pending_approval_id: null,
+    sample_actions: [],
+    errors: [],
+    ...overrides,
+  };
+}
+
+function renderTab(overrides: Partial<React.ComponentProps<typeof ExecutionBatchesTab>> = {}) {
+  const onTaskFilterChange = vi.fn();
+  const onModeFilterChange = vi.fn();
+  const onOnlyEffectiveChange = vi.fn();
+  const onSelectDetail = vi.fn();
+
+  const view = render(
+    <div>
+      <button id="tab-batches" type="button">
+        执行批次记录
+      </button>
+      <ExecutionBatchesTab
+        panelId="panel-batches"
+        labelledBy="tab-batches"
+        historyCount={0}
+        filteredHistory={[]}
+        taskNames={['Movies Sync', 'Shows Sync']}
+        taskFilter="ALL"
+        modeFilter="ALL"
+        onlyEffective={true}
+        onTaskFilterChange={onTaskFilterChange}
+        onModeFilterChange={onModeFilterChange}
+        onOnlyEffectiveChange={onOnlyEffectiveChange}
+        onSelectDetail={onSelectDetail}
+        {...overrides}
+      />
+    </div>
+  );
+
+  return {
+    ...view,
+    onTaskFilterChange,
+    onModeFilterChange,
+    onOnlyEffectiveChange,
+    onSelectDetail,
+  };
+}
+
+describe('ExecutionBatchesTab', () => {
+  it('renders empty state when there is no history at all', () => {
+    renderTab({ historyCount: 0, filteredHistory: [], onlyEffective: true });
+    expect(screen.getByText('暂无执行记录')).toBeInTheDocument();
+  });
+
+  it('renders filtered-empty hint when onlyEffective hides empty runs', () => {
+    renderTab({ historyCount: 3, filteredHistory: [], onlyEffective: true });
+    expect(
+      screen.getByText('当前筛选条件下暂无有效变更（取消勾选“隐藏无变更空跑”可查看全部批次）')
+    ).toBeInTheDocument();
+  });
+
+  it('fires filter callbacks when task, mode, or onlyEffective controls change', async () => {
+    const user = userEvent.setup();
+    const { onTaskFilterChange, onModeFilterChange, onOnlyEffectiveChange } = renderTab();
+
+    await user.selectOptions(screen.getByLabelText('按任务筛选'), 'Shows Sync');
+    expect(onTaskFilterChange).toHaveBeenCalledWith('Shows Sync');
+
+    await user.selectOptions(screen.getByLabelText('按触发模式筛选'), 'full_tree');
+    expect(onModeFilterChange).toHaveBeenCalledWith('full_tree');
+
+    await user.click(screen.getByRole('checkbox', { name: /隐藏无变更空跑/ }));
+    expect(onOnlyEffectiveChange).toHaveBeenCalledWith(false);
+  });
+
+  it('renders execution rows with all counter badges, cleaned preview, and invokes onSelectDetail', async () => {
+    const user = userEvent.setup();
+    const richStats = makeStats({
+      task_name: 'Movies Sync',
+      mode: 'full_tree',
+      dry_run: true,
+      strm_created: 3,
+      strm_updated: 2,
+      strm_deleted: 1,
+      folders_fast_deleted: 2,
+      meta_downloaded: 4,
+      meta_deleted_or_gc: 5,
+      duplicate_siblings_spared: 1,
+      errors: ['disk full'],
+      sample_actions: ['[+STRM] Movies/Dune (2024).strm'],
+      duration_ms: 2500,
+    });
+    const noopStats = makeStats({
+      task_name: 'Shows Sync',
+      mode: 'ScheduledIncremental',
+      duration_ms: 350,
+    });
+
+    const ts1 = '2026-01-02T10:20:30Z';
+    const ts2 = '2026-01-02T09:00:00Z';
+
+    const { container, onSelectDetail } = renderTab({
+      historyCount: 2,
+      filteredHistory: [
+        [ts1, richStats],
+        [ts2, noopStats],
+      ],
+      onlyEffective: false,
+    });
+
+    expect(screen.getByRole('tabpanel', { name: '执行批次记录' })).toHaveAttribute(
+      'id',
+      'panel-batches'
+    );
+
+    // Rich stats badges
+    expect(screen.getByText('+3 新增')).toBeInTheDocument();
+    expect(screen.getByText('~2 改写')).toBeInTheDocument();
+    expect(screen.getByText('-1 删除')).toBeInTheDocument();
+    expect(screen.getByText('整目录×2')).toBeInTheDocument();
+    expect(screen.getByText('元数据 +4')).toBeInTheDocument();
+    expect(screen.getByText('GC 5')).toBeInTheDocument();
+    expect(screen.getByText('同名保护×1')).toBeInTheDocument();
+    expect(screen.getByText('异常 1')).toBeInTheDocument();
+    expect(screen.getByText('演练')).toBeInTheDocument();
+
+    // Cleaned preview and extra count (3 + 2 + 1 = 6 items)
+    expect(screen.getByText('Movies/Dune (2024).strm')).toBeInTheDocument();
+    expect(screen.getByText('等 6 项')).toBeInTheDocument();
+
+    // No-op row shows 无变更 and '-'
+    expect(screen.getByText('无变更')).toBeInTheDocument();
+    expect(screen.getByText('-')).toBeInTheDocument();
+
+    // Clicking task button triggers onSelectDetail once (stopPropagation prevents double call)
+    await user.click(screen.getByRole('button', { name: 'Movies Sync' }));
+    expect(onSelectDetail).toHaveBeenCalledTimes(1);
+    expect(onSelectDetail).toHaveBeenLastCalledWith({ ts: ts1, st: richStats });
+
+    // Clicking 明细 button with accessible aria-label triggers onSelectDetail once
+    await user.click(screen.getByRole('button', { name: /查看 Shows Sync .* 执行明细/ }));
+    expect(onSelectDetail).toHaveBeenCalledTimes(2);
+    expect(onSelectDetail).toHaveBeenLastCalledWith({ ts: ts2, st: noopStats });
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});

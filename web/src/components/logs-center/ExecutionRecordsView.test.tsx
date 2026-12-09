@@ -1,0 +1,186 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
+import { installFetchRouter, jsonResponse } from '../../test/fixtures';
+import { ExecutionRecordsView } from './ExecutionRecordsView';
+
+function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
+  return {
+    task_id: 'task-1',
+    task_name: 'Movies Sync',
+    mode: 'RealtimeWebhook',
+    dry_run: false,
+    duration_ms: 800,
+    strm_created: 0,
+    strm_updated: 0,
+    strm_deleted: 0,
+    folders_fast_deleted: 0,
+    meta_downloaded: 0,
+    meta_uploaded: 0,
+    meta_deleted_or_gc: 0,
+    duplicate_siblings_spared: 0,
+    wash_upgrades_refreshed: 0,
+    circuit_breaker_triggered: false,
+    pending_approval_id: null,
+    sample_actions: [],
+    errors: [],
+    ...overrides,
+  };
+}
+
+function makeMediaResp(): DashboardMediaResp {
+  return {
+    emby_connected: true,
+    emby_summaries: [],
+    latest_items: [],
+    recent_added: [
+      {
+        id: 101,
+        created_at: '2026-01-02T12:00:00Z',
+        task_id: 'task-1',
+        task_name: 'Movies Sync',
+        action: 'added',
+        media_title: 'Dune',
+        episode_label: '',
+        file_name: 'Dune.mkv',
+        rel_path: 'Movies/Dune.strm',
+        file_size: 2048,
+        meta_gc_count: 0,
+        poster_url: '',
+        emby_web_url: '',
+      },
+    ],
+    recent_deleted: [
+      {
+        id: 102,
+        created_at: '2026-01-02T11:00:00Z',
+        task_id: 'task-2',
+        task_name: 'Shows Sync',
+        action: 'deleted',
+        media_title: 'Severance',
+        episode_label: 'S01E01',
+        file_name: 'Severance.S01E01.mkv',
+        rel_path: 'Shows/Severance/S01E01.strm',
+        file_size: 1024,
+        meta_gc_count: 1,
+        poster_url: '',
+        emby_web_url: '',
+      },
+    ],
+    today_added_count: 1,
+    today_deleted_count: 1,
+  };
+}
+
+describe('ExecutionRecordsView', () => {
+  it('loads history and media activities, supports filtering, tab switching, detail modal, and passes axe audit', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const history: [string, SyncExecutionStats][] = [
+      [
+        '2026-01-02T12:00:00Z',
+        makeStats({
+          task_name: 'Movies Sync',
+          mode: 'full_tree',
+          strm_created: 4,
+          meta_deleted_or_gc: 2,
+          sample_actions: ['[+STRM] Movies/Dune.strm'],
+        }),
+      ],
+      [
+        '2026-01-02T11:30:00Z',
+        makeStats({
+          task_name: 'Shows Sync',
+          mode: 'ScheduledIncremental',
+        }),
+      ],
+    ];
+
+    const calls = installFetchRouter({
+      'GET /api/history': () => history,
+      'GET /api/dashboard/media': () => makeMediaResp(),
+    });
+
+    const { container } = render(<ExecutionRecordsView notify={notify} />);
+
+    // Wait for data to load
+    expect(await screen.findByText('Movies/Dune.strm')).toBeInTheDocument();
+    expect(screen.getByText('已折叠 1 条空跑')).toBeInTheDocument();
+    expect(screen.getByText('+4')).toBeInTheDocument();
+    expect(screen.getByText('GC 2 元数据')).toBeInTheDocument();
+
+    // Unchecking onlyEffective reveals the empty-run batch
+    await user.click(screen.getByRole('checkbox', { name: /隐藏无变更空跑/ }));
+    expect(screen.getByRole('button', { name: 'Shows Sync' })).toBeInTheDocument();
+
+    // Filter by task name
+    await user.selectOptions(screen.getByLabelText('按任务筛选'), 'Movies Sync');
+    expect(screen.queryByRole('button', { name: 'Shows Sync' })).not.toBeInTheDocument();
+
+    // Open and close ExecutionDetailModal
+    await user.click(screen.getByRole('button', { name: 'Movies Sync' }));
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('[+STRM] Movies/Dune.strm')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '关闭弹窗' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Switch to media tab via click and filter
+    await user.click(screen.getByRole('tab', { name: /媒体增删明细/ }));
+    expect(screen.getByText('Dune')).toBeInTheDocument();
+    expect(screen.getByText('Severance')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '仅删除/回收' }));
+    expect(screen.queryByText('Dune')).not.toBeInTheDocument();
+    expect(screen.getByText('Severance')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('按剧名、文件名或任务搜索'), 'sev');
+    expect(screen.getByText('Severance')).toBeInTheDocument();
+
+    // Manual refresh triggers API calls again
+    const prevHistoryCalls = calls.filter((c) => c.url === '/api/history').length;
+    await user.click(screen.getByRole('button', { name: /刷新/ }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.url === '/api/history').length).toBeGreaterThan(
+        prevHistoryCalls
+      );
+    });
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('notifies on history API failure and tolerates media endpoint failure gracefully', async () => {
+    const notify = vi.fn();
+    let failHistory = true;
+
+    installFetchRouter({
+      'GET /api/history': () => {
+        if (failHistory) {
+          return jsonResponse({ error: 'history unavailable' }, 500);
+        }
+        return [['2026-01-02T12:00:00Z', makeStats({ task_name: 'Movies Sync', strm_created: 1 })]];
+      },
+      'GET /api/dashboard/media': () => jsonResponse({ error: 'media down' }, 503),
+    });
+
+    const user = userEvent.setup();
+    render(<ExecutionRecordsView notify={notify} />);
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', 'history unavailable');
+    });
+
+    // When history recovers but media still fails, history renders without error toast
+    failHistory = false;
+    notify.mockClear();
+    await user.click(screen.getByRole('button', { name: /刷新/ }));
+    expect(await screen.findByRole('button', { name: 'Movies Sync' })).toBeInTheDocument();
+    expect(notify).not.toHaveBeenCalled();
+  });
+});

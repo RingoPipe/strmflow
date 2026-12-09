@@ -1,0 +1,141 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { MediaActivityRecord } from '../../types';
+import { MediaActivitiesTab } from './MediaActivitiesTab';
+
+function makeRecord(overrides: Partial<MediaActivityRecord> = {}): MediaActivityRecord {
+  return {
+    id: 1,
+    created_at: '2026-01-02T12:00:00Z',
+    task_id: 'task-1',
+    task_name: 'Shows Sync',
+    action: 'added',
+    media_title: 'Andor',
+    episode_label: 'S01E01',
+    file_name: 'Andor.S01E01.mkv',
+    rel_path: 'Shows/Andor/S01E01.strm',
+    file_size: 1024,
+    meta_gc_count: 0,
+    poster_url: '',
+    emby_web_url: '',
+    ...overrides,
+  };
+}
+
+function renderTab(overrides: Partial<React.ComponentProps<typeof MediaActivitiesTab>> = {}) {
+  const onMediaKindFilterChange = vi.fn();
+  const onMediaSearchChange = vi.fn();
+
+  const view = render(
+    <div>
+      <button id="tab-media" type="button">
+        媒体增删明细
+      </button>
+      <MediaActivitiesTab
+        panelId="panel-media"
+        labelledBy="tab-media"
+        activities={[]}
+        mediaKindFilter="ALL"
+        mediaSearch=""
+        onMediaKindFilterChange={onMediaKindFilterChange}
+        onMediaSearchChange={onMediaSearchChange}
+        {...overrides}
+      />
+    </div>
+  );
+
+  return { ...view, onMediaKindFilterChange, onMediaSearchChange };
+}
+
+describe('MediaActivitiesTab', () => {
+  it('renders empty state and wires kind filter buttons and search input', async () => {
+    const user = userEvent.setup();
+    const { onMediaKindFilterChange, onMediaSearchChange } = renderTab();
+
+    expect(screen.getByRole('tabpanel', { name: '媒体增删明细' })).toHaveAttribute(
+      'id',
+      'panel-media'
+    );
+    expect(screen.getByText('暂无匹配的媒体增删记录')).toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: '全部动态' })).toHaveClass('bg-blue-600');
+    await user.click(screen.getByRole('button', { name: '仅新增/洗版' }));
+    expect(onMediaKindFilterChange).toHaveBeenCalledWith('added');
+
+    await user.click(screen.getByRole('button', { name: '仅删除/回收' }));
+    expect(onMediaKindFilterChange).toHaveBeenCalledWith('deleted');
+
+    await user.type(screen.getByLabelText('按剧名、文件名或任务搜索'), 'Dune');
+    expect(onMediaSearchChange).toHaveBeenCalled();
+  });
+
+  it('renders added, updated, deleted, folder_deleted, and spared activities with posters, links, and GC counts', async () => {
+    const activities: MediaActivityRecord[] = [
+      makeRecord({
+        id: 1,
+        action: 'added',
+        media_title: 'Andor',
+        episode_label: 'S01E01',
+        poster_url: 'https://img.example.com/andor.jpg',
+        emby_web_url: 'https://emby.example.com/item/1',
+        task_name: 'Shows Sync',
+      }),
+      makeRecord({
+        id: 2,
+        action: 'updated',
+        media_title: 'Dune',
+        episode_label: '',
+        rel_path: 'Movies/Dune.strm',
+        task_name: 'Movies Sync',
+      }),
+      makeRecord({
+        id: 3,
+        action: 'deleted',
+        media_title: '',
+        file_name: 'OldShow.S01E02.mkv',
+        rel_path: '',
+        episode_label: 'S01E02',
+        meta_gc_count: 3,
+      }),
+      makeRecord({
+        id: 4,
+        action: 'folder_deleted',
+        media_title: 'Archived Series',
+        episode_label: '',
+        rel_path: 'Shows/Archived',
+      }),
+      makeRecord({
+        id: 5,
+        action: 'spared',
+        media_title: 'Protected Movie',
+        episode_label: '',
+        rel_path: 'Movies/Protected.strm',
+      }),
+    ];
+
+    const { container } = renderTab({ activities, mediaKindFilter: 'added' });
+
+    const poster = screen.getByRole('img', { name: 'Andor' });
+    expect(poster).toHaveAttribute('src', 'https://img.example.com/andor.jpg');
+
+    const link = screen.getByRole('link', { name: 'Andor' });
+    expect(link).toHaveAttribute('href', 'https://emby.example.com/item/1');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noreferrer');
+
+    expect(screen.getByText('新增入库')).toBeInTheDocument();
+    expect(screen.getByText('洗版更新')).toBeInTheDocument();
+    expect(screen.getByText('单集移除')).toBeInTheDocument();
+    expect(screen.getByText('整目录合并移除')).toBeInTheDocument();
+    expect(screen.getByText('同名保护')).toBeInTheDocument();
+    expect(screen.getByText('同步回收 3 个孤儿元数据')).toBeInTheDocument();
+    expect(screen.getAllByText('OldShow.S01E02.mkv')).toHaveLength(2);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});
