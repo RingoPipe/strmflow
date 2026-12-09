@@ -1,5 +1,7 @@
 import {
   Activity,
+  AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -353,12 +355,14 @@ export function PoolListSection({ ctrl }: { ctrl: AccountPoolsController }) {
                     </div>
                     <div className="text-[11px]">
                       {writableUnlocked > 0 ? (
-                        <span className="text-emerald-700 dark:text-emerald-300 font-medium">
-                          ✓ {writableUnlocked} 个可写账号就绪（支持拉树 / 拉元数据 / 云端去重与回传）
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                          <span>{writableUnlocked} 个可写账号就绪（支持拉树 / 拉元数据 / 云端去重与回传）</span>
                         </span>
                       ) : cloudWritableLocked > 0 ? (
-                        <span className="text-amber-700 dark:text-amber-300 font-medium">
-                          ⚠ 有 {cloudWritableLocked} 个云端内容管理员，但均开启了本地只读锁（关闭只读锁即可写入/去重）
+                        <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-medium">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>有 {cloudWritableLocked} 个云端内容管理员，但均开启了本地只读锁（关闭只读锁即可写入/去重）</span>
                         </span>
                       ) : roleViewer > 0 && roleUnknown === 0 ? (
                         <span className="text-indigo-700 dark:text-indigo-300">
