@@ -1233,19 +1233,21 @@ export function SyncCloudModal({
                 </select>
               </div>
               {metaSource === 'drive_api' && (
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     元数据 API 并发数
                   </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={concurrency}
-                    onChange={(e) => setConcurrency(Math.max(1, Number(e.target.value) || 1))}
-                    className={`${inputCls} font-mono text-xs`}
-                  />
-                  <div className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
-                    自动调度绑定 SA 号池并发拉取
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <input
+                      type="number"
+                      min={1}
+                      value={concurrency}
+                      onChange={(e) => setConcurrency(Math.max(1, Number(e.target.value) || 1))}
+                      className={`${inputCls} w-28 font-mono text-xs`}
+                    />
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      自动调度绑定 SA 号池并发拉取
+                    </span>
                   </div>
                 </div>
               )}

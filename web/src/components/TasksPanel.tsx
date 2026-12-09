@@ -1382,55 +1382,33 @@ export function TasksPanel({
                   <option value="off">关闭</option>
                 </select>
               </FormRow>
-              {editing.download_missing_meta && (
-                <FormRow label="下载流策略" tip="同步自「触发与流控」页签的下载流配置">
-                  {(() => {
-                    const drv = drives.find((d) => d.drive_id === editing.drive_id);
-                    const carrier = resolveCarrierSummary(
-                      drv?.pool_id,
-                      drv?.account_id,
-                      pools,
-                      accounts
-                    );
-                    const isLocalMeta = editing.meta_download_source === 'local_mount';
-                    const isAuto = !editing.num_threads || editing.num_threads <= 0;
-                    const autoEff = autoMetaDownloadStreams(
-                      carrier.accountCount,
-                      carrier.projectCount,
-                      isLocalMeta,
-                      editing.meta_download_cap || 0
-                    );
-                    const effStreams = isAuto ? autoEff : editing.num_threads;
-                    return (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-600 dark:text-zinc-300">
-                        <span>
-                          当前：{isAuto ? '自动适配' : '手动指定'}{' '}
-                          <span className="font-mono font-medium text-slate-800 dark:text-zinc-100">
-                            {effStreams}
-                          </span>{' '}
-                          流
-                          {!isLocalMeta && (
-                            <>
-                              {' '}
-                              · 均摊{' '}
-                              <span className="font-mono">
-                                {formatPerAccountLoad(effStreams, carrier.accountCount)}
-                              </span>
-                            </>
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setEditTab('schedule')}
-                          className="text-blue-600 dark:text-blue-400 hover:underline font-medium shrink-0"
-                        >
-                          前往「触发与流控」调整
-                        </button>
-                      </div>
-                    );
-                  })()}
-                </FormRow>
-              )}
+              {editing.download_missing_meta && (() => {
+                const drv = drives.find((d) => d.drive_id === editing.drive_id);
+                const carrier = resolveCarrierSummary(
+                  drv?.pool_id,
+                  drv?.account_id,
+                  pools,
+                  accounts
+                );
+                return (
+                  <StreamPolicyField
+                    mode="meta_stream"
+                    direction="download"
+                    label="元数据下载流"
+                    tip="控制云端元数据下载并发，与上传流独立"
+                    carrier={carrier}
+                    isLocalMount={editing.meta_download_source === 'local_mount'}
+                    streams={editing.num_threads || 0}
+                    streamCap={editing.meta_download_cap || 0}
+                    onStreamsChange={(next) =>
+                      setEditing({ ...editing, num_threads: next })
+                    }
+                    onStreamCapChange={(next) =>
+                      setEditing({ ...editing, meta_download_cap: next })
+                    }
+                  />
+                );
+              })()}
               <FormRow label="差异冲突处理" tip="本地与网盘同名元数据内容不一致时的策略">
                 <select
                   value={editing.conflict_policy}

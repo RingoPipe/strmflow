@@ -583,6 +583,15 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
   const isAuto = !concurrency || concurrency <= 0;
   const activeWrite = isAuto ? autoWrite : Math.min(concurrency, effWriteCap);
 
+  let warningText = '';
+  if (!isAuto && concurrency > recWriteCap && !allowOverCap) {
+    warningText = `超过当前上限 ${recWriteCap} 流，运行时将截断至 ${recWriteCap} 流；如需超配请展开「高级上限」启用「允许超过推荐上限」`;
+  } else if (!isAuto && concurrency > hardWriteCap) {
+    warningText = `超过硬上限 ${hardWriteCap} 流，运行时将截断至 ${hardWriteCap} 流`;
+  } else if (allowOverCap || (!isAuto && concurrency > recWriteCap)) {
+    warningText = `高于推荐上限 ${recWriteCap} 流易触发共享盘写锁冲突或退避`;
+  }
+
   return (
     <FormRow label={label} tip={tip}>
       <div className="space-y-2">
@@ -654,9 +663,9 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
           </div>
         )}
 
-        {(allowOverCap || concurrency > recWriteCap) && (
+        {warningText && (
           <div className="text-xs text-amber-600 dark:text-amber-400">
-            高于推荐上限 {recWriteCap} 流易触发共享盘写锁冲突或退避
+            {warningText}
           </div>
         )}
 
