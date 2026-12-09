@@ -3,10 +3,31 @@ import type { RealtimeLogEvent } from '../types';
 
 const MAX_LOG_ENTRIES = 500;
 
-let logsSnapshot: RealtimeLogEvent[] = [];
+export interface DisplayLogEvent extends RealtimeLogEvent {
+  formattedTime: string;
+}
+
+export function formatLogTimestamp(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function toDisplayLogEvent(entry: RealtimeLogEvent): DisplayLogEvent {
+  return {
+    ...entry,
+    formattedTime: formatLogTimestamp(entry.timestamp),
+  };
+}
+
+let logsSnapshot: DisplayLogEvent[] = [];
+let arrivalCountSnapshot = 0;
 let connectedSnapshot = false;
 let activeEventSource: EventSource | null = null;
 let activeUrl: string | null = null;
+let pendingLogs: DisplayLogEvent[] = [];
+let pendingRafId: number | null = null;
 
 const logListeners = new Set<() => void>();
 const connectedListeners = new Set<() => void>();
@@ -29,25 +50,58 @@ function setConnected(next: boolean) {
   notifyConnectedListeners();
 }
 
-function appendLog(entry: RealtimeLogEvent) {
-  logsSnapshot = [...logsSnapshot.slice(-(MAX_LOG_ENTRIES - 1)), entry];
+function cancelPendingFlush() {
+  if (pendingRafId !== null) {
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingRafId);
+    }
+    pendingRafId = null;
+  }
+  pendingLogs = [];
+}
+
+function flushPendingLogs() {
+  pendingRafId = null;
+  if (pendingLogs.length === 0) return;
+  const batch = pendingLogs;
+  pendingLogs = [];
+  arrivalCountSnapshot += batch.length;
+  const combined = logsSnapshot.concat(batch);
+  logsSnapshot =
+    combined.length > MAX_LOG_ENTRIES
+      ? combined.slice(-MAX_LOG_ENTRIES)
+      : combined;
   notifyLogListeners();
 }
 
+function appendLog(entry: RealtimeLogEvent) {
+  pendingLogs.push(toDisplayLogEvent(entry));
+  if (typeof requestAnimationFrame !== 'function') {
+    flushPendingLogs();
+    return;
+  }
+  if (pendingRafId === null) {
+    pendingRafId = requestAnimationFrame(flushPendingLogs);
+  }
+}
+
 export function seedSseLogs(initialLogs: RealtimeLogEvent[]) {
-  if (logsSnapshot.length > 0 || initialLogs.length === 0) return;
-  logsSnapshot = initialLogs.slice(-MAX_LOG_ENTRIES);
+  if (logsSnapshot.length > 0 || pendingLogs.length > 0 || initialLogs.length === 0) return;
+  logsSnapshot = initialLogs.slice(-MAX_LOG_ENTRIES).map(toDisplayLogEvent);
   notifyLogListeners();
 }
 
 export function clearSseLogs() {
-  if (logsSnapshot.length === 0) return;
+  const hadPending = pendingLogs.length > 0 || pendingRafId !== null;
+  cancelPendingFlush();
+  if (logsSnapshot.length === 0 && !hadPending) return;
   logsSnapshot = [];
   notifyLogListeners();
 }
 
 export function syncSseConnection(enabled: boolean) {
   if (!enabled) {
+    cancelPendingFlush();
     if (activeEventSource) {
       activeEventSource.close();
       activeEventSource = null;
@@ -101,8 +155,16 @@ function subscribeLogs(listener: () => void) {
   };
 }
 
-function getLogsSnapshot(): RealtimeLogEvent[] {
+function getLogsSnapshot(): DisplayLogEvent[] {
   return logsSnapshot;
+}
+
+export function getSseLogArrivalCount(): number {
+  return arrivalCountSnapshot;
+}
+
+function getArrivalCountSnapshot(): number {
+  return arrivalCountSnapshot;
 }
 
 function subscribeConnected(listener: () => void) {
@@ -116,8 +178,16 @@ function getConnectedSnapshot(): boolean {
   return connectedSnapshot;
 }
 
-export function useSseLogs(): RealtimeLogEvent[] {
+export function useSseLogs(): DisplayLogEvent[] {
   return useSyncExternalStore(subscribeLogs, getLogsSnapshot, getLogsSnapshot);
+}
+
+export function useSseLogArrivalCount(): number {
+  return useSyncExternalStore(
+    subscribeLogs,
+    getArrivalCountSnapshot,
+    getArrivalCountSnapshot
+  );
 }
 
 export function useSseConnected(): boolean {

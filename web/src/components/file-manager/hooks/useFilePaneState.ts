@@ -353,6 +353,20 @@ export function useFilePaneState(props: FilePaneProps) {
     });
   }, [globalResults, listing, searchMode, searchInput, kindFilter, sortKey, sortAsc]);
 
+  const entryCounts = useMemo(() => {
+    let folders = 0;
+    let files = 0;
+    for (const entry of displayedEntries) {
+      if (entry.is_dir) folders += 1;
+      else files += 1;
+    }
+    return {
+      total: displayedEntries.length,
+      folders,
+      files,
+    };
+  }, [displayedEntries]);
+
   const selectedItems = useMemo(
     () => displayedEntries.filter((e) => selectedIds.has(e.id)),
     [displayedEntries, selectedIds]
@@ -690,6 +704,7 @@ export function useFilePaneState(props: FilePaneProps) {
     refreshCurrent,
     handleGlobalSearch,
     displayedEntries,
+    entryCounts,
     selectedItems,
     readOnly,
     isGdrive,

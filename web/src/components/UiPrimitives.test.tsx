@@ -3,7 +3,15 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { Panel, SearchField, SecretInput, Switch, TabPanel, UnderlineTabs } from './UiPrimitives';
+import {
+  Panel,
+  SearchField,
+  SecretInput,
+  Switch,
+  TabPanel,
+  Toolbar,
+  UnderlineTabs,
+} from './UiPrimitives';
 
 function ControlledTabsHarness() {
   const [active, setActive] = useState<'one' | 'two' | 'three'>('one');
@@ -137,6 +145,41 @@ describe('UiPrimitives ARIA semantics', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('renders Toolbar title and count props cleanly when supplied and omits them when absent', async () => {
+    const { container, rerender } = render(
+      <main>
+        <h1>系统页面</h1>
+        <Toolbar
+          title="运行日志"
+          count={128}
+          left={<button type="button">筛选</button>}
+          right={<button type="button">导出</button>}
+        />
+      </main>
+    );
+
+    expect(screen.getByRole('heading', { level: 2, name: '运行日志' })).toBeInTheDocument();
+    expect(screen.getByText('128 条')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '筛选' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '导出' })).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <main>
+        <h1>系统页面</h1>
+        <Toolbar left={<span>仅左侧内容</span>} />
+      </main>
+    );
+
+    expect(screen.queryByRole('heading', { level: 2 })).not.toBeInTheDocument();
+    expect(screen.queryByText(/条$/)).not.toBeInTheDocument();
+    expect(screen.getByText('仅左侧内容')).toBeInTheDocument();
   });
 });
 
