@@ -31,7 +31,7 @@ import {
 import { DriveJobClock } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
 
-export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
+export function DrivesListTab({ ctrl }: { ctrl: DriveTreeController }) {
   const confirmDialog = useConfirm();
   const {
     drives,
@@ -39,7 +39,8 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
     pools,
     jobsFetchedAt,
     onRefreshAll,
-    onTriggerJobPoll,
+    triggerJobPoll,
+    scheduleJobPoll,
     notify,
     setSubTab,
     pendingJobs,
@@ -447,7 +448,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                     ...prev,
                                     [d.drive_id]: { label: '增量同步', startedAt: Date.now() },
                                   }));
-                                  setTimeout(onTriggerJobPoll, 150);
+                                  scheduleJobPoll(150);
                                   try {
                                     const res = await api.runDriveIncremental(d.drive_id, false);
                                     notify('success', `增量完成，触发 ${res.length} 个任务`);
@@ -460,7 +461,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                       delete next[d.drive_id];
                                       return next;
                                     });
-                                    onTriggerJobPoll();
+                                    triggerJobPoll();
                                   }
                                 }}
                                 className={btnGhostCls}
@@ -525,8 +526,7 @@ export function DriveTableSection({ ctrl }: { ctrl: DriveTreeController }) {
                                     try {
                                       const res = await api.pullTree(d.drive_id);
                                       notify('info', res.message);
-                                      setTimeout(onTriggerJobPoll, 150);
-                                      setTimeout(onTriggerJobPoll, 800);
+                                      scheduleJobPoll(150, 800);
                                     } catch (e: any) {
                                       setPendingJobs((prev) => {
                                         const next = { ...prev };

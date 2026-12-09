@@ -5,8 +5,10 @@ mod filemanager;
 mod gdrive;
 mod integrations;
 mod metadata;
+mod metrics;
 mod models;
 mod outbound;
+mod sa_provision;
 mod strm;
 mod workflow;
 
@@ -15,6 +17,7 @@ use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
+use crate::metrics::MetricsRuntimeOverrides;
 use crate::models::{DriveRecord, SyncTriggerMode};
 use anyhow::Result;
 use clap::Parser;
@@ -48,6 +51,18 @@ struct CliArgs {
     #[arg(long, env = "STRMFLOW_LOG_LEVEL", default_value = "info")]
     log_level: String,
 
+    /// Enable or disable the Prometheus `/metrics` endpoint (overrides ServerConfig)
+    #[arg(long, env = "STRMFLOW_METRICS_ENABLED")]
+    metrics_enabled: Option<bool>,
+
+    /// Dedicated bearer token required to scrape `/metrics` (overrides ServerConfig; falls back to auth.api_token when auth is enabled)
+    #[arg(long, env = "STRMFLOW_METRICS_TOKEN")]
+    metrics_token: Option<String>,
+
+    /// Restrict `/metrics` scrapes to loopback peer addresses only (defaults to true in ServerConfig)
+    #[arg(long, env = "STRMFLOW_METRICS_LOOPBACK_ONLY")]
+    metrics_loopback_only: Option<bool>,
+
     /// Comma-separated base directories allowed to be added as local file manager roots
     #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
     allowed_local_roots: Vec<PathBuf>,
@@ -62,6 +77,8 @@ async fn main() -> Result<()> {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&args.log_level)),
         )
         .init();
+
+    let metrics_handle = crate::metrics::install_prometheus_recorder()?;
 
     std::fs::create_dir_all(&args.data_dir)?;
     let import_root = std::fs::canonicalize(&args.data_dir)?;
@@ -86,6 +103,12 @@ async fn main() -> Result<()> {
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        metrics_handle,
+        metrics_overrides: MetricsRuntimeOverrides {
+            enabled: args.metrics_enabled,
+            token: args.metrics_token,
+            loopback_only: args.metrics_loopback_only,
+        },
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
@@ -106,9 +129,12 @@ async fn main() -> Result<()> {
     );
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     coord.shutdown_log_writer().await;
     Ok(())
 }
