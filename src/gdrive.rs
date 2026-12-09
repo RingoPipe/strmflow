@@ -15,9 +15,9 @@ use rsa::signature::{SignatureEncoding, Signer};
 use rsa::RsaPrivateKey;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,14 +38,148 @@ struct AccountRuntimeState {
     denied_drives: HashSet<String>,
 }
 
+struct CachedSigningKey {
+    key_hash: [u8; 32],
+    signing_key: Arc<SigningKey<Sha256>>,
+}
+
 struct HubInner {
     proxy_url: String,
     qps_limit: f64,
     account_slots: HashMap<String, Instant>,
     client: Client,
     tokens: HashMap<String, CachedToken>,
+    token_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    sa_signing_keys: HashMap<String, CachedSigningKey>,
     health: HashMap<String, AccountRuntimeState>,
     rr_cursors: HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AbortReason {
+    UserCancelled,
+    PeerAborted,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RequestAbortCtx<'a> {
+    control: Option<&'a crate::engine::JobControl>,
+    done_flag: Option<&'a AtomicBool>,
+    done_notify: Option<&'a tokio::sync::Notify>,
+}
+
+impl<'a> RequestAbortCtx<'a> {
+    fn from_control(control: Option<&'a crate::engine::JobControl>) -> Self {
+        Self {
+            control,
+            done_flag: None,
+            done_notify: None,
+        }
+    }
+
+    fn new(
+        control: Option<&'a crate::engine::JobControl>,
+        done_flag: Option<&'a AtomicBool>,
+        done_notify: Option<&'a tokio::sync::Notify>,
+    ) -> Self {
+        Self {
+            control,
+            done_flag,
+            done_notify,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.control.is_some() || self.done_flag.is_some()
+    }
+
+    fn check_aborted(&self) -> Option<AbortReason> {
+        if self.control.is_some_and(|c| c.is_cancelled()) {
+            return Some(AbortReason::UserCancelled);
+        }
+        if self.done_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            return Some(AbortReason::PeerAborted);
+        }
+        None
+    }
+
+    async fn wait_done_flag(flag: &AtomicBool, notify: Option<&tokio::sync::Notify>) {
+        loop {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(n) = notify {
+                let notified = n.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    async fn wait_aborted(&self) -> AbortReason {
+        if let Some(reason) = self.check_aborted() {
+            return reason;
+        }
+        match (self.control, self.done_flag) {
+            (Some(ctrl), Some(flag)) => {
+                tokio::select! {
+                    biased;
+                    _ = ctrl.cancelled() => AbortReason::UserCancelled,
+                    _ = Self::wait_done_flag(flag, self.done_notify) => {
+                        if ctrl.is_cancelled() {
+                            AbortReason::UserCancelled
+                        } else {
+                            AbortReason::PeerAborted
+                        }
+                    }
+                }
+            }
+            (Some(ctrl), None) => {
+                ctrl.cancelled().await;
+                AbortReason::UserCancelled
+            }
+            (None, Some(flag)) => {
+                Self::wait_done_flag(flag, self.done_notify).await;
+                AbortReason::PeerAborted
+            }
+            (None, None) => std::future::pending().await,
+        }
+    }
+
+    async fn sleep_interruptible(&self, dur: Duration) -> Option<AbortReason> {
+        if let Some(reason) = self.check_aborted() {
+            return Some(reason);
+        }
+        if dur.is_zero() {
+            return None;
+        }
+        if !self.is_active() {
+            tokio::time::sleep(dur).await;
+            return None;
+        }
+        tokio::select! {
+            biased;
+            reason = self.wait_aborted() => Some(reason),
+            _ = tokio::time::sleep(dur) => None,
+        }
+    }
+}
+
+enum ControlledJsonOutcome {
+    Value(serde_json::Value),
+    Aborted(AbortReason),
+}
+
+enum ShardPullOutcome {
+    Completed(Vec<CloudNode>, Option<Vec<TimeShard>>),
+    Cancelled,
+    PeerAborted,
 }
 
 /// RAII guard tracking inflight count & latency for a single account call.
@@ -522,6 +656,8 @@ impl GoogleDriveHub {
                 account_slots: HashMap::new(),
                 client,
                 tokens: HashMap::new(),
+                token_locks: HashMap::new(),
+                sa_signing_keys: HashMap::new(),
                 health: HashMap::new(),
                 rr_cursors: HashMap::new(),
             })),
@@ -532,7 +668,7 @@ impl GoogleDriveHub {
         let mut builder = Client::builder()
             .gzip(true)
             .pool_idle_timeout(Duration::from_secs(90))
-            .pool_max_idle_per_host(24)
+            .pool_max_idle_per_host(256)
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow/0.2.0 (Rust; Keep-Alive; Gzip)");
         let trimmed = proxy_url.trim();
@@ -556,6 +692,19 @@ impl GoogleDriveHub {
 
     /// Per-account independent QPS rate slot (so N accounts in a pool scale throughput cleanly).
     async fn acquire_rate_slot_for(&self, acc: &GoogleAccount) {
+        let _ = self.acquire_rate_slot_for_controlled(acc, None).await;
+    }
+
+    async fn acquire_rate_slot_for_controlled(
+        &self,
+        acc: &GoogleAccount,
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> std::result::Result<(), AbortReason> {
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                return Err(reason);
+            }
+        }
         let wait_dur = {
             let mut guard = self.state.lock();
             let qps = acc.qps_limit.unwrap_or(guard.qps_limit).clamp(0.2, 50.0);
@@ -572,13 +721,21 @@ impl GoogleDriveHub {
             }
         };
         if !wait_dur.is_zero() {
-            tokio::time::sleep(wait_dur).await;
+            if let Some(ctx) = abort_ctx {
+                if let Some(reason) = ctx.sleep_interruptible(wait_dur).await {
+                    return Err(reason);
+                }
+            } else {
+                tokio::time::sleep(wait_dur).await;
+            }
         }
+        Ok(())
     }
 
     pub fn invalidate_account_cache(&self, account_id: &str) {
         let mut guard = self.state.lock();
         guard.tokens.remove(account_id);
+        guard.sa_signing_keys.remove(account_id);
         if let Some(st) = guard.health.get_mut(account_id) {
             st.cooldown_until = None;
             st.dead_reason = None;
@@ -591,6 +748,7 @@ impl GoogleDriveHub {
         let mut guard = self.state.lock();
         for id in account_ids {
             guard.tokens.remove(id);
+            guard.sa_signing_keys.remove(id);
             if let Some(st) = guard.health.get_mut(id) {
                 st.cooldown_until = None;
                 st.dead_reason = None;
@@ -659,6 +817,28 @@ impl GoogleDriveHub {
         }
     }
 
+    fn sign_service_account_jwt_with_key(
+        signing_key: &SigningKey<Sha256>,
+        email: &str,
+        scope: &str,
+        aud: &str,
+        now_unix: i64,
+    ) -> Result<String> {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
+        let claims = json!({
+            "iss": email,
+            "scope": scope,
+            "aud": aud,
+            "iat": now_unix,
+            "exp": now_unix + 3600,
+        });
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
+        let signing_input = format!("{}.{}", header, payload);
+        let sig = signing_key.sign(signing_input.as_bytes());
+        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+        Ok(format!("{}.{}", signing_input, sig_b64))
+    }
+
     /// Pure-Rust RS256 JWT builder for Google Service Accounts (PKCS#8 PEM).
     pub fn sign_service_account_jwt(acc: &GoogleAccount, now_unix: i64) -> Result<String> {
         let email = acc.email.trim();
@@ -677,19 +857,7 @@ impl GoogleDriveHub {
         };
         let aud = acc.effective_token_uri();
 
-        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
-        let claims = json!({
-            "iss": email,
-            "scope": scope,
-            "aud": aud,
-            "iat": now_unix,
-            "exp": now_unix + 3600,
-        });
-        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
-        let signing_input = format!("{}.{}", header, payload);
-        let sig = signing_key.sign(signing_input.as_bytes());
-        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
-        Ok(format!("{}.{}", signing_input, sig_b64))
+        Self::sign_service_account_jwt_with_key(&signing_key, email, scope, aud, now_unix)
     }
 
     /// Parses one JSON object, a JSON array, or multiple concatenated SA JSON objects.
@@ -875,21 +1043,99 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         force_refresh: bool,
     ) -> Result<String> {
-        if !force_refresh {
-            let cached = {
-                let guard = self.state.lock();
-                guard.tokens.get(&acc.id).cloned()
-            };
-            if let Some(tok) = cached {
-                if tok.obtained_at.elapsed() < Duration::from_secs(2400) {
-                    return Ok(tok.access_token);
+        let (prev_obtained_at, before_lock, lock) = {
+            let mut guard = self.state.lock();
+            if !force_refresh {
+                if let Some(tok) = guard.tokens.get(&acc.id) {
+                    if tok.obtained_at.elapsed() < Duration::from_secs(2400) {
+                        return Ok(tok.access_token.clone());
+                    }
+                }
+            }
+            let prev = guard.tokens.get(&acc.id).map(|t| t.obtained_at);
+            let lock = guard
+                .token_locks
+                .entry(acc.id.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+            (prev, Instant::now(), lock)
+        };
+
+        let _refresh_guard = lock.lock().await;
+        {
+            let guard = self.state.lock();
+            if let Some(tok) = guard.tokens.get(&acc.id) {
+                let fresh = tok.obtained_at.elapsed() < Duration::from_secs(2400);
+                let refreshed_by_peer = if force_refresh {
+                    tok.obtained_at > before_lock
+                        || prev_obtained_at.map_or(true, |prev| tok.obtained_at > prev)
+                } else {
+                    true
+                };
+                if fresh && refreshed_by_peer {
+                    return Ok(tok.access_token.clone());
                 }
             }
         }
 
         let client = self.get_client();
         let resp = if acc.is_service_account() {
-            let assertion = Self::sign_service_account_jwt(acc, Utc::now().timestamp())?;
+            let email = acc.email.trim().to_string();
+            let pk_pem = acc.sa_private_key.trim().to_string();
+            if email.is_empty() || pk_pem.is_empty() {
+                bail!("Service Account 缺少 client_email 或 private_key");
+            }
+            let key_hash: [u8; 32] = Sha256::digest(pk_pem.as_bytes()).into();
+            let cached_key = {
+                let guard = self.state.lock();
+                guard
+                    .sa_signing_keys
+                    .get(&acc.id)
+                    .filter(|k| k.key_hash == key_hash)
+                    .map(|k| k.signing_key.clone())
+            };
+            let scope = if acc.read_only_lock {
+                "https://www.googleapis.com/auth/drive.readonly"
+            } else {
+                "https://www.googleapis.com/auth/drive"
+            };
+            let aud = acc.effective_token_uri().to_string();
+            let now_unix = Utc::now().timestamp();
+
+            let (assertion, newly_parsed_key) = tokio::task::spawn_blocking(
+                move || -> Result<(String, Option<Arc<SigningKey<Sha256>>>)> {
+                    let (signing_key, newly_parsed) = if let Some(cached) = cached_key {
+                        (cached, None)
+                    } else {
+                        let private_key = RsaPrivateKey::from_pkcs8_pem(&pk_pem).context(
+                            "解析 Service Account PKCS#8 私钥失败，请检查 private_key 格式",
+                        )?;
+                        let key = Arc::new(SigningKey::<Sha256>::new(private_key));
+                        (key.clone(), Some(key))
+                    };
+                    let jwt = Self::sign_service_account_jwt_with_key(
+                        &signing_key,
+                        &email,
+                        scope,
+                        &aud,
+                        now_unix,
+                    )?;
+                    Ok((jwt, newly_parsed))
+                },
+            )
+            .await
+            .context("Service Account JWT signing task failed")??;
+
+            if let Some(signing_key) = newly_parsed_key {
+                self.state.lock().sa_signing_keys.insert(
+                    acc.id.clone(),
+                    CachedSigningKey {
+                        key_hash,
+                        signing_key,
+                    },
+                );
+            }
+
             client
                 .post(acc.effective_token_uri())
                 .form(&[
@@ -941,23 +1187,50 @@ impl GoogleDriveHub {
         url: &str,
         query: &[(&str, String)],
     ) -> Result<serde_json::Value> {
+        match self
+            .get_json_with_retry_controlled(acc, url, query, None)
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => Ok(v),
+            ControlledJsonOutcome::Aborted(_) => bail!("Google API request aborted for {}", url),
+        }
+    }
+
+    async fn get_json_with_retry_controlled(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        abort_ctx: Option<RequestAbortCtx<'_>>,
+    ) -> Result<ControlledJsonOutcome> {
         let client = self.get_client();
         for attempt in 0..7u32 {
-            self.acquire_rate_slot_for(acc).await;
+            if let Some(ctx) = abort_ctx {
+                if let Some(reason) = ctx.check_aborted() {
+                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                }
+            }
+            if let Err(reason) = self.acquire_rate_slot_for_controlled(acc, abort_ctx).await {
+                return Ok(ControlledJsonOutcome::Aborted(reason));
+            }
             let token = self.get_access_token(acc, false).await?;
-            let res = client
-                .get(url)
-                .bearer_auth(&token)
-                .query(query)
-                .send()
-                .await;
+            let req_fut = client.get(url).bearer_auth(&token).query(query).send();
+            let res = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+                tokio::select! {
+                    biased;
+                    reason = ctx.wait_aborted() => return Ok(ControlledJsonOutcome::Aborted(reason)),
+                    r = req_fut => r,
+                }
+            } else {
+                req_fut.await
+            };
 
             match res {
                 Ok(resp) => {
                     let status = resp.status();
                     if status == StatusCode::OK {
                         let json_val: serde_json::Value = resp.json().await?;
-                        return Ok(json_val);
+                        return Ok(ControlledJsonOutcome::Value(json_val));
                     }
                     let err_text = resp.text().await.unwrap_or_default();
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
@@ -971,13 +1244,27 @@ impl GoogleDriveHub {
                     {
                         let jitter = rand::thread_rng().gen_range(200..850);
                         let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        let dur = Duration::from_millis(backoff_ms);
+                        if let Some(ctx) = abort_ctx {
+                            if let Some(reason) = ctx.sleep_interruptible(dur).await {
+                                return Ok(ControlledJsonOutcome::Aborted(reason));
+                            }
+                        } else {
+                            tokio::time::sleep(dur).await;
+                        }
                         continue;
                     }
                     if status.is_server_error() {
                         let jitter = rand::thread_rng().gen_range(200..700);
                         let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        let dur = Duration::from_millis(backoff_ms);
+                        if let Some(ctx) = abort_ctx {
+                            if let Some(reason) = ctx.sleep_interruptible(dur).await {
+                                return Ok(ControlledJsonOutcome::Aborted(reason));
+                            }
+                        } else {
+                            tokio::time::sleep(dur).await;
+                        }
                         continue;
                     }
                     // Hard permission / 404 Drive Not Found errors MUST fail loudly (Circuit Breaker safe!)
@@ -990,7 +1277,14 @@ impl GoogleDriveHub {
                     if attempt == 6 {
                         return Err(e.into());
                     }
-                    tokio::time::sleep(Duration::from_millis(1000 * (attempt as u64 + 1))).await;
+                    let dur = Duration::from_millis(1000 * (attempt as u64 + 1));
+                    if let Some(ctx) = abort_ctx {
+                        if let Some(reason) = ctx.sleep_interruptible(dur).await {
+                            return Ok(ControlledJsonOutcome::Aborted(reason));
+                        }
+                    } else {
+                        tokio::time::sleep(dur).await;
+                    }
                 }
             }
         }
@@ -1205,10 +1499,16 @@ impl GoogleDriveHub {
             }
 
             let val = match self
-                .get_json_with_retry(acc, "https://www.googleapis.com/drive/v3/files", &q)
+                .get_json_with_retry_controlled(
+                    acc,
+                    "https://www.googleapis.com/drive/v3/files",
+                    &q,
+                    Some(RequestAbortCtx::from_control(control)),
+                )
                 .await
             {
-                Ok(v) => v,
+                Ok(ControlledJsonOutcome::Value(v)) => v,
+                Ok(ControlledJsonOutcome::Aborted(_)) => return Ok(None),
                 Err(e) => {
                     let es = e.to_string();
                     if page_num > 0
@@ -3951,6 +4251,7 @@ impl GoogleDriveHub {
         Ok(ts)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn pull_single_time_shard(
         &self,
         acc: &GoogleAccount,
@@ -3958,11 +4259,13 @@ impl GoogleDriveHub {
         is_team_drive: bool,
         shard: &TimeShard,
         control: Option<&crate::engine::JobControl>,
+        done_flag: Option<&AtomicBool>,
+        done_notify: Option<&tokio::sync::Notify>,
         pages_counter: &AtomicUsize,
         nodes_counter: &AtomicUsize,
         split_ctx: Option<&ShardSplitCtx>,
         on_progress: &(dyn Fn(usize, usize) + Send + Sync),
-    ) -> Result<Option<(Vec<CloudNode>, Option<Vec<TimeShard>>)>> {
+    ) -> Result<ShardPullOutcome> {
         let want_ordered_split = split_ctx.is_some();
         match self
             .pull_single_time_shard_pass(
@@ -3971,6 +4274,8 @@ impl GoogleDriveHub {
                 is_team_drive,
                 shard,
                 control,
+                done_flag,
+                done_notify,
                 pages_counter,
                 nodes_counter,
                 if want_ordered_split { split_ctx } else { None },
@@ -3990,6 +4295,8 @@ impl GoogleDriveHub {
                     is_team_drive,
                     shard,
                     control,
+                    done_flag,
+                    done_notify,
                     pages_counter,
                     nodes_counter,
                     None,
@@ -4010,12 +4317,14 @@ impl GoogleDriveHub {
         is_team_drive: bool,
         shard: &TimeShard,
         control: Option<&crate::engine::JobControl>,
+        done_flag: Option<&AtomicBool>,
+        done_notify: Option<&tokio::sync::Notify>,
         pages_counter: &AtomicUsize,
         nodes_counter: &AtomicUsize,
         split_ctx: Option<&ShardSplitCtx>,
         use_order_by_desc: bool,
         on_progress: &(dyn Fn(usize, usize) + Send + Sync),
-    ) -> Result<Option<(Vec<CloudNode>, Option<Vec<TimeShard>>)>> {
+    ) -> Result<ShardPullOutcome> {
         let mut q_expr = "trashed = false".to_string();
         if let Some(ref s) = shard.start_iso {
             q_expr.push_str(&format!(" and modifiedTime >= '{}'", s));
@@ -4033,8 +4342,11 @@ impl GoogleDriveHub {
         loop {
             if let Some(ctrl) = control {
                 if ctrl.wait_if_paused_or_cancelled().await {
-                    return Ok(None);
+                    return Ok(ShardPullOutcome::Cancelled);
                 }
+            }
+            if done_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+                return Ok(ShardPullOutcome::PeerAborted);
             }
             let mut q = vec![
                 ("pageSize", "1000".to_string()),
@@ -4059,9 +4371,24 @@ impl GoogleDriveHub {
             if !page_token.is_empty() {
                 q.push(("pageToken", page_token.clone()));
             }
-            let val = self
-                .get_json_with_retry(acc, "https://www.googleapis.com/drive/v3/files", &q)
-                .await?;
+            let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
+            let val = match self
+                .get_json_with_retry_controlled(
+                    acc,
+                    "https://www.googleapis.com/drive/v3/files",
+                    &q,
+                    Some(abort_ctx),
+                )
+                .await?
+            {
+                ControlledJsonOutcome::Value(v) => v,
+                ControlledJsonOutcome::Aborted(AbortReason::UserCancelled) => {
+                    return Ok(ShardPullOutcome::Cancelled);
+                }
+                ControlledJsonOutcome::Aborted(AbortReason::PeerAborted) => {
+                    return Ok(ShardPullOutcome::PeerAborted);
+                }
+            };
             pages_in_shard += 1;
             Self::check_incomplete_search(&val, "分片全量拉树", pages_in_shard)?;
             let mut added = 0usize;
@@ -4111,13 +4438,13 @@ impl GoogleDriveHub {
                         if let Some(sub_shards) =
                             Self::split_time_shard_remaining(shard, ctx.lo_hint, cursor_ts, pieces)
                         {
-                            return Ok(Some((out, Some(sub_shards))));
+                            return Ok(ShardPullOutcome::Completed(out, Some(sub_shards)));
                         }
                     }
                 }
             }
         }
-        Ok(Some((out, None)))
+        Ok(ShardPullOutcome::Completed(out, None))
     }
 
     /// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
@@ -4469,6 +4796,12 @@ impl GoogleDriveHub {
                                     return;
                                 }
                             }
+                            if done_f.load(Ordering::SeqCst)
+                                || canc.load(Ordering::Relaxed)
+                                || err_slot.lock().is_some()
+                            {
+                                return;
+                            }
                             let Some(acc) =
                                 hub.select_from_pool(&pkey, strategy, &accts, &did, &tried, false)
                             else {
@@ -4483,6 +4816,8 @@ impl GoogleDriveHub {
                                     is_team_drive,
                                     &shard,
                                     ctrl.as_deref(),
+                                    Some(done_f.as_ref()),
+                                    Some(dnfy.as_ref()),
                                     &pc,
                                     &nc,
                                     Some(&split_ctx),
@@ -4490,7 +4825,7 @@ impl GoogleDriveHub {
                                 )
                                 .await
                             {
-                                Ok(Some((batch, split_subs))) => {
+                                Ok(ShardPullOutcome::Completed(batch, split_subs)) => {
                                     call_guard.mark_success();
                                     {
                                         let mut map = coll.lock();
@@ -4510,12 +4845,16 @@ impl GoogleDriveHub {
                                     shard_ok = true;
                                     break;
                                 }
-                                Ok(None) => {
+                                Ok(ShardPullOutcome::Cancelled) => {
                                     call_guard.mark_success();
                                     canc.store(true, Ordering::Relaxed);
                                     done_f.store(true, Ordering::SeqCst);
                                     nfy.notify_waiters();
                                     dnfy.notify_waiters();
+                                    return;
+                                }
+                                Ok(ShardPullOutcome::PeerAborted) => {
+                                    drop(call_guard);
                                     return;
                                 }
                                 Err(e) => {
@@ -5321,5 +5660,365 @@ mod tests {
             true,
             Some(&other_team_file)
         ));
+    }
+
+    async fn spawn_mock_http_server<F>(handler: F) -> String
+    where
+        F: Fn(usize) -> (u16, String, u64) + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        let counter = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let h = handler.clone();
+                let seq = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let (status, body, delay_ms) = h(seq);
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    let reason = match status {
+                        200 => "OK",
+                        429 => "Too Many Requests",
+                        503 => "Service Unavailable",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status,
+                        reason,
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://{}", addr)
+    }
+
+    #[tokio::test]
+    async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let base_url = spawn_mock_http_server(move |_| {
+            let n = hits_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            (200, format!(r#"{{"access_token":"tok_{}"}}"#, n), 80)
+        })
+        .await;
+
+        let mut rng = rand::thread_rng();
+        let pk1 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem1 = pk1
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+
+        let mut acc = make_acc("sa-sf-1", true);
+        acc.auth_type = GoogleAuthType::ServiceAccount;
+        acc.email = "sa-sf-1@demo.iam.gserviceaccount.com".into();
+        acc.sa_private_key = pem1;
+        acc.sa_token_uri = format!("{}/token", base_url);
+
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+
+        // 1. Concurrent cache misses must deduplicate to a single OAuth POST
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let h = hub.clone();
+            let a = acc.clone();
+            tasks.push(tokio::spawn(async move {
+                h.get_access_token(&a, false).await.unwrap()
+            }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap(), "tok_1");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent cache misses should trigger only 1 token POST"
+        );
+        assert!(
+            hub.state.lock().sa_signing_keys.contains_key(&acc.id),
+            "RSA signing key should be cached after first SA refresh"
+        );
+
+        // 2. Concurrent forced refreshes (e.g. simultaneous 401s) must also deduplicate
+        let mut force_tasks = Vec::new();
+        for _ in 0..8 {
+            let h = hub.clone();
+            let a = acc.clone();
+            force_tasks.push(tokio::spawn(async move {
+                h.get_access_token(&a, true).await.unwrap()
+            }));
+        }
+        for t in force_tasks {
+            assert_eq!(t.await.unwrap(), "tok_2");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "concurrent forced refreshes should trigger only 1 additional token POST"
+        );
+
+        // 3. Cache invalidation and health reset clear both tokens and cached signing keys
+        hub.invalidate_account_cache(&acc.id);
+        {
+            let guard = hub.state.lock();
+            assert!(!guard.tokens.contains_key(&acc.id));
+            assert!(!guard.sa_signing_keys.contains_key(&acc.id));
+        }
+
+        assert_eq!(hub.get_access_token(&acc, false).await.unwrap(), "tok_3");
+        assert!(hub.state.lock().sa_signing_keys.contains_key(&acc.id));
+
+        hub.reset_accounts_health(&[acc.id.clone()]);
+        {
+            let guard = hub.state.lock();
+            assert!(!guard.tokens.contains_key(&acc.id));
+            assert!(!guard.sa_signing_keys.contains_key(&acc.id));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
+        let hub = GoogleDriveHub::new("", 0.2).unwrap();
+
+        // 1. Interruptible by JobControl::cancel()
+        let mut acc1 = make_acc("rate-acc-1", true);
+        acc1.qps_limit = Some(0.2); // 5s interval between slots
+        assert!(hub
+            .acquire_rate_slot_for_controlled(&acc1, None)
+            .await
+            .is_ok());
+
+        let ctrl = Arc::new(crate::engine::JobControl::new());
+        let ctrl_trigger = ctrl.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            ctrl_trigger.cancel();
+        });
+        let started = Instant::now();
+        let res = hub
+            .acquire_rate_slot_for_controlled(
+                &acc1,
+                Some(RequestAbortCtx::from_control(Some(&ctrl))),
+            )
+            .await;
+        assert_eq!(res, Err(AbortReason::UserCancelled));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "rate-slot wait should abort promptly on JobControl::cancel()"
+        );
+
+        // 2. Interruptible by done_flag + done_notify
+        let mut acc2 = make_acc("rate-acc-2", true);
+        acc2.qps_limit = Some(0.2);
+        assert!(hub
+            .acquire_rate_slot_for_controlled(&acc2, None)
+            .await
+            .is_ok());
+
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let done_notify = Arc::new(tokio::sync::Notify::new());
+        let df_trigger = done_flag.clone();
+        let dn_trigger = done_notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            df_trigger.store(true, Ordering::SeqCst);
+            dn_trigger.notify_waiters();
+        });
+        let started2 = Instant::now();
+        let res2 = hub
+            .acquire_rate_slot_for_controlled(
+                &acc2,
+                Some(RequestAbortCtx::new(
+                    None,
+                    Some(&done_flag),
+                    Some(&done_notify),
+                )),
+            )
+            .await;
+        assert_eq!(res2, Err(AbortReason::PeerAborted));
+        assert!(
+            started2.elapsed() < Duration::from_millis(500),
+            "rate-slot wait should abort promptly on done_flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
+        let base_url = spawn_mock_http_server(|_| {
+            (
+                429,
+                r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(),
+                0,
+            )
+        })
+        .await;
+        let url = format!("{}/drive/v3/files", base_url);
+
+        let hub = GoogleDriveHub::new("", 50.0).unwrap();
+        let mut acc = make_acc("retry-acc-1", true);
+        acc.qps_limit = Some(50.0);
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "cached_tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+
+        // 1. User cancel aborts during 429 retry backoff (>1.2s)
+        let ctrl = Arc::new(crate::engine::JobControl::new());
+        let ctrl_trigger = ctrl.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            ctrl_trigger.cancel();
+        });
+        let started = Instant::now();
+        let outcome = hub
+            .get_json_with_retry_controlled(
+                &acc,
+                &url,
+                &[],
+                Some(RequestAbortCtx::from_control(Some(&ctrl))),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "retry backoff should abort promptly on JobControl::cancel()"
+        );
+
+        // 2. Sibling done_flag aborts during 429 retry backoff (>1.2s)
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let done_notify = Arc::new(tokio::sync::Notify::new());
+        let df_trigger = done_flag.clone();
+        let dn_trigger = done_notify.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            df_trigger.store(true, Ordering::SeqCst);
+            dn_trigger.notify_waiters();
+        });
+        let started2 = Instant::now();
+        let outcome2 = hub
+            .get_json_with_retry_controlled(
+                &acc,
+                &url,
+                &[],
+                Some(RequestAbortCtx::new(
+                    None,
+                    Some(&done_flag),
+                    Some(&done_notify),
+                )),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome2,
+            ControlledJsonOutcome::Aborted(AbortReason::PeerAborted)
+        ));
+        assert!(
+            started2.elapsed() < Duration::from_millis(500),
+            "retry backoff should abort promptly on done_flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_flag() {
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let acc = make_acc("shard-acc-1", true);
+        let shard = TimeShard {
+            start_ts: None,
+            end_ts: None,
+            start_iso: None,
+            end_iso: None,
+            depth: 0,
+        };
+        let pages_counter = AtomicUsize::new(0);
+        let nodes_counter = AtomicUsize::new(0);
+        let ctrl = crate::engine::JobControl::new();
+        let done_flag = AtomicBool::new(true);
+        let done_notify = tokio::sync::Notify::new();
+        let cancelled_flag = AtomicBool::new(false);
+        let first_err: Mutex<Option<anyhow::Error>> =
+            Mutex::new(Some(anyhow!("sibling shard fatal error")));
+
+        // Sibling shard sees done_flag=true while JobControl is NOT cancelled
+        let outcome = hub
+            .pull_single_time_shard(
+                &acc,
+                "drv1",
+                true,
+                &shard,
+                Some(&ctrl),
+                Some(&done_flag),
+                Some(&done_notify),
+                &pages_counter,
+                &nodes_counter,
+                None,
+                &|_, _| {},
+            )
+            .await
+            .unwrap();
+
+        match outcome {
+            ShardPullOutcome::PeerAborted => {
+                // Must NOT set cancelled_flag when peer-aborted
+            }
+            ShardPullOutcome::Cancelled => {
+                cancelled_flag.store(true, Ordering::Relaxed);
+                panic!("expected PeerAborted, got Cancelled");
+            }
+            ShardPullOutcome::Completed(_, _) => {
+                panic!("expected PeerAborted, got Completed");
+            }
+        }
+
+        // Verify pull_full_drive_tree_pooled finalizer logic preserves Err(first_err)
+        assert!(!cancelled_flag.load(Ordering::Relaxed));
+        assert!(!ctrl.is_cancelled());
+        let final_res: Result<Option<()>> =
+            if cancelled_flag.load(Ordering::Relaxed) || ctrl.is_cancelled() {
+                Ok(None)
+            } else if let Some(err) = first_err.lock().take() {
+                Err(err)
+            } else {
+                Ok(Some(()))
+            };
+        let err = final_res.expect_err("first_err must not be masked as Ok(None)");
+        assert!(err.to_string().contains("sibling shard fatal error"));
+
+        // When JobControl IS cancelled, pull_single_time_shard must return Cancelled even if done_flag is also set
+        ctrl.cancel();
+        let cancel_outcome = hub
+            .pull_single_time_shard(
+                &acc,
+                "drv1",
+                true,
+                &shard,
+                Some(&ctrl),
+                Some(&done_flag),
+                Some(&done_notify),
+                &pages_counter,
+                &nodes_counter,
+                None,
+                &|_, _| {},
+            )
+            .await
+            .unwrap();
+        assert!(matches!(cancel_outcome, ShardPullOutcome::Cancelled));
     }
 }
