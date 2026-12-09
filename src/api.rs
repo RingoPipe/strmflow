@@ -1205,28 +1205,12 @@ fn validate_safe_path_no_traversal(
     Ok(())
 }
 
-fn validate_confined_relative_subpath(field: &str, raw: &str) -> Result<(), String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+fn validate_strm_base_url_optional(field: &str, raw: &str) -> Result<(), String> {
+    if raw.trim().is_empty() {
         return Ok(());
     }
-    if trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+    if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
         return Err(format!("{} contains invalid control characters", field));
-    }
-    let normalized = trimmed.replace('\\', "/");
-    if normalized.starts_with('/') {
-        return Err(format!("{} must be a relative path", field));
-    }
-    for comp in Path::new(&normalized).components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                return Err(format!("{} must not contain '..' path traversal", field));
-            }
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                return Err(format!("{} must be a relative path", field));
-            }
-            _ => {}
-        }
     }
     Ok(())
 }
@@ -1250,11 +1234,21 @@ fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     if cfg.server.fallback_poll_minutes > 43_200 {
         return Err("server.fallback_poll_minutes must be <= 43200".to_string());
     }
-    if cfg.logging.log_max_size_mb == 0 || cfg.logging.log_max_size_mb > 10_240 {
-        return Err("logging.log_max_size_mb must be between 1 and 10240".to_string());
+    if cfg.logging.log_max_size_mb > 10_240
+        || (cfg.logging.log_save_enabled && cfg.logging.log_max_size_mb == 0)
+    {
+        return Err(
+            "logging.log_max_size_mb must be between 1 and 10240 when log_save_enabled is true"
+                .to_string(),
+        );
     }
-    if cfg.logging.retention_days == 0 || cfg.logging.retention_days > 3_650 {
-        return Err("logging.retention_days must be between 1 and 3650".to_string());
+    if cfg.logging.retention_days > 3_650
+        || (cfg.logging.cleanup_enabled && cfg.logging.retention_days == 0)
+    {
+        return Err(
+            "logging.retention_days must be between 1 and 3650 when cleanup_enabled is true"
+                .to_string(),
+        );
     }
     if cfg.strm_defaults.default_min_video_size_mb > 1_048_576 {
         return Err("strm_defaults.default_min_video_size_mb must be <= 1048576".to_string());
@@ -1262,7 +1256,7 @@ fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
 
     validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
     validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url)?;
-    validate_http_url_optional(
+    validate_strm_base_url_optional(
         "strm_defaults.default_cloud_base_url",
         &cfg.strm_defaults.default_cloud_base_url,
     )?;
@@ -1319,17 +1313,17 @@ fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
     if task.max_delete_count > 1_000_000 {
         return Err("max_delete_count must be <= 1000000".to_string());
     }
-    if task.num_threads > 256 {
-        return Err("num_threads must be <= 256".to_string());
+    if task.num_threads > 512 {
+        return Err("num_threads must be <= 512".to_string());
     }
-    if task.meta_download_cap > 256 {
-        return Err("meta_download_cap must be <= 256".to_string());
+    if task.meta_download_cap > 512 {
+        return Err("meta_download_cap must be <= 512".to_string());
     }
-    if task.meta_upload_streams > 256 {
-        return Err("meta_upload_streams must be <= 256".to_string());
+    if task.meta_upload_streams > 512 {
+        return Err("meta_upload_streams must be <= 512".to_string());
     }
-    if task.meta_upload_cap > 256 {
-        return Err("meta_upload_cap must be <= 256".to_string());
+    if task.meta_upload_cap > 512 {
+        return Err("meta_upload_cap must be <= 512".to_string());
     }
     if task.poll_interval_seconds > 2_592_000 {
         return Err("poll_interval_seconds must be <= 2592000".to_string());
@@ -1344,7 +1338,7 @@ fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
     validate_safe_path_no_traversal("strm_output_dir", &task.strm_output_dir, false)?;
     validate_safe_path_no_traversal("local_mount_root", &task.local_mount_root, true)?;
     validate_safe_path_no_traversal("cloud_monitor_path", &task.cloud_monitor_path, true)?;
-    validate_http_url_optional("cloud_base_url", &task.cloud_base_url)?;
+    validate_strm_base_url_optional("cloud_base_url", &task.cloud_base_url)?;
 
     for (idx, m) in task.folder_mappings.iter().enumerate() {
         validate_safe_path_no_traversal(
@@ -1352,9 +1346,10 @@ fn validate_sync_task(task: &SyncTask) -> Result<(), String> {
             &m.cloud_path,
             true,
         )?;
-        validate_confined_relative_subpath(
+        validate_safe_path_no_traversal(
             &format!("folder_mappings[{}].strm_sub_dir", idx),
             &m.strm_sub_dir,
+            true,
         )?;
         validate_safe_path_no_traversal(
             &format!("folder_mappings[{}].local_mount_path", idx),
@@ -4296,6 +4291,12 @@ fn validate_task_local_roots(
     if !task.local_mount_root.trim().is_empty() {
         filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
             .map_err(fm_err)?;
+    }
+    for m in &task.folder_mappings {
+        let sub = m.strm_sub_dir.trim();
+        if !sub.is_empty() && (Path::new(sub).is_absolute() || sub.contains(':')) {
+            filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
+        }
     }
     Ok(())
 }
@@ -10525,6 +10526,9 @@ mod tests {
                     regex_mappings: vec![],
                 });
             }),
+            ("default_cloud_base_url control chars", |c| {
+                c.strm_defaults.default_cloud_base_url = "smb://nas.local/media\n/etc/passwd".into()
+            }),
             ("default_strm_output_root traversal", |c| {
                 c.strm_defaults.default_strm_output_root = "/tmp/../etc".into()
             }),
@@ -10562,10 +10566,15 @@ mod tests {
             );
         }
 
-        // Valid config update succeeds with 200
+        // Valid config update succeeds with 200 (including custom media-player scheme and zero logging bounds when disabled)
         let mut valid_update = redact_config(base_cfg.clone());
         valid_update.google.qps_limit = 8.0;
         valid_update.server.public_url = "https://strmflow.example.com".into();
+        valid_update.strm_defaults.default_cloud_base_url = "smb://nas.local/media".into();
+        valid_update.logging.log_save_enabled = false;
+        valid_update.logging.log_max_size_mb = 0;
+        valid_update.logging.cleanup_enabled = false;
+        valid_update.logging.retention_days = 0;
         let ok_resp = app
             .oneshot(
                 Request::builder()
@@ -10581,6 +10590,7 @@ mod tests {
         assert_eq!(ok_resp.status(), StatusCode::OK);
         let saved = db.load_config().unwrap();
         assert_eq!(saved.google.qps_limit, 8.0);
+        assert_eq!(saved.strm_defaults.default_cloud_base_url, "smb://nas.local/media");
         assert_eq!(saved.auth.api_token, token);
     }
 
@@ -10599,8 +10609,8 @@ mod tests {
         let invalid_cases: Vec<(&str, TaskMutator)> = vec![
             ("negative max_delete_ratio", |t| t.max_delete_ratio = -0.1),
             ("max_delete_ratio > 1.0", |t| t.max_delete_ratio = 1.5),
-            ("num_threads > 256", |t| t.num_threads = 512),
-            ("meta_download_cap > 256", |t| t.meta_download_cap = 512),
+            ("num_threads > 512", |t| t.num_threads = 513),
+            ("meta_download_cap > 512", |t| t.meta_download_cap = 513),
             ("empty strm_output_dir", |t| t.strm_output_dir.clear()),
             ("traversal in strm_output_dir", |t| {
                 t.strm_output_dir = "/tmp/strm/../escape".into()
@@ -10608,14 +10618,11 @@ mod tests {
             ("traversal in local_mount_root", |t| {
                 t.local_mount_root = "/mnt/../escape".into()
             }),
-            ("absolute folder_mappings.strm_sub_dir", |t| {
-                t.folder_mappings[0].strm_sub_dir = "/etc/passwd".into()
-            }),
             ("traversal in folder_mappings.strm_sub_dir", |t| {
                 t.folder_mappings[0].strm_sub_dir = "../escape".into()
             }),
-            ("invalid cloud_base_url scheme", |t| {
-                t.cloud_base_url = "file:///etc/passwd".into()
+            ("control chars in cloud_base_url", |t| {
+                t.cloud_base_url = "smb://nas.local/media\r\ninjected".into()
             }),
         ];
 
@@ -10665,7 +10672,25 @@ mod tests {
             );
         }
 
-        // Valid create and update succeed with 200
+        // Absolute strm_sub_dir override pointing to a protected system directory is rejected by root confinement (403)
+        let mut protected_override = base_task.clone();
+        protected_override.folder_mappings[0].strm_sub_dir = "/etc".into();
+        let protected_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&protected_override).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(protected_resp.status(), StatusCode::FORBIDDEN);
+
+        // Valid create and update succeed with 200 (including multi-SA 320 caps, custom schemes, and absolute strm_sub_dir override)
         let create_ok = app
             .clone()
             .oneshot(
@@ -10681,8 +10706,14 @@ mod tests {
             .unwrap();
         assert_eq!(create_ok.status(), StatusCode::OK);
 
+        let override_dir = strm_tmp.path().join("strm_4k");
         let mut updated = base_task;
         updated.name = "Movies Sync Updated".into();
+        updated.num_threads = 320;
+        updated.meta_download_cap = 320;
+        updated.cloud_link_type = CloudLinkType::Custom;
+        updated.cloud_base_url = "smb://nas.local/media".into();
+        updated.folder_mappings[0].strm_sub_dir = override_dir.to_string_lossy().to_string();
         let update_ok = app
             .clone()
             .oneshot(
