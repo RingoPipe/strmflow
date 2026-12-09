@@ -152,42 +152,13 @@ export function useFilePaneState(props: FilePaneProps) {
     }
   }, []);
 
-  // Move focus to the first menuitem when context menu opens
+  // Dismiss context menu on scroll (Radix DropdownMenu handles focus, outside click, and Escape)
   useEffect(() => {
     if (!ctxMenu) return;
-    const firstItem = ctxMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
-    firstItem?.focus();
-  }, [ctxMenu]);
-
-  // Dismiss context menu on outside click / scroll / escape
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (ctxMenuRef.current && target && ctxMenuRef.current.contains(target)) return;
-      if (
-        ctxMenuTriggerRef.current?.dataset.ctxMenuTrigger === 'true' &&
-        target &&
-        ctxMenuTriggerRef.current.contains(target)
-      ) {
-        return;
-      }
-      closeContextMenu(false);
-    };
     const onScroll = () => closeContextMenu(false);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeContextMenu(true);
-      }
-    };
-    window.addEventListener('mousedown', onDown, true);
     window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('keydown', onKey);
     };
   }, [ctxMenu, closeContextMenu]);
 

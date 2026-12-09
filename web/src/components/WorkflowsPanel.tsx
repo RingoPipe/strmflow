@@ -14,6 +14,7 @@ import { WorkflowCanvas, getNodeMeta, isTriggerNode } from './WorkflowCanvas';
 import { autoLayoutGraph } from '../utils/workflowHelpers';
 import { btnPrimaryCls, btnSecondaryCls, useConfirm } from './UiPrimitives';
 import { getErrorMessage } from '../utils/error';
+import { copyToClipboard } from '../utils/clipboard';
 import { buildStarterTemplate, uid } from './workflows/starterTemplates';
 import { useWorkflowHistory } from './workflows/useWorkflowHistory';
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard';
@@ -579,8 +580,13 @@ export function WorkflowsPanel({
                 updatePresent((prev) => ({ ...prev, description }))
               }
               onCopyWebhook={(msg) => {
-                navigator.clipboard.writeText(webhookUrl);
-                notify('success', msg);
+                void copyToClipboard(webhookUrl).then((ok) => {
+                  if (ok) {
+                    notify('success', msg);
+                  } else {
+                    notify('error', '复制 Webhook 地址失败，请手动复制');
+                  }
+                });
               }}
               onRotateWebhookToken={rotateWebhookToken}
               onUpdateSelectedNode={updateSelectedNode}

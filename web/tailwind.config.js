@@ -67,6 +67,10 @@ export default {
           '0%': { opacity: '0', transform: 'translateY(-4px) scale(0.97)' },
           '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
         },
+        'popover-out': {
+          '0%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+          '100%': { opacity: '0', transform: 'translateY(-4px) scale(0.97)' },
+        },
         'toast-in': {
           '0%': { opacity: '0', transform: 'translateX(16px) scale(0.97)' },
           '100%': { opacity: '1', transform: 'translateX(0) scale(1)' },
@@ -86,6 +90,7 @@ export default {
         'drawer-in': 'drawer-in 240ms var(--ease-out-expo) both',
         'drawer-out': 'drawer-out 180ms var(--ease-standard) both',
         'popover-in': 'popover-in 150ms var(--ease-out-expo) both',
+        'popover-out': 'popover-out 120ms var(--ease-standard) both',
         'toast-in': 'toast-in 220ms var(--ease-out-expo) both',
         'toast-out': 'toast-out 180ms var(--ease-standard) both',
       },

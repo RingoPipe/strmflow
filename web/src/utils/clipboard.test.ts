@@ -1,0 +1,89 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { copyToClipboard } from './clipboard';
+
+describe('copyToClipboard', () => {
+  const originalClipboard = navigator.clipboard;
+  const originalExecCommand = document.execCommand;
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: originalClipboard,
+    });
+    document.execCommand = originalExecCommand;
+    document.body.innerHTML = '';
+  });
+
+  it('uses navigator.clipboard.writeText when available and returns true', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: { writeText },
+    });
+
+    const ok = await copyToClipboard('http://192.168.1.10:8686/api/webhook/emby');
+    expect(ok).toBe(true);
+    expect(writeText).toHaveBeenCalledWith('http://192.168.1.10:8686/api/webhook/emby');
+  });
+
+  it('falls back to hidden textarea + execCommand on non-HTTPS origins where navigator.clipboard is unavailable', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    const triggerBtn = document.createElement('button');
+    triggerBtn.textContent = 'Copy';
+    document.body.appendChild(triggerBtn);
+    triggerBtn.focus();
+    expect(document.activeElement).toBe(triggerBtn);
+
+    let copiedValue = '';
+    document.execCommand = vi.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'copy') {
+        const ta = document.querySelector('textarea');
+        copiedValue = ta?.value ?? '';
+        return true;
+      }
+      return false;
+    });
+
+    const ok = await copyToClipboard('lan-http-secret-token');
+    expect(ok).toBe(true);
+    expect(copiedValue).toBe('lan-http-secret-token');
+    expect(document.querySelector('textarea')).toBeNull();
+    expect(document.activeElement).toBe(triggerBtn);
+  });
+
+  it('falls back to execCommand when navigator.clipboard.writeText rejects', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('NotAllowedError'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: { writeText },
+    });
+    document.execCommand = vi.fn().mockReturnValue(true);
+
+    const ok = await copyToClipboard('fallback-after-reject');
+    expect(ok).toBe(true);
+    expect(writeText).toHaveBeenCalledWith('fallback-after-reject');
+    expect(document.execCommand).toHaveBeenCalledWith('copy');
+  });
+
+  it('returns false without throwing when both Clipboard API and execCommand fail', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('NotAllowedError'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: { writeText },
+    });
+    document.execCommand = vi.fn().mockReturnValue(false);
+
+    const ok = await copyToClipboard('cannot-copy');
+    expect(ok).toBe(false);
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+});

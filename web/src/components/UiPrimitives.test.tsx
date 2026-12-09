@@ -1,15 +1,19 @@
 import { useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CopyButton,
+  FormRow,
   Panel,
   SearchField,
   SecretInput,
   Switch,
   TabPanel,
   Toolbar,
+  Tooltip,
+  TooltipProvider,
   UnderlineTabs,
 } from './UiPrimitives';
 
@@ -273,5 +277,152 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
 
     await user.click(clearBtn);
     expect(onChange).toHaveBeenCalledWith('');
+  });
+});
+
+describe('Radix Tooltip accessibility and tap/focus/Escape behavior', () => {
+  it('opens on focus and tap inside FormRow with a button trigger and closes on Escape', async () => {
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <FormRow label="回调接收 URL" tip="在 Emby 后台 Webhooks 中添加此地址">
+          <input type="text" readOnly value="http://192.168.1.10:8686/api/webhook/emby" />
+        </FormRow>
+      </TooltipProvider>
+    );
+
+    const helpBtn = screen.getByRole('button', { name: '回调接收 URL说明' });
+    expect(helpBtn.tagName).toBe('BUTTON');
+    expect(helpBtn).toHaveAttribute('type', 'button');
+
+    // Focus opens the tooltip
+    await user.tab();
+    expect(helpBtn).toHaveFocus();
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      '在 Emby 后台 Webhooks 中添加此地址'
+    );
+
+    // Escape closes the tooltip
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    // Click/tap toggles the tooltip open and closed
+    await user.click(helpBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      '在 Emby 后台 Webhooks 中添加此地址'
+    );
+    await user.click(helpBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+  });
+
+  it('renders safely without an explicit ancestor TooltipProvider', async () => {
+    const user = userEvent.setup();
+    render(<Tooltip text="独立提示内容" />);
+    const helpBtn = screen.getByRole('button', { name: '查看说明' });
+    await user.click(helpBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('独立提示内容');
+  });
+});
+
+describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () => {
+  const originalClipboard = navigator.clipboard;
+  const originalExecCommand = document.execCommand;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: originalClipboard,
+    });
+    document.execCommand = originalExecCommand;
+  });
+
+  it('CopyButton copies over HTTP fallback, shows confirmation, and clears timer on unmount', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    document.execCommand = vi.fn().mockReturnValue(true);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+
+    const { unmount } = render(
+      <CopyButton text="http://192.168.1.10:8686/api/webhook/emby" />
+    );
+
+    const btn = screen.getByRole('button', { name: '复制' });
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+
+    expect(document.execCommand).toHaveBeenCalledWith('copy');
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
+    // Unmount before timer fires should clear pending timeout
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    clearTimeoutSpy.mockRestore();
+  });
+
+  it('CopyButton shows failure feedback without throwing when both clipboard methods fail', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    document.execCommand = vi.fn().mockReturnValue(false);
+
+    render(<CopyButton text="secret-url" />);
+    const btn = screen.getByRole('button', { name: '复制' });
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+
+    expect(screen.getByRole('button', { name: '复制失败' })).toBeInTheDocument();
+  });
+
+  it('SecretInput copies via HTTP fallback, reports failure, and clears timer on unmount', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    document.execCommand = vi.fn().mockReturnValue(true);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+
+    const { unmount, rerender } = render(
+      <SecretInput value="tok-http-123" onChange={vi.fn()} ariaLabel="Webhook 密钥" />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '复制' }));
+    });
+    expect(document.execCommand).toHaveBeenCalledWith('copy');
+    expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
+
+    // Failure case
+    document.execCommand = vi.fn().mockReturnValue(false);
+    rerender(<SecretInput value="tok-http-456" onChange={vi.fn()} ariaLabel="Webhook 密钥" />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '已复制' }));
+    });
+    expect(screen.getByRole('button', { name: '复制失败' })).toBeInTheDocument();
+
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    clearTimeoutSpy.mockRestore();
   });
 });

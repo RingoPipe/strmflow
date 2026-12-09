@@ -3,6 +3,7 @@ import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { api } from '../../../api';
 import { useConfirm } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
+import { copyToClipboard } from '../../../utils/clipboard';
 
 export function useFilePaneActions({
   activeMedium,
@@ -233,11 +234,11 @@ export function useFilePaneActions({
   };
 
   const handleCopyPath = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       notify('info', `已复制路径：${text}`);
-    } catch {
-      notify('info', text);
+    } else {
+      notify('error', `复制路径失败：${text}`);
     }
   };
 
