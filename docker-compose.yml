@@ -4,6 +4,8 @@ services:
     image: strmflow:latest
     container_name: strmflow
     restart: unless-stopped
+    # （可选）容器默认以非 root 用户 (1000:1000) 运行；如需匹配宿主机挂载目录权限，可取消注释并修改为宿主机 UID:GID
+    # user: "1000:1000"
     ports:
       - "8686:8686"
     environment:
