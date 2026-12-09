@@ -4,10 +4,6 @@ use crate::models::{WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy};
 use anyhow::{bail, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-// ============================================================================
-// DAG Validation, Entry Resolution & Reachability
-// ============================================================================
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EdgeState {
     Pending,

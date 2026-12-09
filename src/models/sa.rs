@@ -1,9 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-// ============================================================================
-// Auto SA Provisioning & Shared Drive Permission Management DTOs
-// ============================================================================
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GcpProjectBrief {
     pub project_id: String,

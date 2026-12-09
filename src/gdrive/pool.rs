@@ -83,10 +83,6 @@ pub(super) struct PooledCallOptions<'a> {
 
 
 impl GoogleDriveHub {
-    // ========================================================================
-    // Multi-Account Pool Scheduler, Failover & Sharded Concurrent Tree Pull
-    // ========================================================================
-
     pub fn classify_error(err_msg: &str) -> PoolErrorKind {
         let low = err_msg.to_ascii_lowercase();
         if low.contains("invalid_grant")

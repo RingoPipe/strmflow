@@ -416,8 +416,8 @@ impl GoogleDriveHub {
         Ok(resp.bytes().await?.to_vec())
     }
 
-    /// Uploads or overwrites a metadata file back to Google Drive!
-    /// Strictly guarded by `account.read_only_lock` AND never touches video files or deletes anything!
+    /// Uploads or overwrites a metadata file on Google Drive.
+    /// Guarded by `account.read_only_lock`; never modifies video files or deletes remote files.
     pub async fn upload_metadata_file(
         &self,
         acc: &GoogleAccount,

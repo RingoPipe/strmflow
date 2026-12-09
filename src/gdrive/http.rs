@@ -205,7 +205,7 @@ impl GoogleDriveHub {
                         }
                         continue;
                     }
-                    // Hard permission / 404 Drive Not Found errors MUST fail loudly (Circuit Breaker safe!)
+                    // Hard permission / 404 Drive Not Found errors must fail loudly (circuit breaker safe).
                     bail!(
                         "{}",
                         Self::format_google_api_hard_error(spec.url, status.as_u16(), &err_text)

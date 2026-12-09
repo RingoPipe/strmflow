@@ -155,7 +155,7 @@ impl SyncCoordinator {
         Ok(report)
     }
 
-    // ---------------- Phase A: GCP SA Generation ----------------
+    // Phase A: GCP SA generation
 
     async fn provision_phase_a_generate_sas(
         &self,
@@ -662,7 +662,7 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    // ---------------- Target SA Resolution ----------------
+    // Target SA resolution
 
     fn resolve_provision_target_sas(
         &self,
@@ -706,7 +706,7 @@ impl SyncCoordinator {
         Ok(target_accounts)
     }
 
-    // ---------------- Phase B: 3-Mode Shared Drive Authorization ----------------
+    // Phase B: 3-mode Shared Drive authorization
 
     async fn provision_phase_b_authorize(
         &self,
@@ -1234,7 +1234,7 @@ impl SyncCoordinator {
         ok
     }
 
-    // ---------------- Phase C: Auto-Refresh Real Drive Role Cache ----------------
+    // Phase C: auto-refresh real drive role cache
 
     async fn provision_phase_c_refresh_roles(
         &self,
