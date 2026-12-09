@@ -43,6 +43,9 @@ chmod +x ./strmflow
 | `--listen` | `STRMFLOW_LISTEN` | `127.0.0.1:8686`（Docker 镜像默认 `0.0.0.0:8686`） | Web 面板、REST API 与 Webhook 监听地址（纯 HTTP） |
 | `--data-dir` | `STRMFLOW_DATA_DIR` | `./data` | SQLite 数据库 (`strmflow.db`) 存储目录 |
 | `--log-level` | `STRMFLOW_LOG_LEVEL` | `info` | 控制台日志级别 (`debug` / `info` / `warn` / `error`) |
+| `--metrics-enabled` | `STRMFLOW_METRICS_ENABLED` | `true`（未设置时跟随配置） | 是否启用 Prometheus `GET /metrics` 指标采集端点 |
+| `--metrics-loopback-only` | `STRMFLOW_METRICS_LOOPBACK_ONLY` | `true`（未设置时跟随配置） | 未配置 `metrics_token` 时，是否仅允许本机回环地址抓取 `/metrics` |
+| `--metrics-token` | `STRMFLOW_METRICS_TOKEN` | 空（未设置时跟随配置） | `/metrics` 专用 Bearer 鉴权令牌（设置后所有抓取请求均需携带） |
 | `--allowed-local-roots` | `STRMFLOW_ALLOWED_LOCAL_ROOTS` | *(留空)* | 逗号分隔的本地允许根目录白名单；配置后文件管理与同步任务仅允许访问白名单内路径，未配置时默认拦截受保护系统目录与 `--data-dir` |
 
 > **首次启动管理员密码**：首次初始化数据库时，可通过环境变量 `STRMFLOW_ADMIN_PASSWORD` 指定管理员 `admin` 的初始密码；若未设置，程序会自动生成高强度随机初始密码并在首次启动日志中输出一次。
