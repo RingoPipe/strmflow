@@ -13,7 +13,7 @@ export function SaProvisionReceipt({
   return (
     <Panel
       title={
-        <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           <span>执行回执</span>
           <span className="rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-zinc-300">
             耗时 {(report.duration_ms / 1000).toFixed(1)}s
@@ -23,7 +23,7 @@ export function SaProvisionReceipt({
               已手动停止
             </span>
           )}
-        </div>
+        </span>
       }
     >
       <div className="space-y-4">

@@ -9,6 +9,7 @@ import {
   selectCls,
 } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
+import { getErrorMessage } from '../../utils/error';
 
 export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
   const {
@@ -40,8 +41,8 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
               setShowImportModal(false);
               notify('success', `导入 ${res.drives_imported} 个盘，${res.nodes_imported} 节点`);
               await onRefreshAll();
-            } catch (e: any) {
-              notify('error', e.message);
+            } catch (e: unknown) {
+              notify('error', getErrorMessage(e));
             }
           }}
           className={btnPrimaryCls}

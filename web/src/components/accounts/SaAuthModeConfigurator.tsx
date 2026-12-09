@@ -26,6 +26,7 @@ import {
   selectCls,
 } from '../UiPrimitives';
 import { getAccountScopeTags } from './accountFilters';
+import { getErrorMessage } from '../../utils/error';
 
 export type SaDriveRoleOption = 'reader' | 'fileOrganizer' | 'contributor';
 
@@ -103,8 +104,8 @@ export function SaAuthModeConfigurator({
       } else {
         notify('success', `已读取 ${list.length} 个域名群组`);
       }
-    } catch (e: any) {
-      notify('error', e.message || '读取域名群组失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '读取域名群组失败'));
     } finally {
       setLoadingOrgGroups(false);
     }
@@ -123,8 +124,8 @@ export function SaAuthModeConfigurator({
             : '暂未在已录入共享盘权限或本地历史中发现 @googlegroups.com 群组，可点击「查看我的免费群」直接查询'
         );
       }
-    } catch (e: any) {
-      if (showToast) notify('error', e?.message || '反查免费群组失败');
+    } catch (e: unknown) {
+      if (showToast) notify('error', getErrorMessage(e, '反查免费群组失败'));
     } finally {
       setLoadingFreeGroups(false);
     }
@@ -151,8 +152,8 @@ export function SaAuthModeConfigurator({
       });
       setDriveChecks(items);
       notify('success', `已完成 ${items.length} 个共享盘的管理权限与 600 成员水位预检`);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setCheckingDrives(false);
     }

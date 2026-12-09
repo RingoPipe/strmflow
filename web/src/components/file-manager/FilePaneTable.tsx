@@ -11,6 +11,7 @@ import {
   FolderPlus,
   FolderSync,
   Loader2,
+  MoreVertical,
   MoveRight,
   RefreshCw,
   Trash2,
@@ -44,7 +45,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     listing,
     loading,
     error,
-    liveMode,
     selectedIds,
     setSelectedIds,
     globalResults,
@@ -52,7 +52,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     sortAsc,
     setRenameTarget,
     setRenameDraft,
-    setPreviewTarget,
     setShowBatchRename,
     setTransferAction,
     setShowSyncModal,
@@ -67,9 +66,12 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     handleOpenEntry,
     handleDelete,
     handleTransferSelectedTo,
-    handleNotifyRefresh,
+    ctxMenu,
+    closeContextMenu,
     openRowContextMenu,
     openBlankContextMenu,
+    openRowContextMenuFromElement,
+    openBlankContextMenuFromElement,
     canTransferToPeer,
     dropHighlight,
     setDropHighlight,
@@ -96,6 +98,14 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         )}
         <div
           onContextMenu={openBlankContextMenu}
+          onKeyDown={(e) => {
+            if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+              e.preventDefault();
+              const trigger =
+                e.target instanceof HTMLElement ? e.target : e.currentTarget;
+              openBlankContextMenuFromElement(trigger);
+            }
+          }}
           onDragOver={(e) => {
             if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
               handleDragOverTarget(e, '__pane__', listing.current_path, listing.current_id);
@@ -167,7 +177,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   </button>
                 </th>
               )}
-              <th className="w-24 px-2.5 py-2.5 text-right whitespace-nowrap">操作</th>
+              <th className="w-28 px-2.5 py-2.5 text-right whitespace-nowrap">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/70 text-[13px]">
@@ -278,6 +288,8 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 const checked = selectedIds.has(entry.id);
                 const rowKey = `dir:${entry.id}`;
                 const isDropFolder = entry.is_dir && dropHighlight?.targetKey === rowKey;
+                const isMenuOpen =
+                  ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id;
                 return (
                   <tr
                     key={entry.id}
@@ -285,6 +297,15 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                     onClick={(e) => handleRowSelect(idx, entry, e, false)}
                     onDoubleClick={() => handleOpenEntry(entry)}
                     onContextMenu={(e) => openRowContextMenu(e, idx, entry)}
+                    onKeyDown={(e) => {
+                      if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const trigger =
+                          e.target instanceof HTMLElement ? e.target : e.currentTarget;
+                        openRowContextMenuFromElement(trigger, idx, entry);
+                      }
+                    }}
                     onDragStart={(e) => handleRowDragStart(e, idx, entry)}
                     onDragEnd={handleRowDragEnd}
                     onDragOver={(e) => {
@@ -409,6 +430,25 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                             </button>
                           </>
                         )}
+                        <button
+                          type="button"
+                          data-ctx-menu-trigger="true"
+                          aria-label={`更多操作 ${entry.name}`}
+                          title="更多操作 (Shift+F10)"
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isMenuOpen) {
+                              closeContextMenu(true);
+                            } else {
+                              openRowContextMenuFromElement(e.currentTarget, idx, entry);
+                            }
+                          }}
+                          className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                        >
+                          <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
                       </div>
                     </td>
                   </tr>
