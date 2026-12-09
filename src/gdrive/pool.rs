@@ -76,6 +76,7 @@ pub(super) struct PooledCallOptions<'a> {
     pub drive_id: &'a str,
     pub max_attempt_cap: usize,
     pub require_writable: bool,
+    pub record_drive_denied: bool,
     pub empty_pool_msg: &'a str,
     pub download_quota_file_id: Option<&'a str>,
 }
@@ -303,9 +304,14 @@ impl GoogleDriveHub {
                     let msg = e.to_string();
                     let kind = Self::classify_error(&msg);
                     guard.mark_error();
+                    let error_drive_id = if opts.record_drive_denied {
+                        opts.drive_id
+                    } else {
+                        ""
+                    };
                     self.record_pool_error(
                         &acc.id,
-                        opts.drive_id,
+                        error_drive_id,
                         kind,
                         opts.cooldown_base_secs,
                         &msg,
@@ -351,6 +357,7 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: false,
+                record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
             },
@@ -378,6 +385,7 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 4,
                 require_writable: false,
+                record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: None,
             },
@@ -408,6 +416,7 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 4,
                 require_writable: false,
+                record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: None,
             },
@@ -437,6 +446,7 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
+                record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行回收操作",
                 download_quota_file_id: None,
             },
@@ -464,6 +474,7 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
+                record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行改名操作",
                 download_quota_file_id: None,
             },
@@ -492,6 +503,7 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
+                record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行移动操作",
                 download_quota_file_id: None,
             },
@@ -525,11 +537,78 @@ impl GoogleDriveHub {
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
+                record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行元数据上传",
                 download_quota_file_id: None,
             },
             |acc| async move {
                 self.upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
+                    .await
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_folder_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                record_drive_denied: true,
+                empty_pool_msg: "无可用可写账号执行目录创建操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.create_folder(&acc, drive_id, parent_id, name).await
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn copy_file_pooled(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+        dst_parent_id: &str,
+        new_name: Option<&str>,
+    ) -> Result<CloudNode> {
+        self.execute_pooled(
+            candidates,
+            PooledCallOptions {
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                max_attempt_cap: 5,
+                require_writable: true,
+                // Do not permanently poison dst_drive denied_drives on 403/404 from files.copy,
+                // since those errors may reflect missing/unreadable source files or source drives.
+                record_drive_denied: false,
+                empty_pool_msg: "无可用可写账号执行文件复制操作",
+                download_quota_file_id: None,
+            },
+            |acc| async move {
+                self.copy_file(&acc, drive_id, file_id, dst_parent_id, new_name)
                     .await
             },
         )

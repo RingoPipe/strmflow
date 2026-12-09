@@ -168,7 +168,12 @@ async fn main() -> Result<()> {
         ));
     }
 
-    let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, cfg.google.qps_limit)?;
+    let gdrive = GoogleDriveHub::new_with_policy(
+        &cfg.google.proxy_url,
+        cfg.google.qps_limit,
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    )?;
     let dispatcher = IntegrationDispatcher::new_with_policy(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
