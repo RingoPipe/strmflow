@@ -259,6 +259,53 @@ pub async fn execute_workflow(
     .await
 }
 
+fn handle_join_result(
+    join_res: std::result::Result<
+        (tokio::task::Id, (String, NodeExecResult, WorkflowErrorPolicy)),
+        tokio::task::JoinError,
+    >,
+    inflight_tasks: &mut HashMap<tokio::task::Id, (WorkflowNode, Instant)>,
+    active_labels: &mut HashMap<String, String>,
+    state: &mut ExecState,
+    outgoing: &HashMap<String, Vec<WorkflowEdge>>,
+) {
+    match join_res {
+        Ok((task_id, (nid, res, policy))) => {
+            inflight_tasks.remove(&task_id);
+            active_labels.remove(&nid);
+            state.apply_node_result(res, policy, outgoing);
+        }
+        Err(join_err) => {
+            let task_id = join_err.id();
+            if let Some((node, started)) = inflight_tasks.remove(&task_id) {
+                active_labels.remove(&node.id);
+                let err_msg = if join_err.is_panic() {
+                    format!("节点 '{}' 执行发生 panic: {}", node.label, join_err)
+                } else {
+                    format!("节点 '{}' 执行任务异常中止: {}", node.label, join_err)
+                };
+                let res = NodeExecResult {
+                    run: WorkflowNodeRun {
+                        node_id: node.id,
+                        label: node.label,
+                        kind: node.kind,
+                        status: "failed".to_string(),
+                        duration_ms: started.elapsed().as_millis(),
+                        summary: format!("执行异常: {}", err_msg),
+                        error: Some(err_msg),
+                        branch_taken: None,
+                        strm_created: 0,
+                        strm_deleted: 0,
+                        changed_count: 0,
+                    },
+                    dedupe_found: 0,
+                };
+                state.apply_node_result(res, node.on_error, outgoing);
+            }
+        }
+    }
+}
+
 pub(crate) async fn execute_workflow_with_node_concurrency(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,
@@ -299,6 +346,7 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
     let node_sem = Arc::new(Semaphore::new(max_node_concurrency.max(1)));
     let mut ready_queue: VecDeque<(WorkflowNode, UpstreamContext)> = VecDeque::new();
     let mut join_set: JoinSet<(String, NodeExecResult, WorkflowErrorPolicy)> = JoinSet::new();
+    let mut inflight_tasks: HashMap<tokio::task::Id, (WorkflowNode, Instant)> = HashMap::new();
     let mut active_labels: HashMap<String, String> = HashMap::new();
 
     loop {
@@ -308,6 +356,10 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
 
         for item in state.collect_ready_and_skipped(wf, &graph, &trigger_payload) {
             ready_queue.push_back(item);
+        }
+
+        if join_set.is_empty() && ready_queue.is_empty() {
+            break;
         }
 
         if ctrl.is_paused() {
@@ -330,11 +382,14 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
                         break;
                     }
                 }
-                Some(join_res) = join_set.join_next() => {
-                    if let Ok((nid, res, policy)) = join_res {
-                        active_labels.remove(&nid);
-                        state.apply_node_result(res, policy, &graph.outgoing);
-                    }
+                Some(join_res) = join_set.join_next_with_id() => {
+                    handle_join_result(
+                        join_res,
+                        &mut inflight_tasks,
+                        &mut active_labels,
+                        &mut state,
+                        &graph.outgoing,
+                    );
                 }
             }
             continue;
@@ -349,6 +404,8 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
                 break;
             };
             let (node, ctx) = ready_queue.pop_front().unwrap();
+            let node_meta = node.clone();
+            let node_started = Instant::now();
             let nid = node.id.clone();
             let nlabel = node.label.clone();
             let policy = node.on_error;
@@ -359,11 +416,12 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
                 Arc::clone(&ctrl),
             );
             active_labels.insert(nid.clone(), nlabel);
-            join_set.spawn(async move {
+            let handle = join_set.spawn(async move {
                 let res = execute_single_node(c, wn, ts, node, ctx, node_ctrl).await;
                 drop(permit);
                 (nid, res, policy)
             });
+            inflight_tasks.insert(handle.id(), (node_meta, node_started));
             spawned_any = true;
         }
 
@@ -396,19 +454,22 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
             _ = ctrl.cancelled() => {
                 break;
             }
-            Some(join_res) = join_set.join_next() => {
-                if let Ok((nid, res, policy)) = join_res {
-                    active_labels.remove(&nid);
-                    state.apply_node_result(res, policy, &graph.outgoing);
-                    if !active_labels.is_empty() {
-                        let labels: Vec<&str> = active_labels.values().map(String::as_str).collect();
-                        coord.update_job_progress(
-                            &job_id,
-                            format!("正在执行：{}", labels.join(" / ")),
-                            state.completed_reachable,
-                            Some(total_reachable),
-                        );
-                    }
+            Some(join_res) = join_set.join_next_with_id() => {
+                handle_join_result(
+                    join_res,
+                    &mut inflight_tasks,
+                    &mut active_labels,
+                    &mut state,
+                    &graph.outgoing,
+                );
+                if !active_labels.is_empty() {
+                    let labels: Vec<&str> = active_labels.values().map(String::as_str).collect();
+                    coord.update_job_progress(
+                        &job_id,
+                        format!("正在执行：{}", labels.join(" / ")),
+                        state.completed_reachable,
+                        Some(total_reachable),
+                    );
                 }
             }
         }
@@ -416,11 +477,14 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
 
     let was_cancelled = ctrl.is_cancelled();
     if was_cancelled {
-        while let Some(join_res) = join_set.join_next().await {
-            if let Ok((nid, res, policy)) = join_res {
-                active_labels.remove(&nid);
-                state.apply_node_result(res, policy, &graph.outgoing);
-            }
+        while let Some(join_res) = join_set.join_next_with_id().await {
+            handle_join_result(
+                join_res,
+                &mut inflight_tasks,
+                &mut active_labels,
+                &mut state,
+                &graph.outgoing,
+            );
         }
         state.mark_remaining_cancelled_skipped(wf);
     }

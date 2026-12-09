@@ -55,30 +55,43 @@ pub(crate) struct NodeExecResult {
     pub dedupe_found: usize,
 }
 
-pub(crate) fn resolve_node_timeout(node: &WorkflowNode) -> Duration {
+pub(crate) fn is_cooperative_engine_node(kind: &str) -> bool {
+    #[cfg(test)]
+    if kind == "test_coop_engine" {
+        return true;
+    }
+    matches!(
+        kind,
+        "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync"
+    )
+}
+
+pub(crate) fn resolve_node_timeout(node: &WorkflowNode) -> Option<Duration> {
     if let Some(secs) = node
         .config
         .get("timeout_secs")
         .and_then(|v| v.as_f64())
         .filter(|v| v.is_finite() && *v > 0.0)
     {
-        return Duration::from_secs_f64(secs.min(86_400.0));
+        return Some(Duration::from_secs_f64(secs.min(86_400.0)));
     }
 
     match node.kind.as_str() {
         "trigger_manual" | "trigger_cron" | "trigger_webhook" | "trigger_event" | "condition"
-        | "merge" => Duration::from_secs(30),
+        | "merge" => Some(Duration::from_secs(30)),
         "delay" => {
             let delay_secs = control::parse_delay_seconds(&node.config);
-            Duration::from_secs_f64(delay_secs + 5.0)
+            Some(Duration::from_secs_f64(delay_secs + 5.0))
         }
         "http_request" | "rclone_refresh" | "emby_refresh" | "notify_message" => {
-            Duration::from_secs(120)
+            Some(Duration::from_secs(120))
         }
-        "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync" => {
-            Duration::from_secs(3600)
-        }
-        _ => Duration::from_secs(60),
+        // Long-running engine nodes manage their own locks and background workers;
+        // timeouts are strictly opt-in unless `timeout_secs` is explicitly configured.
+        "drive_pull_tree" | "drive_incremental" | "drive_dedupe" | "task_sync" => None,
+        #[cfg(test)]
+        "test_coop_engine" => None,
+        _ => Some(Duration::from_secs(60)),
     }
 }
 
@@ -98,10 +111,10 @@ async fn dispatch_node(
         "condition" => control::exec_condition(cfg, ctx),
         "delay" => control::exec_delay(cfg, ctx, ctrl).await,
         "merge" => control::exec_merge(ctx),
-        "drive_pull_tree" => drive::exec_drive_pull_tree(coord, cfg).await,
-        "drive_incremental" => drive::exec_drive_incremental(coord, cfg).await,
-        "drive_dedupe" => drive::exec_drive_dedupe(coord, cfg).await,
-        "task_sync" => drive::exec_task_sync(coord, cfg).await,
+        "drive_pull_tree" => drive::exec_drive_pull_tree(coord, cfg, ctrl).await,
+        "drive_incremental" => drive::exec_drive_incremental(coord, cfg, ctrl).await,
+        "drive_dedupe" => drive::exec_drive_dedupe(coord, cfg, ctrl).await,
+        "task_sync" => drive::exec_task_sync(coord, cfg, ctrl).await,
         "rclone_refresh" => integrations::exec_rclone_refresh(coord, cfg).await,
         "emby_refresh" => integrations::exec_emby_refresh(coord, cfg).await,
         "notify_message" => {
@@ -109,6 +122,37 @@ async fn dispatch_node(
         }
         "http_request" => {
             integrations::exec_http_request(coord, wf_name, trigger_source, cfg, ctx).await
+        }
+        #[cfg(test)]
+        "test_panic" => {
+            let msg = cfg
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("simulated workflow node panic");
+            panic!("{}", msg);
+        }
+        #[cfg(test)]
+        "test_coop_engine" => {
+            let drive_id = cfg
+                .get("drive_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("test_coop_drive");
+            let teardown_ms = cfg
+                .get("teardown_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(100);
+            let maint_lock = coord.maintenance_lock_for_drive(drive_id);
+            let _maint_guard = maint_lock.lock().await;
+            let child_ctrl = Arc::new(JobControl::new());
+            ctrl.link_child(&child_ctrl);
+            let worker_ctrl = Arc::clone(&child_ctrl);
+            let worker = tokio::spawn(async move {
+                worker_ctrl.cancelled().await;
+                tokio::time::sleep(Duration::from_millis(teardown_ms)).await;
+            });
+            let _ = worker.await;
+            drop(_maint_guard);
+            Err(anyhow!("cooperative teardown completed"))
         }
         other => Err(anyhow!("不支持的工作流节点类型 '{}'", other)),
     }
@@ -142,12 +186,52 @@ pub(crate) async fn execute_single_node(
 
     let outcome = if ctrl.is_cancelled() {
         NodeOutcome::Cancelled
-    } else {
+    } else if is_cooperative_engine_node(&node.kind) {
+        // Never drop a long-running engine future mid-flight: link a per-node JobControl
+        // to the workflow JobControl and cooperatively await full worker teardown so
+        // drive/maintenance locks are never released while background workers still run.
+        let node_ctrl = Arc::new(JobControl::new());
+        ctrl.link_child(&node_ctrl);
+
+        let dispatch_fut = dispatch_node(
+            &coord,
+            &wf_name,
+            &trigger_source,
+            &node,
+            &ctx,
+            &node_ctrl,
+        );
+        tokio::pin!(dispatch_fut);
+
+        let mut timed_out: Option<Duration> = None;
+        let completed = if let Some(limit) = timeout_dur {
+            let sleep = tokio::time::sleep(limit);
+            tokio::pin!(sleep);
+            tokio::select! {
+                res = &mut dispatch_fut => res,
+                _ = &mut sleep => {
+                    timed_out = Some(limit);
+                    node_ctrl.cancel();
+                    dispatch_fut.await
+                }
+            }
+        } else {
+            dispatch_fut.await
+        };
+
+        if ctrl.is_cancelled() {
+            NodeOutcome::Cancelled
+        } else if let Some(limit) = timed_out {
+            NodeOutcome::TimedOut(limit)
+        } else {
+            NodeOutcome::Completed(completed)
+        }
+    } else if let Some(limit) = timeout_dur {
         tokio::select! {
             biased;
             _ = ctrl.cancelled() => NodeOutcome::Cancelled,
             res = tokio::time::timeout(
-                timeout_dur,
+                limit,
                 dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &ctrl),
             ) => match res {
                 Ok(inner) => {
@@ -157,7 +241,19 @@ pub(crate) async fn execute_single_node(
                         NodeOutcome::Completed(inner)
                     }
                 }
-                Err(_) => NodeOutcome::TimedOut(timeout_dur),
+                Err(_) => NodeOutcome::TimedOut(limit),
+            }
+        }
+    } else {
+        tokio::select! {
+            biased;
+            _ = ctrl.cancelled() => NodeOutcome::Cancelled,
+            inner = dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &ctrl) => {
+                if ctrl.is_cancelled() {
+                    NodeOutcome::Cancelled
+                } else {
+                    NodeOutcome::Completed(inner)
+                }
             }
         }
     };

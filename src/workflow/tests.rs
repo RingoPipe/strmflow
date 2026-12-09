@@ -966,3 +966,495 @@ async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn test_engine_node_timeouts_are_opt_in() {
+    use super::nodes::resolve_node_timeout;
+
+    for kind in [
+        "drive_pull_tree",
+        "drive_incremental",
+        "drive_dedupe",
+        "task_sync",
+    ] {
+        let default_node = mk_node("n1", kind, kind, json!({}));
+        assert_eq!(
+            resolve_node_timeout(&default_node),
+            None,
+            "engine node '{}' should have opt-in (None) timeout by default",
+            kind
+        );
+
+        let custom_node = mk_node("n2", kind, kind, json!({ "timeout_secs": 45 }));
+        assert_eq!(
+            resolve_node_timeout(&custom_node),
+            Some(Duration::from_secs(45)),
+            "engine node '{}' should honor explicit timeout_secs",
+            kind
+        );
+    }
+
+    let http_node = mk_node("h1", "http_request", "HTTP", json!({}));
+    assert_eq!(
+        resolve_node_timeout(&http_node),
+        Some(Duration::from_secs(120))
+    );
+    let cond_node = mk_node("c1", "condition", "Cond", json!({}));
+    assert_eq!(
+        resolve_node_timeout(&cond_node),
+        Some(Duration::from_secs(30))
+    );
+}
+
+#[tokio::test]
+async fn test_job_control_link_child_and_active_job_guard_drop_cancels() {
+    use crate::engine::JobControl;
+
+    let parent = Arc::new(JobControl::new());
+    let child = Arc::new(JobControl::new());
+    let grandchild = Arc::new(JobControl::new());
+    parent.link_child(&child);
+    child.link_child(&grandchild);
+
+    assert!(!child.is_cancelled());
+    assert!(!grandchild.is_cancelled());
+
+    let child_waiter = {
+        let c = Arc::clone(&child);
+        tokio::spawn(async move {
+            c.cancelled().await;
+        })
+    };
+
+    parent.cancel();
+    assert!(child.is_cancelled());
+    assert!(grandchild.is_cancelled());
+    tokio::time::timeout(Duration::from_millis(200), child_waiter)
+        .await
+        .expect("child cancelled() waiter must wake promptly")
+        .unwrap();
+
+    // Linking a child to an already-cancelled parent must cancel immediately (no TOCTOU gap).
+    let late_child = Arc::new(JobControl::new());
+    parent.link_child(&late_child);
+    assert!(late_child.is_cancelled());
+
+    // Dropping an ActiveJobGuard must cancel its JobControl and linked children.
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_wf_guard_drop_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let guard = coord.begin_job("task_sync", "t1", "Task 1", "Sync", "Running");
+    let guard_ctrl = guard.control();
+    let linked_child = Arc::new(JobControl::new());
+    guard_ctrl.link_child(&linked_child);
+    assert!(!guard_ctrl.is_cancelled());
+    assert!(!linked_child.is_cancelled());
+
+    drop(guard);
+    assert!(guard_ctrl.is_cancelled());
+    assert!(linked_child.is_cancelled());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_cooperative_engine_node_cancel_and_timeout_preserve_locks() {
+    use super::nodes::execute_single_node;
+    use super::template::UpstreamContext;
+    use crate::engine::JobControl;
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_wf_coop_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    // 1. Workflow cancel must NOT drop the cooperative engine future mid-flight:
+    // the maintenance lock stays held until the worker finishes its 120ms teardown.
+    {
+        let drive_id = "coop_cancel_drv";
+        let maint_lock = coord.maintenance_lock_for_drive(drive_id);
+        let wf_ctrl = Arc::new(JobControl::new());
+        let node = mk_node(
+            "n_coop_cancel",
+            "test_coop_engine",
+            "Coop Cancel",
+            json!({ "drive_id": drive_id, "teardown_ms": 120 }),
+        );
+
+        let coord_c = coord.clone();
+        let ctrl_c = Arc::clone(&wf_ctrl);
+        let handle = tokio::spawn(async move {
+            execute_single_node(
+                coord_c,
+                "CoopWF".into(),
+                "Manual".into(),
+                node,
+                UpstreamContext::default(),
+                ctrl_c,
+            )
+            .await
+        });
+
+        // Wait until the cooperative node has acquired the maintenance lock.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while maint_lock.try_lock().is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("cooperative node should acquire maintenance lock");
+
+        let cancel_at = Instant::now();
+        wf_ctrl.cancel();
+
+        // Immediately after cancel (before 120ms teardown finishes), lock MUST still be held!
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            maint_lock.try_lock().is_err(),
+            "maintenance lock must NOT be dropped while background worker is still tearing down"
+        );
+
+        let res = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cooperative node must finish after worker teardown")
+            .unwrap();
+        assert_eq!(res.run.status, "cancelled");
+        assert!(
+            cancel_at.elapsed() >= Duration::from_millis(100),
+            "node must await worker teardown before returning (elapsed: {:?})",
+            cancel_at.elapsed()
+        );
+        assert!(
+            maint_lock.try_lock().is_ok(),
+            "maintenance lock must be cleanly released once worker teardown completes"
+        );
+    }
+
+    // 2. Opt-in timeout_secs on a cooperative engine node must also trigger cooperative
+    // child cancellation and preserve the lock until worker teardown finishes.
+    {
+        let drive_id = "coop_timeout_drv";
+        let maint_lock = coord.maintenance_lock_for_drive(drive_id);
+        let wf_ctrl = Arc::new(JobControl::new());
+        let node = mk_node(
+            "n_coop_timeout",
+            "test_coop_engine",
+            "Coop Timeout",
+            json!({ "drive_id": drive_id, "teardown_ms": 120, "timeout_secs": 0.05 }),
+        );
+
+        let coord_c = coord.clone();
+        let ctrl_c = Arc::clone(&wf_ctrl);
+        let t0 = Instant::now();
+        let handle = tokio::spawn(async move {
+            execute_single_node(
+                coord_c,
+                "CoopTimeoutWF".into(),
+                "Manual".into(),
+                node,
+                UpstreamContext::default(),
+                ctrl_c,
+            )
+            .await
+        });
+
+        // Wait until timeout fires (~50ms) and verify lock is still held during 120ms teardown.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            maint_lock.try_lock().is_err(),
+            "maintenance lock must remain held during cooperative timeout teardown"
+        );
+
+        let res = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cooperative timeout node must finish after worker teardown")
+            .unwrap();
+        assert_eq!(res.run.status, "failed");
+        assert!(
+            res.run
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("超时"),
+            "expected timeout error, got {:?}",
+            res.run.error
+        );
+        assert!(
+            t0.elapsed() >= Duration::from_millis(150),
+            "expected >= 50ms timeout + 120ms teardown, got {:?}",
+            t0.elapsed()
+        );
+        assert!(maint_lock.try_lock().is_ok());
+    }
+
+    // 3. Real `drive_pull_tree` blocked waiting on a held maintenance lock cancels promptly
+    // when workflow JobControl is cancelled.
+    {
+        let drive_id = "real_pull_lock_drv";
+        let maint_lock = coord.maintenance_lock_for_drive(drive_id);
+        let _held_guard = maint_lock.lock().await;
+        let wf_ctrl = Arc::new(JobControl::new());
+        let node = mk_node(
+            "n_real_pull",
+            "drive_pull_tree",
+            "Real Pull",
+            json!({ "drive_id": drive_id }),
+        );
+
+        let coord_c = coord.clone();
+        let ctrl_c = Arc::clone(&wf_ctrl);
+        let handle = tokio::spawn(async move {
+            execute_single_node(
+                coord_c,
+                "RealPullWF".into(),
+                "Manual".into(),
+                node,
+                UpstreamContext::default(),
+                ctrl_c,
+            )
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        wf_ctrl.cancel();
+
+        let res = tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("drive_pull_tree waiting on maint_lock must cancel promptly")
+            .unwrap();
+        assert_eq!(res.run.status, "cancelled");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_pause_as_final_node_completes_does_not_hang() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_pause_final_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let wf = WorkflowDefinition {
+        id: "wf_pause_final".into(),
+        name: "Pause Final Node Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("final_delay", "delay", "Final Delay", json!({"seconds": 0.15})),
+        ],
+        edges: vec![mk_edge("e1", "trig", "out", "final_delay")],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).unwrap();
+
+    let coord_c = coord.clone();
+    let wf_c = wf.clone();
+    let handle = tokio::spawn(async move {
+        execute_workflow(&coord_c, &wf_c, "Manual", vec!["trig".into()], json!({})).await
+    });
+
+    // Wait until the workflow job is active, then pause while the final node is in flight.
+    let job_id = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(j) = coord
+                .list_active_jobs()
+                .into_iter()
+                .find(|j| j.kind == "workflow" && j.target_id == "wf_pause_final")
+            {
+                break j.id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("workflow job should become active");
+
+    // Wait briefly so `final_delay` is already spawned, then pause the workflow.
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    coord.pause_job(&job_id).unwrap();
+
+    let rec = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("workflow must NOT hang when paused as the final node completes")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(rec.status, "success");
+    assert_eq!(
+        rec.node_runs
+            .iter()
+            .find(|r| r.node_id == "final_delay")
+            .map(|r| r.status.as_str()),
+        Some("success")
+    );
+    assert!(
+        !coord.has_active_work(),
+        "workflow guards and active job must be released after completion"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_panicked_join_set_node_recorded_as_failed_and_propagates_policy() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_wf_panic_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    // 1. Panicked node with WorkflowErrorPolicy::Stop -> failed node, downstream skipped, partial run.
+    let wf_stop = WorkflowDefinition {
+        id: "wf_panic_stop".into(),
+        name: "Panic Stop".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node(
+                "boom",
+                "test_panic",
+                "Boom Node",
+                json!({"message": "kaboom stop"}),
+            ),
+            mk_node("after", "delay", "After", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "boom"),
+            mk_edge("e2", "boom", "out", "after"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_stop).unwrap();
+
+    let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        rec_stop.status, "partial",
+        "panicked node must NOT produce false success"
+    );
+    let boom_run = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "boom")
+        .expect("panicked node must have a WorkflowNodeRun record");
+    assert_eq!(boom_run.status, "failed");
+    assert!(
+        boom_run.error.as_deref().unwrap_or("").contains("panic"),
+        "expected panic error message, got {:?}",
+        boom_run.error
+    );
+    assert_eq!(
+        rec_stop
+            .node_runs
+            .iter()
+            .find(|r| r.node_id == "after")
+            .map(|r| r.status.as_str()),
+        Some("skipped")
+    );
+
+    // 2. Panicked node with WorkflowErrorPolicy::Continue -> failed node, downstream still runs.
+    let mut boom_continue = mk_node(
+        "boom",
+        "test_panic",
+        "Boom Continue",
+        json!({"message": "kaboom continue"}),
+    );
+    boom_continue.on_error = WorkflowErrorPolicy::Continue;
+    let wf_cont = WorkflowDefinition {
+        id: "wf_panic_cont".into(),
+        name: "Panic Continue".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            boom_continue,
+            mk_node("after", "delay", "After", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "boom"),
+            mk_edge("e2", "boom", "out", "after"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_cont).unwrap();
+
+    let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_cont.status, "partial");
+    assert_eq!(
+        rec_cont
+            .node_runs
+            .iter()
+            .find(|r| r.node_id == "boom")
+            .map(|r| r.status.as_str()),
+        Some("failed")
+    );
+    assert_eq!(
+        rec_cont
+            .node_runs
+            .iter()
+            .find(|r| r.node_id == "after")
+            .map(|r| r.status.as_str()),
+        Some("success")
+    );
+
+    // 3. Single panicked entry node -> overall workflow status is "failed".
+    let wf_only = WorkflowDefinition {
+        id: "wf_panic_only".into(),
+        name: "Panic Only".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![mk_node(
+            "boom",
+            "test_panic",
+            "Only Boom",
+            json!({"message": "kaboom only"}),
+        )],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_only).unwrap();
+
+    let rec_only = execute_workflow(&coord, &wf_only, "Manual", vec!["boom".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_only.status, "failed");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
