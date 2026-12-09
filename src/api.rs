@@ -6010,7 +6010,8 @@ async fn trigger_workflow_webhook(
     } else {
         hdr_tok
     };
-    if wf.webhook_token.trim().is_empty() || provided != wf.webhook_token.trim() {
+    let expected = wf.webhook_token.trim();
+    if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err(err_resp(StatusCode::FORBIDDEN, "Invalid workflow webhook token"));
     }
 
@@ -11725,6 +11726,222 @@ mod tests {
         let body2 = read_json_body(resp2).await;
         assert_eq!(body2["accepted"], true);
         assert_eq!(body2["mode"], "async");
+    }
+
+    #[tokio::test]
+    async fn test_workflow_webhook_token_validation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let make_wf = |id: &str, token: &str| WorkflowDefinition {
+            id: id.into(),
+            name: format!("Webhook Token Test ({id})"),
+            description: String::new(),
+            enabled: true,
+            webhook_token: token.into(),
+            nodes: vec![],
+            edges: vec![],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        for wf in [
+            make_wf("wf-tok-normal", "wf-secret-token"),
+            make_wf("wf-tok-padded", "  wf-padded-secret \t "),
+            make_wf("wf-tok-empty", ""),
+            make_wf("wf-tok-ws", "   \t\n  "),
+        ] {
+            state
+                .coord
+                .db
+                .upsert_workflow(&wf)
+                .await
+                .expect("insert workflow");
+        }
+
+        let mut app = build_router(state.clone());
+
+        async fn send(app: &mut Router, uri: &str, header_tok: Option<&str>) -> StatusCode {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(tok) = header_tok {
+                builder = builder.header("x-workflow-token", tok);
+            }
+            let req = builder
+                .body(Body::from("{}"))
+                .expect("build workflow webhook request");
+            tower::Service::call(app, req)
+                .await
+                .expect("workflow webhook call")
+                .status()
+        }
+
+        // 1. Valid token via ?token= query parameter
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret-token&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 2. Valid token via x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 3. Empty/whitespace ?token= falls back to x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=%20%20&async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 4. Non-empty wrong ?token= takes precedence over valid x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wrong-token-val&async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 5. Wrong token (same length and different length) via query and header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret-tokeN&async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret&async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("wf-secret-tokeN"),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 6. Missing / empty token
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=&async=true",
+                Some(""),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 7. Whitespace-padded provided token (query & header) and whitespace-padded stored token
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=%20%20wf-secret-token%20%20&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("  wf-secret-token  "),
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-padded/trigger?token=%20wf-padded-secret%20&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-padded/trigger?async=true",
+                Some("  wf-padded-secret  "),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 8. Empty and whitespace-only stored webhook_token must fail closed (403 Forbidden)
+        for wf_id in ["wf-tok-empty", "wf-tok-ws"] {
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?async=true"),
+                    None,
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?token=&async=true"),
+                    Some("   "),
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?token=any-token&async=true"),
+                    None,
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+        }
     }
 
     #[tokio::test]
