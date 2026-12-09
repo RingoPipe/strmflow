@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ExternalLink,
@@ -26,7 +26,9 @@ import type {
   OverviewResp,
   SyncTask,
 } from '../types';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
+import { useOverview } from '../stores/overviewStore';
 import { getErrorMessage } from '../utils/error';
 import {
   Panel,
@@ -166,7 +168,7 @@ function ActivityRow({
                   : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
               }`}
             >
-              {isSpared ? '同名保护' : isFolderDel ? '整剧 O(1) 移除' : '单集移除'}
+              {isSpared ? '同名保护' : isFolderDel ? '整目录合并移除' : '单集移除'}
             </span>
           )}
           {rec.meta_gc_count > 0 && (
@@ -191,46 +193,71 @@ function ActivityRow({
 }
 
 export function DashboardPanel({
-  overview,
+  overview: overviewProp,
   config,
   drives,
   tasks,
   onNavigate,
   onRefreshAll,
+  onUnauthorized,
   notify,
 }: {
-  overview: OverviewResp | null;
+  overview?: OverviewResp | null;
   config: AppConfig;
   drives: DriveRecord[];
   tasks: SyncTask[];
   onNavigate: (tab: ModuleTabKey) => void;
   onRefreshAll: () => Promise<void>;
+  onUnauthorized?: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const storeOverview = useOverview();
+  const overview = overviewProp !== undefined ? overviewProp : storeOverview;
   const [busy, setBusy] = useState('');
   const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(null);
   const [loadingMedia, setLoadingMedia] = useState(true);
   const [selectedLib, setSelectedLib] = useState<string>('ALL');
   const [wallExpanded, setWallExpanded] = useState(false);
   const [posterErrIds, setPosterErrIds] = useState<Record<string, boolean>>({});
-
-  const loadMedia = useCallback(async () => {
-    try {
-      setLoadingMedia(true);
-      const data = await api.getDashboardMedia();
-      setMediaData(data);
-    } catch {
-      // keep previous snapshot on transient failure
-    } finally {
-      setLoadingMedia(false);
-    }
-  }, []);
+  const postSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    loadMedia();
-    const timer = setInterval(loadMedia, 30000);
-    return () => clearInterval(timer);
-  }, [loadMedia]);
+    return () => {
+      if (postSyncTimerRef.current !== null) {
+        clearTimeout(postSyncTimerRef.current);
+        postSyncTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const loadMedia = useCallback(
+    async (signal: AbortSignal) => {
+      try {
+        setLoadingMedia(true);
+        const data = await api.getDashboardMedia({ signal });
+        if (!signal.aborted) {
+          setMediaData(data);
+        }
+      } catch (e: unknown) {
+        if (isAbortError(e)) return;
+        if ((e as { message?: string })?.message === 'UNAUTHORIZED') {
+          onUnauthorized?.();
+        }
+        // keep previous snapshot on transient failure
+      } finally {
+        if (!signal.aborted) {
+          setLoadingMedia(false);
+        }
+      }
+    },
+    [onUnauthorized]
+  );
+
+  const { trigger: triggerMediaPoll } = useVisibilityPolling({
+    intervalMs: 30000,
+    immediate: true,
+    onPoll: loadMedia,
+  });
 
   const runQuick = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -303,9 +330,13 @@ export function DashboardPanel({
                 runQuick('inc', async () => {
                   const res = await api.actionSyncAllIncremental();
                   notify('success', res.message);
-                  setTimeout(() => {
-                    onRefreshAll();
-                    loadMedia();
+                  if (postSyncTimerRef.current !== null) {
+                    clearTimeout(postSyncTimerRef.current);
+                  }
+                  postSyncTimerRef.current = setTimeout(() => {
+                    postSyncTimerRef.current = null;
+                    void onRefreshAll();
+                    triggerMediaPoll();
                   }, 1000);
                 })
               }
@@ -337,8 +368,8 @@ export function DashboardPanel({
               <button
                 type="button"
                 onClick={() => {
-                  onRefreshAll();
-                  loadMedia();
+                  void onRefreshAll();
+                  triggerMediaPoll();
                 }}
                 className={`${btnSecondaryCls} px-2 sm:px-3.5 text-xs sm:text-[13px]`}
               >
@@ -561,7 +592,7 @@ export function DashboardPanel({
                   href={item.emby_web_url || '#'}
                   target="_blank"
                   rel="noreferrer"
-                  className={`group block space-y-1.5 focus:outline-none ${
+                  className={`group block space-y-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900 ${
                     wallExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
                   }`}
                 >

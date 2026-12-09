@@ -209,8 +209,9 @@ impl GoogleDriveHub {
         code: &str,
     ) -> Result<(String, String, String)> {
         let client = self.get_client();
+        let token_url = self.oauth_url("/token");
         let resp = client
-            .post("https://oauth2.googleapis.com/token")
+            .post(&token_url)
             .form(&[
                 ("client_id", client_id.trim()),
                 ("client_secret", client_secret.trim()),
@@ -225,7 +226,23 @@ impl GoogleDriveHub {
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {
-            bail!("OAuth2 授权码换取 Token 失败 ({}): {}", status, body);
+            tracing::warn!(
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
+                "OAuth2 authorization code exchange returned non-success status"
+            );
+            let oauth_code = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("error")
+                        .and_then(|e| e.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|s| !s.is_empty());
+            match oauth_code {
+                Some(code) => bail!("OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})", status.as_u16(), code),
+                None => bail!("OAuth2 授权码换取令牌失败 (HTTP {})", status.as_u16()),
+            }
         }
         let val: serde_json::Value = serde_json::from_str(&body)?;
         let access = val
@@ -345,7 +362,7 @@ impl GoogleDriveHub {
                 },
             )
             .await
-            .context("Service Account JWT signing task failed")??;
+            .context("Service Account JWT 签名任务执行失败")??;
 
             if let Some(signing_key) = newly_parsed_key {
                 self.state.lock().sa_signing_keys.insert(
@@ -365,7 +382,7 @@ impl GoogleDriveHub {
                 ])
                 .send()
                 .await
-                .context("Failed to connect to Google SA token endpoint")?
+                .context("连接 Google Service Account 令牌端点失败")?
         } else {
             let oauth_token_uri: String = {
                 #[cfg(test)]
@@ -373,7 +390,7 @@ impl GoogleDriveHub {
                 #[cfg(not(test))]
                 let override_uri: Option<String> = None;
 
-                override_uri.unwrap_or_else(|| crate::models::DEFAULT_GOOGLE_TOKEN_URI.to_string())
+                override_uri.unwrap_or_else(|| self.oauth_url("/token"))
             };
             client
                 .post(&oauth_token_uri)
@@ -385,7 +402,7 @@ impl GoogleDriveHub {
                 ])
                 .send()
                 .await
-                .context("Failed to connect to Google OAuth2 token endpoint")?
+                .context("连接 Google OAuth2 令牌端点失败")?
         };
 
         let status = resp.status();
@@ -397,13 +414,13 @@ impl GoogleDriveHub {
                 body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
                 "OAuth2 token refresh returned non-success status"
             );
-            bail!("OAuth2 token refresh failed ({})", status);
+            bail!("OAuth2 令牌刷新失败 (HTTP {})", status.as_u16());
         }
         let val: serde_json::Value = serde_json::from_str(&body)?;
         let token = val
             .get("access_token")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("Missing access_token in OAuth2 response"))?
+            .ok_or_else(|| anyhow!("OAuth2 响应缺少 access_token"))?
             .to_string();
 
         self.state.lock().tokens.insert(
@@ -417,10 +434,11 @@ impl GoogleDriveHub {
     }
 
     pub async fn fetch_account_email(&self, acc: &GoogleAccount) -> Result<String> {
+        let about_url = self.api_url("/drive/v3/about");
         if let Ok(val) = self
             .get_json_with_retry(
                 acc,
-                "https://www.googleapis.com/drive/v3/about",
+                &about_url,
                 &[("fields", "user(emailAddress,displayName)".to_string())],
             )
             .await
@@ -435,9 +453,8 @@ impl GoogleDriveHub {
             }
         }
         // Fallback for non-Drive scopes (e.g. gcp_sa_builder / org_group_admin with userinfo.email)
-        let val = self
-            .get_json_with_retry(acc, "https://www.googleapis.com/oauth2/v2/userinfo", &[])
-            .await?;
+        let userinfo_url = self.api_url("/oauth2/v2/userinfo");
+        let val = self.get_json_with_retry(acc, &userinfo_url, &[]).await?;
         Ok(val
             .get("email")
             .and_then(|v| v.as_str())

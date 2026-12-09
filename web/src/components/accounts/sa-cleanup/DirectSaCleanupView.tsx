@@ -262,7 +262,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               ) : (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               )}
-              {report.dry_run ? '干跑预览结果（尚未改动任何云端或本地数据）' : '联动清理已执行完成'}
+              {report.dry_run ? '演练预览 (Dry-Run) 结果（尚未改动任何云端或本地数据）' : '联动清理已执行完成'}
             </span>
             <span className="font-mono text-[11px] text-ink-muted">
               耗时 {report.duration_ms} ms

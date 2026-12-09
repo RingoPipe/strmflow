@@ -13,9 +13,9 @@ fn parse_cron_step(part: &str) -> Result<(&str, u32)> {
     let st: u32 = r
         .trim()
         .parse()
-        .map_err(|_| anyhow!("Invalid cron step '{}'", part))?;
+        .map_err(|_| anyhow!("Cron 步长格式无效：'{}'", part))?;
     if st == 0 {
-        bail!("Cron step cannot be 0 in '{}'", part);
+        bail!("Cron 步长不能为 0：'{}'", part);
     }
     Ok((l.trim(), st))
 }
@@ -43,24 +43,24 @@ fn parse_cron_range(
         let raw_a: u32 = a_s
             .trim()
             .parse()
-            .map_err(|_| anyhow!("Invalid cron range start '{}'", part))?;
+            .map_err(|_| anyhow!("Cron 范围起始值无效：'{}'", part))?;
         let raw_b: u32 = b_s
             .trim()
             .parse()
-            .map_err(|_| anyhow!("Invalid cron range end '{}'", part))?;
+            .map_err(|_| anyhow!("Cron 范围结束值无效：'{}'", part))?;
         let a = normalize_dow(raw_a, is_dow, false);
         let b = normalize_dow(raw_b, is_dow, true);
         if a < min_val || b > max_val || a > b {
-            bail!("Cron range out of bounds in '{}'", part);
+            bail!("Cron 范围超出允许区间（{}~{}）：'{}'", min_val, max_val, part);
         }
         return Ok((a, b));
     }
     let raw_v: u32 = range_s
         .parse()
-        .map_err(|_| anyhow!("Invalid cron number '{}'", part))?;
+        .map_err(|_| anyhow!("Cron 数值格式无效：'{}'", part))?;
     let v = normalize_dow(raw_v, is_dow, false);
     if v < min_val || v > max_val {
-        bail!("Cron value out of bounds in '{}'", part);
+        bail!("Cron 数值超出允许区间（{}~{}）：'{}'", min_val, max_val, part);
     }
     Ok(if step == 1 { (v, v) } else { (v, max_val) })
 }
@@ -70,7 +70,7 @@ fn parse_cron_field(expr: &str, min_val: u32, max_val: u32, is_dow: bool) -> Res
     for raw_part in expr.split(',') {
         let part = raw_part.trim();
         if part.is_empty() {
-            bail!("Empty cron field part in '{}'", expr);
+            bail!("Cron 字段存在空项：'{}'", expr);
         }
         let (range_s, step) = parse_cron_step(part)?;
         let (start, end) = parse_cron_range(range_s, step, min_val, max_val, is_dow, part)?;
@@ -105,7 +105,7 @@ pub fn validate_cron_expr(expr: &str) -> Result<()> {
 pub fn cron_matches_local(expr: &str, dt: &DateTime<Local>) -> Result<bool> {
     let parts: Vec<&str> = expr.split_whitespace().collect();
     if parts.len() != 5 {
-        bail!("Invalid 5-field cron expression '{}'", expr);
+        bail!("Cron 表达式必须是 5 段（分 时 日 月 周），例如 '0 3 * * *'");
     }
     let mins = parse_cron_field(parts[0], 0, 59, false)?;
     let hours = parse_cron_field(parts[1], 0, 23, false)?;
@@ -158,9 +158,11 @@ fn collect_due_cron_nodes(
     due_nodes
 }
 
-/// Checks enabled Cron trigger nodes against current local minute, firing each matching node at most once per minute.
-pub fn tick_cron_workflows(
+/// Checks enabled Cron trigger nodes against current local minute using preloaded workflows,
+/// firing each matching node at most once per minute without blocking Tokio worker threads.
+pub fn tick_cron_workflows_with_loaded(
     coord: &SyncCoordinator,
+    workflows: Vec<WorkflowDefinition>,
     fired_minutes: &mut HashMap<String, String>,
     shutdown_rx: &tokio::sync::watch::Receiver<bool>,
     tasks: &mut tokio::task::JoinSet<()>,
@@ -170,9 +172,6 @@ pub fn tick_cron_workflows(
     }
     let now_local = Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
-    let Ok(workflows) = coord.db.list_workflows() else {
-        return;
-    };
 
     let sem = coord.workflow_semaphore();
     for wf in workflows.into_iter().filter(|w| w.enabled) {
@@ -214,6 +213,23 @@ pub fn tick_cron_workflows(
     }
 }
 
+/// Checks enabled Cron trigger nodes against current local minute, firing each matching node at most once per minute.
+#[allow(dead_code)]
+pub async fn tick_cron_workflows(
+    coord: &SyncCoordinator,
+    fired_minutes: &mut HashMap<String, String>,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+    tasks: &mut tokio::task::JoinSet<()>,
+) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
+    let Ok(workflows) = coord.db.list_workflows().await else {
+        return;
+    };
+    tick_cron_workflows_with_loaded(coord, workflows, fired_minutes, shutdown_rx, tasks);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +240,10 @@ mod tests {
         assert!(validate_cron_expr("0 3 * * *").is_ok());
         assert!(validate_cron_expr("*/15 0-6 * * 1-5").is_ok());
         assert!(validate_cron_expr("bad cron").is_err());
+        let step_err = validate_cron_expr("*/0 * * * *").unwrap_err().to_string();
+        assert!(step_err.contains("Cron 步长不能为 0"));
+        let bounds_err = validate_cron_expr("61 * * * *").unwrap_err().to_string();
+        assert!(bounds_err.contains("Cron 数值超出允许区间"));
 
         let dt = Local.with_ymd_and_hms(2026, 12, 6, 3, 0, 0).unwrap(); // Sunday 03:00
         assert!(cron_matches_local("0 3 * * *", &dt).unwrap());

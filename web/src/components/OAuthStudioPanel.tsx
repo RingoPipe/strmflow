@@ -45,6 +45,7 @@ import {
 } from './accounts/accountFilters';
 import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
 import { getErrorMessage } from '../utils/error';
+import { useActiveJobs } from '../stores/activeJobsStore';
 
 const AccountPoolTab = lazy(() =>
   import('./AccountPoolTab').then((m) => ({ default: m.AccountPoolTab }))
@@ -93,7 +94,7 @@ export function OAuthStudioPanel({
   accountHealth,
   accountDriveRoles = [],
   drives,
-  activeJobs = [],
+  activeJobs: activeJobsProp,
   onTriggerJobPoll,
   onSaveConfig: _onSaveConfig,
   onRefreshAll,
@@ -111,6 +112,8 @@ export function OAuthStudioPanel({
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const storeActiveJobs = useActiveJobs();
+  const activeJobs = activeJobsProp ?? storeActiveJobs;
   const [sectionTab, setSectionTab] = useState<'accounts' | 'pools' | 'auto_sa' | 'import_sa'>(
     'accounts'
   );

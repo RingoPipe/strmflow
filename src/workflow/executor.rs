@@ -177,7 +177,7 @@ fn skipped_node_run(node: &WorkflowNode, summary: &str) -> WorkflowNodeRun {
     }
 }
 
-fn finalize_run_record(
+async fn finalize_run_record(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,
     trigger_source: &str,
@@ -227,12 +227,22 @@ fn finalize_run_record(
         node_runs: ordered_runs,
         summary: summary.clone(),
     };
-    let _ = coord.db.append_workflow_run(&record);
-    if let Ok(Some(mut saved_wf)) = coord.db.get_workflow(&wf.id) {
-        saved_wf.last_run_at = Some(Utc::now());
-        saved_wf.last_status = format!("{}: {}", status, summary);
-        let _ = coord.db.upsert_workflow(&saved_wf);
-    }
+    let rec_for_db = record.clone();
+    let wf_id = wf.id.clone();
+    let status_for_db = status.clone();
+    let summary_for_db = summary.clone();
+    let _ = coord
+        .db
+        .run_blocking_write(move |db| {
+            let _ = db.append_workflow_run(&rec_for_db);
+            if let Ok(Some(mut saved_wf)) = db.get_workflow(&wf_id) {
+                saved_wf.last_run_at = Some(Utc::now());
+                saved_wf.last_status = format!("{}: {}", status_for_db, summary_for_db);
+                let _ = db.upsert_workflow(&saved_wf);
+            }
+            Ok(())
+        })
+        .await;
     coord.emit_log(
         if status == "success" { "SUCCESS" } else { "WARN" },
         "Workflow",
@@ -497,7 +507,8 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
         t0.elapsed().as_millis(),
         state.ordered_runs,
         was_cancelled,
-    ))
+    )
+    .await)
 }
 
 fn matches_optional_filter(cfg: &Value, key: &str, expected: Option<&str>) -> bool {
@@ -538,7 +549,7 @@ pub fn dispatch_internal_event(
 ) {
     let et = event_type.to_string();
     tokio::spawn(async move {
-        let Ok(workflows) = coord.db.list_workflows() else {
+        let Ok(workflows) = coord.db.list_workflows().await else {
             return;
         };
         let sem = coord.workflow_semaphore();

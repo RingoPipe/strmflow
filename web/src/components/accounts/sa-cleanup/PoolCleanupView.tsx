@@ -73,7 +73,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             },
             children: revokeDrive ? (
               <div className="space-y-2.5">
-                <FormRow label="共享盘管理员 (角色 B)" required>
+                <FormRow label="共享盘管理员" required>
                   <FieldSelect
                     value={driveAdminId}
                     onChange={(e) => {
@@ -126,7 +126,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             children: (
               <div className="space-y-2.5">
                 <FormRow
-                  label="域名群组管理员 (角色 C)"
+                  label="域名群组管理员"
                   tip="读取域名群组列表或清理域名群组时必填；免费群组可不选"
                 >
                   <div className="flex gap-2">
@@ -139,7 +139,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                       }}
                       className={selectCls}
                     >
-                      <option value="">-- 可选：域名群组管理员账号（角色 C）--</option>
+                      <option value="">-- 可选：域名群组管理员账号 --</option>
                       {oauthAccounts.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.name} ({a.email})
@@ -258,7 +258,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 <div className="text-[11px] text-ink-muted">
                   云端 SA 删除后本地私钥立即失效，建议同时勾选阶段 4 清理本地记录。
                 </div>
-                <FormRow label="GCP 建号账号 (角色 A)" required>
+                <FormRow label="GCP 建号账号" required>
                   <FieldSelect
                     value={gcpAccountId}
                     onChange={(e) => {

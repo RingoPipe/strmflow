@@ -206,6 +206,12 @@ impl GoogleDriveHub {
                         continue;
                     }
                     // Hard permission / 404 Drive Not Found errors must fail loudly (circuit breaker safe).
+                    tracing::warn!(
+                        url = %spec.url,
+                        status = status.as_u16(),
+                        body_snippet = %crate::outbound::truncate_body_for_log(&err_text, 512),
+                        "Google API returned hard error response"
+                    );
                     bail!(
                         "{}",
                         Self::format_google_api_hard_error(spec.url, status.as_u16(), &err_text)
@@ -275,7 +281,7 @@ impl GoogleDriveHub {
     ) -> Result<serde_json::Value> {
         if acc.read_only_lock {
             bail!(
-                "账号 '{}' 已开启只读保护锁 (read_only_lock)，禁止向 Google Drive 写入或移动文件。请先在账号管理中关闭只读锁或换绑读写账号。",
+                "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或移动文件。请先在账号管理中关闭只读保护或换绑读写账号。",
                 acc.name
             );
         }
@@ -311,7 +317,7 @@ impl GoogleDriveHub {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value> {
         // Drive `read_only_lock` ONLY guards Google Drive write endpoints; never block GCP IAM or Org Group APIs.
-        if acc.read_only_lock && url.starts_with("https://www.googleapis.com/drive/") {
+        if acc.read_only_lock && url.starts_with(&self.api_url("/drive/")) {
             bail!(
                 "账号 '{}' 已开启只读保护，禁止向 Google Drive 写入或修改权限。请先在账号管理中关闭只读保护或换绑读写账号。",
                 acc.name
@@ -399,6 +405,51 @@ impl GoogleDriveHub {
         }
     }
 
+    pub(super) fn extract_google_api_error_summary(err_text: &str) -> Option<String> {
+        let trimmed = err_text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let err_obj = val.get("error").unwrap_or(&val);
+            let reason = err_obj
+                .get("errors")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("reason"))
+                .and_then(|v| v.as_str())
+                .or_else(|| err_obj.get("status").and_then(|v| v.as_str()))
+                .or_else(|| val.get("error").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let message = err_obj
+                .get("message")
+                .and_then(|v| v.as_str())
+                .or_else(|| val.get("error_description").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            return match (reason, message) {
+                (Some(r), Some(m)) if !m.contains(r) => {
+                    let short_m: String = m.chars().take(120).collect();
+                    Some(format!("{} ({})", short_m, r))
+                }
+                (Some(_), Some(m)) => Some(m.chars().take(140).collect()),
+                (Some(r), None) => Some(r.to_string()),
+                (None, Some(m)) => Some(m.chars().take(140).collect()),
+                (None, None) => None,
+            };
+        }
+        if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('<') {
+            return None;
+        }
+        let compact: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+        if compact.is_empty() {
+            None
+        } else {
+            Some(compact.chars().take(140).collect())
+        }
+    }
+
     pub fn format_google_api_hard_error(url: &str, status: u16, err_text: &str) -> String {
         let low = err_text.to_ascii_lowercase();
         let is_gcp = url.contains("cloudresourcemanager.googleapis.com")
@@ -452,11 +503,9 @@ impl GoogleDriveHub {
         } else {
             "Google Drive API"
         };
-        format!(
-            "{} hard error HTTP {}: {}",
-            api_label,
-            status,
-            err_text.chars().take(320).collect::<String>()
-        )
+        match Self::extract_google_api_error_summary(err_text) {
+            Some(summary) => format!("{} 返回错误 (HTTP {})：{}", api_label, status, summary),
+            None => format!("{} 返回错误 (HTTP {})", api_label, status),
+        }
     }
 }
