@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import type { ActiveJob, AppConfig, ModuleTabKey, SyncTask } from './types';
 import { api, isAbortError } from './api';
+import { getErrorMessage } from './utils/error';
 import { createEmptyTask } from './utils/taskHelpers';
 import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
@@ -419,8 +420,8 @@ export function App() {
           notify('info', `正在安全停止「${job.target_name}」...`);
         }
         triggerJobPoll();
-      } catch (e: any) {
-        notify('error', e.message);
+      } catch (e: unknown) {
+        notify('error', getErrorMessage(e));
       }
     },
     [confirmDialog, notify, triggerJobPoll]
@@ -440,8 +441,8 @@ export function App() {
       setLoginPass('');
       setAuthRequired(false);
       await loadBootstrap();
-    } catch (err: any) {
-      setLoginErr(err.message || '登录失败');
+    } catch (err: unknown) {
+      setLoginErr(getErrorMessage(err, '登录失败'));
     }
   };
 
@@ -945,7 +946,6 @@ export function App() {
                   config={config}
                   drives={drives}
                   tasks={tasks}
-                  approvals={approvals}
                   onNavigate={navigateTab}
                   onRefreshAll={refreshDashboard}
                   notify={notify}
@@ -1024,8 +1024,6 @@ export function App() {
               {activeTab === 'records' && (
                 <LogsCenterPanel
                   mode="records"
-                  approvals={approvals}
-                  onRefreshAll={refreshApprovalsDomain}
                   notify={notify}
                 />
               )}
@@ -1061,8 +1059,6 @@ export function App() {
               {activeTab === 'logs' && (
                 <LogsCenterPanel
                   mode="logs"
-                  approvals={approvals}
-                  onRefreshAll={refreshApprovalsDomain}
                   notify={notify}
                 />
               )}
@@ -1097,8 +1093,8 @@ export function App() {
                         notify('info', `已忽略全部 ${approvals.length} 条待确认批次`);
                         setShowApprovalsModal(false);
                         await refreshApprovalsDomain();
-                      } catch (e: any) {
-                        notify('error', e.message);
+                      } catch (e: unknown) {
+                        notify('error', getErrorMessage(e));
                       } finally {
                         setApprovalBusyId('');
                       }
@@ -1153,8 +1149,8 @@ export function App() {
                               const rep = await api.approveBatch(b.id);
                               notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
                               await refreshApprovalsDomain();
-                            } catch (e: any) {
-                              notify('error', e.message);
+                            } catch (e: unknown) {
+                              notify('error', getErrorMessage(e));
                             } finally {
                               setApprovalBusyId('');
                             }
@@ -1172,8 +1168,8 @@ export function App() {
                               await api.rejectBatch(b.id);
                               notify('info', '已忽略该批次');
                               await refreshApprovalsDomain();
-                            } catch (e: any) {
-                              notify('error', e.message);
+                            } catch (e: unknown) {
+                              notify('error', getErrorMessage(e));
                             } finally {
                               setApprovalBusyId('');
                             }

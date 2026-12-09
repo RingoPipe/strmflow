@@ -49,6 +49,7 @@ import {
   getAccountScopeTags,
   hasGcpScope,
 } from './accounts/accountFilters';
+import { getErrorMessage } from '../utils/error';
 
 export { CopySaEmailsBox } from './accounts/CopySaEmailsBox';
 export {
@@ -147,8 +148,8 @@ export function SaAutoProvisionTab({
         setProjectId(list[0].project_id);
       }
       notify('success', `已读取 ${list.length} 个活跃 GCP 项目`);
-    } catch (e: any) {
-      const msg = e?.message || '读取 GCP 项目失败';
+    } catch (e: unknown) {
+      const msg = getErrorMessage(e, '读取 GCP 项目失败');
       if (isGcpApiDisabledError(msg)) {
         setGcpApiError(msg);
       }
@@ -164,8 +165,8 @@ export function SaAutoProvisionTab({
     try {
       const res = await api.getPoolSaEmails(pid);
       setPoolEmailsPreview(res.emails);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setLoadingPoolEmails(false);
     }
@@ -242,8 +243,8 @@ export function SaAutoProvisionTab({
       } else {
         notify('info', `任务已结束，共 ${res.errors.length} 条告警或错误，请查看下方回执`);
       }
-    } catch (e: any) {
-      const msg = e?.message || '执行失败';
+    } catch (e: unknown) {
+      const msg = getErrorMessage(e, '执行失败');
       if (isGcpApiDisabledError(msg)) {
         setGcpApiError(msg);
       }

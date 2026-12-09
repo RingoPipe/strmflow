@@ -17,6 +17,7 @@ import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { useConfirm } from '../UiPrimitives';
 import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
+import { getErrorMessage } from '../../utils/error';
 
 export interface UseDriveTreeParams {
   drives: DriveRecord[];
@@ -164,9 +165,9 @@ export function useDriveTree({
       const summary = await api.inspectDuplicates(did, { signal: ctrl.signal });
       if (dupAbortRef.current !== ctrl) return;
       setDupSummary(summary);
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (isAbortError(e)) return;
-      notify('error', e.message);
+      notify('error', getErrorMessage(e));
     } finally {
       if (dupAbortRef.current === ctrl) {
         setLoadingDup(false);
@@ -198,8 +199,8 @@ export function useDriveTree({
         notify('info', `正在安全停止「${job.target_name}」...`);
       }
       triggerJobPoll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     }
   };
 
@@ -294,8 +295,8 @@ export function useDriveTree({
         triggerJobPoll();
         setShowDedupeModal(false);
       }
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setRunningDedupe(false);
     }
