@@ -16,6 +16,10 @@ import {
   domainsForCompletedJobs,
   useAppDomains,
 } from './hooks/useAppDomains';
+import {
+  UnsavedChangesProvider,
+  useUnsavedChanges,
+} from './hooks/useUnsavedChangesGuard';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';
 import { LoginGate } from './components/shell/LoginGate';
 import { AppNavigation } from './components/shell/AppNavigation';
@@ -33,6 +37,15 @@ function getJobPollIntervalMs(): number {
 }
 
 export function App() {
+  return (
+    <UnsavedChangesProvider>
+      <AppShell />
+    </UnsavedChangesProvider>
+  );
+}
+
+function AppShell() {
+  const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('strmflow_theme');
     return saved ? saved === 'dark' : false;
@@ -49,27 +62,46 @@ export function App() {
   const mainRef = useRef<HTMLElement>(null);
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
-  const navGuardRef = useRef<(() => Promise<boolean> | boolean) | null>(null);
+  const pendingNavigationRef = useRef(false);
 
-  const registerNavGuard = useCallback((guard: (() => Promise<boolean> | boolean) | null) => {
-    navGuardRef.current = guard;
-  }, []);
-
-  const navigateTab = useCallback(async (nextTab: ModuleTabKey) => {
-    if (nextTab === activeTabRef.current) return;
-    if (navGuardRef.current) {
-      const allowed = await navGuardRef.current();
-      if (!allowed) return;
-    }
-    setActiveTab(nextTab);
-    navigateToTab(nextTab);
-  }, []);
+  const navigateTab = useCallback(
+    async (nextTab: ModuleTabKey) => {
+      if (nextTab === activeTabRef.current || pendingNavigationRef.current) return;
+      pendingNavigationRef.current = true;
+      try {
+        const allowed = await confirmLeave();
+        if (!allowed) return;
+        setActiveTab(nextTab);
+        navigateToTab(nextTab);
+      } finally {
+        pendingNavigationRef.current = false;
+      }
+    },
+    [confirmLeave]
+  );
 
   useEffect(() => {
     return subscribeToNavigation((nextTab) => {
-      setActiveTab(nextTab);
+      if (nextTab === activeTabRef.current) return;
+      if (pendingNavigationRef.current) {
+        navigateToTab(activeTabRef.current, { replace: true });
+        return;
+      }
+      pendingNavigationRef.current = true;
+      void (async () => {
+        try {
+          const allowed = await confirmLeave();
+          if (!allowed) {
+            navigateToTab(activeTabRef.current, { replace: true });
+            return;
+          }
+          setActiveTab(nextTab);
+        } finally {
+          pendingNavigationRef.current = false;
+        }
+      })();
     });
-  }, []);
+  }, [confirmLeave]);
 
   const handleUnauthorized = useCallback(() => {
     resetOverviewStore();
@@ -322,6 +354,7 @@ export function App() {
       {/* 桌面端侧边栏 + 移动端抽屉导航 */}
       <AppNavigation
         activeTab={activeTab}
+        hasUnsavedChanges={hasUnsavedChanges}
         onNavigate={navigateTab}
         mobileNavOpen={mobileNavOpen}
         onMobileNavOpenChange={setMobileNavOpen}
@@ -386,7 +419,6 @@ export function App() {
               onCreateTaskFromFolders={handleCreateTaskFromFolders}
               onClearPresetDraft={handleClearPresetDraft}
               onOpenDriveDuplicates={handleOpenDriveDuplicates}
-              onRegisterNavGuard={registerNavGuard}
             />
           </div>
         </main>

@@ -111,7 +111,6 @@ interface WorkspacePanelRouterProps {
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
-  onRegisterNavGuard?: (guard: (() => Promise<boolean> | boolean) | null) => void;
 }
 
 export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
@@ -141,7 +140,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   onCreateTaskFromFolders,
   onClearPresetDraft,
   onOpenDriveDuplicates,
-  onRegisterNavGuard,
 }: WorkspacePanelRouterProps) {
   if (!config) {
     if (bootstrapError) {
@@ -252,7 +250,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
             tasks={tasks}
             onTriggerJobPoll={onTriggerJobPoll}
             notify={notify}
-            onRegisterNavGuard={onRegisterNavGuard}
           />
         )}
         {activeTab === 'records' && <LogsCenterPanel mode="records" notify={notify} />}
