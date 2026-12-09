@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -3384,6 +3384,73 @@ struct EmbyWebhookQuery {
     token: String,
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let x = *a.get(i).unwrap_or(&0);
+        let y = *b.get(i).unwrap_or(&0);
+        diff |= (x ^ y) as usize;
+    }
+    diff == 0
+}
+
+fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> bool {
+    let expected = configured_secret.trim();
+    if expected.is_empty() || provided_token.is_empty() {
+        return false;
+    }
+    constant_time_eq(provided_token.as_bytes(), expected.as_bytes())
+}
+
+fn collect_canonical_strm_roots(cfg: &AppConfig, tasks: &[SyncTask]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_root = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(canon) = std::fs::canonicalize(trimmed) {
+            if canon.is_dir() && !roots.contains(&canon) {
+                roots.push(canon);
+            }
+        }
+    };
+    push_root(&cfg.strm_defaults.default_strm_output_root);
+    for task in tasks {
+        push_root(&task.strm_output_dir);
+    }
+    roots
+}
+
+fn resolve_confined_strm_path(
+    candidate: &Path,
+    canonical_roots: &[PathBuf],
+) -> Option<(PathBuf, PathBuf)> {
+    let meta = std::fs::symlink_metadata(candidate).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let canonical_target = std::fs::canonicalize(candidate).ok()?;
+    if !canonical_target.is_file() {
+        return None;
+    }
+    let is_strm = canonical_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("strm"))
+        .unwrap_or(false);
+    if !is_strm {
+        return None;
+    }
+    let matched_root = canonical_roots
+        .iter()
+        .filter(|root| canonical_target.starts_with(root) && canonical_target != **root)
+        .max_by_key(|root| root.components().count())?
+        .clone();
+    Some((matched_root, canonical_target))
+}
+
 /// Symedia-style Inbound Emby Webhook Callback (`library.new` & `library.deleted`)
 async fn handle_emby_inbound_webhook(
     State(st): State<ApiState>,
@@ -3391,10 +3458,7 @@ async fn handle_emby_inbound_webhook(
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let cfg = st.coord.db.load_config().unwrap_or_default();
-    if !cfg.emby_webhook.callback_secret.is_empty()
-        && !q.token.is_empty()
-        && q.token != cfg.emby_webhook.callback_secret
-    {
+    if !verify_emby_webhook_secret(&cfg.emby_webhook.callback_secret, &q.token) {
         return StatusCode::FORBIDDEN;
     }
 
@@ -3466,16 +3530,41 @@ async fn handle_emby_inbound_webhook(
             .any(|kw| local_p.contains(kw));
         if !excluded {
             let pb = PathBuf::from(&local_p);
-            if pb.exists() && pb.extension().and_then(|e| e.to_str()) == Some("strm") {
-                let _ = std::fs::remove_file(&pb);
-                if let Some(parent) = pb.parent() {
-                    let _ = gc_after_strm_deleted(parent, &pb, false, false, false);
+            let is_strm_candidate = pb
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("strm"))
+                .unwrap_or(false);
+            if is_strm_candidate {
+                let tasks = st.coord.db.list_tasks().unwrap_or_default();
+                let allowed_roots = collect_canonical_strm_roots(&cfg, &tasks);
+                if let Some((matched_root, canonical_strm)) =
+                    resolve_confined_strm_path(&pb, &allowed_roots)
+                {
+                    if std::fs::remove_file(&canonical_strm).is_ok() {
+                        let _ = gc_after_strm_deleted(
+                            &matched_root,
+                            &canonical_strm,
+                            false,
+                            false,
+                            false,
+                        );
+                        st.coord.emit_log(
+                            "INFO",
+                            "EmbyDeleteSync",
+                            format!(
+                                "已响应 Emby 删除事件清理本地 STRM：{}",
+                                canonical_strm.display()
+                            ),
+                        );
+                    }
+                } else {
+                    st.coord.emit_log(
+                        "WARN",
+                        "EmbyDeleteSync",
+                        format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
+                    );
                 }
-                st.coord.emit_log(
-                    "INFO",
-                    "EmbyDeleteSync",
-                    format!("已响应 Emby 删除事件清理本地 STRM：{}", local_p),
-                );
             }
         }
     }
@@ -4506,5 +4595,370 @@ mod tests {
             "Google OAuth HTTP 503 Service Unavailable",
         );
         assert_eq!(st4, "transient_error");
+    }
+
+    fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
+        let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
+        db.save_config(cfg).expect("save test config");
+        let gdrive = GoogleDriveHub::new("", 10.0).expect("init gdrive hub");
+        let dispatcher = IntegrationDispatcher::new().expect("init dispatcher");
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn send_emby_webhook_request(
+        state: ApiState,
+        uri: &str,
+        payload: serde_json::Value,
+    ) -> StatusCode {
+        let mut app = build_router(state);
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.to_string()))
+            .expect("build webhook request");
+        let resp = tower::Service::call(&mut app, req)
+            .await
+            .expect("webhook router call");
+        resp.status()
+    }
+
+    #[test]
+    fn test_constant_time_eq_and_verify_emby_webhook_secret() {
+        assert!(constant_time_eq(b"secret-123", b"secret-123"));
+        assert!(!constant_time_eq(b"secret-123", b"secret-124"));
+        assert!(!constant_time_eq(b"secret-123", b"secret-12"));
+        assert!(!constant_time_eq(b"", b"secret"));
+
+        assert!(verify_emby_webhook_secret("my-secret", "my-secret"));
+        assert!(!verify_emby_webhook_secret("my-secret", ""));
+        assert!(!verify_emby_webhook_secret("my-secret", "wrong-secret"));
+        assert!(!verify_emby_webhook_secret("", "my-secret"));
+        assert!(!verify_emby_webhook_secret("   ", "my-secret"));
+        assert!(!verify_emby_webhook_secret("", ""));
+    }
+
+    fn sample_sync_task(id: &str, strm_output_dir: &str) -> SyncTask {
+        SyncTask {
+            id: id.into(),
+            name: format!("Task {}", id),
+            enabled: true,
+            drive_id: "d1".into(),
+            cloud_monitor_path: "/media".into(),
+            cloud_monitor_folder_id: "f1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_output_dir.into(),
+            folder_mappings: Vec::new(),
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 4,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Alist,
+            cloud_base_url: "http://127.0.0.1:5244".into(),
+            cloud_url_suffix: "/d/".into(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv;.mp4".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo;.jpg;.ass".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepUnlessCloudDeleted,
+            upload_meta_whitelist: ".nfo;.jpg;.ass".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_collect_canonical_strm_roots_and_confinement() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let default_root = tmp.path().join("default_strm");
+        let task_root = tmp.path().join("task_strm");
+        let missing_root = tmp.path().join("does_not_exist");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(default_root.join("Movie")).unwrap();
+        std::fs::create_dir_all(task_root.join("Anime")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let in_default = default_root.join("Movie").join("film.strm");
+        let in_task = task_root.join("Anime").join("ep1.strm");
+        let non_strm = default_root.join("Movie").join("film.nfo");
+        let outside_strm = outside_dir.join("secret.strm");
+        std::fs::write(&in_default, "http://example.com/1").unwrap();
+        std::fs::write(&in_task, "http://example.com/2").unwrap();
+        std::fs::write(&non_strm, "<movie/>").unwrap();
+        std::fs::write(&outside_strm, "http://example.com/outside").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.strm_defaults.default_strm_output_root = default_root.to_string_lossy().to_string();
+
+        let task = sample_sync_task("t1", &task_root.to_string_lossy());
+        let missing_task = sample_sync_task("t2", &missing_root.to_string_lossy());
+
+        let roots = collect_canonical_strm_roots(&cfg, &[task, missing_task]);
+        assert_eq!(roots.len(), 2);
+
+        let (matched_default, canon_default) =
+            resolve_confined_strm_path(&in_default, &roots).expect("in-default should be allowed");
+        assert_eq!(matched_default, std::fs::canonicalize(&default_root).unwrap());
+        assert_eq!(canon_default, std::fs::canonicalize(&in_default).unwrap());
+
+        let (matched_task, canon_task) =
+            resolve_confined_strm_path(&in_task, &roots).expect("in-task should be allowed");
+        assert_eq!(matched_task, std::fs::canonicalize(&task_root).unwrap());
+        assert_eq!(canon_task, std::fs::canonicalize(&in_task).unwrap());
+
+        assert!(resolve_confined_strm_path(&non_strm, &roots).is_none());
+        assert!(resolve_confined_strm_path(&outside_strm, &roots).is_none());
+
+        let traversal_path = default_root
+            .join("Movie")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("secret.strm");
+        assert!(resolve_confined_strm_path(&traversal_path, &roots).is_none());
+
+        #[cfg(unix)]
+        {
+            let symlink_escape = default_root.join("Movie").join("escape.strm");
+            std::os::unix::fs::symlink(&outside_strm, &symlink_escape).unwrap();
+            assert!(resolve_confined_strm_path(&symlink_escape, &roots).is_none());
+
+            let symlink_inside = default_root.join("Movie").join("alias.strm");
+            std::os::unix::fs::symlink(&in_default, &symlink_inside).unwrap();
+            assert!(resolve_confined_strm_path(&symlink_inside, &roots).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_emby_webhook_secret_enforcement() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut cfg = AppConfig::default();
+        cfg.emby_webhook.callback_secret = "super-secret-token".into();
+        cfg.emby_webhook.push_library_new_to_notify = false;
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let payload = json!({
+            "Event": "library.new",
+            "Item": { "Name": "Test", "Path": "/Media/test.strm" }
+        });
+
+        // Missing token query param must fail closed with 403
+        assert_eq!(
+            send_emby_webhook_request(state.clone(), "/api/webhook/emby", payload.clone()).await,
+            StatusCode::FORBIDDEN
+        );
+
+        // Empty token query param must fail closed with 403
+        assert_eq!(
+            send_emby_webhook_request(state.clone(), "/api/webhook/emby?token=", payload.clone())
+                .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // Incorrect token must fail closed with 403
+        assert_eq!(
+            send_emby_webhook_request(
+                state.clone(),
+                "/api/webhook/emby?token=wrong-token",
+                payload.clone()
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // Valid token succeeds with 200
+        assert_eq!(
+            send_emby_webhook_request(
+                state.clone(),
+                "/api/webhook/emby?token=super-secret-token",
+                payload.clone()
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // Empty configured callback_secret must also fail closed with 403
+        cfg.emby_webhook.callback_secret = "   ".into();
+        state.coord.db.save_config(&cfg).expect("save empty secret");
+        assert_eq!(
+            send_emby_webhook_request(
+                state,
+                "/api/webhook/emby?token=super-secret-token",
+                payload
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn test_emby_webhook_delete_path_confinement() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let strm_root = tmp.path().join("strm_root");
+        let show_dir = strm_root.join("ShowA");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&show_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let in_root_strm = show_dir.join("ep01.strm");
+        let in_root_nfo = show_dir.join("ep01.nfo");
+        let outside_strm = outside_dir.join("keep.strm");
+        std::fs::write(&in_root_strm, "http://example.com/ep01").unwrap();
+        std::fs::write(&in_root_nfo, "<episodedetails/>").unwrap();
+        std::fs::write(&outside_strm, "http://example.com/outside").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_webhook.callback_secret = "delete-secret".into();
+        cfg.emby_webhook.sync_delete_enabled = true;
+        cfg.strm_defaults.default_strm_output_root = strm_root.to_string_lossy().to_string();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        // Out-of-root path must NOT be deleted
+        let out_payload = json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Outside", "Path": outside_strm.to_string_lossy() }
+        });
+        assert_eq!(
+            send_emby_webhook_request(
+                state.clone(),
+                "/api/webhook/emby?token=delete-secret",
+                out_payload
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(outside_strm.exists(), "out-of-root .strm must not be deleted");
+
+        // Traversal path escaping root must NOT be deleted
+        let traversal_str = format!(
+            "{}/ShowA/../../outside/keep.strm",
+            strm_root.to_string_lossy()
+        );
+        let traversal_payload = json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Traversal", "Path": traversal_str }
+        });
+        assert_eq!(
+            send_emby_webhook_request(
+                state.clone(),
+                "/api/webhook/emby?token=delete-secret",
+                traversal_payload
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(
+            outside_strm.exists(),
+            "traversal target outside root must not be deleted"
+        );
+
+        // Symlink inside root pointing outside root must NOT be deleted (neither symlink nor target)
+        #[cfg(unix)]
+        {
+            let symlink_escape = show_dir.join("escape.strm");
+            std::os::unix::fs::symlink(&outside_strm, &symlink_escape).unwrap();
+            let symlink_payload = json!({
+                "Event": "library.deleted",
+                "Item": { "Name": "SymlinkEscape", "Path": symlink_escape.to_string_lossy() }
+            });
+            assert_eq!(
+                send_emby_webhook_request(
+                    state.clone(),
+                    "/api/webhook/emby?token=delete-secret",
+                    symlink_payload
+                )
+                .await,
+                StatusCode::OK
+            );
+            assert!(outside_strm.exists(), "symlink target must not be deleted");
+            assert!(
+                std::fs::symlink_metadata(&symlink_escape).is_ok(),
+                "symlink itself must not be deleted"
+            );
+            let _ = std::fs::remove_file(&symlink_escape);
+        }
+
+        // In-root .strm file IS deleted along with its paired metadata
+        let in_root_payload = json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Ep01", "Path": in_root_strm.to_string_lossy() }
+        });
+        assert_eq!(
+            send_emby_webhook_request(
+                state.clone(),
+                "/api/webhook/emby?token=delete-secret",
+                in_root_payload
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(!in_root_strm.exists(), "in-root .strm should be deleted");
+        assert!(
+            !in_root_nfo.exists(),
+            "paired orphan metadata inside root should be cleaned up"
+        );
+        assert!(strm_root.exists(), "STRM root directory must remain intact");
+
+        // Saved SyncTask strm_output_dir is also recognized as an allowed root
+        let task_strm_root = tmp.path().join("task_strm_root");
+        let task_movie_dir = task_strm_root.join("MovieB");
+        std::fs::create_dir_all(&task_movie_dir).unwrap();
+        let task_strm = task_movie_dir.join("movie.strm");
+        let task_nfo = task_movie_dir.join("movie.nfo");
+        std::fs::write(&task_strm, "http://example.com/movie").unwrap();
+        std::fs::write(&task_nfo, "<movie/>").unwrap();
+
+        let saved_task = sample_sync_task("task-delete-root", &task_strm_root.to_string_lossy());
+        state
+            .coord
+            .db
+            .upsert_task(&saved_task)
+            .expect("upsert sync task");
+
+        let task_payload = json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "MovieB", "Path": task_strm.to_string_lossy() }
+        });
+        assert_eq!(
+            send_emby_webhook_request(
+                state,
+                "/api/webhook/emby?token=delete-secret",
+                task_payload
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert!(!task_strm.exists(), "task-root .strm should be deleted");
+        assert!(
+            !task_nfo.exists(),
+            "paired orphan metadata in task root should be cleaned up"
+        );
+        assert!(
+            task_strm_root.exists(),
+            "task STRM root directory must remain intact"
+        );
     }
 }
