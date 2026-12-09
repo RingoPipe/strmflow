@@ -1,0 +1,296 @@
+import React from 'react';
+import { X } from 'lucide-react';
+import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
+import { getOutputPortOffset, summarizeNodeConfig } from '../../../utils/workflowHelpers';
+import { NODE_H, NODE_W, getNodeMeta, isTriggerNode } from './nodeCatalog';
+import type { WiringState } from './useCanvasViewport';
+
+export function CanvasNodeCard({
+  node,
+  isSelected,
+  run,
+  driveNameById,
+  taskNameById,
+  pendingConnection,
+  wiring,
+  suppressNextPortClickRef,
+  nodeRef,
+  onSelectNode,
+  onSelectEdge,
+  onStartDrag,
+  onMoveNode,
+  onDeleteNode,
+  onStartWiring,
+  onClearWiring,
+  onTogglePendingConnection,
+  onCompleteConnection,
+  announce,
+}: {
+  node: WorkflowNode;
+  isSelected: boolean;
+  run?: WorkflowNodeRun;
+  driveNameById: Record<string, string>;
+  taskNameById: Record<string, string>;
+  pendingConnection: { sourceId: string; sourcePort: string } | null;
+  wiring: WiringState | null;
+  suppressNextPortClickRef: React.MutableRefObject<boolean>;
+  nodeRef: (el: HTMLDivElement | null) => void;
+  onSelectNode: (id: string | null) => void;
+  onSelectEdge: (id: string | null) => void;
+  onStartDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
+  onMoveNode: (id: string, x: number, y: number) => void;
+  onDeleteNode: (id: string) => void;
+  onStartWiring: (state: WiringState) => void;
+  onClearWiring: () => void;
+  onTogglePendingConnection: (sourceNode: WorkflowNode, sourcePort: string) => void;
+  onCompleteConnection: (sourceId: string, sourcePort: string, targetNode: WorkflowNode) => boolean;
+  announce: (msg: string) => void;
+}) {
+  const meta = getNodeMeta(node.kind);
+  const Icon = meta.icon;
+  const isTrigger = isTriggerNode(node.kind);
+  const isCond = node.kind === 'condition';
+
+  const runRing =
+    run?.status === 'success'
+      ? 'ring-2 ring-emerald-500/70'
+      : run?.status === 'failed'
+      ? 'ring-2 ring-rose-500/80'
+      : run?.status === 'skipped'
+      ? 'opacity-65'
+      : '';
+
+  const isPendingTarget = Boolean(
+    pendingConnection && !isTrigger && pendingConnection.sourceId !== node.id
+  );
+  const isPendingOut =
+    pendingConnection?.sourceId === node.id && pendingConnection.sourcePort === 'out';
+  const isPendingTrue =
+    pendingConnection?.sourceId === node.id && pendingConnection.sourcePort === 'true';
+  const isPendingFalse =
+    pendingConnection?.sourceId === node.id && pendingConnection.sourcePort === 'false';
+
+  const beginWireFromPort = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    port: 'out' | 'true' | 'false'
+  ) => {
+    e.stopPropagation();
+    const off = getOutputPortOffset(node.kind, port);
+    onStartWiring({
+      sourceId: node.id,
+      sourcePort: port,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startX: node.x + off.dx,
+      startY: node.y + off.dy,
+      curX: node.x + off.dx,
+      curY: node.y + off.dy,
+      hasDragged: false,
+    });
+  };
+
+  const handlePortClick = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    port: 'out' | 'true' | 'false'
+  ) => {
+    e.stopPropagation();
+    if (suppressNextPortClickRef.current) {
+      suppressNextPortClickRef.current = false;
+      return;
+    }
+    onTogglePendingConnection(node, port);
+  };
+
+  return (
+    <div
+      ref={nodeRef}
+      tabIndex={0}
+      role="button"
+      aria-pressed={isSelected}
+      aria-label={`节点：${node.label}，${meta.label}，坐标 (${node.x}, ${node.y})`}
+      style={{
+        left: node.x,
+        top: node.y,
+        width: NODE_W,
+        height: NODE_H,
+      }}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelectEdge(null);
+          onSelectNode(node.id);
+          announce(`已选中节点「${node.label}」`);
+        } else if (
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight'
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = e.shiftKey ? 50 : 10;
+          const nx = node.x + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0);
+          const ny = node.y + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0);
+          onMoveNode(node.id, nx, ny);
+          announce(`已移动节点「${node.label}」至 (${nx}, ${ny})`);
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          onDeleteNode(node.id);
+        }
+      }}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        onSelectEdge(null);
+        onSelectNode(node.id);
+        onStartDrag(node, e.clientX, e.clientY);
+      }}
+      onPointerUp={(e) => {
+        if (wiring && wiring.hasDragged && !isTrigger && wiring.sourceId !== node.id) {
+          e.stopPropagation();
+          onCompleteConnection(wiring.sourceId, wiring.sourcePort, node);
+          onClearWiring();
+        }
+      }}
+      className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950 ${
+        isSelected
+          ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
+          : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
+      } ${runRing}`}
+    >
+      {/* Left color bar */}
+      <div className={`absolute left-0 top-2 bottom-2 w-1 rounded-r ${meta.accent}`} />
+
+      {/* Input port (left) */}
+      {!isTrigger && (
+        <button
+          type="button"
+          title={isPendingTarget ? '点击完成连线到此节点' : '拖入连线到此节点'}
+          aria-label={`连接到 ${node.label} 输入端口`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => {
+            if (wiring && wiring.hasDragged && wiring.sourceId !== node.id) {
+              e.stopPropagation();
+              onCompleteConnection(wiring.sourceId, wiring.sourcePort, node);
+              onClearWiring();
+            }
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (pendingConnection) {
+              onCompleteConnection(pendingConnection.sourceId, pendingConnection.sourcePort, node);
+            }
+          }}
+          className={`absolute -left-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 ${
+            (wiring && wiring.hasDragged && wiring.sourceId !== node.id) || isPendingTarget
+              ? 'bg-blue-500 scale-125 ring-4 ring-blue-400/30 cursor-pointer'
+              : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500 cursor-pointer'
+          }`}
+        />
+      )}
+
+      {/* Content */}
+      <div className="h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md ${meta.badgeCls}`}
+            >
+              <Icon className="h-3 w-3" />
+            </span>
+            <span className="truncate text-xs font-semibold text-slate-900 dark:text-zinc-100">
+              {node.label}
+            </span>
+          </div>
+          <button
+            type="button"
+            title="删除节点"
+            aria-label={`删除节点 ${node.label}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteNode(node.id);
+            }}
+            className={`${
+              isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            } group-focus-within:opacity-100 focus:opacity-100 rounded p-0.5 text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-[11px] text-ink-muted">
+            {summarizeNodeConfig(node, driveNameById, taskNameById)}
+          </span>
+          {run && (
+            <span
+              title={run.summary}
+              className={`shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
+                run.status === 'success'
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : run.status === 'failed'
+                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                  : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              {run.status === 'success'
+                ? `✓ ${run.duration_ms}ms`
+                : run.status === 'failed'
+                ? '✗ 失败'
+                : '跳过'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Output port(s) (right) */}
+      {isCond ? (
+        <>
+          <button
+            type="button"
+            title="拖拽或点击从 True 分支连线"
+            aria-label={`从 ${node.label} 的 True 分支连线`}
+            aria-pressed={isPendingTrue}
+            onPointerDown={(e) => beginWireFromPort(e, 'true')}
+            onClick={(e) => handlePortClick(e, 'true')}
+            style={{ top: '30%' }}
+            className={`absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-emerald-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 ${
+              isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
+            }`}
+          >
+            T
+          </button>
+          <button
+            type="button"
+            title="拖拽或点击从 False 分支连线"
+            aria-label={`从 ${node.label} 的 False 分支连线`}
+            aria-pressed={isPendingFalse}
+            onPointerDown={(e) => beginWireFromPort(e, 'false')}
+            onClick={(e) => handlePortClick(e, 'false')}
+            style={{ top: '72%' }}
+            className={`absolute -right-2.5 -translate-y-1/2 h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-amber-500 text-[9px] font-bold text-white flex items-center justify-center hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1 ${
+              isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
+            }`}
+          >
+            F
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          title="拖拽或点击输出端口连线"
+          aria-label={`从 ${node.label} 输出端口连线`}
+          aria-pressed={isPendingOut}
+          onPointerDown={(e) => beginWireFromPort(e, 'out')}
+          onClick={(e) => handlePortClick(e, 'out')}
+          className={`absolute -right-2 top-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 hover:scale-125 transition-transform cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 ${
+            isPendingOut ? 'scale-125 ring-4 ring-blue-400/50 animate-pulse' : ''
+          }`}
+        />
+      )}
+    </div>
+  );
+}

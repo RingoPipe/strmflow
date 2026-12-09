@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { api, isAbortError } from '../api';
 import { seedSseLogs } from '../stores/sseLogStore';
+import { setOverviewSnapshot } from '../stores/overviewStore';
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
@@ -8,7 +9,6 @@ import type {
   AppConfig,
   DriveRecord,
   GoogleAccount,
-  OverviewResp,
   PendingApprovalBatch,
   SyncTask,
 } from '../types';
@@ -45,7 +45,6 @@ export function domainsForCompletedJobs(jobKinds: Iterable<string>): AppDomainKe
 }
 
 export function useAppDomains(onUnauthorized: () => void) {
-  const [overview, setOverview] = useState<OverviewResp | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
   const [pools, setPools] = useState<AccountPool[]>([]);
@@ -71,7 +70,7 @@ export function useAppDomains(onUnauthorized: () => void) {
     async (signal?: AbortSignal) => {
       try {
         const ov = await api.getOverview({ signal });
-        setOverview(ov);
+        setOverviewSnapshot(ov);
       } catch (e: unknown) {
         handleDomainError(e);
       }
@@ -166,7 +165,7 @@ export function useAppDomains(onUnauthorized: () => void) {
           api.listApprovals({ signal }),
           api.getLogs({ signal }),
         ]);
-        setOverview(ov);
+        setOverviewSnapshot(ov);
         setConfig(cfg);
         setAccounts(accs);
         setPools(poolRes.pools || []);
@@ -201,7 +200,6 @@ export function useAppDomains(onUnauthorized: () => void) {
   );
 
   return {
-    overview,
     config,
     setConfig,
     accounts,

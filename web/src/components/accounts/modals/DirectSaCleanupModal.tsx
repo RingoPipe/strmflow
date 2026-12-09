@@ -61,7 +61,7 @@ export function DirectSaCleanupModal({
                   className={btnPrimaryCls}
                 >
                   {busy === 'preview' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  第一步：干跑预览
+                  第一步：演练预览 (Dry-Run)
                 </button>
                 {report && report.dry_run && (
                   <button

@@ -180,7 +180,7 @@ export function useDriveTree({
       if (
         !(await confirmDialog({
           title: '停止网盘任务',
-          message: `确认停止「${job.target_name}」的${job.action_label}吗？\n\n停止后原有目录树与游标保持不变。`,
+          message: `确认停止「${job.target_name}」的${job.action_label}？\n停止后原有目录树与游标保持不变。`,
           confirmLabel: '确认停止',
         }))
       ) {
@@ -270,7 +270,7 @@ export function useDriveTree({
       if (
         !(await confirmDialog({
           title: '执行云端整合',
-          message: `确认对${scopeDesc}执行真实云端整合吗？\n\n• 同名目录将合并子节点后把空壳移入回收站\n• 被去重/清理的文件均进入 Google Drive 回收站（30 天内可恢复，不会物理删除）\n• 清理空目录前会实时校验云端无残留文件\n• 任务将在后台异步运行，可随时关闭弹窗并在顶部进度条查看或停止`,
+          message: `确认对${scopeDesc}执行云端整合？\n同名目录将合并，被清理项均移入 Google Drive 回收站（30 天内可恢复），任务在后台运行。`,
           confirmLabel: '开始整合',
         }))
       ) {

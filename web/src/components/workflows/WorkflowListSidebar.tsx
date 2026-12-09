@@ -1,0 +1,134 @@
+import { Plus, Sparkles } from 'lucide-react';
+import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
+import { btnSecondaryCls } from '../UiPrimitives';
+import { buildStarterTemplate } from './starterTemplates';
+
+export function WorkflowListSidebar({
+  workflows,
+  activeId,
+  showTemplates,
+  drives,
+  tasks,
+  onToggleTemplates,
+  onSelectWorkflow,
+  onCreateWorkflow,
+}: {
+  workflows: WorkflowDefinition[];
+  activeId: string;
+  showTemplates: boolean;
+  drives: DriveRecord[];
+  tasks: SyncTask[];
+  onToggleTemplates: () => void;
+  onSelectWorkflow: (wf: WorkflowDefinition) => void;
+  onCreateWorkflow: (template?: Partial<WorkflowDefinition>) => void;
+}) {
+  return (
+    <div className="w-full lg:w-64 shrink-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+      <div className="p-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+          工作流列表 ({workflows.length})
+        </span>
+        <div className="flex items-center gap-1.5 lg:gap-1">
+          <button
+            type="button"
+            title="从模板创建"
+            onClick={onToggleTemplates}
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+          >
+            <Sparkles className="h-3 w-3 text-blue-600" /> 模板
+          </button>
+          <button
+            type="button"
+            title="新建空白工作流"
+            aria-label="新建空白工作流"
+            onClick={() => onCreateWorkflow()}
+            className="inline-flex items-center justify-center rounded-md bg-blue-600 h-11 w-11 lg:h-auto lg:w-auto lg:p-1 text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {showTemplates && (
+        <div className="p-2.5 border-b border-slate-200 dark:border-zinc-800 bg-blue-50/50 dark:bg-blue-950/20 space-y-1.5 text-xs">
+          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+            一键导入内置模板：
+          </div>
+          <button
+            type="button"
+            onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
+            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
+          >
+            <div className="font-medium">每晚定时拉树 → 树同步 → 通知</div>
+            <div className="text-[10px] text-ink-muted">Cron 03:00 + 条件分支判断变更</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onCreateWorkflow(buildStarterTemplate('webhook_dedupe', drives, tasks))}
+            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
+          >
+            <div className="font-medium">Webhook 触发重名体检</div>
+            <div className="text-[10px] text-ink-muted">接口触发 + 整合预览 + 告警通知</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onCreateWorkflow(buildStarterTemplate('push_chain', drives, tasks))}
+            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
+          >
+            <div className="font-medium">Push 后并行刷缓存 + 通知</div>
+            <div className="text-[10px] text-ink-muted">内部事件 + 延时 + 并行分支 + 汇合</div>
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        {workflows.length === 0 ? (
+          <div className="py-10 px-3 text-center text-xs text-ink-muted space-y-2">
+            <div>还没有工作流</div>
+            <button
+              type="button"
+              onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
+              className={btnSecondaryCls}
+            >
+              <Sparkles className="h-3.5 w-3.5" /> 导入示例模板
+            </button>
+          </div>
+        ) : (
+          workflows.map((w) => {
+            const active = w.id === activeId;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                aria-current={active ? 'true' : undefined}
+                onClick={() => onSelectWorkflow(w)}
+                className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  active
+                    ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
+                    : 'border-transparent hover:bg-slate-50 dark:hover:bg-zinc-800/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                    {w.name}
+                  </span>
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      w.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-600'
+                    }`}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted">
+                  <span>
+                    {w.nodes.length} 节点 · {w.edges.length} 连线
+                  </span>
+                  <span className="truncate max-w-[110px]">{w.last_status || '未运行'}</span>
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
