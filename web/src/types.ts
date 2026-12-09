@@ -90,6 +90,7 @@ export interface RcloneTarget {
   endpoint: string;
   username: string;
   password: string;
+  clear_password?: boolean;
   timeout_seconds: number;
   wait_sync: boolean;
   mappings: PathRule[];
@@ -137,6 +138,7 @@ export interface OutboundWebhookConfig {
   url: string;
   timeout_seconds: number;
   secret: string;
+  clear_secret?: boolean;
   format: WebhookFormat;
   notify_unmatched: boolean;
   expand_folder_delete: boolean;
@@ -194,6 +196,8 @@ export interface AppConfig {
     debounce_seconds: number;
     rclone_wait_seconds: number;
     fallback_poll_minutes: number;
+    block_private_outbound?: boolean;
+    outbound_allowlist?: string[];
   };
   google: {
     proxy_url: string;

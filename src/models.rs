@@ -150,6 +150,27 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+pub fn mask_email(email: &str) -> String {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return trimmed.to_string();
+    };
+    let chars: Vec<char> = local.chars().collect();
+    if chars.is_empty() {
+        return format!("***@{}", domain);
+    }
+    let masked_local = if chars.len() <= 2 {
+        format!("{}***", chars[0])
+    } else if chars.len() <= 5 {
+        format!("{}***{}", chars[0], chars[chars.len() - 1])
+    } else {
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[chars.len() - 2..].iter().collect();
+        format!("{}***{}", head, tail)
+    };
+    format!("{}@{}", masked_local, domain)
+}
+
 pub fn generate_random_password() -> String {
     use rand::{rngs::OsRng, RngCore};
 
@@ -314,6 +335,10 @@ pub struct ServerConfig {
     pub rclone_wait_seconds: u64,
     #[serde(default = "default_fallback_poll")]
     pub fallback_poll_minutes: u64,
+    #[serde(default)]
+    pub block_private_outbound: bool,
+    #[serde(default)]
+    pub outbound_allowlist: Vec<String>,
 }
 
 fn default_debounce() -> u64 {
@@ -339,6 +364,8 @@ impl Default for ServerConfig {
             debounce_seconds: 5,
             rclone_wait_seconds: 5,
             fallback_poll_minutes: 15,
+            block_private_outbound: false,
+            outbound_allowlist: Vec::new(),
         }
     }
 }
@@ -615,6 +642,9 @@ fn default_rclone_endpoint() -> String {
 fn default_timeout_60() -> u64 {
     60
 }
+fn is_false(v: &bool) -> bool {
+    !*v
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RcloneTarget {
@@ -628,6 +658,8 @@ pub struct RcloneTarget {
     pub username: String,
     #[serde(default)]
     pub password: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_password: bool,
     #[serde(default = "default_timeout_60")]
     pub timeout_seconds: u64,
     #[serde(default = "default_true")]
@@ -716,6 +748,8 @@ pub struct OutboundWebhookConfig {
     pub timeout_seconds: u64,
     #[serde(default)]
     pub secret: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_secret: bool,
     pub format: WebhookFormat,
     #[serde(default = "default_true")]
     pub notify_unmatched: bool,

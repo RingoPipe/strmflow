@@ -9,6 +9,8 @@ import type {
 } from '../types';
 import { api } from '../api';
 import {
+  FieldInput,
+  FieldSelect,
   CopyButton,
   FormRow,
   Modal,
@@ -26,6 +28,12 @@ import {
   tableTdCls,
   tableThCls,
 } from './UiPrimitives';
+
+function generateRandomSecretHex(bytes = 16): string {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 export function EmbyPluginPanel({
   config,
@@ -60,8 +68,16 @@ export function EmbyPluginPanel({
 
   const saveServer = async () => {
     if (!editSrv) return;
-    if (!editSrv.item.name.trim() || !editSrv.item.host.trim() || !editSrv.item.api_key.trim()) {
-      notify('error', '请填写名称、内网地址与 API Key');
+    const isEditing = editSrv.idx >= 0;
+    if (
+      !editSrv.item.name.trim() ||
+      !editSrv.item.host.trim() ||
+      (!isEditing && !editSrv.item.api_key.trim())
+    ) {
+      notify(
+        'error',
+        isEditing ? '请填写名称与内网地址' : '请填写名称、内网地址与 API Key'
+      );
       return;
     }
     const list = [...config.emby_servers];
@@ -73,9 +89,13 @@ export function EmbyPluginPanel({
     notify('success', 'Emby 服务器已保存');
   };
 
-  const inboundUrl = `${
-    config.server.public_url?.trim() || window.location.origin
-  }/api/webhook/emby?token=${webhookCfg.callback_secret}`;
+  const inboundBase = `${
+    (config.server.public_url?.trim() || window.location.origin).replace(/\/+$/, '')
+  }/api/webhook/emby`;
+  const hasVisibleWebhookSecret = webhookCfg.callback_secret.trim().length > 0;
+  const inboundUrl = hasVisibleWebhookSecret
+    ? `${inboundBase}?token=${encodeURIComponent(webhookCfg.callback_secret.trim())}`
+    : `${inboundBase}?token=<已隐藏，留空保持不变，点击重置生成新密钥>`;
 
   return (
     <div className="space-y-4">
@@ -157,6 +177,7 @@ export function EmbyPluginPanel({
                     <td className={tableTdCls}>
                       <Switch
                         checked={srv.enabled}
+                        ariaLabel={`启用服务器 ${srv.name}`}
                         onChange={async (v) => {
                           const list = [...config.emby_servers];
                           list[idx] = { ...srv, enabled: v };
@@ -220,6 +241,7 @@ export function EmbyPluginPanel({
                         </button>
                         <button
                           type="button"
+                          aria-label={`删除服务器 ${srv.name}`}
                           onClick={async () => {
                             if (!confirm(`删除服务器「${srv.name}」？`)) return;
                             await onSaveConfig({
@@ -245,7 +267,7 @@ export function EmbyPluginPanel({
         <Panel title="指定路径强制刷新">
           <div className="max-w-2xl space-y-1">
             <FormRow label="目标服务器">
-              <select
+              <FieldSelect
                 value={forceServerId}
                 onChange={(e) => setForceServerId(e.target.value)}
                 className={selectCls}
@@ -256,21 +278,21 @@ export function EmbyPluginPanel({
                     {s.name} ({s.host})
                   </option>
                 ))}
-              </select>
+              </FieldSelect>
             </FormRow>
             <FormRow
               label="目录或文件路径"
               required
               tip="支持填写本地 STRM 路径（自动套用路径映射）或 Emby 容器内路径"
             >
-              <input
+              <FieldInput
                 value={forcePath}
                 onChange={(e) => setForcePath(e.target.value)}
                 placeholder="/media/strm/动漫/葬送的芙莉莲"
                 className={`${inputCls} font-mono text-xs`}
               />
             </FormRow>
-            <FormRow label="刷新选项">
+            <FormRow label="刷新选项" group>
               <div className="flex flex-wrap gap-6 pt-1">
                 <Switch
                   checked={replaceAllMeta}
@@ -284,7 +306,7 @@ export function EmbyPluginPanel({
                 />
               </div>
             </FormRow>
-            <FormRow label="操作">
+            <FormRow label="操作" group>
               <button
                 type="button"
                 disabled={forcing}
@@ -331,21 +353,21 @@ export function EmbyPluginPanel({
           <div className="max-w-2xl space-y-1">
             <FormRow
               label="回调接收 URL"
-              tip="在 Emby 后台 Webhooks 中添加此地址，请求格式选择 application/json"
+              tip="在 Emby 后台 Webhooks 中添加此地址，请求格式选择 application/json；已保存的密钥不会回显，点击重置密钥并保存即可生成新地址"
             >
               <div className="flex gap-1.5">
-                <input
+                <FieldInput
                   readOnly
                   value={inboundUrl}
                   className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-zinc-950`}
                 />
-                <CopyButton text={inboundUrl} />
+                {hasVisibleWebhookSecret && <CopyButton text={inboundUrl} />}
                 <button
                   type="button"
                   onClick={() =>
                     setWebhookCfg({
                       ...webhookCfg,
-                      callback_secret: Math.random().toString(36).slice(2, 14),
+                      callback_secret: generateRandomSecretHex(16),
                     })
                   }
                   className={btnSecondaryCls}
@@ -377,7 +399,7 @@ export function EmbyPluginPanel({
             </FormRow>
             {webhookCfg.sync_delete_enabled && (
               <FormRow label="排除保护关键词" tip="命中任一关键词的目录忽略删除事件，分号分隔">
-                <input
+                <FieldInput
                   value={webhookCfg.sync_delete_exclude_dirs}
                   onChange={(e) =>
                     setWebhookCfg({
@@ -424,7 +446,7 @@ export function EmbyPluginPanel({
           }
         >
           <FormRow label="名称" required>
-            <input
+            <FieldInput
               value={editSrv.item.name}
               onChange={(e) =>
                 setEditSrv({ ...editSrv, item: { ...editSrv.item, name: e.target.value } })
@@ -433,7 +455,7 @@ export function EmbyPluginPanel({
             />
           </FormRow>
           <FormRow label="内网地址 (Host)" required>
-            <input
+            <FieldInput
               value={editSrv.item.host}
               onChange={(e) =>
                 setEditSrv({ ...editSrv, item: { ...editSrv.item, host: e.target.value } })
@@ -443,7 +465,7 @@ export function EmbyPluginPanel({
             />
           </FormRow>
           <FormRow label="公网地址" tip="用于入库消息卡片附带外部播放链接">
-            <input
+            <FieldInput
               value={editSrv.item.public_host}
               onChange={(e) =>
                 setEditSrv({
@@ -455,16 +477,21 @@ export function EmbyPluginPanel({
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
-          <FormRow label="API Key" required>
+          <FormRow
+            label="API Key"
+            required={editSrv.idx < 0}
+            tip={editSrv.idx >= 0 ? '已保存的 API Key 不会回显，留空保存将保留原值' : undefined}
+          >
             <SecretInput
               value={editSrv.item.api_key}
               onChange={(v) =>
                 setEditSrv({ ...editSrv, item: { ...editSrv.item, api_key: v } })
               }
+              placeholder={editSrv.idx >= 0 ? '留空保持不变' : '请输入 Emby API Key'}
             />
           </FormRow>
           <FormRow label="通知延迟 (秒)" tip="文件写入后等待指定秒数再通知 Emby 扫库">
-            <input
+            <FieldInput
               type="number"
               min={0}
               value={editSrv.item.time_delay}
@@ -477,7 +504,7 @@ export function EmbyPluginPanel({
               className={`${inputCls} font-mono text-xs w-32`}
             />
           </FormRow>
-          <FormRow label="自动刷新触发">
+          <FormRow label="自动刷新触发" group>
             <div className="flex flex-wrap gap-5 pt-1">
               <Switch
                 checked={editSrv.item.refresh_on_strm}
@@ -508,7 +535,7 @@ export function EmbyPluginPanel({
           <FormRow
             label="路径映射"
             tip="将本软件生成的本地 STRM 路径前缀替换为 Emby 容器内的挂载路径前缀"
-          >
+           group>
             <div className="space-y-2">
               <PathRulesEditor
                 rules={editSrv.item.path_mappings}
