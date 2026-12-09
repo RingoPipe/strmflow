@@ -1,4 +1,4 @@
-use super::execute_workflow;
+use super::{dispatch_internal_event, execute_workflow};
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
@@ -8,6 +8,7 @@ use chrono::Utc;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -187,5 +188,112 @@ async fn test_workflow_http_request_blocks_ssrf_and_sanitizes_upstream_errors() 
     assert!(!err_msg.contains("TOP_SECRET_WORKFLOW_UPSTREAM_BODY_7777"));
 
     server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_event_skip_test_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let wf = WorkflowDefinition {
+        id: "wf_event_skip".into(),
+        name: "EventSkipWf".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "tok".into(),
+        nodes: vec![
+            mk_node(
+                "ev_trig",
+                "trigger_event",
+                "Event Trigger",
+                json!({
+                    "event_type": "sync_completed",
+                    "drive_id": "drv_wf_skip"
+                }),
+            ),
+            mk_node("noop_delay", "delay", "Zero Delay", json!({"seconds": 0})),
+        ],
+        edges: vec![mk_edge("e1", "ev_trig", "out", "noop_delay")],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).unwrap();
+
+    // 1. While the workflow is already marked running, dispatch_internal_event must skip it.
+    assert!(coord.try_mark_workflow_running(&wf.id));
+    let mut log_rx = coord.log_tx.subscribe();
+
+    dispatch_internal_event(
+        coord.clone(),
+        "sync_completed",
+        Some("drv_wf_skip".into()),
+        None,
+        json!({"attempt": 1}),
+    );
+
+    // Direct concurrent execution must also fail-fast with duplicate-run error.
+    let dup_err = execute_workflow(
+        &coord,
+        &wf,
+        "DirectDupTest",
+        vec!["ev_trig".into()],
+        json!({}),
+    )
+    .await
+    .unwrap_err();
+    assert!(dup_err.to_string().contains("正在运行中"));
+
+    // Ensure the detached dispatch_internal_event task had a chance to run and did not record a run.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        db.list_workflow_runs(&wf.id, 10).unwrap().is_empty(),
+        "duplicate dispatch_internal_event while workflow is running must be skipped"
+    );
+
+    // 2. Once unmarked, dispatch_internal_event executes the workflow cleanly once.
+    coord.unmark_workflow_running(&wf.id);
+    dispatch_internal_event(
+        coord.clone(),
+        "sync_completed",
+        Some("drv_wf_skip".into()),
+        None,
+        json!({"attempt": 2}),
+    );
+
+    // Deterministically wait for the completion log event emitted by execute_workflow.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match log_rx.recv().await {
+                Ok(ev)
+                    if ev.scope == "Workflow"
+                        && ev.message.contains("EventSkipWf")
+                        && ev.message.contains("执行结束") =>
+                break,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) =>
+                    panic!("log channel closed unexpectedly"),
+            }
+        }
+    })
+    .await
+    .expect("workflow dispatched via dispatch_internal_event must complete");
+
+    let runs = db.list_workflow_runs(&wf.id, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "success");
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
