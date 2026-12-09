@@ -72,7 +72,13 @@ struct MockStateInner {
     changes_call_count: usize,
     files_gate: Option<RequestGate>,
     changes_gate: Option<RequestGate>,
-    on_stop_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_stop_hook: Option<
+        Arc<
+            dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+                + Send
+                + Sync,
+        >,
+    >,
 }
 
 #[derive(Clone)]
@@ -168,11 +174,12 @@ impl MockDriveServer {
         (arrived, proceed)
     }
 
-    pub fn set_on_stop_hook<F>(&self, f: F)
+    pub fn set_on_stop_hook<F, Fut>(&self, f: F)
     where
-        F: Fn() + Send + Sync + 'static,
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.state.lock().on_stop_hook = Some(Arc::new(f));
+        self.state.lock().on_stop_hook = Some(Arc::new(move || Box::pin(f())));
     }
 
     pub fn recorded_requests(&self) -> Vec<RecordedRequest> {
@@ -359,7 +366,7 @@ async fn handle_stop(
     );
     let hook = state.lock().on_stop_hook.clone();
     if let Some(f) = hook {
-        f();
+        f().await;
     }
     let resp = {
         let mut s = state.lock();
@@ -428,7 +435,7 @@ impl TestHarness {
         }
     }
 
-    pub fn seed_account(&self, id: &str) -> GoogleAccount {
+    pub async fn seed_account(&self, id: &str) -> GoogleAccount {
         let acc = GoogleAccount {
             id: id.to_string(),
             name: format!("TestAcc-{}", id),
@@ -446,13 +453,13 @@ impl TestHarness {
             oauth_scopes: String::new(),
             created_at: Utc::now(),
         };
-        self.db.upsert_account(&acc).expect("upsert account");
+        self.db.upsert_account(&acc).await.expect("upsert account");
         self.gdrive
             .seed_access_token(id, &format!("mock_access_token_{}", id));
         acc
     }
 
-    pub fn seed_drive(&self, drive_id: &str, account_id: &str, start_page_token: &str) -> DriveRecord {
+    pub async fn seed_drive(&self, drive_id: &str, account_id: &str, start_page_token: &str) -> DriveRecord {
         let drv = DriveRecord {
             drive_id: drive_id.to_string(),
             account_id: account_id.to_string(),
@@ -473,11 +480,11 @@ impl TestHarness {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        self.db.upsert_drive(&drv).expect("upsert drive");
+        self.db.upsert_drive(&drv).await.expect("upsert drive");
         drv
     }
 
-    pub fn seed_task(&self, task_id: &str, drive_id: &str, monitor_path: &str) -> SyncTask {
+    pub async fn seed_task(&self, task_id: &str, drive_id: &str, monitor_path: &str) -> SyncTask {
         let task = SyncTask {
             id: task_id.to_string(),
             name: format!("Task-{}", task_id),
@@ -522,7 +529,7 @@ impl TestHarness {
             last_run_at: None,
             last_status: String::new(),
         };
-        self.db.upsert_task(&task).expect("upsert task");
+        self.db.upsert_task(&task).await.expect("upsert task");
         task
     }
 }

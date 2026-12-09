@@ -1743,7 +1743,8 @@ mod tests {
             .patch_json_with_retry(&ro_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
             .await
             .expect_err("read_only_lock must block patch_json_with_retry");
-        assert!(patch_err.to_string().contains("read_only_lock"));
+        assert!(patch_err.to_string().contains("只读保护"));
+        assert!(!patch_err.to_string().contains("read_only_lock"));
 
         // 2. post_json_with_retry blocks Google Drive URLs when read_only_lock is true
         let drive_post_err = hub
@@ -1828,7 +1829,16 @@ mod tests {
             404,
             "File not found",
         );
-        assert!(generic_drive.starts_with("Google Drive API hard error HTTP 404:"));
+        assert!(generic_drive.starts_with("Google Drive API 返回错误 (HTTP 404)"));
+
+        let json_drive = GoogleDriveHub::format_google_api_hard_error(
+            "https://www.googleapis.com/drive/v3/files/abc",
+            403,
+            r#"{"error":{"code":403,"message":"The user does not have sufficient permissions.","errors":[{"reason":"insufficientFilePermissions"}]}}"#,
+        );
+        assert!(json_drive.starts_with("Google Drive API 返回错误 (HTTP 403)"));
+        assert!(json_drive.contains("insufficientFilePermissions"));
+        assert!(!json_drive.contains("{\"error\""));
     }
 
     #[tokio::test]
@@ -1965,7 +1975,7 @@ mod tests {
         assert!(
             err_patch
                 .to_string()
-                .starts_with("Google Drive API hard error HTTP 403:"),
+                .starts_with("Google Drive API 返回错误 (HTTP 403)"),
             "unexpected patch hard error format: {}",
             err_patch
         );

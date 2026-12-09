@@ -97,6 +97,8 @@ impl GoogleDriveHub {
             || low.contains("token refresh failed (401")
             || low.contains("http 401")
             || low.contains("(401")
+            || low.contains("令牌刷新失败 (http 400")
+            || low.contains("令牌刷新失败 (http 401")
         {
             return PoolErrorKind::AuthDead;
         }
