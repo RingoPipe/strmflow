@@ -17,14 +17,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     syncSseConnection(true);
     const es = MockEventSource.instances[MockEventSource.instances.length - 1];
 
-    render(
-      <LogsCenterPanel
-        mode="logs"
-        approvals={[]}
-        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        notify={vi.fn()}
-      />
-    );
+    render(<LogsCenterPanel mode="logs" notify={vi.fn()} />);
 
     const logRegion = screen.getByRole('log', { name: '实时运行日志' });
     expect(logRegion).toHaveAttribute('aria-live', 'polite');
@@ -75,14 +68,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
       }),
     });
 
-    render(
-      <LogsCenterPanel
-        mode="records"
-        approvals={[]}
-        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        notify={vi.fn()}
-      />
-    );
+    render(<LogsCenterPanel mode="records" notify={vi.fn()} />);
 
     const tablist = screen.getByRole('tablist', { name: '执行记录视图' });
     expect(tablist).toBeInTheDocument();

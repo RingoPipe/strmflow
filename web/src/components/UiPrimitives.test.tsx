@@ -93,8 +93,10 @@ describe('UiPrimitives ARIA semantics', () => {
     expect(tab1).toHaveAttribute('aria-controls', 'demo-panel-one');
     expect(tab2).toHaveAttribute('aria-selected', 'false');
     expect(tab2).toHaveAttribute('tabindex', '-1');
+    expect(tab2).not.toHaveAttribute('aria-controls');
     expect(tab3).toHaveAttribute('aria-selected', 'false');
     expect(tab3).toHaveAttribute('tabindex', '-1');
+    expect(tab3).not.toHaveAttribute('aria-controls');
 
     const panel1 = screen.getByRole('tabpanel', { name: /第一项/ });
     expect(panel1).toHaveTextContent('面板一内容');
@@ -105,7 +107,9 @@ describe('UiPrimitives ARIA semantics', () => {
     expect(tab2).toHaveFocus();
     expect(tab2).toHaveAttribute('aria-selected', 'true');
     expect(tab2).toHaveAttribute('tabindex', '0');
+    expect(tab2).toHaveAttribute('aria-controls', 'demo-panel-two');
     expect(tab1).toHaveAttribute('tabindex', '-1');
+    expect(tab1).not.toHaveAttribute('aria-controls');
     expect(screen.getByRole('tabpanel', { name: /第二项/ })).toHaveTextContent('面板二内容');
 
     // End jumps to last tab

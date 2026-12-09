@@ -205,7 +205,7 @@ export function UnderlineTabs<T extends string>({
               type="button"
               role="tab"
               aria-selected={isAct}
-              aria-controls={t.panelId}
+              aria-controls={isAct ? t.panelId : undefined}
               tabIndex={idx === focusableIdx ? 0 : -1}
               onClick={() => onChange(t.key)}
               onKeyDown={(e) => handleKeyDown(e, idx)}
