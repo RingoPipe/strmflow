@@ -553,6 +553,9 @@ async fn put_config(
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
         .map_err(internal_err)?;
+    st.coord
+        .dispatcher
+        .update_outbound_allowlist(&cfg.server.outbound_allowlist);
     st.coord.db.save_config(&cfg).map_err(internal_err)?;
     st.coord
         .emit_log("INFO", "Config", "系统配置与插件参数已保存生效");
@@ -3718,6 +3721,10 @@ async fn test_outbound_webhook(
     State(st): State<ApiState>,
     Json(req): Json<TestOutboundWebhookReq>,
 ) -> ApiResult<serde_json::Value> {
+    st.coord
+        .dispatcher
+        .validate_outbound_url(req.hook.url.trim())
+        .map_err(internal_err)?;
     let mut hook = req.hook;
     hook.enabled = true;
     let ev = DownstreamChangeEvent {
@@ -4960,5 +4967,169 @@ mod tests {
             task_strm_root.exists(),
             "task STRM root directory must remain intact"
         );
+    }
+
+    #[tokio::test]
+    async fn test_api_outbound_test_endpoints_block_ssrf_and_sanitize_errors() {
+        use axum::body::to_bytes;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let body = "API_UPSTREAM_LEAK_SECRET_5555";
+                    let resp = format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        async fn post_json(
+            state: ApiState,
+            uri: &str,
+            payload: serde_json::Value,
+        ) -> (StatusCode, String) {
+            let mut app = build_router(state);
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            let resp = tower::Service::call(&mut app, req).await.unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).to_string())
+        }
+
+        let loopback_url = format!("http://127.0.0.1:{}", addr.port());
+        let metadata_url = "http://169.254.169.254";
+
+        // 1. /api/test/rclone rejects loopback & metadata before connecting
+        for host in [&loopback_url, &metadata_url.to_string()] {
+            let (st, _) = post_json(
+                state.clone(),
+                "/api/test/rclone",
+                json!({
+                    "id": "rc1",
+                    "name": "rc1",
+                    "enabled": true,
+                    "host": host,
+                    "endpoint": "/vfs/refresh",
+                    "username": "",
+                    "password": "",
+                    "timeout_seconds": 5,
+                    "wait_sync": false,
+                    "regex_mappings": [],
+                    "mappings": []
+                }),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
+
+        // 2. /api/test/outbound-webhook rejects metadata & loopback before connecting
+        let (st, _) = post_json(
+            state.clone(),
+            "/api/test/outbound-webhook",
+            json!({
+                "hook": {
+                    "id": "h1",
+                    "name": "h1",
+                    "enabled": true,
+                    "url": format!("{}/hook", loopback_url),
+                    "format": "native_json",
+                    "custom_body_template": "",
+                    "secret": "",
+                    "headers": {},
+                    "path_mappings": [],
+                    "regex_mappings": [],
+                    "notify_unmatched": true,
+                    "timeout_seconds": 5
+                },
+                "test_path": "/Movies/test.strm",
+                "action": "create"
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 3. /api/test/notify (custom channel) rejects loopback before connecting
+        let mut notify_cfg = AppConfig::default();
+        notify_cfg.custom_notify.url = format!("{}/notify", loopback_url);
+        notify_cfg.custom_notify.method = "POST".into();
+        let (st, _) = post_json(
+            state.clone(),
+            "/api/test/notify",
+            json!({
+                "channel": "custom",
+                "config": notify_cfg
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "local listener must receive zero connections for blocked API test endpoints"
+        );
+
+        // 4. Updating config with outbound_allowlist enables the allowlisted host,
+        //    and non-2xx upstream errors are sanitized without leaking upstream body.
+        let mut allowed_cfg = AppConfig::default();
+        allowed_cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+        let mut app = build_router(state.clone());
+        let put_req = Request::builder()
+            .method("PUT")
+            .uri("/api/config")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_string(&allowed_cfg).unwrap()))
+            .unwrap();
+        let put_resp = tower::Service::call(&mut app, put_req).await.unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK);
+
+        let (st, body) = post_json(
+            state.clone(),
+            "/api/test/rclone",
+            json!({
+                "id": "rc1",
+                "name": "rc1",
+                "enabled": true,
+                "host": loopback_url,
+                "endpoint": "/vfs/refresh",
+                "username": "",
+                "password": "",
+                "timeout_seconds": 5,
+                "wait_sync": false,
+                "regex_mappings": [],
+                "mappings": []
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(hits.load(Ordering::SeqCst) >= 1);
+        assert!(body.contains("500"));
+        assert!(!body.contains("API_UPSTREAM_LEAK_SECRET_5555"));
+
+        server.abort();
     }
 }

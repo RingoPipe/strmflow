@@ -1,7 +1,9 @@
 use crate::models::*;
+use crate::outbound::{truncate_body_for_log, OutboundPolicy, ValidatingDnsResolver};
 use anyhow::{anyhow, bail, Result};
 use futures::stream::{self, StreamExt};
 use hmac::{Hmac, Mac};
+use parking_lot::RwLock;
 use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -9,6 +11,7 @@ use serde_json::json;
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -289,16 +292,37 @@ pub fn optimize_deep_refresh_paths(
 #[derive(Clone)]
 pub struct IntegrationDispatcher {
     pub lan_client: Client,
+    outbound_policy: Arc<RwLock<OutboundPolicy>>,
 }
 
 impl IntegrationDispatcher {
+    #[allow(dead_code)]
     pub fn new() -> Result<Self> {
+        Self::new_with_allowlist(&[])
+    }
+
+    pub fn new_with_allowlist(allowlist: &[String]) -> Result<Self> {
+        let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(allowlist)));
+        let resolver = Arc::new(ValidatingDnsResolver::new(outbound_policy.clone()));
         let lan_client = Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(resolver)
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
-        Ok(Self { lan_client })
+        Ok(Self {
+            lan_client,
+            outbound_policy,
+        })
+    }
+
+    pub fn update_outbound_allowlist(&self, allowlist: &[String]) {
+        *self.outbound_policy.write() = OutboundPolicy::from_config_and_env(allowlist);
+    }
+
+    pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
+        self.outbound_policy.read().validate_url(raw_url)
     }
 
     pub fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
@@ -363,9 +387,11 @@ impl IntegrationDispatcher {
             checks.push(format!("本地标志文件正常 ({})", rule.sign_file));
         }
         if !rule.sign_file_url.trim().is_empty() {
+            let sign_url = rule.sign_file_url.trim();
+            self.validate_outbound_url(sign_url)?;
             let resp = self
                 .lan_client
-                .get(rule.sign_file_url.trim())
+                .get(sign_url)
                 .timeout(Duration::from_secs(12))
                 .send()
                 .await?;
@@ -538,6 +564,10 @@ impl IntegrationDispatcher {
             } else {
                 format!("{}?_async=true", base_ep)
             };
+            if let Err(e) = self.validate_outbound_url(&url) {
+                logs.push(format!("Rclone [{}] URL 校验失败: {}", target.name, e));
+                continue;
+            }
 
             let timeout = Duration::from_secs(target.timeout_seconds.clamp(5, 180));
             let client = self.lan_client.clone();
@@ -604,6 +634,7 @@ impl IntegrationDispatcher {
             target.host.trim_end_matches('/'),
             ep.trim_start_matches('/')
         );
+        self.validate_outbound_url(&url)?;
         let payload = if full_refresh {
             json!({ "dir": "", "recursive": "true", "_async": true })
         } else {
@@ -621,7 +652,13 @@ impl IntegrationDispatcher {
         let status = resp.status();
         let txt = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            bail!("Rclone [{}] 返回 HTTP {}: {}", target.name, status, txt);
+            tracing::warn!(
+                target_name = %target.name,
+                status = status.as_u16(),
+                body_snippet = %truncate_body_for_log(&txt, 256),
+                "Rclone request returned non-success status"
+            );
+            bail!("Rclone [{}] 返回 HTTP {}", target.name, status);
         }
         Ok(if full_refresh {
             format!("Rclone [{}] 已触发全盘强制刷新", target.name)
@@ -691,6 +728,10 @@ impl IntegrationDispatcher {
                 continue;
             }
             let url = format!("{}/api/fs/list", target.host.trim_end_matches('/'));
+            if let Err(e) = self.validate_outbound_url(&url) {
+                logs.push(format!("Alist [{}] URL 校验失败: {}", target.name, e));
+                continue;
+            }
             let timeout = Duration::from_secs(target.timeout_seconds.clamp(5, 120));
             let client = self.lan_client.clone();
             let t_name = target.name.clone();
@@ -736,14 +777,23 @@ impl IntegrationDispatcher {
 
     pub async fn test_alist(&self, target: &AlistTarget) -> Result<String> {
         let url = format!("{}/api/public/settings", target.host.trim_end_matches('/'));
+        self.validate_outbound_url(&url)?;
         let resp = self
             .lan_client
             .get(&url)
             .timeout(Duration::from_secs(15))
             .send()
             .await?;
-        if !resp.status().is_success() {
-            bail!("Alist HTTP {}", resp.status());
+        let status = resp.status();
+        if !status.is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                target_name = %target.name,
+                status = status.as_u16(),
+                body_snippet = %truncate_body_for_log(&txt, 256),
+                "Alist test returned non-success status"
+            );
+            bail!("Alist HTTP {}", status);
         }
         let val: serde_json::Value = resp.json().await.unwrap_or_default();
         let ver = val
@@ -760,15 +810,25 @@ impl IntegrationDispatcher {
         if base.is_empty() || key.is_empty() {
             bail!("请先填写 Emby 地址与 API Key");
         }
+        let info_url = format!("{}/emby/System/Info", base);
+        self.validate_outbound_url(&info_url)?;
         let info_resp = self
             .lan_client
-            .get(format!("{}/emby/System/Info", base))
+            .get(&info_url)
             .query(&[("api_key", key)])
             .timeout(Duration::from_secs(15))
             .send()
             .await?;
-        if !info_resp.status().is_success() {
-            bail!("连接 Emby 失败: HTTP {}", info_resp.status());
+        let info_status = info_resp.status();
+        if !info_status.is_success() {
+            let txt = info_resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                server_name = %srv.name,
+                status = info_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&txt, 256),
+                "Emby System/Info test returned non-success status"
+            );
+            bail!("连接 Emby 失败: HTTP {}", info_status);
         }
         let info: serde_json::Value = info_resp.json().await?;
         let server_name = info
@@ -789,9 +849,11 @@ impl IntegrationDispatcher {
             .to_string();
 
         let mut libraries = Vec::new();
+        let vf_url = format!("{}/emby/Library/VirtualFolders", base);
+        self.validate_outbound_url(&vf_url)?;
         if let Ok(vf_resp) = self
             .lan_client
-            .get(format!("{}/emby/Library/VirtualFolders", base))
+            .get(&vf_url)
             .query(&[("api_key", key)])
             .timeout(Duration::from_secs(15))
             .send()
@@ -913,6 +975,10 @@ impl IntegrationDispatcher {
                     srv.host.trim_end_matches('/'),
                     srv.api_key.trim()
                 );
+                if let Err(e) = self.validate_outbound_url(&url) {
+                    logs.push(format!("Emby [{}] URL 校验失败: {}", srv.name, e));
+                    continue;
+                }
                 match self
                     .lan_client
                     .post(&url)
@@ -984,6 +1050,7 @@ impl IntegrationDispatcher {
         let key = srv.api_key.trim();
 
         let lookup_url = format!("{}/emby/Items", base);
+        self.validate_outbound_url(&lookup_url)?;
         let resp = self
             .lan_client
             .get(&lookup_url)
@@ -1004,6 +1071,7 @@ impl IntegrationDispatcher {
                         for it in items {
                             if let Some(id) = it.get("Id").and_then(|v| v.as_str()) {
                                 let refresh_url = format!("{}/emby/Items/{}/Refresh", base, id);
+                                self.validate_outbound_url(&refresh_url)?;
                                 let r = self
                                     .lan_client
                                     .post(&refresh_url)
@@ -1042,6 +1110,7 @@ impl IntegrationDispatcher {
         }
 
         let upd_url = format!("{}/emby/Library/Media/Updated?api_key={}", base, key);
+        self.validate_outbound_url(&upd_url)?;
         let r = self
             .lan_client
             .post(&upd_url)
@@ -1086,9 +1155,13 @@ impl IntegrationDispatcher {
                 base
             };
 
+            let info_url = format!("{}/emby/System/Info", base);
+            if self.validate_outbound_url(&info_url).is_err() {
+                continue;
+            }
             let info_v = match self
                 .lan_client
-                .get(format!("{}/emby/System/Info", base))
+                .get(&info_url)
                 .query(&[("api_key", key)])
                 .timeout(Duration::from_secs(6))
                 .send()
@@ -1342,6 +1415,7 @@ impl IntegrationDispatcher {
         let base = srv.host.trim().trim_end_matches('/');
         let key = srv.api_key.trim();
         let url = format!("{}/emby/Items/{}/Images/Primary", base, item_id);
+        self.validate_outbound_url(&url)?;
         let resp = self
             .lan_client
             .get(&url)
@@ -1510,12 +1584,18 @@ impl IntegrationDispatcher {
                 }
             };
 
+            let hook_url = hook.url.trim();
+            if let Err(e) = self.validate_outbound_url(hook_url) {
+                logs.push(format!("下游管道 [{}] URL 校验失败: {}", hook.name, e));
+                continue;
+            }
+
             let timeout = Duration::from_secs(hook.timeout_seconds.clamp(5, 300));
             let total_batches = payloads.len();
             for (batch_idx, body_bytes) in payloads.into_iter().enumerate() {
                 let mut req = self
                     .lan_client
-                    .post(hook.url.trim())
+                    .post(hook_url)
                     .timeout(timeout)
                     .header("Content-Type", "application/json")
                     .header("User-Agent", "clouddrive2/0.9.8 StrmFlow/0.2.0");
@@ -1726,7 +1806,12 @@ impl IntegrationDispatcher {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            bail!("HTTP {}: {}", status, body);
+            tracing::warn!(
+                status = status.as_u16(),
+                body_snippet = %truncate_body_for_log(&body, 256),
+                "Telegram notification returned non-success status"
+            );
+            bail!("Telegram 返回 HTTP {}", status);
         }
         Ok("Telegram 消息推送成功".to_string())
     }
@@ -1746,6 +1831,7 @@ impl IntegrationDispatcher {
                 proxy,
                 wc.bot_webhook_key.trim()
             );
+            self.validate_outbound_url(&url)?;
             let r = self
                 .lan_client
                 .post(&url)
@@ -1755,9 +1841,31 @@ impl IntegrationDispatcher {
                 }))
                 .send()
                 .await?;
-            let val: serde_json::Value = r.json().await?;
+            let status = r.status();
+            let body = r.text().await.unwrap_or_default();
+            if !status.is_success() {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "WeChat webhook_bot returned non-success status"
+                );
+                bail!("企微机器人返回 HTTP {}", status);
+            }
+            let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "WeChat webhook_bot returned non-JSON response"
+                );
+                anyhow!("企微机器人返回无效响应 (HTTP {})", status)
+            })?;
             if val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
-                bail!("企微机器人返回错误: {}", val);
+                tracing::warn!(
+                    status = status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "WeChat webhook_bot returned error payload"
+                );
+                bail!("企微机器人返回错误 (HTTP {})", status);
             }
             return Ok("企业微信群机器人推送成功".to_string());
         }
@@ -1765,28 +1873,54 @@ impl IntegrationDispatcher {
         if wc.corpid.trim().is_empty() || wc.appsecret.trim().is_empty() {
             bail!("未完整填写企业微信 CorpID 与 AppSecret");
         }
+        let tok_url = format!("{}/cgi-bin/gettoken", proxy);
+        self.validate_outbound_url(&tok_url)?;
         let tok_resp = self
             .lan_client
-            .get(format!("{}/cgi-bin/gettoken", proxy))
+            .get(&tok_url)
             .query(&[
                 ("corpid", wc.corpid.trim()),
                 ("corpsecret", wc.appsecret.trim()),
             ])
             .send()
             .await?;
-        let tok_val: serde_json::Value = tok_resp.json().await?;
+        let tok_status = tok_resp.status();
+        let tok_body = tok_resp.text().await.unwrap_or_default();
+        if !tok_status.is_success() {
+            tracing::warn!(
+                status = tok_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&tok_body, 256),
+                "WeChat gettoken returned non-success status"
+            );
+            bail!("获取企微 access_token 失败 (HTTP {})", tok_status);
+        }
+        let tok_val: serde_json::Value = serde_json::from_str(&tok_body).map_err(|_| {
+            tracing::warn!(
+                status = tok_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&tok_body, 256),
+                "WeChat gettoken returned non-JSON response"
+            );
+            anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status)
+        })?;
         let access_token = tok_val
             .get("access_token")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("获取企微 access_token 失败: {}", tok_val))?;
+            .ok_or_else(|| {
+                tracing::warn!(
+                    status = tok_status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&tok_body, 256),
+                    "WeChat gettoken response missing access_token"
+                );
+                anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status)
+            })?;
 
         let agent_id: i64 = wc.agentid.trim().parse().unwrap_or(1000002);
+        let send_url = format!("{}/cgi-bin/message/send", proxy);
+        self.validate_outbound_url(&send_url)?;
         let send_resp = self
             .lan_client
-            .post(format!(
-                "{}/cgi-bin/message/send?access_token={}",
-                proxy, access_token
-            ))
+            .post(&send_url)
+            .query(&[("access_token", access_token)])
             .json(&json!({
                 "touser": if wc.touser.trim().is_empty() { "@all" } else { wc.touser.trim() },
                 "msgtype": "text",
@@ -1795,9 +1929,31 @@ impl IntegrationDispatcher {
             }))
             .send()
             .await?;
-        let send_val: serde_json::Value = send_resp.json().await?;
+        let send_status = send_resp.status();
+        let send_body = send_resp.text().await.unwrap_or_default();
+        if !send_status.is_success() {
+            tracing::warn!(
+                status = send_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&send_body, 256),
+                "WeChat message/send returned non-success status"
+            );
+            bail!("企微发送失败 (HTTP {})", send_status);
+        }
+        let send_val: serde_json::Value = serde_json::from_str(&send_body).map_err(|_| {
+            tracing::warn!(
+                status = send_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&send_body, 256),
+                "WeChat message/send returned non-JSON response"
+            );
+            anyhow!("企微发送失败 (HTTP {})", send_status)
+        })?;
         if send_val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
-            bail!("企微发送失败: {}", send_val);
+            tracing::warn!(
+                status = send_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&send_body, 256),
+                "WeChat message/send returned error payload"
+            );
+            bail!("企微发送失败 (HTTP {})", send_status);
         }
         Ok("企业微信应用消息推送成功".to_string())
     }
@@ -1816,6 +1972,7 @@ impl IntegrationDispatcher {
             .trim()
             .replace("{{title}}", &url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>())
             .replace("{{content}}", &url::form_urlencoded::byte_serialize(content.as_bytes()).collect::<String>());
+        self.validate_outbound_url(&escaped_url)?;
 
         let mut req = if cm.method.eq_ignore_ascii_case("GET") {
             self.lan_client.get(&escaped_url)
@@ -1835,8 +1992,16 @@ impl IntegrationDispatcher {
             }
         }
         let r = req.timeout(Duration::from_secs(15)).send().await?;
-        if !r.status().is_success() {
-            bail!("HTTP {}", r.status());
+        let status = r.status();
+        if !status.is_success() {
+            let body = r.text().await.unwrap_or_default();
+            tracing::warn!(
+                channel_name = %cm.name,
+                status = status.as_u16(),
+                body_snippet = %truncate_body_for_log(&body, 256),
+                "Custom notify returned non-success status"
+            );
+            bail!("HTTP {}", status);
         }
         Ok(format!("{} 推送成功", cm.name))
     }
@@ -2130,5 +2295,347 @@ mod tests {
                 "/gd/Anime/Show (2026)".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                        .await;
+                }
+            }
+        });
+
+        let dispatcher = IntegrationDispatcher::new_with_allowlist(&[]).unwrap();
+        let loopback_base = format!("http://127.0.0.1:{}", addr.port());
+        let metadata_base = "http://169.254.169.254";
+
+        for base in [loopback_base.as_str(), metadata_base] {
+            let rclone = RcloneTarget {
+                id: "rc".into(),
+                name: "rc".into(),
+                enabled: true,
+                host: base.into(),
+                endpoint: "/vfs/refresh".into(),
+                username: String::new(),
+                password: String::new(),
+                timeout_seconds: 5,
+                wait_sync: false,
+                regex_mappings: vec![],
+                mappings: vec![],
+            };
+            assert!(dispatcher
+                .test_or_full_refresh_rclone(&rclone, false)
+                .await
+                .is_err());
+
+            let alist = AlistTarget {
+                id: "al".into(),
+                name: "al".into(),
+                enabled: true,
+                host: base.into(),
+                token: String::new(),
+                timeout_seconds: 5,
+                regex_mappings: vec![],
+                mappings: vec![],
+            };
+            assert!(dispatcher.test_alist(&alist).await.is_err());
+
+            let emby = EmbyServerConfig {
+                id: "em".into(),
+                name: "em".into(),
+                enabled: true,
+                host: base.into(),
+                public_host: String::new(),
+                api_key: "dummy-key".into(),
+                time_delay: 0,
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                path_mappings: vec![],
+            };
+            assert!(dispatcher.test_emby_server(&emby).await.is_err());
+
+            let wc_bot = WeChatChannelConfig {
+                enabled: true,
+                mode: "webhook_bot".into(),
+                proxy_url: base.into(),
+                bot_webhook_key: "key".into(),
+                ..Default::default()
+            };
+            assert!(dispatcher.send_wechat(&wc_bot, "hello").await.is_err());
+
+            let wc_app = WeChatChannelConfig {
+                enabled: true,
+                mode: "app".into(),
+                proxy_url: base.into(),
+                corpid: "corp".into(),
+                appsecret: "sec".into(),
+                agentid: "1000002".into(),
+                ..Default::default()
+            };
+            assert!(dispatcher.send_wechat(&wc_app, "hello").await.is_err());
+
+            let custom = CustomMessageNotifyConfig {
+                enabled: true,
+                name: "custom".into(),
+                url: format!("{}/notify", base),
+                method: "POST".into(),
+                body_template: r#"{"t":"{{title}}"}"#.into(),
+                headers: HashMap::new(),
+            };
+            assert!(dispatcher
+                .send_custom_notify(&custom, "title", "body")
+                .await
+                .is_err());
+
+            let hook = OutboundWebhookConfig {
+                id: "h1".into(),
+                name: "hook".into(),
+                enabled: true,
+                url: format!("{}/hook", base),
+                format: WebhookFormat::NativeJson,
+                custom_body_template: String::new(),
+                secret: String::new(),
+                headers: HashMap::new(),
+                path_mappings: vec![],
+                regex_mappings: vec![],
+                notify_unmatched: true,
+                expand_folder_delete: false,
+                timeout_seconds: 5,
+            };
+            let ev = DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: "/Movies/a.mkv".into(),
+                local_path: "/strm/Movies/a.strm".into(),
+                file_size: 100,
+            };
+            let logs = dispatcher
+                .notify_outbound_webhooks(&[hook], "t", "d", &[ev], &[])
+                .await;
+            assert_eq!(logs.len(), 1);
+            assert!(logs[0].contains("URL 校验失败"));
+        }
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "local listener must receive zero connections when SSRF URLs are rejected"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_redirect_to_blocked_destination_is_denied_and_never_followed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_clone = target_hits.clone();
+
+        let target_server = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = target_listener.accept().await {
+                    target_hits_clone.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nSECRET")
+                        .await;
+                }
+            }
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let location = format!("http://127.0.0.1:{}/secret", target_addr.port());
+        let redirect_server = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = redirect_listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
+                        location
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let dispatcher =
+            IntegrationDispatcher::new_with_allowlist(&["127.0.0.1".to_string()]).unwrap();
+        let base = format!("http://127.0.0.1:{}", redirect_addr.port());
+
+        let rclone = RcloneTarget {
+            id: "rc".into(),
+            name: "rc".into(),
+            enabled: true,
+            host: base.clone(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout_seconds: 5,
+            wait_sync: false,
+            regex_mappings: vec![],
+            mappings: vec![],
+        };
+        let err = dispatcher
+            .test_or_full_refresh_rclone(&rclone, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("302"));
+
+        let custom = CustomMessageNotifyConfig {
+            enabled: true,
+            name: "custom".into(),
+            url: format!("{}/notify", base),
+            method: "GET".into(),
+            body_template: String::new(),
+            headers: HashMap::new(),
+        };
+        let err = dispatcher
+            .send_custom_notify(&custom, "t", "b")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("302"));
+
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must never be contacted"
+        );
+        redirect_server.abort();
+        target_server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_upstream_error_bodies_are_not_reflected_to_callers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let err_addr = err_listener.local_addr().unwrap();
+        let err_server = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = err_listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req_line = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req_line.contains("/cgi-bin/webhook/send") {
+                        let body = r#"{"errcode":40001,"errmsg":"SENSITIVE_WECHAT_BOT_SECRET"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if req_line.contains("/cgi-bin/gettoken") {
+                        let body = r#"{"errcode":40013,"errmsg":"SENSITIVE_WECHAT_TOKEN_SECRET"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else {
+                        let body = "SENSITIVE_UPSTREAM_INTERNAL_BODY_9999";
+                        format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let dispatcher =
+            IntegrationDispatcher::new_with_allowlist(&["127.0.0.1".to_string()]).unwrap();
+        let base = format!("http://127.0.0.1:{}", err_addr.port());
+
+        let rclone = RcloneTarget {
+            id: "rc".into(),
+            name: "rc".into(),
+            enabled: true,
+            host: base.clone(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            timeout_seconds: 5,
+            wait_sync: false,
+            regex_mappings: vec![],
+            mappings: vec![],
+        };
+        let rc_err = dispatcher
+            .test_or_full_refresh_rclone(&rclone, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(rc_err.contains("500"));
+        assert!(!rc_err.contains("SENSITIVE_UPSTREAM_INTERNAL_BODY_9999"));
+
+        let wc_bot = WeChatChannelConfig {
+            enabled: true,
+            mode: "webhook_bot".into(),
+            proxy_url: base.clone(),
+            bot_webhook_key: "key".into(),
+            ..Default::default()
+        };
+        let bot_err = dispatcher
+            .send_wechat(&wc_bot, "hi")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!bot_err.contains("SENSITIVE_WECHAT_BOT_SECRET"));
+
+        let wc_app = WeChatChannelConfig {
+            enabled: true,
+            mode: "app".into(),
+            proxy_url: base.clone(),
+            corpid: "corp".into(),
+            appsecret: "sec".into(),
+            agentid: "1000002".into(),
+            ..Default::default()
+        };
+        let app_err = dispatcher
+            .send_wechat(&wc_app, "hi")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!app_err.contains("SENSITIVE_WECHAT_TOKEN_SECRET"));
+
+        let custom = CustomMessageNotifyConfig {
+            enabled: true,
+            name: "custom".into(),
+            url: format!("{}/notify", base),
+            method: "POST".into(),
+            body_template: r#"{"a":"1"}"#.into(),
+            headers: HashMap::new(),
+        };
+        let custom_err = dispatcher
+            .send_custom_notify(&custom, "t", "b")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(custom_err.contains("500"));
+        assert!(!custom_err.contains("SENSITIVE_UPSTREAM_INTERNAL_BODY_9999"));
+
+        err_server.abort();
     }
 }
