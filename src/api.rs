@@ -318,12 +318,20 @@ fn format_uptime(secs: u64) -> String {
 }
 
 async fn get_overview(State(st): State<ApiState>) -> ApiResult<OverviewResp> {
-    let accounts = st.coord.db.list_accounts().map_err(internal_err)?;
-    let drives = st.coord.db.list_drives().map_err(internal_err)?;
-    let tasks = st.coord.db.list_tasks().map_err(internal_err)?;
-    let approvals = st.coord.db.list_pending_approvals().map_err(internal_err)?;
-    let history = st.coord.db.list_history(15).map_err(internal_err)?;
-    let (today_cnt, hist_cnt) = st.coord.db.count_completed_runs().unwrap_or((0, 0));
+    let (accounts, drives, tasks, approvals, history, (today_cnt, hist_cnt)) = st
+        .coord
+        .db
+        .run_blocking(|db| {
+            let accounts = db.list_accounts()?;
+            let drives = db.list_drives()?;
+            let tasks = db.list_tasks()?;
+            let approvals = db.list_pending_approvals()?;
+            let history = db.list_history(15)?;
+            let completed = db.count_completed_runs().unwrap_or((0, 0));
+            Ok((accounts, drives, tasks, approvals, history, completed))
+        })
+        .await
+        .map_err(internal_err)?;
     let up_secs = st.coord.started_at.elapsed().as_secs();
 
     Ok(Json(OverviewResp {
@@ -3010,16 +3018,18 @@ async fn browse_drive_tree(
     } else {
         q.parent_id.clone()
     };
-    let current_path = st
+    let target_pid_for_db = target_pid.clone();
+    let (current_path, children) = st
         .coord
         .db
-        .resolve_node_path(&target_pid)
-        .map_err(internal_err)?
-        .unwrap_or_else(|| "/".to_string());
-    let children = st
-        .coord
-        .db
-        .browse_children(&id, &target_pid)
+        .run_blocking(move |db| {
+            let current_path = db
+                .resolve_node_path(&target_pid_for_db)?
+                .unwrap_or_else(|| "/".to_string());
+            let children = db.browse_children(&id, &target_pid_for_db)?;
+            Ok((current_path, children))
+        })
+        .await
         .map_err(internal_err)?;
     Ok(Json(json!({
         "parent_id": target_pid,
@@ -3032,25 +3042,24 @@ async fn inspect_drive_duplicates(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveDuplicatesSummary> {
-    let drive = st
+    let summary = st
         .coord
         .db
-        .get_drive(&id)
+        .run_blocking(move |db| {
+            let Some(drive) = db.get_drive(&id)? else {
+                return Ok(None);
+            };
+            let account_read_only = db
+                .get_account(&drive.account_id)?
+                .map(|a| a.read_only_lock)
+                .unwrap_or(true);
+            let summary = db.inspect_duplicate_siblings_summary(&id, account_read_only)?;
+            Ok(Some(summary))
+        })
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
-    let account_read_only = st
-        .coord
-        .db
-        .get_account(&drive.account_id)
-        .map_err(internal_err)?
-        .map(|a| a.read_only_lock)
-        .unwrap_or(true);
-    Ok(Json(
-        st.coord
-            .db
-            .inspect_duplicate_siblings_summary(&id, account_read_only)
-            .map_err(internal_err)?,
-    ))
+    Ok(Json(summary))
 }
 
 async fn run_drive_dedupe(
@@ -3095,87 +3104,84 @@ async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
-    let src_conn = rusqlite::Connection::open(&req.sqlite_path).map_err(internal_err)?;
-    let mut d_stmt = src_conn
-        .prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")
-        .map_err(internal_err)?;
-    let drives: Vec<(String, String, String)> = d_stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .map_err(internal_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(internal_err)?;
+    let (drives_imported, total_imported) = st
+        .coord
+        .db
+        .run_blocking(move |db| {
+            let src_conn = rusqlite::Connection::open(&req.sqlite_path)?;
+            let mut d_stmt =
+                src_conn.prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")?;
+            let drives: Vec<(String, String, String)> = d_stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
 
-    let mut total_imported = 0usize;
-    for (did, dname, tok) in &drives {
-        let mut n_stmt = src_conn
-            .prepare(
-                "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
-            )
-            .map_err(internal_err)?;
-        let nodes: Vec<CloudNode> = n_stmt
-            .query_map([did], |r| {
-                let is_dir = r.get::<_, i64>(3)? != 0;
-                Ok(CloudNode {
-                    id: r.get(0)?,
+            let mut total_imported = 0usize;
+            for (did, dname, tok) in &drives {
+                let mut n_stmt = src_conn.prepare(
+                    "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
+                )?;
+                let nodes: Vec<CloudNode> = n_stmt
+                    .query_map([did], |r| {
+                        let is_dir = r.get::<_, i64>(3)? != 0;
+                        Ok(CloudNode {
+                            id: r.get(0)?,
+                            drive_id: did.clone(),
+                            parent_id: r.get(1)?,
+                            name: r.get(2)?,
+                            mime_type: if is_dir {
+                                "application/vnd.google-apps.folder".into()
+                            } else {
+                                "application/octet-stream".into()
+                            },
+                            is_dir,
+                            size: r.get(4)?,
+                            md5_checksum: String::new(),
+                            modified_time: 0,
+                            shortcut_target_id: String::new(),
+                            shortcut_target_mime: String::new(),
+                            trashed: false,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                let rec = DriveRecord {
                     drive_id: did.clone(),
-                    parent_id: r.get(1)?,
-                    name: r.get(2)?,
-                    mime_type: if is_dir {
-                        "application/vnd.google-apps.folder".into()
-                    } else {
-                        "application/octet-stream".into()
-                    },
-                    is_dir,
-                    size: r.get(4)?,
-                    md5_checksum: String::new(),
-                    modified_time: 0,
-                    shortcut_target_id: String::new(),
-                    shortcut_target_mime: String::new(),
-                    trashed: false,
-                })
-            })
-            .map_err(internal_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(internal_err)?;
-
-        let rec = DriveRecord {
-            drive_id: did.clone(),
-            account_id: req.account_id.clone(),
-            watch_account_id: String::new(),
-            pool_id: String::new(),
-            pull_concurrency_mode: "auto".into(),
-            pull_concurrency: 0,
-            pull_stream_cap: 0,
-            pull_calibrated_at: None,
-            drive_name: dname.clone(),
-            remark: String::new(),
-            is_team_drive: true,
-            start_page_token: tok.clone(),
-            watch_channel_id: String::new(),
-            watch_resource_id: String::new(),
-            watch_expiration: None,
-            total_nodes: nodes.len() as i64,
-            last_full_sync_at: Some(Utc::now()),
-            last_inc_sync_at: None,
-        };
-        st.coord.db.upsert_drive(&rec).map_err(internal_err)?;
-        st.coord
-            .db
-            .replace_drive_tree(&rec, &nodes)
-            .map_err(internal_err)?;
-        total_imported += nodes.len();
-    }
+                    account_id: req.account_id.clone(),
+                    watch_account_id: String::new(),
+                    pool_id: String::new(),
+                    pull_concurrency_mode: "auto".into(),
+                    pull_concurrency: 0,
+                    pull_stream_cap: 0,
+                    pull_calibrated_at: None,
+                    drive_name: dname.clone(),
+                    remark: String::new(),
+                    is_team_drive: true,
+                    start_page_token: tok.clone(),
+                    watch_channel_id: String::new(),
+                    watch_resource_id: String::new(),
+                    watch_expiration: None,
+                    total_nodes: nodes.len() as i64,
+                    last_full_sync_at: Some(Utc::now()),
+                    last_inc_sync_at: None,
+                };
+                db.upsert_drive(&rec)?;
+                db.replace_drive_tree(&rec, &nodes)?;
+                total_imported += nodes.len();
+            }
+            Ok((drives.len(), total_imported))
+        })
+        .await
+        .map_err(internal_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "Import",
         format!(
             "已从外部快照导入 {} 个共享盘、共 {} 条目录树节点",
-            drives.len(),
-            total_imported
+            drives_imported, total_imported
         ),
     );
     Ok(Json(json!({
-        "drives_imported": drives.len(),
+        "drives_imported": drives_imported,
         "nodes_imported": total_imported
     })))
 }
