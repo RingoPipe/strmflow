@@ -1247,6 +1247,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     if incoming.server.gd_webhook_secret.trim().is_empty() {
         incoming.server.gd_webhook_secret = existing.server.gd_webhook_secret.clone();
     }
+    if incoming.server.gd_webhook_secret.trim().is_empty() {
+        incoming.server.gd_webhook_secret = Uuid::new_v4().simple().to_string();
+    }
     incoming.google.proxy_url =
         merge_preserved_proxy_url(&incoming.google.proxy_url, &existing.google.proxy_url);
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
@@ -5210,8 +5213,9 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
         }
     };
     let expected_secret = cfg.server.gd_webhook_secret.trim();
-    if !expected_secret.is_empty()
-        && !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
+    if expected_secret.is_empty()
+        || channel_token.trim().is_empty()
+        || !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
     {
         return StatusCode::FORBIDDEN;
     }
@@ -12292,6 +12296,51 @@ mod tests {
             .unwrap();
         assert_eq!(gd_403.status(), StatusCode::FORBIDDEN);
 
+        // Missing or whitespace-only channel token must fail closed with 403
+        for bad_token in [None, Some(""), Some("   ")] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Id", "chan-1")
+                .header("X-Goog-Resource-State", "sync");
+            if let Some(tok) = bad_token {
+                req = req.header("X-Goog-Channel-Token", tok);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+
+        // Empty or whitespace-only configured gd_webhook_secret must fail closed with 403
+        for empty_secret in ["", "   "] {
+            let mut empty_cfg = valid_cfg.clone();
+            empty_cfg.server.gd_webhook_secret = empty_secret.to_string();
+            db.save_config(&empty_cfg).unwrap();
+
+            for token_header in [None, Some(""), Some("   "), Some("any-token")] {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Id", "chan-1")
+                    .header("X-Goog-Resource-State", "sync");
+                if let Some(tok) = token_header {
+                    req = req.header("X-Goog-Channel-Token", tok);
+                }
+                let resp = app
+                    .clone()
+                    .oneshot(req.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+        }
+
+        // Restore valid config: matching secret still succeeds with 204 for unknown channel
+        db.save_config(&valid_cfg).unwrap();
+
         let gd_204 = app
             .oneshot(
                 Request::builder()
@@ -12305,6 +12354,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[test]
+    fn test_merge_preserved_config_secrets_regenerates_empty_gd_webhook_secret() {
+        let mut existing = AppConfig::default();
+        existing.server.gd_webhook_secret.clear();
+        let mut incoming = AppConfig::default();
+        incoming.server.gd_webhook_secret.clear();
+
+        let merged = merge_preserved_config_secrets(incoming, &existing);
+        assert!(
+            !merged.server.gd_webhook_secret.trim().is_empty(),
+            "empty gd_webhook_secret in both incoming and existing must be regenerated"
+        );
+        assert_eq!(merged.server.gd_webhook_secret.len(), 32);
+
+        // Whitespace-only secrets must also be regenerated
+        let mut existing_ws = AppConfig::default();
+        existing_ws.server.gd_webhook_secret = "   ".to_string();
+        let mut incoming_ws = AppConfig::default();
+        incoming_ws.server.gd_webhook_secret = " \t ".to_string();
+
+        let merged_ws = merge_preserved_config_secrets(incoming_ws, &existing_ws);
+        assert!(
+            !merged_ws.server.gd_webhook_secret.trim().is_empty(),
+            "whitespace-only gd_webhook_secret must be regenerated"
+        );
+        assert_eq!(merged_ws.server.gd_webhook_secret.len(), 32);
     }
 
     #[tokio::test]
