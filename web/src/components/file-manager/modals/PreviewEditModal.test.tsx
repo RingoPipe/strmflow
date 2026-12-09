@@ -1,0 +1,261 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../../api';
+import { makeFmEntry } from '../../../test/fixtures';
+import type { FmPreviewResp } from '../../../types';
+import { PreviewEditModal } from './PreviewEditModal';
+
+function makePreviewResp(overrides: Partial<FmPreviewResp> = {}): FmPreviewResp {
+  return {
+    name: 'movie.nfo',
+    path: '/data/strm/movie.nfo',
+    preview_kind: 'text',
+    ext: '.nfo',
+    size: 512,
+    editable: true,
+    content: '<movie><title>Inception</title></movie>',
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('PreviewEditModal', () => {
+  it('renders loading state, editable text preview, dirty save gating, saving lock, and error handling', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const notify = vi.fn();
+
+    let resolvePreview!: (res: FmPreviewResp) => void;
+    vi.spyOn(api, 'fmPreview').mockImplementationOnce(
+      () =>
+        new Promise<FmPreviewResp>((resolve) => {
+          resolvePreview = resolve;
+        })
+    );
+
+    let resolveSave!: (res: { ok: boolean }) => void;
+    const saveSpy = vi
+      .spyOn(api, 'fmSaveContent')
+      .mockRejectedValueOnce(new Error('磁盘写入失败'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            resolveSave = resolve;
+          })
+      );
+
+    render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({
+          id: '/data/strm/movie.nfo',
+          name: 'movie.nfo',
+          path: '/data/strm/movie.nfo',
+          ext: '.nfo',
+        })}
+        readOnly={false}
+        onClose={onClose}
+        onSaved={onSaved}
+        notify={notify}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByText('文件预览 · movie.nfo')).toBeInTheDocument();
+    expect(screen.getByText('正在加载文件内容...')).toBeInTheDocument();
+
+    resolvePreview(makePreviewResp());
+
+    const textarea = await screen.findByRole('textbox');
+    expect(textarea).toHaveValue('<movie><title>Inception</title></movie>');
+    expect(textarea).not.toHaveAttribute('readonly');
+
+    const saveBtn = screen.getByRole('button', { name: /保存修改/ });
+    expect(saveBtn).toBeDisabled();
+
+    // Edit content -> save enabled
+    await user.clear(textarea);
+    await user.type(textarea, '<movie><title>Interstellar</title></movie>');
+    expect(saveBtn).toBeEnabled();
+
+    // First save fails -> notifies error and stays open
+    await user.click(saveBtn);
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', '磁盘写入失败');
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Second save stays pending -> buttons disabled & close blocked
+    await user.click(saveBtn);
+    expect(saveBtn).toBeDisabled();
+    expect(screen.getByRole('button', { name: '关闭' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveSave({ ok: true });
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith({
+        medium: 'local',
+        drive_id: '',
+        item_id: '/data/strm/movie.nfo',
+        content: '<movie><title>Interstellar</title></movie>',
+      });
+      expect(notify).toHaveBeenCalledWith('success', '已保存 movie.nfo');
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('renders error alert when preview request fails', async () => {
+    vi.spyOn(api, 'fmPreview').mockRejectedValueOnce(new Error('文件不存在'));
+
+    render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({ id: 'missing', name: 'missing.nfo', path: '/data/missing.nfo' })}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('文件不存在')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /保存修改/ })).not.toBeInTheDocument();
+  });
+
+  it('renders .strm target status banners and respects read-only protection', async () => {
+    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+      makePreviewResp({
+        name: 'Show.strm',
+        path: '/data/strm/Show.strm',
+        ext: '.strm',
+        size: 128,
+        editable: true,
+        content: 'http://127.0.0.1:19798/Show.mkv',
+        strm_target_exists: true,
+        strm_target_note: '目标文件存在且可访问',
+      })
+    );
+
+    const { unmount } = render(
+      <PreviewEditModal
+        medium="gdrive"
+        driveId="drv-1"
+        item={makeFmEntry({ id: 's1', name: 'Show.strm', path: '/Show.strm', ext: '.strm' })}
+        readOnly={true}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('目标文件存在且可访问')).toBeInTheDocument();
+    expect(screen.getByText('当前网盘账号处于只读保护状态，仅支持查看。')).toBeInTheDocument();
+    const textarea = screen.getByRole('textbox');
+    expect(textarea).toHaveAttribute('readonly');
+    expect(textarea).toHaveAttribute('rows', '6');
+    expect(screen.queryByRole('button', { name: /保存修改/ })).not.toBeInTheDocument();
+    unmount();
+
+    // Missing STRM target with fallback note and non-editable file
+    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+      makePreviewResp({
+        name: 'Broken.strm',
+        path: '/data/strm/Broken.strm',
+        ext: '.strm',
+        size: 64,
+        editable: false,
+        content: '/mnt/missing.mkv',
+        strm_target_exists: false,
+        strm_target_note: null,
+      })
+    );
+
+    render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({ id: 's2', name: 'Broken.strm', path: '/data/strm/Broken.strm' })}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('STRM 媒体索引文件')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
+    expect(screen.queryByText(/只读保护状态/)).not.toBeInTheDocument();
+  });
+
+  it('renders image preview with raw URL and binary fallback card', async () => {
+    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+      makePreviewResp({
+        name: 'poster.jpg',
+        path: '/data/strm/poster.jpg',
+        preview_kind: 'image',
+        ext: '.jpg',
+        size: 2048,
+        editable: false,
+        content: '',
+      })
+    );
+
+    const { unmount } = render(
+      <PreviewEditModal
+        medium="gdrive"
+        driveId="drv-1"
+        item={makeFmEntry({ id: 'img-1', name: 'poster.jpg', path: '/poster.jpg', ext: '.jpg' })}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    const img = await screen.findByRole('img', { name: 'poster.jpg' });
+    expect(img).toHaveAttribute('src', '/api/fm/raw?medium=gdrive&item_id=img-1&drive_id=drv-1');
+    expect(screen.getByText('JPG 图片')).toBeInTheDocument();
+    expect(screen.getByText('大小：2.0 KB')).toBeInTheDocument();
+    unmount();
+
+    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+      makePreviewResp({
+        name: 'archive.bin',
+        path: '/data/strm/archive.bin',
+        preview_kind: 'binary',
+        ext: '.bin',
+        size: 4096,
+        editable: false,
+        content: '',
+      })
+    );
+
+    render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={makeFmEntry({ id: 'bin-1', name: 'archive.bin', path: '/data/strm/archive.bin' })}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('archive.bin')).toBeInTheDocument();
+    expect(screen.getByText('类型：.bin · 大小：4.0 KB')).toBeInTheDocument();
+    expect(screen.getByText('该文件为二进制格式，暂不支持在线文本编辑。')).toBeInTheDocument();
+  });
+});
