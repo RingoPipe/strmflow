@@ -242,7 +242,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 aria-label="输入目录路径"
                 autoFocus
                 onBlur={() => setEditingPath(false)}
-                className="flex-1 h-11 lg:h-7 rounded border border-blue-400 bg-white dark:bg-zinc-950 px-2 text-xs font-mono text-slate-800 dark:text-zinc-100 focus:outline-none"
+                className="flex-1 h-11 lg:h-7 rounded border border-blue-400 bg-white dark:bg-zinc-950 px-2 text-xs font-mono text-slate-800 dark:text-zinc-100 focus-visible:outline-none focus-visible:border-blue-600 dark:focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
               />
             </form>
           ) : (
@@ -359,7 +359,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
                 : '过滤当前目录...'
             }
             className="flex-1 min-w-[140px]"
-            inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-9 lg:pr-6 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500 focus:outline-none"
+            inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-9 lg:pr-8 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500 focus:outline-none"
           />
 
           {searchMode === 'global' && (

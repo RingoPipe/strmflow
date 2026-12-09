@@ -14,6 +14,7 @@ import {
   makeDrive,
   makeOverview,
   makeTask,
+  makeWorkflow,
 } from './test/fixtures';
 
 function buildBootstrapRoutes(overrides: Record<string, any> = {}) {
@@ -68,14 +69,30 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       </ConfirmProvider>
     );
 
-    // 401 during bootstrap triggers the login screen
-    expect(await screen.findByText('StrmFlow 登录')).toBeInTheDocument();
+    // 401 during bootstrap triggers the login screen with main landmark and h1 heading
+    const loginHeading = await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' });
+    expect(loginHeading).toBeInTheDocument();
+    const loginMain = screen.getByRole('main');
+    expect(loginMain).toContainElement(loginHeading);
 
-    // Failed login shows error message and purges any legacy token
-    const passInput = screen.getByPlaceholderText('密码');
+    // Before login error, credential inputs are valid and do not reference a missing error ID
+    const userInput = screen.getByLabelText('用户名');
+    const passInput = screen.getByLabelText('密码');
+    expect(userInput).toHaveAttribute('aria-invalid', 'false');
+    expect(passInput).toHaveAttribute('aria-invalid', 'false');
+    expect(userInput).not.toHaveAttribute('aria-describedby');
+    expect(passInput).not.toHaveAttribute('aria-describedby');
+
+    // Failed login shows alert banner, binds inputs via aria-invalid/aria-describedby, and purges legacy token
     await user.type(passInput, 'wrong-pass');
     await user.click(screen.getByRole('button', { name: '登录' }));
-    expect(await screen.findByText('用户名或密码错误')).toBeInTheDocument();
+    const errAlert = await screen.findByRole('alert');
+    expect(errAlert).toHaveTextContent('用户名或密码错误');
+    expect(errAlert.id).toBeTruthy();
+    expect(userInput).toHaveAttribute('aria-invalid', 'true');
+    expect(passInput).toHaveAttribute('aria-invalid', 'true');
+    expect(userInput).toHaveAttribute('aria-describedby', errAlert.id);
+    expect(passInput).toHaveAttribute('aria-describedby', errAlert.id);
     expect(localStorage.getItem('strmflow_token')).toBeNull();
 
     // Successful login leaves auth gate and opens cookie-authenticated SSE to /api/events
@@ -104,6 +121,32 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     expect(calls.some((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toBe(true);
     const lastEs = MockEventSource.instances[MockEventSource.instances.length - 1];
     expect(lastEs.closed).toBe(true);
+  });
+
+  it('exposes ViewSkeleton as a busy status live region during initial bootstrap loading', async () => {
+    let resolveConfig!: (value: ReturnType<typeof makeConfig>) => void;
+    const pendingConfig = new Promise<ReturnType<typeof makeConfig>>((resolve) => {
+      resolveConfig = resolve;
+    });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => pendingConfig,
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    const loadingStatus = await screen.findByRole('status', { name: '加载中' });
+    expect(loadingStatus).toHaveAttribute('aria-busy', 'true');
+    expect(loadingStatus).toHaveAttribute('aria-label', '加载中');
+
+    resolveConfig(makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } }));
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
   });
 
   it('opens circuit-breaker modal and supports approving and rejecting pending deletion batches', async () => {
@@ -317,6 +360,50 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     await user.click(resumeBtn);
     await waitFor(() => {
       expect(jobAnnouncer).toHaveTextContent('后台任务「Movies Sync」增量同步已完成');
+    });
+  });
+
+  it('guards sidebar tab navigation with confirmation dialog when workflow draft is dirty', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-guard', name: 'Guarded Flow' });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } }),
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-guard/runs': () => [],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Navigate to Workflows tab
+    const workflowsNavBtn = await screen.findByRole('button', { name: /工作流编排/ });
+    await user.click(workflowsNavBtn);
+
+    // Make workflow dirty by editing its name
+    const nameInput = await screen.findByLabelText('工作流名称');
+    await user.type(nameInput, ' v2');
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+
+    // Attempt to switch to Dashboard tab -> confirmation dialog appears
+    await user.click(screen.getByRole('button', { name: /仪表盘/ }));
+    expect(await screen.findByText('离开工作流编排')).toBeInTheDocument();
+
+    // Decline confirmation -> stays on Workflows tab
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByLabelText('工作流名称')).toBeInTheDocument();
+
+    // Attempt again and confirm -> navigates to Dashboard
+    await user.click(screen.getByRole('button', { name: /仪表盘/ }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改并离开' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
     });
   });
 });

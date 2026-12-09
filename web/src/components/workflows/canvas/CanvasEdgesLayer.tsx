@@ -1,0 +1,214 @@
+import React, { useMemo } from 'react';
+import { X } from 'lucide-react';
+import type { WorkflowEdge, WorkflowNode } from '../../../types';
+import { getOutputPortOffset } from '../../../utils/workflowHelpers';
+import { NODE_H } from './nodeCatalog';
+import type { WiringState } from './useCanvasViewport';
+
+function makeBezier(x1: number, y1: number, x2: number, y2: number): string {
+  const delta = Math.max(55, Math.abs(x2 - x1) * 0.45);
+  return `M ${x1} ${y1} C ${x1 + delta} ${y1}, ${x2 - delta} ${y2}, ${x2} ${y2}`;
+}
+
+export function CanvasEdgesLayer({
+  edges,
+  nodeById,
+  selectedEdgeId,
+  focusedEdgeId,
+  wiring,
+  edgeRefs,
+  onSelectNode,
+  onSelectEdge,
+  onFocusEdge,
+  onDeleteEdge,
+  announce,
+}: {
+  edges: WorkflowEdge[];
+  nodeById: Record<string, WorkflowNode>;
+  selectedEdgeId: string | null;
+  focusedEdgeId: string | null;
+  wiring: WiringState | null;
+  edgeRefs: React.MutableRefObject<Record<string, SVGGElement | null>>;
+  onSelectNode: (id: string | null) => void;
+  onSelectEdge: (id: string | null) => void;
+  onFocusEdge: (id: string | null) => void;
+  onDeleteEdge: (id: string) => void;
+  announce: (msg: string) => void;
+}) {
+  const selectedEdgeMeta = useMemo(() => {
+    if (!selectedEdgeId) return null;
+    const edge = edges.find((e) => e.id === selectedEdgeId);
+    if (!edge) return null;
+    const src = nodeById[edge.source];
+    const dst = nodeById[edge.target];
+    if (!src || !dst) return null;
+    const outOff = getOutputPortOffset(src.kind, edge.source_port);
+    const x1 = src.x + outOff.dx;
+    const y1 = src.y + outOff.dy;
+    const x2 = dst.x;
+    const y2 = dst.y + NODE_H * 0.5;
+    return {
+      edge,
+      src,
+      dst,
+      mx: (x1 + x2) / 2,
+      my: (y1 + y2) / 2,
+    };
+  }, [selectedEdgeId, edges, nodeById]);
+
+  return (
+    <>
+      <svg className="overflow-visible absolute inset-0 pointer-events-none" width="1" height="1">
+        <defs>
+          <marker id="wf-arrow-slate" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="#94a3b8" />
+          </marker>
+          <marker id="wf-arrow-blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="#2563eb" />
+          </marker>
+          <marker id="wf-arrow-green" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="#10b981" />
+          </marker>
+          <marker id="wf-arrow-amber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M0,1 L7,4 L0,7 Z" fill="#f59e0b" />
+          </marker>
+        </defs>
+
+        {edges.map((e) => {
+          const src = nodeById[e.source];
+          const dst = nodeById[e.target];
+          if (!src || !dst) return null;
+          const outOff = getOutputPortOffset(src.kind, e.source_port);
+          const x1 = src.x + outOff.dx;
+          const y1 = src.y + outOff.dy;
+          const x2 = dst.x;
+          const y2 = dst.y + NODE_H * 0.5;
+          const d = makeBezier(x1, y1, x2, y2);
+          const selected = selectedEdgeId === e.id;
+          const focused = focusedEdgeId === e.id;
+          const highlighted = selected || focused;
+          const stroke = highlighted
+            ? '#2563eb'
+            : e.source_port === 'true'
+            ? '#10b981'
+            : e.source_port === 'false'
+            ? '#f59e0b'
+            : '#94a3b8';
+          const marker = highlighted
+            ? 'url(#wf-arrow-blue)'
+            : e.source_port === 'true'
+            ? 'url(#wf-arrow-green)'
+            : e.source_port === 'false'
+            ? 'url(#wf-arrow-amber)'
+            : 'url(#wf-arrow-slate)';
+          const branchSuffix =
+            e.source_port === 'true'
+              ? ' (True 分支)'
+              : e.source_port === 'false'
+              ? ' (False 分支)'
+              : '';
+          return (
+            <g
+              key={e.id}
+              ref={(el) => {
+                edgeRefs.current[e.id] = el;
+              }}
+              tabIndex={0}
+              role="button"
+              aria-pressed={selected}
+              aria-label={`连线：${src.label}${branchSuffix} 到 ${dst.label}，按 Delete 删除`}
+              onFocus={() => onFocusEdge(e.id)}
+              onBlur={() => onFocusEdge(focusedEdgeId === e.id ? null : focusedEdgeId)}
+              onKeyDown={(ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  onSelectNode(null);
+                  onSelectEdge(e.id);
+                  announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+                } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  onDeleteEdge(e.id);
+                }
+              }}
+              className="pointer-events-auto cursor-pointer focus:outline-none"
+            >
+              {highlighted && (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#3b82f6"
+                  strokeOpacity={0.28}
+                  strokeWidth={8}
+                  className="pointer-events-none"
+                />
+              )}
+              <path
+                d={d}
+                fill="none"
+                stroke="transparent"
+                strokeWidth={14}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onSelectNode(null);
+                  onSelectEdge(e.id);
+                  announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+                }}
+              />
+              <path
+                d={d}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={highlighted ? 2.6 : 2}
+                markerEnd={marker}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onSelectNode(null);
+                  onSelectEdge(e.id);
+                  announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+                }}
+              />
+            </g>
+          );
+        })}
+
+        {wiring && wiring.hasDragged && (
+          <path
+            d={makeBezier(wiring.startX, wiring.startY, wiring.curX, wiring.curY)}
+            fill="none"
+            stroke={
+              wiring.sourcePort === 'true'
+                ? '#10b981'
+                : wiring.sourcePort === 'false'
+                ? '#f59e0b'
+                : '#2563eb'
+            }
+            strokeWidth={2}
+            strokeDasharray="6 4"
+          />
+        )}
+      </svg>
+
+      {selectedEdgeMeta && (
+        <button
+          type="button"
+          title="删除连线"
+          aria-label={`删除连线：${selectedEdgeMeta.src.label} 到 ${selectedEdgeMeta.dst.label}`}
+          style={{
+            left: selectedEdgeMeta.mx,
+            top: selectedEdgeMeta.my,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeleteEdge(selectedEdgeMeta.edge.id);
+          }}
+          className="absolute z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-rose-500 hover:bg-rose-600 text-white shadow-sm flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </>
+  );
+}

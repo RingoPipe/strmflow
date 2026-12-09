@@ -150,7 +150,7 @@ pub(super) async fn test_emby_server(
             body_snippet = %truncate_body_for_log(&txt, 256),
             "Emby System/Info test returned non-success status"
         );
-        bail!("连接 Emby 失败: HTTP {}", info_status);
+        bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
     let info: serde_json::Value = info_resp.json().await?;
     let server_name = info
@@ -441,7 +441,15 @@ async fn force_refresh_single_server(
         )
         .await?;
     if !r.status().is_success() {
-        bail!("Emby [{}] 刷新失败 HTTP {}", srv.name, r.status());
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        tracing::warn!(
+            server_name = %srv.name,
+            status = status.as_u16(),
+            body_snippet = %truncate_body_for_log(&body, 256),
+            "Emby /Library/Media/Updated returned non-success status"
+        );
+        bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
     }
     Ok(format!(
         "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
