@@ -1,0 +1,265 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { ActiveJob } from '../../../types';
+import { ConfirmProvider } from '../../UiPrimitives';
+import {
+  installFetchRouter,
+  makeAccount,
+  makeDrive,
+  makePool,
+  makeTask,
+} from '../../../test/fixtures';
+import { TasksListTable } from '../TasksListTable';
+import type { TasksListTableProps } from './tasksListTypes';
+
+function renderTable(overrides: Partial<TasksListTableProps> = {}) {
+  const defaultTask = makeTask();
+  const props: TasksListTableProps = {
+    tasks: [defaultTask],
+    filtered: [defaultTask],
+    drives: [makeDrive()],
+    pools: [],
+    accounts: [makeAccount()],
+    activeJobs: [],
+    kw: '',
+    statusFilter: 'all',
+    driveFilter: '',
+    runningTaskId: '',
+    runningLabel: '',
+    dryRunMenu: null,
+    onKwChange: vi.fn(),
+    onStatusFilterChange: vi.fn(),
+    onDriveFilterChange: vi.fn(),
+    onCreateNew: vi.fn(),
+    onEditTask: vi.fn(),
+    onCloneTask: vi.fn(),
+    onRunTask: vi.fn(),
+    onToggleDryRunMenu: vi.fn(),
+    onRefreshAll: vi.fn().mockResolvedValue(undefined),
+    onTriggerJobPoll: vi.fn(),
+    notify: vi.fn(),
+    ...overrides,
+  };
+
+  const utils = render(
+    <ConfirmProvider>
+      <TasksListTable {...props} />
+    </ConfirmProvider>
+  );
+
+  return { ...utils, props };
+}
+
+describe('TasksListTable', () => {
+  it('renders empty state when filtered list is empty and wires toolbar controls', async () => {
+    const user = userEvent.setup();
+    const tasks = [makeTask({ id: 't1', enabled: true }), makeTask({ id: 't2', enabled: false })];
+    const { props } = renderTable({ tasks, filtered: [] });
+
+    expect(screen.getByText('暂无匹配的同步任务')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '全部 (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '启用 (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '停用 (1)' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '启用 (1)' }));
+    expect(props.onStatusFilterChange).toHaveBeenCalledWith('on');
+
+    await user.selectOptions(screen.getByLabelText('按网盘筛选'), 'drv-1');
+    expect(props.onDriveFilterChange).toHaveBeenCalledWith('drv-1');
+
+    await user.type(screen.getByLabelText('搜索任务名或输出路径'), 'M');
+    expect(props.onKwChange).toHaveBeenCalledWith('M');
+
+    await user.click(screen.getByRole('button', { name: /新建任务/ }));
+    expect(props.onCreateNew).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders source badges, truncated mappings, mode/schedule, and last status', () => {
+    const pool = makePool({ id: 'pool-1', name: 'Fast Pool', account_ids: ['sa-1', 'sa-2'] });
+    const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Cinema Drive', pool_id: 'pool-1' });
+    const accounts = [
+      makeAccount({ id: 'sa-1', auth_type: 'service_account' }),
+      makeAccount({ id: 'sa-2', auth_type: 'service_account' }),
+    ];
+    const task = makeTask({
+      id: 'task-1',
+      name: 'Cinema Library',
+      drive_id: 'drv-1',
+      download_missing_meta: false,
+      strm_mode: 'local',
+      realtime_webhook_enabled: false,
+      poll_interval_seconds: 0,
+      last_status: '最近同步成功',
+      last_run_at: '2026-01-01T12:00:00Z',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: 'movies',
+          local_mount_path: '',
+        },
+        { cloud_path: '/TV', cloud_folder_id: 'f2', strm_sub_dir: '', local_mount_path: '' },
+        { cloud_path: '/Anime', cloud_folder_id: 'f3', strm_sub_dir: '', local_mount_path: '' },
+      ],
+    });
+
+    renderTable({ tasks: [task], filtered: [task], drives: [drive], pools: [pool], accounts });
+
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('Cinema Library')).toBeInTheDocument();
+    expect(within(table).getByText('Cinema Drive')).toBeInTheDocument();
+    expect(screen.getByText('Fast Pool (2)')).toBeInTheDocument();
+    expect(screen.getByText('仅 STRM')).toBeInTheDocument();
+    expect(screen.getByText('/Movies → movies')).toBeInTheDocument();
+    expect(screen.getByText('/TV')).toBeInTheDocument();
+    expect(screen.getByText('+1')).toBeInTheDocument();
+    expect(screen.getByText('本地路径')).toBeInTheDocument();
+    expect(screen.getByText('手动触发')).toBeInTheDocument();
+    expect(screen.getByText('最近同步成功')).toBeInTheDocument();
+  });
+
+  it('toggles enabled switch, runs sync modes, toggles dry-run menu, and edits/clones/deletes task', async () => {
+    const user = userEvent.setup();
+    const task = makeTask({ id: 'task-7', name: 'TV Shows', enabled: true });
+    const calls = installFetchRouter({
+      'PUT /api/tasks/task-7': (req) => req.body,
+      'DELETE /api/tasks/task-7': () => ({ ok: true }),
+    });
+
+    const { props } = renderTable({ tasks: [task], filtered: [task] });
+
+    // Toggle enabled switch
+    await user.click(screen.getByRole('switch', { name: '启用任务 TV Shows' }));
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].method).toBe('PUT');
+    expect(calls[0].body.enabled).toBe(false);
+    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
+
+    // Trigger sync actions
+    await user.click(screen.getByRole('button', { name: '树同步' }));
+    expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_tree', false);
+
+    await user.click(screen.getByRole('button', { name: '增量' }));
+    expect(props.onRunTask).toHaveBeenCalledWith(task, 'incremental_api', false);
+
+    await user.click(screen.getByRole('button', { name: '扫本地' }));
+    expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_local', false);
+
+    // Open dry-run menu
+    const dryRunBtn = screen.getByRole('button', { name: /演练/ });
+    expect(dryRunBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(dryRunBtn);
+    expect(props.onToggleDryRunMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ task, triggerEl: dryRunBtn })
+    );
+
+    // Edit and clone buttons
+    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    expect(props.onEditTask).toHaveBeenCalledWith(task);
+
+    await user.click(screen.getByTitle('克隆任务'));
+    expect(props.onCloneTask).toHaveBeenCalledWith(task);
+
+    // Delete task with confirmation dialog
+    await user.click(screen.getByRole('button', { name: '删除任务 TV Shows' }));
+    expect(screen.getByText('确认删除任务「TV Shows」？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(2);
+    });
+    expect(calls[1].method).toBe('DELETE');
+    expect(calls[1].url).toBe('/api/tasks/task-7');
+    expect(props.onRefreshAll).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes dry-run menu when clicking trigger while menu is already open for the task', async () => {
+    const user = userEvent.setup();
+    const task = makeTask({ id: 'task-9', name: 'Open Menu Task' });
+    const { props } = renderTable({
+      tasks: [task],
+      filtered: [task],
+      dryRunMenu: { task, top: 100, left: 100 },
+    });
+
+    const dryRunBtn = screen.getByRole('button', { name: /演练/ });
+    expect(dryRunBtn).toHaveAttribute('aria-expanded', 'true');
+    await user.click(dryRunBtn);
+    expect(props.onToggleDryRunMenu).toHaveBeenCalledWith(null);
+  });
+
+  it('disables run controls during an active job and supports cancelling with confirmation', async () => {
+    const user = userEvent.setup();
+    const task = makeTask({ id: 'task-busy', name: 'Busy Task' });
+    const activeJob: ActiveJob = {
+      id: 'job-99',
+      kind: 'task_sync',
+      target_id: 'task-busy',
+      target_name: 'Busy Task',
+      action_label: '树同步',
+      phase: '写入 STRM',
+      processed: 5,
+      total: 10,
+      started_at: '2026-01-01T00:00:00Z',
+      state: 'running',
+      can_cancel: true,
+    };
+
+    const calls = installFetchRouter({
+      'POST /api/jobs/job-99/cancel': () => ({ ok: true }),
+    });
+
+    const { props } = renderTable({
+      tasks: [task],
+      filtered: [task],
+      activeJobs: [activeJob],
+    });
+
+    expect(screen.getByText(/写入 STRM/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '树同步' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '扫本地' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /演练/ })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /停止/ }));
+    expect(screen.getByText('停止同步任务')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认停止' }));
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/jobs/job-99/cancel');
+    expect(props.notify).toHaveBeenCalledWith('info', '正在安全停止「Busy Task」...');
+    expect(props.onTriggerJobPoll).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows cancelling state without cancel button when active job is cancelling', () => {
+    const task = makeTask({ id: 'task-cancelling', name: 'Cancelling Task' });
+    const activeJob: ActiveJob = {
+      id: 'job-100',
+      kind: 'task_sync',
+      target_id: 'task-cancelling',
+      target_name: 'Cancelling Task',
+      action_label: '树同步',
+      phase: '',
+      processed: 5,
+      total: 10,
+      started_at: '2026-01-01T00:00:00Z',
+      state: 'cancelling',
+      can_cancel: true,
+    };
+
+    renderTable({
+      tasks: [task],
+      filtered: [task],
+      activeJobs: [activeJob],
+    });
+
+    expect(screen.getByText('停止中')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /停止/ })).not.toBeInTheDocument();
+  });
+});
