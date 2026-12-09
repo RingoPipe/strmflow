@@ -95,6 +95,7 @@ async fn main() -> Result<()> {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         metrics_handle,
         metrics_overrides: MetricsRuntimeOverrides {
             enabled: args.metrics_enabled,
