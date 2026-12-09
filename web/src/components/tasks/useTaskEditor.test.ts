@@ -1,0 +1,362 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { SyncExecutionStats, SyncTask } from '../../types';
+import {
+  installFetchRouter,
+  jsonResponse,
+  makeConfig,
+  makeDrive,
+  makeTask,
+} from '../../test/fixtures';
+import { type UseTaskEditorParams, useTaskEditor } from './useTaskEditor';
+
+function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
+  return {
+    task_id: 'task-1',
+    task_name: 'Movies Sync',
+    mode: 'full_tree',
+    dry_run: false,
+    strm_created: 4,
+    strm_updated: 1,
+    strm_deleted: 2,
+    folders_fast_deleted: 0,
+    meta_downloaded: 3,
+    meta_uploaded: 0,
+    meta_deleted_or_gc: 0,
+    duplicate_siblings_spared: 0,
+    wash_upgrades_refreshed: 0,
+    circuit_breaker_triggered: false,
+    pending_approval_id: null,
+    duration_ms: 210,
+    sample_actions: ['CREATE /data/strm/Movies/A.strm'],
+    errors: [],
+    ...overrides,
+  };
+}
+
+function makeParams(overrides: Partial<UseTaskEditorParams> = {}): UseTaskEditorParams {
+  return {
+    tasks: [
+      makeTask({
+        id: 'task-1',
+        name: 'Movies Sync',
+        enabled: true,
+        drive_id: 'drv-1',
+        strm_output_dir: '/data/strm/Movies',
+      }),
+      makeTask({
+        id: 'task-2',
+        name: 'Anime Archive',
+        enabled: false,
+        drive_id: 'drv-2',
+        strm_output_dir: '/data/strm/Anime',
+      }),
+    ],
+    drives: [
+      makeDrive({ drive_id: 'drv-1', drive_name: 'Movies Drive' }),
+      makeDrive({ drive_id: 'drv-2', drive_name: 'Anime Drive' }),
+    ],
+    config: makeConfig(),
+    presetDraft: null,
+    onClearPresetDraft: vi.fn(),
+    onRefreshAll: vi.fn().mockResolvedValue(undefined),
+    onTriggerJobPoll: vi.fn(),
+    notify: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('useTaskEditor', () => {
+  it('initializes drafts for create, edit (with legacy mapping backfill), clone, and presetDraft', () => {
+    const params = makeParams();
+    const { result, rerender } = renderHook((props: UseTaskEditorParams) => useTaskEditor(props), {
+      initialProps: params,
+    });
+
+    // openCreateTask initializes from config defaults and first drive
+    act(() => {
+      result.current.setEditTab('clean');
+      result.current.openCreateTask();
+    });
+    expect(result.current.editTab).toBe('dirs');
+    expect(result.current.editing).not.toBeNull();
+    expect(result.current.editing?.id).toBe('');
+    expect(result.current.editing?.drive_id).toBe('drv-1');
+    expect(result.current.editing?.strm_output_dir).toBe('/data/strm');
+
+    // openEditTask clones deeply and backfills empty folder_mappings from legacy fields
+    const legacyTask = makeTask({
+      id: 'task-legacy',
+      name: 'Legacy',
+      folder_mappings: [],
+      cloud_monitor_path: '/Legacy',
+      cloud_monitor_folder_id: 'fld-legacy',
+      local_mount_root: '/mnt/legacy',
+    });
+    act(() => {
+      result.current.setEditTab('meta');
+      result.current.openEditTask(legacyTask);
+    });
+    expect(result.current.editTab).toBe('dirs');
+    expect(result.current.editing).not.toBe(legacyTask);
+    expect(result.current.editing?.folder_mappings).toEqual([
+      {
+        cloud_path: '/Legacy',
+        cloud_folder_id: 'fld-legacy',
+        strm_sub_dir: '',
+        local_mount_path: '/mnt/legacy',
+      },
+    ]);
+
+    // openCloneTask clears id and appends _copy
+    act(() => {
+      result.current.setEditTab('filter');
+      result.current.openCloneTask(legacyTask);
+    });
+    expect(result.current.editTab).toBe('dirs');
+    expect(result.current.editing?.id).toBe('');
+    expect(result.current.editing?.name).toBe('Legacy_copy');
+
+    // presetDraft opens editor, resets tab, and calls onClearPresetDraft
+    const preset: SyncTask = makeTask({ id: '', name: 'From Drive Tree' });
+    rerender({ ...params, presetDraft: preset });
+    expect(result.current.editing).toEqual(preset);
+    expect(result.current.editTab).toBe('dirs');
+    expect(params.onClearPresetDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters tasks by keyword, statusFilter, and driveFilter', () => {
+    const params = makeParams();
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    expect(result.current.filtered).toHaveLength(2);
+
+    act(() => result.current.setStatusFilter('on'));
+    expect(result.current.filtered.map((t) => t.id)).toEqual(['task-1']);
+
+    act(() => result.current.setStatusFilter('off'));
+    expect(result.current.filtered.map((t) => t.id)).toEqual(['task-2']);
+
+    act(() => {
+      result.current.setStatusFilter('all');
+      result.current.setDriveFilter('drv-2');
+    });
+    expect(result.current.filtered.map((t) => t.id)).toEqual(['task-2']);
+
+    act(() => {
+      result.current.setDriveFilter('');
+      result.current.setKw('anime');
+    });
+    expect(result.current.filtered.map((t) => t.id)).toEqual(['task-2']);
+
+    // Matches strm_output_dir case-insensitively
+    act(() => result.current.setKw('STRM/MOVIES'));
+    expect(result.current.filtered.map((t) => t.id)).toEqual(['task-1']);
+  });
+
+  it('syncs monitor path with setMappingsOnEditing and merges deduplicated picks in confirmPickedDirs', () => {
+    const params = makeParams();
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    // No-op when editing is null
+    act(() => {
+      result.current.setMappingsOnEditing([
+        { cloud_path: '/A', cloud_folder_id: 'a', strm_sub_dir: '', local_mount_path: '' },
+      ]);
+      result.current.confirmPickedDirs([
+        { cloud_path: '/B', cloud_folder_id: 'b', strm_sub_dir: '', local_mount_path: '' },
+      ]);
+    });
+    expect(result.current.editing).toBeNull();
+
+    act(() => result.current.openCreateTask());
+
+    // Initial draft has fallback '/' placeholder; confirmPickedDirs strips '/' and adds picked dirs
+    act(() => {
+      result.current.confirmPickedDirs([
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'fld-1',
+          strm_sub_dir: 'Movies',
+          local_mount_path: '',
+        },
+      ]);
+    });
+    expect(result.current.editing?.folder_mappings).toHaveLength(1);
+    expect(result.current.editing?.cloud_monitor_path).toBe('/Movies');
+    expect(result.current.editing?.cloud_monitor_folder_id).toBe('fld-1');
+
+    // Duplicate cloud_path is skipped, new cloud_path is appended
+    act(() => {
+      result.current.confirmPickedDirs([
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'fld-dup',
+          strm_sub_dir: 'Dup',
+          local_mount_path: '',
+        },
+        {
+          cloud_path: '/Series',
+          cloud_folder_id: 'fld-2',
+          strm_sub_dir: 'Series',
+          local_mount_path: '',
+        },
+      ]);
+    });
+    expect(result.current.editing?.folder_mappings?.map((m) => m.cloud_path)).toEqual([
+      '/Movies',
+      '/Series',
+    ]);
+
+    // Clearing mappings resets cloud_monitor_path to '/' and folder_id to ''
+    act(() => {
+      result.current.setMappingsOnEditing([]);
+    });
+    expect(result.current.editing?.cloud_monitor_path).toBe('/');
+    expect(result.current.editing?.cloud_monitor_folder_id).toBe('');
+  });
+
+  it('validates required fields, creates and updates tasks, and handles API errors without losing draft', async () => {
+    const params = makeParams();
+    const calls = installFetchRouter({
+      'POST /api/tasks': (req) => ({ ...req.body, id: 'task-created' }),
+      'PUT /api/tasks/task-1': (req) => req.body,
+    });
+
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    // No-op when editing is null
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(calls).toHaveLength(0);
+
+    // Validation fails when name or strm_output_dir is blank
+    act(() => {
+      result.current.openCreateTask();
+    });
+    act(() => {
+      result.current.setEditing({ ...result.current.editing!, name: '   ' });
+    });
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(params.notify).toHaveBeenCalledWith('error', '请填写任务名称与输出根目录');
+    expect(calls).toHaveLength(0);
+
+    // Create new task (POST)
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        name: 'New Task',
+        strm_output_dir: '/data/strm/New',
+      });
+    });
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/tasks');
+    expect(result.current.editing).toBeNull();
+    expect(params.notify).toHaveBeenCalledWith('success', '同步任务已保存');
+    expect(params.onRefreshAll).toHaveBeenCalledTimes(1);
+
+    // Update existing task (PUT)
+    act(() => {
+      result.current.openEditTask(params.tasks[0]);
+    });
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].method).toBe('PUT');
+    expect(calls[1].url).toBe('/api/tasks/task-1');
+    expect(result.current.editing).toBeNull();
+    expect(params.onRefreshAll).toHaveBeenCalledTimes(2);
+
+    // Error handling keeps editing draft open and notifies error
+    installFetchRouter({
+      'PUT /api/tasks/task-1': () => jsonResponse({ error: 'output dir forbidden' }, 403),
+    });
+    act(() => {
+      result.current.openEditTask(params.tasks[0]);
+    });
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(result.current.editing).not.toBeNull();
+    expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('output dir'));
+  });
+
+  it('runs tasks across modes, reports duplicate skips, resolves pickerDrive, and cleans up on errors', async () => {
+    const params = makeParams();
+    const task = params.tasks[0];
+
+    const calls = installFetchRouter({
+      'POST /api/tasks/task-1/run': (req) =>
+        makeStats({
+          mode: req.body.mode,
+          dry_run: req.body.dry_run,
+          duplicate_conflicts_skipped: req.body.duplicate_policy === 'skip' ? 2 : 0,
+        }),
+    });
+
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    // pickerDrive resolution
+    act(() => result.current.setPickerDriveId('drv-2'));
+    expect(result.current.pickerDrive?.drive_name).toBe('Anime Drive');
+    act(() => result.current.setPickerDriveId(null));
+    expect(result.current.pickerDrive).toBeUndefined();
+
+    // Open dryRunMenu then runTask clears it, stores report, and notifies info when duplicates skipped
+    act(() => {
+      result.current.setDryRunMenu({ task, top: 10, left: 20 });
+    });
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', true, 'skip');
+    });
+
+    expect(result.current.dryRunMenu).toBeNull();
+    expect(result.current.runningTaskId).toBe('');
+    expect(result.current.runningLabel).toBe('');
+    expect(result.current.report?.dry_run).toBe(true);
+    expect(result.current.taskForReport?.id).toBe('task-1');
+    expect(calls[0].body).toEqual({
+      mode: 'full_tree',
+      refresh_tree_first: false,
+      dry_run: true,
+      duplicate_policy: 'skip',
+    });
+    expect(params.notify).toHaveBeenCalledWith(
+      'info',
+      expect.stringContaining('演练 · 按目录树同步')
+    );
+    expect(params.notify).toHaveBeenCalledWith('info', expect.stringContaining('跳过重名冲突 2'));
+    expect(params.onTriggerJobPoll).toHaveBeenCalled();
+    expect(params.onRefreshAll).toHaveBeenCalledTimes(1);
+
+    // Force generate triggers success toast when no skipped conflicts
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false, 'force_generate');
+    });
+    expect(params.notify).toHaveBeenCalledWith(
+      'info',
+      expect.stringContaining('树同步（强制生成重名项）')
+    );
+    expect(params.notify).toHaveBeenCalledWith('success', expect.stringContaining('+4 / -2'));
+
+    // Error during runTask notifies error and resets runningTaskId
+    installFetchRouter({
+      'POST /api/tasks/task-1/run': () => jsonResponse({ error: 'mount offline' }, 500),
+    });
+    await act(async () => {
+      await result.current.runTask(task, 'full_local', false);
+    });
+    await waitFor(() => {
+      expect(result.current.runningTaskId).toBe('');
+    });
+    expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('mount offline'));
+  });
+});
