@@ -27,6 +27,7 @@ import {
   selectCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 
 function generateRandomSecretHex(bytes = 16): string {
@@ -47,6 +48,7 @@ export function EmbyPluginPanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState<'servers' | 'refresh' | 'webhook'>('servers');
+  const confirmDialog = useConfirm();
 
   const [editSrv, setEditSrv] = useState<{ idx: number; item: EmbyServerConfig } | null>(null);
   const [testInfo, setTestInfo] = useState<EmbyTestResult | null>(null);
@@ -243,7 +245,15 @@ export function EmbyPluginPanel({
                           type="button"
                           aria-label={`删除服务器 ${srv.name}`}
                           onClick={async () => {
-                            if (!confirm(`删除服务器「${srv.name}」？`)) return;
+                            if (
+                              !(await confirmDialog({
+                                title: '删除服务器',
+                                message: `删除服务器「${srv.name}」？`,
+                                confirmLabel: '确认删除',
+                              }))
+                            ) {
+                              return;
+                            }
                             await onSaveConfig({
                               ...config,
                               emby_servers: config.emby_servers.filter((_, i) => i !== idx),

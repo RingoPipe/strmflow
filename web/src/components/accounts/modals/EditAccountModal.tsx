@@ -598,7 +598,7 @@ export function EditAccountModal({
                           reauthUrl: '',
                         })
                       }
-                      className={`${inputCls} h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
+                      className={`${inputCls} lg:h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
                     />
                     <button
                       type="button"
@@ -621,7 +621,7 @@ export function EditAccountModal({
                         setEditingAcc({ ...editingAcc, reauthCallbackInput: e.target.value })
                       }
                       placeholder="如回调页无法自动跳回，粘贴浏览器地址栏完整 URL 或 code=..."
-                      className={`${inputCls} h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
+                      className={`${inputCls} lg:h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
                     />
                     <button
                       type="button"

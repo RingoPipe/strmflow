@@ -97,7 +97,7 @@ export function FileManagerPanel({
                 setDualPane(false);
                 setActivePaneId('left');
               }}
-              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
+              className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 !dualPane
                   ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
@@ -109,7 +109,7 @@ export function FileManagerPanel({
             <button
               type="button"
               onClick={() => setDualPane(true)}
-              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
+              className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 dualPane
                   ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
                   : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
@@ -123,7 +123,7 @@ export function FileManagerPanel({
           <button
             type="button"
             onClick={() => setShowAddRoot(true)}
-            className={`${btnSecondaryCls} h-8 text-xs`}
+            className={`${btnSecondaryCls} lg:h-8 text-xs`}
           >
             <FolderPlus className="h-3.5 w-3.5" />
             添加本地目录
@@ -133,7 +133,7 @@ export function FileManagerPanel({
             type="button"
             disabled={loadingMedia}
             onClick={() => void loadMedia()}
-            className={`${btnSecondaryCls} h-8 text-xs`}
+            className={`${btnSecondaryCls} lg:h-8 text-xs`}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingMedia ? 'animate-spin' : ''}`} />
             刷新介质

@@ -22,6 +22,7 @@ import {
   btnSecondaryCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 import { SaCleanupFlow } from './accounts/SaCleanupFlow';
 
@@ -69,6 +70,7 @@ export function InvalidAccountAuditModal({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [loading, setLoading] = useState(true);
+  const confirmDialog = useConfirm();
   const [audit, setAudit] = useState<AccountAuditResp | null>(null);
   const [filterMode, setFilterMode] = useState<'abnormal' | 'dead' | 'no_drive' | 'all'>('abnormal');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -132,7 +134,11 @@ export function InvalidAccountAuditModal({
         : `彻底删除本地所选 ${selectedIds.length} 个账号（同时自动移出所有所属号池，不动云端文件）`;
     if (
       selectedIds.length > 0 &&
-      !confirm(`确认${actionText}？${hasDangling ? `（同步清理 ${audit?.dangling_account_ids.length} 条悬空引用）` : ''}`)
+      !(await confirmDialog({
+        title: '清理无效账号',
+        message: `确认${actionText}？${hasDangling ? `（同步清理 ${audit?.dangling_account_ids.length} 条悬空引用）` : ''}`,
+        confirmLabel: '确认执行',
+      }))
     ) {
       return;
     }

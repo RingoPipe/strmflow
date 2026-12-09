@@ -35,6 +35,7 @@ import {
   inputCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 import {
   filterOAuthAccounts,
@@ -78,6 +79,7 @@ export function OAuthStudioPanel({
   const [sectionTab, setSectionTab] = useState<'accounts' | 'pools' | 'auto_sa' | 'import_sa'>(
     'accounts'
   );
+  const confirmDialog = useConfirm();
   const [showAddModal, setShowAddModal] = useState(false);
   const [addInitialScopeMode, setAddInitialScopeMode] = useState<
     OAuthAppDraft['scope_mode'] | undefined
@@ -285,7 +287,7 @@ export function OAuthStudioPanel({
                           setAccTypeFilter(item.key);
                           setAccPage(1);
                         }}
-                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-colors ${
                           active
                             ? 'bg-blue-600 text-white shadow-xs'
                             : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
@@ -311,7 +313,7 @@ export function OAuthStudioPanel({
                       setAccPoolFilter(e.target.value);
                       setAccPage(1);
                     }}
-                    className="h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
+                    className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
                     aria-label="按号池筛选"
                   >
                     <option value="all">全部号池归属</option>
@@ -329,23 +331,25 @@ export function OAuthStudioPanel({
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ink-muted" />
                 <input
                   type="text"
+                  aria-label="搜索备注、邮箱或 GCP 项目"
                   value={accSearch}
                   onChange={(e) => {
                     setAccSearch(e.target.value);
                     setAccPage(1);
                   }}
                   placeholder="搜索备注 / 邮箱 / GCP 项目..."
-                  className={`${inputCls} h-8 pl-8 pr-7 py-1 text-xs`}
+                  className={`${inputCls} lg:h-8 pl-8 ${accSearch ? 'pr-11 lg:pr-7' : 'pr-3'} py-1 text-xs`}
                 />
                 {accSearch && (
                   <button
                     type="button"
+                    aria-label="清空搜索"
                     onClick={() => {
                       setAccSearch('');
                       setAccPage(1);
                     }}
                     title="清空搜索"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-slate-600 dark:hover:text-zinc-200"
+                    className="absolute right-0 lg:right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-ink-muted hover:text-ink-primary"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -557,9 +561,11 @@ export function OAuthStudioPanel({
                                       type="button"
                                       onClick={async () => {
                                         if (
-                                          !confirm(
-                                            `确认取消添加个人盘「${personalDrive.drive_name}」？（将从网盘列表移除其本地索引）`
-                                          )
+                                          !(await confirmDialog({
+                                            title: '移除个人盘',
+                                            message: `确认取消添加个人盘「${personalDrive.drive_name}」？（将从网盘列表移除其本地索引）`,
+                                            confirmLabel: '确认移除',
+                                          }))
                                         ) {
                                           return;
                                         }
@@ -571,7 +577,7 @@ export function OAuthStudioPanel({
                                           notify('error', e.message);
                                         }
                                       }}
-                                      className="inline-flex items-center justify-center gap-1 h-7 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
+                                      className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
                                       title="点击取消添加个人云端硬盘"
                                     >
                                       移除个人盘
@@ -619,11 +625,14 @@ export function OAuthStudioPanel({
                               )}
                               <button
                                 type="button"
+                                aria-label={`删除账号 ${acc.name}`}
                                 onClick={async () => {
                                   if (
-                                    !confirm(
-                                      `确认仅删除本地账号「${acc.name}」？（将自动从所属号池移出，不删云端 SA）`
-                                    )
+                                    !(await confirmDialog({
+                                      title: '删除本地账号',
+                                      message: `确认仅删除本地账号「${acc.name}」？（将自动从所属号池移出，不删云端 SA）`,
+                                      confirmLabel: '确认删除',
+                                    }))
                                   )
                                     return;
                                   await api.deleteAccount(acc.id);

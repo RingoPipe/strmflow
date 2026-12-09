@@ -27,6 +27,7 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  useConfirm,
 } from '../UiPrimitives';
 import {
   filterGcpCapableAccounts,
@@ -77,6 +78,7 @@ export function SaCleanupFlow({
   notify,
   renderLayout,
 }: SaCleanupFlowProps) {
+  const confirmDialog = useConfirm();
   const isPoolMode = targetMode === 'pool';
 
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
@@ -322,9 +324,11 @@ export function SaCleanupFlow({
       return;
     }
     if (
-      !confirm(
-        `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n（仅清理所选 SA，绝不会移除整个群组或删除号池本身）`
-      )
+      !(await confirmDialog({
+        title: '执行 SA 联动清理',
+        message: `确认对所选 ${selectedSas.length} 个 SA 执行联动清理？\n（仅清理所选 SA，绝不会移除整个群组或删除号池本身）`,
+        confirmLabel: '确认清理',
+      }))
     ) {
       return;
     }
@@ -624,7 +628,7 @@ export function SaCleanupFlow({
             disabled={
               Boolean(busy) || !report || !report.dry_run || report.total_matched === 0
             }
-            onClick={() => {
+            onClick={async () => {
               if (!report || !pool) return;
               const parts: string[] = [];
               if (report.drive_matched > 0)
@@ -639,9 +643,11 @@ export function SaCleanupFlow({
                 parts.push(`删除本地 SA 记录 ${report.local_sas_matched} 个`);
               if (report.pool_will_delete) parts.push(`删除号池「${pool.name}」`);
               if (
-                !confirm(
-                  `确认执行以下清理操作？\n\n• ${parts.join('\n• ')}\n\n已核对 Dry-Run 清单后点击确定继续。`
-                )
+                !(await confirmDialog({
+                  title: '执行号池清理',
+                  message: `确认执行以下清理操作？\n\n• ${parts.join('\n• ')}\n\n已核对 Dry-Run 清单后点击确定继续。`,
+                  confirmLabel: '确认清理',
+                }))
               ) {
                 return;
               }
@@ -759,7 +765,7 @@ export function SaCleanupFlow({
                     setDriveAdminId(e.target.value);
                     setReport(null);
                   }}
-                  className={`${selectCls} h-8 text-xs`}
+                  className={`${selectCls} lg:h-8 text-xs`}
                 >
                   <option value="">-- 选择共享盘管理员 --</option>
                   {oauthAccounts.map((a) => (
@@ -815,7 +821,7 @@ export function SaCleanupFlow({
                     setReport(null);
                   }}
                   placeholder="目标群组邮箱（域名群或 xxx@googlegroups.com）"
-                  className={`${inputCls} h-8 text-xs font-mono`}
+                  className={`${inputCls} lg:h-8 text-xs font-mono`}
                 />
                 {freeGroups.length > 0 && (
                   <div className="flex flex-wrap gap-1">
@@ -841,7 +847,7 @@ export function SaCleanupFlow({
                       setOrgGroupAdminId(e.target.value);
                       setReport(null);
                     }}
-                    className={`${selectCls} h-8 text-xs`}
+                    className={`${selectCls} lg:h-8 text-xs`}
                   >
                     <option value="">-- 选择域名群组管理员 --</option>
                     {oauthAccounts.map((a) => (
@@ -870,7 +876,7 @@ export function SaCleanupFlow({
                   setGcpAccountId(e.target.value);
                   setReport(null);
                 }}
-                className={`${selectCls} h-8 text-xs`}
+                className={`${selectCls} lg:h-8 text-xs`}
               >
                 <option value="">-- 选择带 cloud-platform 权限的 GCP 建号账号 --</option>
                 {oauthAccounts.map((a) => (

@@ -42,6 +42,8 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  textareaCls,
+  useConfirm,
 } from './UiPrimitives';
 
 function uid(prefix: string): string {
@@ -167,6 +169,7 @@ export function WorkflowsPanel({
   const [rotatingToken, setRotatingToken] = useState(false);
   const [revealedTokens, setRevealedTokens] = useState<Record<string, string>>({});
 
+  const confirmDialog = useConfirm();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [newConnPort, setNewConnPort] = useState<'out' | 'true' | 'false'>('out');
@@ -261,8 +264,17 @@ export function WorkflowsPanel({
     return m;
   }, [activeRun]);
 
-  const selectWorkflow = (wf: WorkflowDefinition) => {
-    if (dirty && !confirm('当前工作流有未保存修改，确认切换吗？')) return;
+  const selectWorkflow = async (wf: WorkflowDefinition) => {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        title: '切换工作流',
+        message: '当前工作流有未保存修改，确认切换吗？',
+        confirmLabel: '放弃修改并切换',
+      }))
+    ) {
+      return;
+    }
     setActiveId(wf.id);
     setDraft(structuredClone(wf));
     setDirty(false);
@@ -492,7 +504,15 @@ export function WorkflowsPanel({
 
   const rotateWebhookToken = async () => {
     if (!draft) return;
-    if (!confirm('重置 Webhook 密钥后，旧触发地址将立即失效，确认继续吗？')) return;
+    if (
+      !(await confirmDialog({
+        title: '重置 Webhook 密钥',
+        message: '重置 Webhook 密钥后，旧触发地址将立即失效，确认继续吗？',
+        confirmLabel: '确认重置',
+      }))
+    ) {
+      return;
+    }
     setRotatingToken(true);
     try {
       const updated = await api.rotateWorkflowToken(draft.id);
@@ -525,22 +545,23 @@ export function WorkflowsPanel({
           <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
             工作流列表 ({workflows.length})
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5 lg:gap-1">
             <button
               type="button"
               title="从模板创建"
               onClick={() => setShowTemplates((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2 py-1 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
             >
               <Sparkles className="h-3 w-3 text-blue-600" /> 模板
             </button>
             <button
               type="button"
               title="新建空白工作流"
+              aria-label="新建空白工作流"
               onClick={() => createNewWorkflow()}
-              className="inline-flex items-center justify-center rounded-md bg-blue-600 p-1 text-white hover:bg-blue-700"
+              className="inline-flex items-center justify-center rounded-md bg-blue-600 h-11 w-11 lg:h-auto lg:w-auto lg:p-1 text-white hover:bg-blue-700"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
             </button>
           </div>
         </div>
@@ -632,7 +653,7 @@ export function WorkflowsPanel({
           <p className="max-w-md text-xs text-ink-muted">
             通过拖拽节点与连线，将定时任务、Webhook 回调、内部事件与全量拉树、树同步、重名整合、条件分支、并行刷缓存和通知自由串联。
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => createNewWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
@@ -651,12 +672,13 @@ export function WorkflowsPanel({
           <div className="shrink-0 px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <input
+                aria-label="工作流名称"
                 value={draft.name}
                 onChange={(e) => {
                   setDraft({ ...draft, name: e.target.value });
                   setDirty(true);
                 }}
-                className="h-8 w-56 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500 focus:outline-none"
+                className="h-11 lg:h-8 w-56 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500 focus:outline-none"
               />
               <Switch
                 checked={draft.enabled}
@@ -766,9 +788,18 @@ export function WorkflowsPanel({
 
               <button
                 type="button"
+                aria-label="删除此工作流"
                 title="删除此工作流"
                 onClick={async () => {
-                  if (!confirm(`确认删除工作流「${draft.name}」？`)) return;
+                  if (
+                    !(await confirmDialog({
+                      title: '删除工作流',
+                      message: `确认删除工作流「${draft.name}」？`,
+                      confirmLabel: '确认删除',
+                    }))
+                  ) {
+                    return;
+                  }
                   await api.deleteWorkflow(draft.id);
                   notify('info', '已删除工作流');
                   await loadWorkflows();
@@ -965,7 +996,7 @@ export function WorkflowsPanel({
                           setDirty(true);
                         }}
                         placeholder="记录此工作流的用途..."
-                        className={`${inputCls} h-auto py-1.5 text-xs`}
+                        className={`${textareaCls} py-1.5 text-xs`}
                       />
                     </div>
                     <div>
@@ -1049,7 +1080,7 @@ export function WorkflowsPanel({
                                 updateSelectedNode({ x: Math.round(val) });
                               }
                             }}
-                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                            className={`${inputCls} lg:h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
                           />
                         </div>
                         <div className="flex items-center gap-1 flex-1 min-w-0">
@@ -1065,7 +1096,7 @@ export function WorkflowsPanel({
                                 updateSelectedNode({ y: Math.round(val) });
                               }
                             }}
-                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                            className={`${inputCls} lg:h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
                           />
                         </div>
                         <div
@@ -1080,7 +1111,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ y: selectedNode.y - (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronUp className="h-3.5 w-3.5" />
                           </button>
@@ -1091,7 +1122,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ y: selectedNode.y + (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronDown className="h-3.5 w-3.5" />
                           </button>
@@ -1102,7 +1133,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ x: selectedNode.x - (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronLeft className="h-3.5 w-3.5" />
                           </button>
@@ -1113,7 +1144,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ x: selectedNode.x + (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronRight className="h-3.5 w-3.5" />
                           </button>
@@ -1175,7 +1206,7 @@ export function WorkflowsPanel({
                               setNewConnPort(e.target.value as 'true' | 'false');
                               setNewConnTarget('');
                             }}
-                            className={`${selectCls} h-8 text-xs`}
+                            className={`${selectCls} lg:h-8 text-xs`}
                           >
                             <option value="true">True 分支 (满足条件)</option>
                             <option value="false">False 分支 (不满足条件)</option>
@@ -1186,7 +1217,7 @@ export function WorkflowsPanel({
                             aria-label="选择目标节点"
                             value={newConnTarget}
                             onChange={(e) => setNewConnTarget(e.target.value)}
-                            className={`${selectCls} h-8 text-xs flex-1 min-w-0`}
+                            className={`${selectCls} lg:h-8 text-xs flex-1 min-w-0`}
                           >
                             <option value="">选择目标节点...</option>
                             {availableTargetNodes.map((n) => (
@@ -1204,7 +1235,7 @@ export function WorkflowsPanel({
                               connectNodes(selectedNode.id, port, newConnTarget);
                               setNewConnTarget('');
                             }}
-                            className={`${btnPrimaryCls} h-8 px-2.5 text-xs`}
+                            className={`${btnPrimaryCls} lg:h-8 px-2.5 text-xs`}
                           >
                             添加连线
                           </button>
@@ -1628,7 +1659,7 @@ export function WorkflowsPanel({
                             rows={4}
                             value={selectedNode.config.body || ''}
                             onChange={(e) => updateSelectedNodeConfig({ body: e.target.value })}
-                            className={`${inputCls} h-auto py-1.5 text-xs`}
+                            className={`${textareaCls} py-1.5 text-xs`}
                           />
                         </div>
                       </div>
@@ -1661,7 +1692,7 @@ export function WorkflowsPanel({
                             rows={4}
                             value={selectedNode.config.body || ''}
                             onChange={(e) => updateSelectedNodeConfig({ body: e.target.value })}
-                            className={`${inputCls} h-auto py-1.5 font-mono text-[11px]`}
+                            className={`${textareaCls} py-1.5 font-mono text-[11px]`}
                           />
                         </div>
                       </div>

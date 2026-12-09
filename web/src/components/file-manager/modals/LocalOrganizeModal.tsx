@@ -81,7 +81,7 @@ export function LocalOrganizeModal({
               type="button"
               disabled={executing || loading || !report || !report.dry_run || totalFound === 0}
               onClick={() => void runScan(false)}
-              className={btnDangerCls + ' h-9 px-3.5 text-[13px]'}
+              className={`${btnDangerCls} lg:h-9 px-3.5 text-[13px]`}
             >
               {executing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
               确认清理 ({totalFound})
