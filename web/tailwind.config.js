@@ -24,11 +24,11 @@ export default {
       keyframes: {
         'view-enter': {
           '0%': { opacity: '0', transform: 'translateY(6px)' },
-          '100%': { opacity: '1', transform: 'translateY(0)' },
+          '100%': { opacity: '1', transform: 'none' },
         },
         'tab-enter': {
           '0%': { opacity: '0', transform: 'translateY(4px)' },
-          '100%': { opacity: '1', transform: 'translateY(0)' },
+          '100%': { opacity: '1', transform: 'none' },
         },
         'modal-overlay-in': {
           '0%': { opacity: '0' },
@@ -68,8 +68,8 @@ export default {
         },
       },
       animation: {
-        'view-enter': 'view-enter 220ms var(--ease-out-expo) both',
-        'tab-enter': 'tab-enter 180ms var(--ease-out-expo) both',
+        'view-enter': 'view-enter 220ms var(--ease-out-expo) backwards',
+        'tab-enter': 'tab-enter 180ms var(--ease-out-expo) backwards',
         'modal-overlay-in': 'modal-overlay-in 180ms var(--ease-standard) both',
         'modal-overlay-out': 'modal-overlay-out 150ms var(--ease-standard) both',
         'modal-content-in': 'modal-content-in 220ms var(--ease-out-expo) both',

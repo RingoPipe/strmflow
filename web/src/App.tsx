@@ -196,6 +196,18 @@ export function App() {
     }
   }, [dark]);
 
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (e: MediaQueryListEvent | MediaQueryList) => {
+      if (e.matches) {
+        setMobileNavOpen(false);
+      }
+    };
+    handleChange(mq);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, closing: true } : t)));
     setTimeout(() => {
@@ -487,9 +499,22 @@ export function App() {
             StrmFlow
           </span>
         </div>
-        <span className="rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/80 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
-          v0.2.0
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-800/80 px-2 py-0.5 font-mono text-[11px] leading-tight text-slate-500 dark:text-zinc-400">
+            v0.2.0
+          </span>
+          {onSelectTab && (
+            <Dialog.Close asChild>
+              <button
+                type="button"
+                aria-label="关闭导航菜单"
+                className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </Dialog.Close>
+          )}
+        </div>
       </div>
 
       <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-5">
@@ -656,6 +681,7 @@ export function App() {
             {approvals.length > 0 && (
               <button
                 type="button"
+                aria-label={`待确认删除 (${approvals.length})`}
                 onClick={() => setShowApprovalsModal(true)}
                 className="inline-flex items-center gap-1.5 h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-2.5 sm:px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-[0.98] transition-all duration-150"
               >
@@ -697,6 +723,7 @@ export function App() {
             {config?.auth.enabled && (
               <button
                 type="button"
+                aria-label="退出登录"
                 onClick={() => {
                   setStoredToken('');
                   setAuthRequired(true);

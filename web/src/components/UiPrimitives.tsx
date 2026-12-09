@@ -34,10 +34,10 @@ export const btnSecondaryCls =
 
 // Crisp bordered mini-button for table row actions so actions never bleed into text
 export const btnGhostCls =
-  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/75 dark:bg-zinc-800/65 hover:bg-blue-50/90 hover:border-blue-200/90 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800/80 dark:hover:text-blue-400 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/75 dark:bg-zinc-800/65 hover:bg-blue-50/90 hover:border-blue-200/90 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:border-blue-800/80 dark:hover:text-blue-400 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const btnDangerCls =
-  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-all duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const tableThCls =
   'px-4 py-3 text-left text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50/85 dark:bg-zinc-900/95 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap';
@@ -46,10 +46,10 @@ export const tableTdCls =
   'px-4 py-3.5 text-[13.5px] leading-snug text-slate-800 dark:text-zinc-200 border-b border-slate-100/90 dark:border-zinc-800/60 align-middle tabular-nums';
 
 export const stickyActionThCls =
-  'px-4 py-3 text-right text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50/95 dark:bg-zinc-900/95 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.12)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
+  'px-4 py-3 text-right text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-900 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.12)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
 
 export const stickyActionTdCls =
-  'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-white dark:bg-[#121216] group-hover/row:bg-slate-50/95 dark:group-hover/row:bg-zinc-800/85 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
+  'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-white dark:bg-[#121216] group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
 
 export function Toolbar({
   left,
@@ -85,7 +85,7 @@ export function Panel({
 }) {
   return (
     <div
-      className={`w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card overflow-hidden transition-shadow duration-200 ${className}`}
+      className={`w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`}
     >
       {(title || right) && (
         <div
@@ -101,7 +101,15 @@ export function Panel({
           {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
         </div>
       )}
-      {!collapsed && <div className={noPad ? '' : 'p-5'}>{children}</div>}
+      {!collapsed && (
+        <div
+          className={
+            noPad ? `overflow-hidden ${title || right ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5'
+          }
+        >
+          {children}
+        </div>
+      )}
     </div>
   );
 }

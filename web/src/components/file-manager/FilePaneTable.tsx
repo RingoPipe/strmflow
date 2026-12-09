@@ -8,7 +8,6 @@ import {
   Eye,
   FolderOpen,
   FolderSync,
-  Loader2,
   MoveRight,
   Trash2,
   Wand2,
