@@ -472,7 +472,7 @@ export function App() {
       if (action === 'cancel') {
         const ok = await confirmDialog({
           title: '停止后台任务',
-          message: `确认停止「${job.target_name}」的${job.action_label}吗？\n\n已完成的进度会安全保留，不会破坏现有数据。`,
+          message: `确认停止「${job.target_name}」的${job.action_label}？\n已完成的进度会保留，不会影响现有数据。`,
           confirmLabel: '确认停止',
           danger: true,
         });

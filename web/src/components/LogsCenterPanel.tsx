@@ -784,7 +784,7 @@ function ExecutionRecordsView({
                                 }`}
                               >
                                 <FolderMinus className="h-3 w-3" />
-                                {isSpared ? '同名保护' : isFolderDel ? '整剧 O(1) 移除' : '单集移除'}
+                                {isSpared ? '同名保护' : isFolderDel ? '整目录合并移除' : '单集移除'}
                               </span>
                             )}
                             {rec.meta_gc_count > 0 && (
