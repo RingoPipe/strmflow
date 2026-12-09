@@ -14,7 +14,6 @@ export function SyncCloudAdvancedSection({
 }) {
   return (
     <>
-      {/* Collapsible Advanced STRM & Filter Options */}
       <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
         <button
           type="button"
@@ -155,7 +154,6 @@ export function SyncCloudAdvancedSection({
         )}
       </div>
 
-      {/* Dry-Run / Execution Result Report */}
       {state.result && (
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
           <div

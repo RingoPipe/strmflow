@@ -448,7 +448,6 @@ export function EmbyPluginPanel({
         saveLabel="保存配置"
       />
 
-      {/* Emby 服务器编辑弹窗 */}
       {editSrv && (
         <Modal
           title={editSrv.idx >= 0 ? '编辑 Emby 服务器' : '添加 Emby 服务器'}

@@ -39,7 +39,6 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
 
   return (
     <div className="space-y-3 text-xs">
-      {/* 目标 SA 摘要 */}
       <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold text-slate-800 dark:text-zinc-100">
@@ -64,7 +63,6 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         </div>
       </div>
 
-      {/* 4 阶段配置 */}
       <CleanupStageList
         stages={[
           {
@@ -225,7 +223,6 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         ]}
       />
 
-      {/* 实时执行进度条 */}
       {busy === 'execute' && (
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-1.5">
           <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
@@ -253,7 +250,6 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         </div>
       )}
 
-      {/* 预览 / 执行结果报告 */}
       {report && (
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-zinc-100">

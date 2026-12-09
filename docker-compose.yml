@@ -4,7 +4,11 @@ services:
     image: strmflow:latest
     container_name: strmflow
     restart: unless-stopped
+    # 配合应用 25s 优雅停机排空窗口，预留 5s 缓冲
     stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    # 使用内置 --healthcheck 探针检测 /readyz 就绪端点（无需额外安装 curl）
     healthcheck:
       test: ["CMD", "/usr/local/bin/strmflow", "--healthcheck"]
       interval: 30s
@@ -18,13 +22,18 @@ services:
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_FORMAT=text
+      # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次
+      # - STRMFLOW_ADMIN_PASSWORD=change-me
       # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 trace / debug / info / warn / error / quiet）
       # - STRMFLOW_LOG_LEVEL=info
       # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
       # - STRMFLOW_METRICS_ENABLED=true
       # - STRMFLOW_METRICS_LOOPBACK_ONLY=true
       # - STRMFLOW_METRICS_TOKEN=
-      # （可选）限制文件管理、同步任务及自定义日志目录可访问的本地根目录白名单（逗号分隔；默认 ./logs 即 /app/logs 始终允许）；留空时仅拦截系统目录与数据目录
+      # （可选）严格阻止出站请求访问私网/LAN/回环地址（默认仅拦截云元数据地址），并配合白名单放行受信任内网主机或 CIDR
+      # - STRMFLOW_BLOCK_PRIVATE_OUTBOUND=false
+      # - STRMFLOW_OUTBOUND_ALLOWLIST=192.168.1.0/24,emby.local
+      # （可选）限制文件管理、同步任务、挂载检测及自定义日志目录可访问的本地根目录白名单（逗号分隔；默认 ./logs 即 /app/logs 始终允许）；留空时仅拦截系统目录与数据目录
       # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
       # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
       # - PUID=1000

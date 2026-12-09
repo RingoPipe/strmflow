@@ -29,6 +29,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     && cargo build --release --locked \
     && rm -rf src /build/target/release/strmflow /build/target/release/deps/strmflow*
 
+COPY build.rs ./
 COPY src ./src
 COPY --from=web-builder /build/web/dist ./web/dist
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \

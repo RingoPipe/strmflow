@@ -97,7 +97,7 @@ pub fn evaluate_alive_metadata(task: &SyncTask, input: AliveMetaInput) -> AliveM
             }
             MetaLocalOnlyPolicy::UploadToCloud => {
                 if cloud_explicitly_deleted_event {
-                    // Never re-upload a file that the user just explicitly deleted in Cloud!
+                    // Never re-upload a file that the user just explicitly deleted in Cloud.
                     AliveMetaDecision::DeleteLocal
                 } else if allowed_for_upload {
                     AliveMetaDecision::UploadNewToCloud
@@ -188,7 +188,7 @@ const FOLDER_PUBLIC_SUBDIRS: &[&str] = &[
 ];
 
 /// Strict Stem Boundary Check (Tier 1):
-/// Ensures deleting `E01` NEVER matches `E010.nfo`, and deleting `钢铁侠` NEVER matches `钢铁侠2.nfo`!
+/// Ensures deleting `E01` never matches `E010.nfo`, and deleting `钢铁侠` never matches `钢铁侠2.nfo`.
 pub fn is_paired_to_stem(candidate_file_name: &str, stem: &str) -> bool {
     if stem.is_empty() || !candidate_file_name.starts_with(stem) {
         return false;
@@ -333,7 +333,7 @@ fn is_strm_file_entry(entry: &walkdir::DirEntry) -> bool {
 }
 
 /// Counts surviving main `.strm` files inside `dir` (recursively),
-/// strictly ignoring `trailers/` subfolder so trailer `.strm`s never block folder GC!
+/// ignoring `trailers/` subfolder so trailer `.strm` files never block folder GC.
 pub fn count_surviving_main_strms(dir: &Path) -> usize {
     #[cfg(test)]
     {
@@ -424,7 +424,7 @@ fn matches_any_paired_stem(fname: &str, stems: &HashSet<String>) -> bool {
     false
 }
 
-/// Executes **5-Tier Paired Orphan Metadata GC** after a `.strm` at `deleted_strm_path` has been removed!
+/// Executes 5-tier paired orphan metadata GC after a `.strm` at `deleted_strm_path` has been removed.
 /// Returns list of deleted metadata/folder paths.
 pub fn gc_after_strm_deleted(
     strm_root: &Path,
@@ -477,7 +477,7 @@ pub fn gc_after_strm_deleted(
         return Ok(removed);
     }
 
-    // -------- Tier 1: Version-Specific Stem Paired Metadata --------
+    // Tier 1: version-specific stem paired metadata
     for (p, fname, _) in &entries {
         if is_paired_to_stem(fname, stem) {
             if protect_subtitles && is_subtitle_file(fname) {
@@ -490,7 +490,7 @@ pub fn gc_after_strm_deleted(
         }
     }
 
-    // -------- Tier 3: Multi-Version Episode/Movie Shared Prefix Metadata --------
+    // Tier 3: multi-version episode/movie shared prefix metadata
     if let Some(shared_prefix) = extract_shared_episode_or_base_prefix(stem) {
         let any_sibling_version_alive = surviving_strms_in_dir.iter().any(|other_stem| {
             other_stem == &shared_prefix
@@ -515,7 +515,7 @@ pub fn gc_after_strm_deleted(
         }
     }
 
-    // -------- Tier 4 & Tier 5: Season / Movie / Show-Root Public Assets --------
+    // Tier 4 & Tier 5: season / movie / show-root public assets
     let dry_run_excluded = if dry_run {
         Some(deleted_strm_path)
     } else {
@@ -537,7 +537,7 @@ pub fn gc_after_strm_deleted(
             &mut removed_set,
         )?;
 
-        // Check Tier 5 Show Root (Grandparent directory, e.g. `/Media/Anime/凡人修仙传` when `Season 1` just emptied!)
+        // Check Tier 5 show root (grandparent directory, e.g. `/Media/Anime/凡人修仙传` when `Season 1` emptied).
         if let Some(show_root) = parent_dir.parent() {
             if show_root != strm_root && show_root.starts_with(strm_root) && show_root.exists() {
                 // Clean `seasonXX-*` artwork in show_root if `Season X` emptied
@@ -575,7 +575,7 @@ pub fn gc_after_strm_deleted(
     Ok(removed)
 }
 
-/// Directory-grouped batch **5-Tier Paired Orphan Metadata GC** for bulk `.strm` deletions.
+/// Directory-grouped batch 5-tier paired orphan metadata GC for bulk `.strm` deletions.
 /// Reads each affected `parent_dir` once and evaluates Tier 1 through Tier 5 per unique
 /// directory and `show_root`, avoiding repeated directory scans and recursive walks.
 pub fn gc_after_strms_deleted_batch(
@@ -666,7 +666,7 @@ pub fn gc_after_strms_deleted_batch(
             continue;
         }
 
-        // -------- Tier 1: Version-Specific Stem Paired Metadata --------
+        // Tier 1: version-specific stem paired metadata
         for (p, fname, _) in &entries {
             if matches_any_paired_stem(fname, &active_stems) {
                 if protect_subtitles && is_subtitle_file(fname) {
@@ -679,7 +679,7 @@ pub fn gc_after_strms_deleted_batch(
             }
         }
 
-        // -------- Tier 3: Multi-Version Episode/Movie Shared Prefix Metadata --------
+        // Tier 3: multi-version episode/movie shared prefix metadata
         let mut surviving_shared_prefixes: HashSet<String> = HashSet::new();
         for s in &surviving_strms_in_dir {
             if let Some(pref) = extract_shared_episode_or_base_prefix(s) {
@@ -713,7 +713,7 @@ pub fn gc_after_strms_deleted_batch(
             }
         }
 
-        // -------- Tier 4: Season / Movie Folder Public Assets --------
+        // Tier 4: season / movie folder public assets
         let has_surviving_in_parent = !surviving_strms_in_dir.is_empty()
             || non_ignored_subdirs
                 .iter()
@@ -747,7 +747,7 @@ pub fn gc_after_strms_deleted_batch(
         }
     }
 
-    // -------- Tier 5: Show-Root Public Assets (evaluated once per unique show_root) --------
+    // Tier 5: show-root public assets (evaluated once per unique show_root)
     for (show_root, emptied_seasons) in affected_show_roots {
         if !show_root.exists() {
             continue;
@@ -822,11 +822,11 @@ pub struct SmartFolderDeleteResult {
     pub spared_unmanaged_count: usize,
 }
 
-/// **Smart Whole-Folder Direct Delete** (Answering the user's folder deletion optimization!):
-/// Inspects the local subtree in <1ms:
-/// - If `direct_fastpath` is enabled AND no unmanaged user files (like real `.mkv` videos) or protected subtitles exist inside,
-///   executes a single `remove_dir_all(target_folder)` (`O(1)` directory deletion + single downstream folder event)!
-/// - Otherwise safely sweeps managed `.strm` & metadata files while preserving unmanaged/protected files!
+/// Whole-folder deletion with a direct `remove_dir_all` fast path.
+/// Inspects the local subtree before deleting:
+/// - If `allow_fastpath` is enabled and no unmanaged user files (such as local `.mkv` videos)
+///   or protected subtitles exist inside, removes `target_folder` in a single `remove_dir_all` call.
+/// - Otherwise selectively removes managed `.strm` and metadata files while preserving unmanaged/protected files.
 pub fn smart_delete_local_folder_subtree(
     strm_root: &Path,
     target_folder: &Path,
@@ -871,7 +871,7 @@ pub fn smart_delete_local_folder_subtree(
         {
             managed_meta_files.push(p.to_path_buf());
         } else {
-            // e.g. User placed a real 4GB `.mkv` video or `.keep` file locally inside STRM folder!
+            // Preserve unmanaged local files (e.g. local `.mkv` videos or `.keep` markers).
             unmanaged_files.push(p.to_path_buf());
         }
     }
@@ -884,7 +884,7 @@ pub fn smart_delete_local_folder_subtree(
         res.used_direct_fastpath = true;
         if !dry_run {
             std::fs::remove_dir_all(target_folder)?;
-            // Also check Tier 5 Show Root parent if `target_folder` was a Season directory!
+            // Also check Tier 5 show-root parent if `target_folder` was a season directory.
             if let Some(show_root) = target_folder.parent() {
                 if show_root != strm_root
                     && show_root.starts_with(strm_root)
@@ -905,7 +905,7 @@ pub fn smart_delete_local_folder_subtree(
         return Ok(res);
     }
 
-    // Safe selective sweep fallback (preserves unmanaged / protected files!)
+    // Selective sweep fallback preserving unmanaged and protected files.
     if !dry_run {
         for p in strm_files.iter().chain(managed_meta_files.iter()) {
             let _ = std::fs::remove_file(p);
@@ -1096,10 +1096,10 @@ mod tests {
             "凡人 S01E01 - 1080p-mediainfo.json",
             "凡人 S01E01 - 1080p"
         ));
-        // Must NEVER match E010 when stem is E01, or Iron Man 2 when stem is Iron Man!
+        // Must not match E010 when stem is E01, or Iron Man 2 when stem is Iron Man.
         assert!(!is_paired_to_stem("凡人 S01E010.nfo", "凡人 S01E01"));
         assert!(!is_paired_to_stem("钢铁侠2.nfo", "钢铁侠"));
-        // Must NEVER match 2160p when stem is 1080p!
+        // Must not match 2160p when stem is 1080p.
         assert!(!is_paired_to_stem(
             "凡人 S01E01 - 2160p.nfo",
             "凡人 S01E01 - 1080p"
@@ -1131,7 +1131,7 @@ mod tests {
         std::fs::write(s1.join("孤独摇滚 - S01E01 - 2160p.nfo"), b"n2").unwrap();
         std::fs::write(s1.join("孤独摇滚 - S01E01-thumb.jpg"), b"shared").unwrap();
 
-        // Step A: Delete ONLY 1080p -> 1080p paired files deleted, 2160p + shared thumb + season/show kept!
+        // Delete only 1080p: 1080p paired files removed; 2160p, shared thumb, and season/show kept.
         std::fs::remove_file(&v1080).unwrap();
         gc_after_strm_deleted(root, &v1080, false, true, false).unwrap();
         assert!(!s1.join("孤独摇滚 - S01E01 - 1080p.nfo").exists());
@@ -1141,7 +1141,7 @@ mod tests {
         assert!(s1.join("season.nfo").exists());
         assert!(show.join("tvshow.nfo").exists());
 
-        // Step B: Delete remaining 2160p -> All 5 tiers cascade cleanly, removing Season 1 & Show Root!
+        // Delete remaining 2160p: all 5 tiers cascade, removing Season 1 and show root.
         std::fs::remove_file(&v2160).unwrap();
         gc_after_strm_deleted(root, &v2160, false, true, false).unwrap();
         assert!(!s1.exists());
@@ -1157,7 +1157,7 @@ mod tests {
             .map(String::from)
             .collect();
 
-        // Case 1: Pure STRM + metadata folder -> Direct `remove_dir_all` fastpath!
+        // Pure STRM + metadata folder uses direct `remove_dir_all` fast path.
         let show_a = root.join("ShowA");
         std::fs::create_dir_all(show_a.join("Season 1")).unwrap();
         std::fs::write(show_a.join("tvshow.nfo"), b"x").unwrap();
@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(r1.deleted_strm_count, 1);
         assert!(!show_a.exists());
 
-        // Case 2: Folder contains protected `.ass` subtitle -> Safe fallback keeps `.ass`, deletes `.strm` & `.nfo`!
+        // Folder containing protected `.ass` subtitle falls back to selective sweep.
         let show_b = root.join("ShowB");
         std::fs::create_dir_all(&show_b).unwrap();
         std::fs::write(show_b.join("E01.strm"), b"u").unwrap();
@@ -1414,7 +1414,7 @@ mod tests {
 
         // 3. Delete 2160p with protect_subtitles = true -> Season 1 empties, shared thumb + season.nfo +
         //    season01-poster.jpg removed, protected subtitle preserved (so s1 dir stays), and
-        //    Show tvshow.nfo & Season 2 stay intact!
+        // Show tvshow.nfo and Season 2 stay intact.
         std::fs::remove_file(&e01_2160).unwrap();
         gc_after_strm_deleted(root, &e01_2160, true, true, false).unwrap();
         assert!(!s1.join("CascadeShow - S01E01 - 2160p.nfo").exists());

@@ -6,10 +6,6 @@ use chrono::{DateTime, Datelike, Local, Timelike};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
-// ============================================================================
-// Zero-Dependency 5-Field Cron Matcher (min hour dom month dow, Local TZ)
-// ============================================================================
-
 fn parse_cron_step(part: &str) -> Result<(&str, u32)> {
     let Some((l, r)) = part.split_once('/') else {
         return Ok((part, 1u32));

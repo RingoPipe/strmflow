@@ -198,7 +198,7 @@ impl GoogleDriveHub {
                         }
                         continue;
                     }
-                    // Hard permission / 404 Drive Not Found errors MUST fail loudly (Circuit Breaker safe!)
+                    // Hard permission / 404 Drive Not Found errors must fail loudly (circuit breaker safe).
                     tracing::warn!(
                         url = %spec.url,
                         status = status.as_u16(),

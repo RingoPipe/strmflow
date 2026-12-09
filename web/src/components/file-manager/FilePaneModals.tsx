@@ -86,7 +86,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
         />
       )}
 
-      {/* Feature Modals */}
       <Suspense fallback={null}>
         {previewTarget && activeMedium && (
           <PreviewEditModal

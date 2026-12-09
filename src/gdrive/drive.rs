@@ -1233,8 +1233,8 @@ impl GoogleDriveHub {
         bail!("Resumable upload ended without completion response")
     }
 
-    /// Uploads or overwrites a metadata file back to Google Drive!
-    /// Strictly guarded by `account.read_only_lock` AND never touches video files or deletes anything!
+    /// Uploads or overwrites a metadata file on Google Drive.
+    /// Guarded by `account.read_only_lock`; never modifies video files or deletes remote files.
     pub async fn upload_metadata_file(
         &self,
         acc: &GoogleAccount,

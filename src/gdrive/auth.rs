@@ -153,7 +153,7 @@ impl GoogleDriveHub {
         Self::oauth_scope_for_mode(scope_mode).to_string()
     }
 
-    /// Generates Google OAuth2 online authorization URL (`gdwatcher` online auth tool!)
+    /// Generates Google OAuth2 online authorization URL.
     pub fn build_oauth_authorize_url(
         client_id: &str,
         redirect_uri: &str,

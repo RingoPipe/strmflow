@@ -119,10 +119,6 @@ fn blank_cleanup_req() -> SaCleanupReq {
     }
 }
 
-// ============================================================================
-// Protective Unit Tests for Extracted SA Provisioning & Cleanup Helpers
-// ============================================================================
-
 #[test]
 fn test_normalize_drive_perm_role_mappings_and_fallback() {
     assert_eq!(normalize_drive_perm_role("fileOrganizer"), "fileOrganizer");
@@ -337,10 +333,6 @@ async fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
-
-// ============================================================================
-// Migrated SA Provisioning & Cleanup Unit Tests (originally in src/engine.rs)
-// ============================================================================
 
 #[tokio::test]
 async fn test_delete_pool_and_local_cleanup_safety_isolation() {

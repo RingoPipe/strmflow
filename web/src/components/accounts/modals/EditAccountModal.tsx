@@ -409,7 +409,6 @@ export function EditAccountModal({
           </div>
         </FormRow>
 
-        {/* OAuth 授权权限增删与原位重新授权 */}
         {editingAcc.auth_type === 'oauth' && (
           <div className="mt-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -429,7 +428,6 @@ export function EditAccountModal({
               )}
             </div>
 
-            {/* Drive 权限三选一 */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
                 Google Drive 访问
@@ -468,7 +466,6 @@ export function EditAccountModal({
               </div>
             </div>
 
-            {/* GCP 建号开关 */}
             <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2.5">
               <div>
                 <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
@@ -486,7 +483,6 @@ export function EditAccountModal({
               />
             </div>
 
-            {/* 域名组织群组开关 */}
             <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2.5">
               <div>
                 <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
@@ -514,7 +510,6 @@ export function EditAccountModal({
               </div>
             )}
 
-            {/* 已生成的重新授权链接卡片 */}
             {editingAcc.reauthUrl && (
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -544,7 +539,6 @@ export function EditAccountModal({
               </div>
             )}
 
-            {/* 折叠：自定义回调地址 / 桌面端手动粘贴回调 URL */}
             <div className="border-t border-slate-200/70 dark:border-zinc-800 pt-2">
               <button
                 type="button"
@@ -621,7 +615,6 @@ export function EditAccountModal({
           </div>
         )}
 
-        {/* SA 令牌 Scope 自动联动提示 */}
         {editingAcc.auth_type === 'service_account' && (
           <div className="mt-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400">
             Service Account 通过本地私钥实时签发 JWT，令牌 Scope 直接联动上方「只读保护」开关（开启
@@ -629,7 +622,6 @@ export function EditAccountModal({
           </div>
         )}
 
-        {/* 统一：云端共享盘角色管理（SA 与普通 OAuth 账号通用） */}
         {sharedDrives.length > 0 && (
           <div className="mt-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -667,7 +659,6 @@ export function EditAccountModal({
               </div>
             </div>
 
-            {/* 执行操作的共享盘管理员 */}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">
                 执行管理员：
@@ -687,7 +678,6 @@ export function EditAccountModal({
               </select>
             </div>
 
-            {/* 共享盘多选清单 + 当前云端角色 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {sharedDrives.map((d) => {
                 const checked = editingAcc.roleSelectedDriveIds.includes(d.drive_id);
@@ -723,7 +713,6 @@ export function EditAccountModal({
               })}
             </div>
 
-            {/* 目标角色与立即应用 */}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">设为角色：</span>
               <select
@@ -754,7 +743,6 @@ export function EditAccountModal({
               </button>
             </div>
 
-            {/* 逐盘执行反馈 */}
             {editingAcc.roleResults.length > 0 && (
               <div className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-[11px]">
                 {editingAcc.roleResults.map((r) => {
