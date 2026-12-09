@@ -1,13 +1,19 @@
 use crate::db::{BlockingReadDb, BlockingWriteDb, Database};
-use crate::gdrive::{DriveChangeEntry, GoogleDriveHub, PoolErrorKind};
-use crate::integrations::{
-    is_strict_descendant_path, norm_slash_path, IntegrationDispatcher, RcloneRefreshHint,
-};
+use crate::gdrive::{DriveChangeEntry, GoogleDriveHub};
+use crate::integrations::{IntegrationDispatcher, RcloneRefreshHint};
+pub use crate::job_control::JobControl;
 use crate::logging::{
     AsyncLogWriter, LogFilterReloader, LogWriteEntry, LOG_WRITER_CHANNEL_CAPACITY,
 };
 use crate::metadata::*;
+#[cfg(test)]
+pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
+use crate::metadata_transfer::{
+    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetaUploadOptions,
+    MetaWritePool, MetadataTransferPipeline,
+};
 use crate::models::*;
+use crate::path_utils::{is_strict_descendant_path, join_rel_path, norm_slash_path};
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -15,129 +21,11 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
 use walkdir::WalkDir;
-
-pub struct JobControl {
-    cancelled: AtomicBool,
-    paused: AtomicBool,
-    notify: tokio::sync::Notify,
-    timing: Mutex<(u64, Option<Instant>)>,
-    children: Mutex<Vec<Weak<JobControl>>>,
-}
-
-impl JobControl {
-    pub fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-            timing: Mutex::new((0, Some(Instant::now()))),
-            children: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Registers a child `JobControl` so that cancelling `self` immediately cancels `child`.
-    /// If `self` is already cancelled, `child` is cancelled immediately with no TOCTOU gap.
-    pub fn link_child(&self, child: &Arc<JobControl>) {
-        {
-            let mut guard = self.children.lock();
-            guard.retain(|w| w.strong_count() > 0);
-            guard.push(Arc::downgrade(child));
-        }
-        if self.is_cancelled() {
-            child.cancel();
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
-    }
-
-    pub fn pause(&self) {
-        self.paused.store(true, Ordering::SeqCst);
-        let mut t = self.timing.lock();
-        if let Some(since) = t.1.take() {
-            t.0 += since.elapsed().as_secs();
-        }
-    }
-
-    pub fn resume(&self) {
-        self.paused.store(false, Ordering::SeqCst);
-        let mut t = self.timing.lock();
-        if t.1.is_none() {
-            t.1 = Some(Instant::now());
-        }
-        drop(t);
-        self.notify.notify_waiters();
-    }
-
-    pub fn cancel(&self) {
-        let was_cancelled = self.cancelled.swap(true, Ordering::SeqCst);
-        self.paused.store(false, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        if !was_cancelled {
-            let children: Vec<Arc<JobControl>> = {
-                let mut guard = self.children.lock();
-                guard.retain(|w| w.strong_count() > 0);
-                guard.iter().filter_map(|w| w.upgrade()).collect()
-            };
-            for child in children {
-                child.cancel();
-            }
-        }
-    }
-
-    pub fn elapsed_seconds(&self) -> u64 {
-        let t = self.timing.lock();
-        t.0 + t.1.map(|s| s.elapsed().as_secs()).unwrap_or(0)
-    }
-
-    /// Resolves as soon as this job is cancelled.
-    pub async fn cancelled(&self) {
-        loop {
-            if self.cancelled.load(Ordering::SeqCst) {
-                return;
-            }
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.cancelled.load(Ordering::SeqCst) {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    /// Parks cleanly while paused; returns `true` if cancelled, `false` if safe to proceed.
-    pub async fn wait_if_paused_or_cancelled(&self) -> bool {
-        loop {
-            if self.cancelled.load(Ordering::SeqCst) {
-                return true;
-            }
-            if !self.paused.load(Ordering::SeqCst) {
-                return self.cancelled.load(Ordering::SeqCst);
-            }
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.cancelled.load(Ordering::SeqCst) {
-                return true;
-            }
-            if !self.paused.load(Ordering::SeqCst) {
-                return self.cancelled.load(Ordering::SeqCst);
-            }
-            notified.await;
-        }
-    }
-}
 
 #[derive(Default)]
 struct ActiveJobsState {
@@ -145,106 +33,16 @@ struct ActiveJobsState {
     controls: HashMap<String, Arc<JobControl>>,
 }
 
-#[derive(Clone)]
-pub(crate) struct AdaptiveSlotLimiter {
-    active_conc: Arc<AtomicUsize>,
-    inflight: Arc<AtomicUsize>,
-    rl_streak: Arc<AtomicUsize>,
-    slot_notify: Arc<tokio::sync::Notify>,
-}
-
-pub(crate) struct SlotGuard {
-    inflight: Arc<AtomicUsize>,
-    slot_notify: Arc<tokio::sync::Notify>,
-}
-
-impl Drop for SlotGuard {
-    fn drop(&mut self) {
-        self.inflight.fetch_sub(1, Ordering::Release);
-        self.slot_notify.notify_one();
-    }
-}
-
-impl AdaptiveSlotLimiter {
-    pub(crate) fn new(initial_concurrency: usize) -> Self {
-        Self {
-            active_conc: Arc::new(AtomicUsize::new(initial_concurrency.max(1))),
-            inflight: Arc::new(AtomicUsize::new(0)),
-            rl_streak: Arc::new(AtomicUsize::new(0)),
-            slot_notify: Arc::new(tokio::sync::Notify::new()),
-        }
-    }
-
-    pub(crate) fn current_cap(&self) -> usize {
-        self.active_conc.load(Ordering::Relaxed).max(1)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn inflight(&self) -> usize {
-        self.inflight.load(Ordering::Acquire)
-    }
-
-    /// Acquires a concurrency slot, parking while at capacity or paused.
-    /// Returns `None` if `ctrl` is cancelled before a slot is acquired.
-    pub(crate) async fn acquire(&self, ctrl: &JobControl) -> Option<SlotGuard> {
-        loop {
-            if ctrl.wait_if_paused_or_cancelled().await {
-                return None;
-            }
-            let notified = self.slot_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-
-            let cur_cap = self.active_conc.load(Ordering::Relaxed).max(1);
-            let cur_in = self.inflight.load(Ordering::Acquire);
-            if cur_in < cur_cap {
-                if self
-                    .inflight
-                    .compare_exchange(cur_in, cur_in + 1, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    return Some(SlotGuard {
-                        inflight: self.inflight.clone(),
-                        slot_notify: self.slot_notify.clone(),
-                    });
-                }
-                continue;
-            }
-            tokio::select! {
-                _ = notified => {}
-                _ = ctrl.cancelled() => return None,
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-            }
-        }
-    }
-
-    pub(crate) fn record_success(&self) {
-        self.rl_streak.store(0, Ordering::Relaxed);
-    }
-
-    /// Records a 429 rate-limit error. After 2 consecutive 429s, halves concurrency down to a floor of 2.
-    /// Returns `Some((prev, next))` when concurrency was reduced.
-    pub(crate) fn record_rate_limit(&self) -> Option<(usize, usize)> {
-        let streak = self.rl_streak.fetch_add(1, Ordering::Relaxed) + 1;
-        if streak >= 2 {
-            self.rl_streak.store(0, Ordering::Relaxed);
-            let prev = self.active_conc.load(Ordering::Relaxed);
-            if prev > 2 {
-                let next = (prev / 2).max(2);
-                if self
-                    .active_conc
-                    .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    return Some((prev, next));
-                }
-            }
-        }
-        None
-    }
-}
-
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+
+/// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
+/// (`drive_push_completed`, `task_completed`, `circuit_breaker_triggered`) to the workflow
+/// engine without introducing a compile-time dependency from `engine` to `workflow`.
+pub type InternalEventSink = Arc<
+    dyn Fn(SyncCoordinator, String, Option<String>, Option<String>, serde_json::Value)
+        + Send
+        + Sync,
+>;
 
 #[derive(Debug, Clone)]
 struct LoggingRuntimeState {
@@ -273,6 +71,7 @@ pub struct SyncCoordinator {
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
+    internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
 
@@ -557,25 +356,120 @@ struct PendingTaskDownstream {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct StagedTreeOverlay {
     pub(crate) upserted: HashMap<String, CloudNode>,
+    upserted_by_parent_name: HashMap<(String, String, String), HashSet<String>>,
+    resolved_paths: HashMap<String, Option<String>>,
     pub(crate) deleted_dir_ids: Vec<String>,
     pub(crate) deleted_file_ids: Vec<String>,
     pub(crate) deleted_id_set: HashSet<String>,
 }
 
 impl StagedTreeOverlay {
+    fn index_upserted_node(&mut self, node: &CloudNode) {
+        if node.trashed || node.parent_id.is_empty() || node.name.is_empty() {
+            return;
+        }
+        self.upserted_by_parent_name
+            .entry((
+                node.drive_id.clone(),
+                node.parent_id.clone(),
+                node.name.clone(),
+            ))
+            .or_default()
+            .insert(node.id.clone());
+    }
+
+    fn unindex_upserted_node(&mut self, node: &CloudNode) {
+        if node.parent_id.is_empty() || node.name.is_empty() {
+            return;
+        }
+        let key = (
+            node.drive_id.clone(),
+            node.parent_id.clone(),
+            node.name.clone(),
+        );
+        if let Some(bucket) = self.upserted_by_parent_name.get_mut(&key) {
+            bucket.remove(&node.id);
+            if bucket.is_empty() {
+                self.upserted_by_parent_name.remove(&key);
+            }
+        }
+    }
+
     pub(crate) fn upsert(&mut self, node: CloudNode) {
         self.deleted_id_set.remove(&node.id);
-        self.upserted.insert(node.id.clone(), node);
+        let id = node.id.clone();
+        let is_dir = node.is_dir;
+        self.index_upserted_node(&node);
+        let prev = self.upserted.insert(id.clone(), node);
+        let prev_was_dir = prev.as_ref().map(|p| p.is_dir).unwrap_or(false);
+        if let Some(old) = prev {
+            // Re-index if key changed or node became trashed
+            if old.drive_id != self.upserted[&id].drive_id
+                || old.parent_id != self.upserted[&id].parent_id
+                || old.name != self.upserted[&id].name
+                || self.upserted[&id].trashed
+            {
+                self.unindex_upserted_node(&old);
+            }
+        }
+        if !self.resolved_paths.is_empty() {
+            if is_dir || prev_was_dir {
+                self.resolved_paths.clear();
+            } else {
+                self.resolved_paths.remove(&id);
+            }
+        }
+    }
+
+    /// Inserts a missing ancestor directory fetched during Pass 2 orphan backfill.
+    /// Because the ancestor was previously absent from both SQLite and the overlay, no
+    /// already-resolved `Some(...)` path can depend on it; only `None` (unresolved orphan)
+    /// cache entries need to be invalidated.
+    pub(crate) fn upsert_backfilled_ancestor(&mut self, node: CloudNode) {
+        self.deleted_id_set.remove(&node.id);
+        let id = node.id.clone();
+        self.index_upserted_node(&node);
+        if let Some(old) = self.upserted.insert(id.clone(), node) {
+            if old.drive_id != self.upserted[&id].drive_id
+                || old.parent_id != self.upserted[&id].parent_id
+                || old.name != self.upserted[&id].name
+                || self.upserted[&id].trashed
+            {
+                self.unindex_upserted_node(&old);
+            }
+        }
+        if !self.resolved_paths.is_empty() {
+            self.resolved_paths.retain(|_, v| v.is_some());
+        }
     }
 
     pub(crate) fn mark_deleted_file(&mut self, file_id: String) {
-        self.upserted.remove(&file_id);
+        if let Some(old) = self.upserted.remove(&file_id) {
+            self.unindex_upserted_node(&old);
+        }
+        self.resolved_paths.remove(&file_id);
         self.deleted_id_set.insert(file_id.clone());
         self.deleted_file_ids.push(file_id);
     }
 
     pub(crate) fn mark_deleted_dir(&mut self, folder_id: String) {
-        self.upserted.remove(&folder_id);
+        if let Some(old) = self.upserted.remove(&folder_id) {
+            self.unindex_upserted_node(&old);
+        }
+        if !self.resolved_paths.is_empty() {
+            match self.resolved_paths.remove(&folder_id) {
+                Some(Some(dir_path)) => {
+                    let prefix = format!("{}/", dir_path);
+                    self.resolved_paths.retain(|_, v| match v {
+                        Some(p) => p != &dir_path && !p.starts_with(&prefix),
+                        None => true,
+                    });
+                }
+                _ => {
+                    self.resolved_paths.clear();
+                }
+            }
+        }
         self.deleted_id_set.insert(folder_id.clone());
         self.deleted_dir_ids.push(folder_id);
     }
@@ -594,10 +488,23 @@ impl StagedTreeOverlay {
     }
 
     pub(crate) fn resolve_node_path(&self, db: &BlockingReadDb, id: &str) -> Result<Option<String>> {
+        if let Some(cached) = self.resolved_paths.get(id) {
+            return Ok(cached.clone());
+        }
         let mut parts = Vec::new();
         let mut cur = id.to_string();
         let mut visited = HashSet::new();
         while !cur.is_empty() {
+            if let Some(cached) = self.resolved_paths.get(&cur) {
+                return Ok(cached.as_ref().map(|base| {
+                    if parts.is_empty() {
+                        base.clone()
+                    } else {
+                        parts.reverse();
+                        format!("{}/{}", base, parts.join("/"))
+                    }
+                }));
+            }
             if !visited.insert(cur.clone()) {
                 return Ok(None);
             }
@@ -614,15 +521,67 @@ impl StagedTreeOverlay {
         Ok(None)
     }
 
-    pub(crate) fn resolve_node_paths_batch(
-        &self,
+    pub(crate) fn resolve_node_path_cached(
+        &mut self,
+        db: &BlockingReadDb,
+        id: &str,
+    ) -> Result<Option<String>> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        if let Some(cached) = self.resolved_paths.get(id) {
+            return Ok(cached.clone());
+        }
+        let mut chain: Vec<(String, String)> = Vec::new();
+        let mut cur = id.to_string();
+        let mut visited = HashSet::new();
+        let base_path: Option<String> = loop {
+            if let Some(cached) = self.resolved_paths.get(&cur) {
+                break cached.clone();
+            }
+            if !visited.insert(cur.clone()) {
+                break None;
+            }
+            let Some(node) = self.get_effective_node(db, &cur)? else {
+                self.resolved_paths.insert(cur, None);
+                break None;
+            };
+            let seg = Database::sanitize_drive_segment(&node.name);
+            if node.parent_id.is_empty() || node.id == node.drive_id {
+                let root_path = format!("/{}", seg);
+                self.resolved_paths.insert(node.id, Some(root_path.clone()));
+                break Some(root_path);
+            }
+            chain.push((node.id, seg));
+            cur = node.parent_id;
+        };
+
+        match base_path {
+            Some(mut acc) => {
+                for (nid, seg) in chain.into_iter().rev() {
+                    acc = format!("{}/{}", acc, seg);
+                    self.resolved_paths.insert(nid, Some(acc.clone()));
+                }
+                Ok(Some(acc))
+            }
+            None => {
+                for (nid, _) in chain {
+                    self.resolved_paths.insert(nid, None);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    pub(crate) fn resolve_node_paths_batch_cached(
+        &mut self,
         db: &BlockingReadDb,
         ids: &[Option<String>],
     ) -> Result<Vec<Option<String>>> {
         let mut out = Vec::with_capacity(ids.len());
         for maybe_id in ids {
             let path = match maybe_id {
-                Some(id) => self.resolve_node_path(db, id)?,
+                Some(id) => self.resolve_node_path_cached(db, id)?,
                 None => None,
             };
             out.push(path);
@@ -673,16 +632,21 @@ impl StagedTreeOverlay {
         if parent_id.is_empty() || name.is_empty() {
             return Ok(false);
         }
-        // Check newly upserted/moved-in alive siblings first
-        for n in self.upserted.values() {
-            if n.drive_id == drive_id
-                && n.parent_id == parent_id
-                && n.name == name
-                && n.id != excluded_id
-                && !n.trashed
-                && !self.deleted_id_set.contains(&n.id)
-            {
-                return Ok(true);
+        // Check newly upserted/moved-in alive siblings first via O(1) secondary index
+        let key = (
+            drive_id.to_string(),
+            parent_id.to_string(),
+            name.to_string(),
+        );
+        if let Some(candidates) = self.upserted_by_parent_name.get(&key) {
+            for id in candidates {
+                if id != excluded_id && !self.deleted_id_set.contains(id) {
+                    if let Some(n) = self.upserted.get(id) {
+                        if !n.trashed {
+                            return Ok(true);
+                        }
+                    }
+                }
             }
         }
         // Check existing DB siblings that were NOT deleted or moved/renamed away in this batch
@@ -945,10 +909,34 @@ impl SyncCoordinator {
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
+            internal_event_sink: None,
             allowed_local_roots: Vec::new(),
         };
         coord.refresh_validated_log_dir();
         coord
+    }
+
+    pub fn with_internal_event_sink(mut self, sink: InternalEventSink) -> Self {
+        self.internal_event_sink = Some(sink);
+        self
+    }
+
+    fn emit_internal_event(
+        &self,
+        event_type: &str,
+        drive_id: Option<String>,
+        task_id: Option<String>,
+        payload: serde_json::Value,
+    ) {
+        if let Some(ref sink) = self.internal_event_sink {
+            sink(
+                self.clone(),
+                event_type.to_string(),
+                drive_id,
+                task_id,
+                payload,
+            );
+        }
     }
 
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
@@ -2902,9 +2890,14 @@ impl SyncCoordinator {
         let mut alive: Vec<(DriveChangeEntry, Option<String>, bool, String, i64)> = Vec::new();
         let mut deleted: Vec<(DriveChangeEntry, Option<String>, bool)> = Vec::new();
 
+        let coalesced_ids: Vec<&str> = coalesced.iter().map(|ch| ch.file_id.as_str()).collect();
+        let mut old_snapshots = db.get_nodes_with_paths_batch(&coalesced_ids)?;
+
         for ch in coalesced {
-            let old_node = db.get_node(&ch.file_id)?;
-            let old_path = db.resolve_node_path(&ch.file_id)?;
+            let (old_node, old_path) = match old_snapshots.remove(&ch.file_id) {
+                Some((n, p)) => (Some(n), p),
+                None => (None, None),
+            };
             let is_dir = ch
                 .node
                 .as_ref()
@@ -2929,7 +2922,7 @@ impl SyncCoordinator {
         }
         for (ch, old_path, is_dir, old_md5, old_size) in alive {
             let new_path = if let Some(ref node) = ch.node {
-                overlay.resolve_node_path(db, &node.id)?
+                overlay.resolve_node_path_cached(db, &node.id)?
             } else {
                 None
             };
@@ -3688,11 +3681,22 @@ impl SyncCoordinator {
                         if cur_token != base_token_owned {
                             return Ok((0usize, Vec::new(), Vec::new(), false));
                         }
+                        let self_upload_ids: Vec<&str> = raw_changes
+                            .iter()
+                            .filter_map(|ch| ch.node.as_ref().map(|n| n.id.as_str()))
+                            .collect();
+                        let self_uploads = db
+                            .get_self_upload_md5s_batch(&self_upload_ids)
+                            .unwrap_or_default();
                         let filtered_raw: Vec<DriveChangeEntry> = raw_changes
                             .into_iter()
                             .filter(|ch| {
                                 if let Some(ref n) = ch.node {
-                                    !db.is_self_upload(&n.id, &n.md5_checksum).unwrap_or(false)
+                                    !BlockingReadDb::is_self_upload_match(
+                                        &self_uploads,
+                                        &n.id,
+                                        &n.md5_checksum,
+                                    )
                                 } else {
                                     true
                                 }
@@ -3700,11 +3704,16 @@ impl SyncCoordinator {
                             .collect();
                         let coalesced = Self::coalesce_raw_changes(filtered_raw);
                         let coalesced_len = coalesced.len();
+                        let coalesced_ids: Vec<&str> =
+                            coalesced.iter().map(|ch| ch.file_id.as_str()).collect();
+                        let mut old_snapshots = db.get_nodes_with_paths_batch(&coalesced_ids)?;
                         let mut staged_alive: Vec<StagedChange> = Vec::new();
                         let mut staged_deleted: Vec<StagedChange> = Vec::new();
                         for ch in coalesced {
-                            let old_node = db.get_node(&ch.file_id)?;
-                            let old_path = db.resolve_node_path(&ch.file_id)?;
+                            let (old_node, old_path) = match old_snapshots.remove(&ch.file_id) {
+                                Some((n, p)) => (Some(n), p),
+                                None => (None, None),
+                            };
                             let is_dir = ch
                                 .node
                                 .as_ref()
@@ -3784,11 +3793,13 @@ impl SyncCoordinator {
                 .iter()
                 .map(|sc| sc.entry.node.as_ref().map(|n| n.id.clone()))
                 .collect();
-            let initial_paths = {
-                let ov = overlay.clone();
+            let (mut overlay, initial_paths) = {
                 let ids = initial_node_ids.clone();
                 self.db
-                    .run_blocking(move |bdb| ov.resolve_node_paths_batch(&bdb, &ids))
+                    .run_blocking(move |bdb| {
+                        let paths = overlay.resolve_node_paths_batch_cached(&bdb, &ids)?;
+                        Ok((overlay, paths))
+                    })
                     .await?
             };
 
@@ -3806,23 +3817,24 @@ impl SyncCoordinator {
                     && hops < MAX_BACKFILL_HOPS_PER_NODE
                     && backfill_calls < MAX_BACKFILL_CALLS_PER_BATCH
                 {
-                    let ov = overlay.clone();
                     let drive_id_q = drive.drive_id.clone();
                     let cur_pid_q = cur_pid.clone();
                     let failed_q = failed_parent_ids.clone();
                     let remaining_hops = MAX_BACKFILL_HOPS_PER_NODE - hops;
-                    let (missing_pid, walked_hops) = self
+                    let (ov_back, missing_pid, walked_hops) = self
                         .db
                         .run_blocking(move |bdb| {
-                            ov.find_first_missing_ancestor(
+                            let (missing, walked) = overlay.find_first_missing_ancestor(
                                 &bdb,
                                 &drive_id_q,
                                 &cur_pid_q,
                                 remaining_hops,
                                 &failed_q,
-                            )
+                            )?;
+                            Ok((overlay, missing, walked))
                         })
                         .await?;
+                    overlay = ov_back;
                     hops += walked_hops;
                     let Some(fetch_pid) = missing_pid else {
                         break;
@@ -3835,7 +3847,7 @@ impl SyncCoordinator {
                     {
                         Ok(Some(parent_node)) => {
                             let next_pid = parent_node.parent_id.clone();
-                            overlay.upsert(parent_node);
+                            overlay.upsert_backfilled_ancestor(parent_node);
                             backfilled_ancestors += 1;
                             cur_pid = next_pid;
                             hops += 1;
@@ -3891,8 +3903,7 @@ impl SyncCoordinator {
                 }
                 let drive_id_owned = drive_id.to_string();
                 let base_token_owned = base_token.clone();
-                let ov = overlay.clone();
-                let (cas_ok, final_paths, deleted_subtree_counts) = self
+                let (ov_back, cas_ok, final_paths, deleted_subtree_counts) = self
                     .db
                     .run_blocking(move |bdb| {
                         let cur_token = bdb
@@ -3900,17 +3911,19 @@ impl SyncCoordinator {
                             .map(|d| d.start_page_token)
                             .unwrap_or_default();
                         if cur_token != base_token_owned {
-                            return Ok((false, Vec::new(), HashMap::new()));
+                            return Ok((overlay, false, Vec::new(), HashMap::new()));
                         }
-                        let final_paths = ov.resolve_node_paths_batch(&bdb, &initial_node_ids)?;
+                        let final_paths =
+                            overlay.resolve_node_paths_batch_cached(&bdb, &initial_node_ids)?;
                         let mut counts = HashMap::with_capacity(deleted_dir_ids_to_count.len());
                         for fid in deleted_dir_ids_to_count {
                             let c = bdb.count_subtree_files(&fid).unwrap_or(0);
                             counts.insert(fid, c);
                         }
-                        Ok((true, final_paths, counts))
+                        Ok((overlay, true, final_paths, counts))
                     })
                     .await?;
+                overlay = ov_back;
                 if !cas_ok {
                     (Vec::new(), 0usize, false)
                 } else {
@@ -4214,8 +4227,7 @@ impl SyncCoordinator {
                     let total_created: usize = all_reports.iter().map(|r| r.strm_created).sum();
                     let total_deleted: usize = all_reports.iter().map(|r| r.strm_deleted).sum();
                     let any_cb = all_reports.iter().any(|r| r.circuit_breaker_triggered);
-                    crate::workflow::dispatch_internal_event(
-                        self.clone(),
+                    self.emit_internal_event(
                         "drive_push_completed",
                         Some(drive_id.to_string()),
                         None,
@@ -4228,8 +4240,7 @@ impl SyncCoordinator {
                         }),
                     );
                     if any_cb {
-                        crate::workflow::dispatch_internal_event(
-                            self.clone(),
+                        self.emit_internal_event(
                             "circuit_breaker_triggered",
                             Some(drive_id.to_string()),
                             None,
@@ -6249,13 +6260,6 @@ impl SyncCoordinator {
                     }
                 }
 
-                struct PendingMetaUp {
-                    drive_id: String,
-                    parent_id: String,
-                    existing_file_id: Option<String>,
-                    file_name: String,
-                    src: PathBuf,
-                }
                 struct FullTreeReconcileOutcome {
                     was_cancelled: bool,
                     strm_created: usize,
@@ -6270,7 +6274,7 @@ impl SyncCoordinator {
                     expected_strm_paths: HashSet<PathBuf>,
                     expected_meta_paths: HashSet<PathBuf>,
                     pending_meta_dls: Vec<PendingMetaDl>,
-                    pending_meta_ups: Vec<PendingMetaUp>,
+                    pending_meta_ups: Vec<MetaUploadItem>,
                 }
 
                 let coord_bg = self.clone();
@@ -6300,7 +6304,7 @@ impl SyncCoordinator {
                     let mut local_errors: Vec<String> = Vec::new();
                     let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
                     let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
-                    let mut pending_meta_ups: Vec<PendingMetaUp> = Vec::new();
+                    let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
 
                     for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
                         if ctrl_bg.is_cancelled() {
@@ -6505,11 +6509,12 @@ impl SyncCoordinator {
                                     if dry_run {
                                         local_meta_uploaded += 1;
                                     } else {
-                                        pending_meta_ups.push(PendingMetaUp {
+                                        pending_meta_ups.push(MetaUploadItem {
                                             drive_id: node.drive_id.clone(),
                                             parent_id: node.parent_id.clone(),
                                             existing_file_id: Some(node.id.clone()),
                                             file_name: node.name.clone(),
+                                            rel_path: rel_path.clone(),
                                             src: dst_meta,
                                         });
                                     }
@@ -6594,65 +6599,36 @@ impl SyncCoordinator {
                             scoped_task.meta_upload_cap,
                             pending_meta_ups.len(),
                         );
-                        let sem = Arc::new(Semaphore::new(up_conc));
-                        let w_accts = Arc::new(w_accts);
-                        let mut handles = Vec::with_capacity(pending_meta_ups.len());
-                        for up in pending_meta_ups {
-                            let permit = sem.clone().acquire_owned().await?;
-                            if task_ctrl.wait_if_paused_or_cancelled().await {
-                                was_cancelled = true;
-                                drop(permit);
-                                break;
-                            }
-                            let hub = self.gdrive.clone();
-                            let db = self.db.clone();
-                            let accts = w_accts.clone();
-                            let pkey = w_pkey.clone();
-                            handles.push(tokio::spawn(async move {
-                                let _permit = permit;
-                                let bytes = match tokio::fs::read(&up.src).await {
-                                    Ok(b) => b,
-                                    Err(e) => return Err(e.to_string()),
-                                };
-                                match hub
-                                    .upload_metadata_file_pooled(
-                                        &accts,
-                                        &pkey,
-                                        w_strat,
-                                        w_cd,
-                                        &up.drive_id,
-                                        &up.parent_id,
-                                        up.existing_file_id.as_deref(),
-                                        &up.file_name,
-                                        &bytes,
-                                    )
-                                    .await
-                                {
-                                    Ok(up_node) => {
-                                        let id_for_rec = up_node.id.clone();
-                                        let md5_for_rec = up_node.md5_checksum.clone();
-                                        let _ = db
-                                            .run_blocking_write(move |db| {
-                                                db.record_self_upload(&id_for_rec, &md5_for_rec)
-                                            })
-                                            .await;
-                                        Ok(up_node)
-                                    }
-                                    Err(e) => Err(e.to_string()),
-                                }
-                            }));
+                        let write_pool = MetaWritePool {
+                            accounts: Arc::new(w_accts),
+                            pool_key: w_pkey,
+                            strategy: w_strat,
+                            cooldown_base_secs: w_cd,
+                        };
+                        let pipeline =
+                            MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+                        let up_outcome = pipeline
+                            .upload_batch(
+                                pending_meta_ups,
+                                &write_pool,
+                                MetaUploadOptions {
+                                    concurrency: up_conc,
+                                    use_resumable: false,
+                                    upsert_node_immediately: false,
+                                    control: Some(task_ctrl.clone()),
+                                },
+                            )
+                            .await;
+                        if up_outcome.was_cancelled {
+                            was_cancelled = true;
                         }
-                        let mut uploaded_nodes = Vec::new();
-                        for h in handles {
-                            if let Ok(res) = h.await {
-                                match res {
-                                    Ok(up_node) => {
-                                        stats.meta_uploaded += 1;
-                                        uploaded_nodes.push(up_node);
-                                    }
-                                    Err(e) => stats.errors.push(e),
-                                }
-                            }
+                        let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
+                        for (_rel, up_node) in up_outcome.uploaded_items {
+                            stats.meta_uploaded += 1;
+                            uploaded_nodes.push(up_node);
+                        }
+                        for (_rel, err) in up_outcome.errors {
+                            stats.errors.push(err);
                         }
                         if !uploaded_nodes.is_empty() {
                             let _commit_guard = if !task.drive_id.is_empty() && !drive_lock_held {
@@ -6860,13 +6836,7 @@ impl SyncCoordinator {
             downstream_events.extend(del_events);
         }
 
-        struct PendingLocalUpload {
-            lp: PathBuf,
-            rel_s: String,
-            parent_fid: String,
-            fname: String,
-        }
-        let mut pending_local_uploads: Vec<PendingLocalUpload> = Vec::new();
+        let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
         let mut local_metas_to_delete: Vec<(PathBuf, String)> = Vec::new();
 
         let existing_local_only_metas = if local_only_metas.is_empty() {
@@ -6916,11 +6886,13 @@ impl SyncCoordinator {
                                     .file_name()
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_default();
-                                pending_local_uploads.push(PendingLocalUpload {
-                                    lp,
-                                    rel_s,
-                                    parent_fid,
-                                    fname,
+                                pending_local_uploads.push(MetaUploadItem {
+                                    drive_id: drive.drive_id.clone(),
+                                    parent_id: parent_fid,
+                                    existing_file_id: None,
+                                    file_name: fname,
+                                    rel_path: rel_s,
+                                    src: lp,
                                 });
                             }
                         }
@@ -6968,68 +6940,36 @@ impl SyncCoordinator {
                         task.meta_upload_cap,
                         pending_local_uploads.len(),
                     );
-                    let sem = Arc::new(Semaphore::new(up_conc));
-                    let w_accts = Arc::new(w_accts);
-                    let mut handles = Vec::with_capacity(pending_local_uploads.len());
-                    for item in pending_local_uploads {
-                        let permit = sem.clone().acquire_owned().await?;
-                        if task_ctrl.wait_if_paused_or_cancelled().await {
-                            drop(permit);
-                            break;
+                    let write_pool = MetaWritePool {
+                        accounts: Arc::new(w_accts),
+                        pool_key: w_pkey,
+                        strategy: w_strat,
+                        cooldown_base_secs: w_cd,
+                    };
+                    let pipeline =
+                        MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+                    let up_outcome = pipeline
+                        .upload_batch(
+                            pending_local_uploads,
+                            &write_pool,
+                            MetaUploadOptions {
+                                concurrency: up_conc,
+                                use_resumable: false,
+                                upsert_node_immediately: false,
+                                control: Some(task_ctrl.clone()),
+                            },
+                        )
+                        .await;
+                    let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
+                    for (rel_s, uploaded_node) in up_outcome.uploaded_items {
+                        stats.meta_uploaded += 1;
+                        if stats.sample_actions.len() < 40 {
+                            stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
                         }
-                        let hub = self.gdrive.clone();
-                        let db = self.db.clone();
-                        let accts = w_accts.clone();
-                        let pkey = w_pkey.clone();
-                        let did = drive.drive_id.clone();
-                        handles.push(tokio::spawn(async move {
-                            let _permit = permit;
-                            let bytes = match tokio::fs::read(&item.lp).await {
-                                Ok(b) => b,
-                                Err(e) => return (item.rel_s, Err(e.to_string())),
-                            };
-                            match hub
-                                .upload_metadata_file_pooled(
-                                    &accts,
-                                    &pkey,
-                                    w_strat,
-                                    w_cd,
-                                    &did,
-                                    &item.parent_fid,
-                                    None,
-                                    &item.fname,
-                                    &bytes,
-                                )
-                                .await
-                            {
-                                Ok(uploaded_node) => {
-                                    let id_for_rec = uploaded_node.id.clone();
-                                    let md5_for_rec = uploaded_node.md5_checksum.clone();
-                                    let _ = db
-                                        .run_blocking_write(move |db| {
-                                            db.record_self_upload(&id_for_rec, &md5_for_rec)
-                                        })
-                                        .await;
-                                    (item.rel_s, Ok(uploaded_node))
-                                }
-                                Err(e) => (item.rel_s, Err(e.to_string())),
-                            }
-                        }));
+                        uploaded_nodes.push(uploaded_node);
                     }
-                    let mut uploaded_nodes = Vec::new();
-                    for h in handles {
-                        if let Ok((rel_s, res)) = h.await {
-                            match res {
-                                Ok(uploaded_node) => {
-                                    stats.meta_uploaded += 1;
-                                    if stats.sample_actions.len() < 40 {
-                                        stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
-                                    }
-                                    uploaded_nodes.push(uploaded_node);
-                                }
-                                Err(e) => stats.errors.push(e),
-                            }
-                        }
+                    for (_rel_s, err) in up_outcome.errors {
+                        stats.errors.push(err);
                     }
                     if !uploaded_nodes.is_empty() {
                         let _commit_guard = if !task.drive_id.is_empty() && !drive_lock_held {
@@ -7155,8 +7095,7 @@ impl SyncCoordinator {
                         stats.duration_ms
                     ),
                 );
-                crate::workflow::dispatch_internal_event(
-                    self.clone(),
+                self.emit_internal_event(
                     "task_completed",
                     if task.drive_id.is_empty() {
                         None
@@ -7173,8 +7112,7 @@ impl SyncCoordinator {
                     }),
                 );
                 if stats.circuit_breaker_triggered {
-                    crate::workflow::dispatch_internal_event(
-                        self.clone(),
+                    self.emit_internal_event(
                         "circuit_breaker_triggered",
                         if task.drive_id.is_empty() {
                             None
@@ -7230,61 +7168,6 @@ impl SyncCoordinator {
         Ok((stats, None))
     }
 
-    fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
-        let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-        parent.join(format!(".strmflow_meta_{}.tmp", Uuid::new_v4().simple()))
-    }
-
-    fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
-        match std::fs::rename(tmp_path, dst) {
-            Ok(()) => Ok(()),
-            Err(first_err) => {
-                #[cfg(windows)]
-                {
-                    if dst.exists() {
-                        let _ = std::fs::remove_file(dst);
-                        if std::fs::rename(tmp_path, dst).is_ok() {
-                            return Ok(());
-                        }
-                    }
-                }
-                Err(first_err)
-            }
-        }
-    }
-
-    fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
-        if let Some(p) = dst.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        let tmp_path = Self::unique_sibling_tmp_path(dst);
-        let res = (|| -> std::io::Result<()> {
-            std::fs::write(&tmp_path, bytes)?;
-            Self::replace_file_atomically(&tmp_path, dst)
-        })();
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-        }
-        res?;
-        Ok(())
-    }
-
-    fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
-        if let Some(p) = dst.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        let tmp_path = Self::unique_sibling_tmp_path(dst);
-        let res = (|| -> std::io::Result<()> {
-            std::fs::copy(src, &tmp_path)?;
-            Self::replace_file_atomically(&tmp_path, dst)
-        })();
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-        }
-        res?;
-        Ok(())
-    }
-
     /// Shared bounded concurrent SA-pooled metadata download runner used by both
     /// full sync and incremental sync (auto-adaptive streams, LocalMount limits,
     /// dynamic 429 concurrency backoff, optional job progress and cancellation).
@@ -7299,29 +7182,21 @@ impl SyncCoordinator {
         job_id: Option<&str>,
         task_ctrl: Option<&Arc<JobControl>>,
     ) -> MetaDownloadBatchOutcome {
-        let orig_len = pending_meta_dls.len();
-        let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
-        let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
-        let unique_dls: Vec<(usize, PendingMetaDl)> = pending_meta_dls
-            .into_iter()
-            .enumerate()
-            .filter(|(_, item)| seen_dsts.insert(item.dst.clone()))
-            .collect();
-        let dl_total = unique_dls.len();
-        let mut errors: Vec<String> = Vec::new();
-        let mut downloaded = 0usize;
-        let mut was_cancelled = false;
-
-        if dl_total == 0 {
+        if pending_meta_dls.is_empty() {
             return MetaDownloadBatchOutcome {
-                was_cancelled,
-                downloaded,
-                events,
-                errors,
+                was_cancelled: false,
+                downloaded: 0,
+                events: Vec::new(),
+                errors: Vec::new(),
             };
         }
 
-        let all_local_mount = unique_dls.iter().all(|(_, i)| i.use_local_mount);
+        let unique_count = pending_meta_dls
+            .iter()
+            .map(|i| &i.dst)
+            .collect::<HashSet<_>>()
+            .len();
+        let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
         let read_projects = crate::gdrive::count_distinct_projects(&read_pool.accounts);
         let is_auto_conc = num_threads == 0;
         let dl_conc = Self::resolve_meta_download_streams(
@@ -7330,159 +7205,99 @@ impl SyncCoordinator {
             read_projects,
             meta_download_cap,
             all_local_mount,
-            dl_total,
+            unique_count,
         );
         let mode_tag = if is_auto_conc { "自动" } else { "手动" };
+        let acct_n = read_pool.accounts.len();
         if let Some(jid) = job_id {
             self.update_job_progress(
                 jid,
                 format!(
                     "正在拉取元数据 0/{}（{} {} 流 · 载体 {} 号）",
-                    dl_total,
-                    mode_tag,
-                    dl_conc,
-                    read_pool.accounts.len()
+                    unique_count, mode_tag, dl_conc, acct_n
                 ),
                 0,
-                Some(dl_total),
+                Some(unique_count),
             );
         }
 
-        let limiter = AdaptiveSlotLimiter::new(dl_conc);
-        let default_ctrl = task_ctrl.is_none().then(JobControl::new);
-        let effective_ctrl: &JobControl = task_ctrl
-            .map(|c| c.as_ref())
-            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
-        let done_cnt = Arc::new(AtomicUsize::new(0));
-        let read_accts = read_pool.accounts.clone();
-        let read_strat = read_pool.strategy;
-        let read_cd = read_pool.cooldown_base_secs;
-        let mut handles = Vec::with_capacity(dl_total);
+        let items: Vec<MetaDownloadItem> = pending_meta_dls
+            .into_iter()
+            .map(|item| {
+                let dst_display = item.dst.to_string_lossy().to_string();
+                MetaDownloadItem {
+                    node: item.node,
+                    full_cp: item.full_cp,
+                    rel_path: item.rel_path,
+                    dst: item.dst,
+                    dst_display,
+                    local_mount_root: item.local_mount_root,
+                    use_local_mount: item.use_local_mount,
+                    is_overwrite: item.is_overwrite,
+                }
+            })
+            .collect();
 
-        for (idx, item) in unique_dls {
-            // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
-            let Some(slot_guard) = limiter.acquire(effective_ctrl).await else {
-                was_cancelled = true;
-                break;
-            };
-            let hub = self.gdrive.clone();
-            let accts = read_accts.clone();
-            let pkey = read_pool.pool_key.clone();
-            let did = drive_id.to_string();
-            let coord = self.clone();
-            let jid_opt = job_id.map(|s| s.to_string());
-            let dc = done_cnt.clone();
-            let ctrl_opt = task_ctrl.cloned();
-            let acct_n = accts.len();
-            let lim = limiter.clone();
+        let pipe_read_pool = MetaReadPool {
+            accounts: read_pool.accounts.clone(),
+            pool_key: read_pool.pool_key.clone(),
+            strategy: read_pool.strategy,
+            cooldown_base_secs: read_pool.cooldown_base_secs,
+        };
+        let coord_rl = self.clone();
+        let on_progress = job_id.map(|jid| {
+            let coord_p = self.clone();
+            let jid_owned = jid.to_string();
+            Arc::new(move |done: usize, total: usize, cur_c: usize| {
+                if done % 10 == 0 || done == total {
+                    coord_p.update_job_progress(
+                        &jid_owned,
+                        format!(
+                            "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
+                            done, total, mode_tag, cur_c, acct_n
+                        ),
+                        done,
+                        Some(total),
+                    );
+                }
+            }) as Arc<dyn Fn(usize, usize, usize) + Send + Sync>
+        });
 
-            handles.push(tokio::spawn(async move {
-                let _slot_guard = slot_guard;
-                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
-                    return None;
-                }
-                let res: Result<()> = async {
-                    if item.use_local_mount {
-                        let src = Self::join_rel(
-                            Path::new(&item.local_mount_root),
-                            &item.rel_path,
-                        )?;
-                        let dst = item.dst.clone();
-                        tokio::task::spawn_blocking(move || -> Result<()> {
-                            Self::atomic_copy_file(&src, &dst)
-                        })
-                        .await
-                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
-                    } else {
-                        let bytes = hub
-                            .download_file_bytes_pooled(
-                                &accts,
-                                &pkey,
-                                read_strat,
-                                read_cd,
-                                &did,
-                                &item.node.id,
-                            )
-                            .await?;
-                        let dst = item.dst.clone();
-                        tokio::task::spawn_blocking(move || -> Result<()> {
-                            Self::atomic_write_file(&dst, &bytes)
-                        })
-                        .await
-                        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
-                    }
-                    Ok(())
-                }
-                .await;
-                match &res {
-                    Ok(()) => {
-                        lim.record_success();
-                    }
-                    Err(e) => {
-                        if !item.use_local_mount
-                            && GoogleDriveHub::classify_error(&e.to_string())
-                                == PoolErrorKind::RateLimited
-                        {
-                            if let Some((prev, next)) = lim.record_rate_limit() {
-                                coord.emit_log(
-                                    "WARN",
-                                    "SyncMeta",
-                                    format!(
-                                        "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
-                                        prev, next
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-                let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
-                if let Some(ref jid) = jid_opt {
-                    if done % 10 == 0 || done == dl_total {
-                        let cur_c = lim.current_cap();
-                        coord.update_job_progress(
-                            jid,
+        let pipeline = MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+        let outcome = pipeline
+            .download_batch(
+                items,
+                &pipe_read_pool,
+                MetaDownloadOptions {
+                    drive_id: drive_id.to_string(),
+                    concurrency: dl_conc,
+                    control: task_ctrl.cloned(),
+                    stream_to_path: false,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+                        coord_rl.emit_log(
+                            "WARN",
+                            "SyncMeta",
                             format!(
-                                "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
-                                done, dl_total, mode_tag, cur_c, acct_n
+                                "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                prev, next
                             ),
-                            done,
-                            Some(dl_total),
                         );
-                    }
-                }
-                Some((idx, item, res))
-            }));
-        }
-
-        for h in handles {
-            if let Ok(Some((idx, item, res))) = h.await {
-                match res {
-                    Ok(()) => {
-                        downloaded += 1;
-                        events[idx] = Some(DownstreamChangeEvent {
-                            action: if item.is_overwrite {
-                                "update_meta".into()
-                            } else {
-                                "create".into()
-                            },
-                            media_kind: "metadata".into(),
-                            is_dir: false,
-                            cloud_rel_path: item.full_cp,
-                            local_path: item.dst.to_string_lossy().to_string(),
-                            file_size: item.node.size,
-                        });
-                    }
-                    Err(e) => errors.push(format!("{}: {}", item.rel_path, e)),
-                }
-            }
-        }
+                    })),
+                    on_progress,
+                },
+            )
+            .await;
 
         MetaDownloadBatchOutcome {
-            was_cancelled,
-            downloaded,
-            events,
-            errors,
+            was_cancelled: outcome.was_cancelled,
+            downloaded: outcome.downloaded,
+            events: outcome.events,
+            errors: outcome
+                .errors
+                .into_iter()
+                .map(|(rel, err)| format!("{}: {}", rel, err))
+                .collect(),
         }
     }
 
@@ -7922,7 +7737,7 @@ impl SyncCoordinator {
     }
 
     fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
-        safe_join_under_root(base, rel)
+        join_rel_path(base, rel)
     }
 
     fn format_human_bytes(bytes: i64) -> String {
@@ -16780,5 +16595,224 @@ mod tests {
 
         run_scenario(false).await;
         run_scenario(true).await;
+    }
+
+    #[test]
+    fn test_staged_overlay_secondary_index_surviving_sibling_parity() {
+        let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_idx_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("ov_idx.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "a1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "gd".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let bdb = db.blocking();
+        bdb.upsert_drive(&drive).unwrap();
+        let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        };
+        bdb.replace_drive_tree(
+            &drive,
+            &[
+                make_node("dir_a", "drv1", "DirA", true, false),
+                make_node("dir_b", "drv1", "DirB", true, false),
+                make_node("db_orig", "dir_a", "E01.mkv", false, false),
+            ],
+        )
+        .unwrap();
+
+        let mut overlay = StagedTreeOverlay::default();
+        // 1. Upsert a new sibling in dir_a with same name E01.mkv
+        overlay.upsert(make_node("ov_sib", "dir_a", "E01.mkv", false, false));
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E01.mkv", "db_orig")
+            .unwrap());
+        // Different drive/parent/name must not match
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv_other", "dir_a", "E01.mkv", "db_orig")
+            .unwrap());
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E01.mkv", "db_orig")
+            .unwrap());
+
+        // 2. Rename ov_sib -> E02.mkv: old (dir_a, E01.mkv) must no longer match via overlay
+        overlay.upsert(make_node("ov_sib", "dir_a", "E02.mkv", false, false));
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E01.mkv", "db_orig")
+            .unwrap());
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E02.mkv", "other")
+            .unwrap());
+
+        // 3. Move ov_sib to dir_b: old (dir_a, E02.mkv) removed, new (dir_b, E02.mkv) present
+        overlay.upsert(make_node("ov_sib", "dir_b", "E02.mkv", false, false));
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "E02.mkv", "other")
+            .unwrap());
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+
+        // 4. Mark ov_sib as trashed via upsert: must no longer count as surviving sibling
+        overlay.upsert(make_node("ov_sib", "dir_b", "E02.mkv", false, true));
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+
+        // 5. Upsert alive again, then mark_deleted_file
+        overlay.upsert(make_node("ov_sib", "dir_b", "E02.mkv", false, false));
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+        overlay.mark_deleted_file("ov_sib".into());
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_b", "E02.mkv", "other")
+            .unwrap());
+
+        // 6. Directory upsert + mark_deleted_dir
+        overlay.upsert(make_node("sub_dir", "dir_a", "Season 1", true, false));
+        assert!(overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "Season 1", "other_dir")
+            .unwrap());
+        overlay.mark_deleted_dir("sub_dir".into());
+        assert!(!overlay
+            .find_surviving_sibling(&bdb, "drv1", "dir_a", "Season 1", "other_dir")
+            .unwrap());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
+        let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_memo_{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let db = Database::open(&tmp_dir.join("ov_memo.db")).unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv1".into(),
+            account_id: "a1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "gd".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let bdb = db.blocking();
+        bdb.upsert_drive(&drive).unwrap();
+        let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        bdb.replace_drive_tree(&drive, &[make_node("dir_a", "drv1", "DirA", true)])
+            .unwrap();
+
+        let mut overlay = StagedTreeOverlay::default();
+        overlay.upsert(make_node("file_1", "dir_a", "file1.mkv", false));
+        overlay.upsert(make_node("file_orphan", "dir_missing", "orphan.mkv", false));
+
+        let ids = vec![
+            Some("file_1".to_string()),
+            Some("file_orphan".to_string()),
+            None,
+        ];
+        let initial = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
+        assert_eq!(
+            initial,
+            vec![Some("/gd/DirA/file1.mkv".to_string()), None, None]
+        );
+        assert_eq!(
+            overlay.resolved_paths.get("file_1"),
+            Some(&Some("/gd/DirA/file1.mkv".to_string()))
+        );
+        assert_eq!(overlay.resolved_paths.get("file_orphan"), Some(&None));
+
+        // Backfill missing ancestor: preserves Some entries while clearing None orphan entries
+        overlay.upsert_backfilled_ancestor(make_node("dir_missing", "drv1", "MissingDir", true));
+        assert_eq!(
+            overlay.resolved_paths.get("file_1"),
+            Some(&Some("/gd/DirA/file1.mkv".to_string())),
+            "already-resolved Some paths must stay cached across backfill"
+        );
+        assert!(
+            !overlay.resolved_paths.contains_key("file_orphan"),
+            "previously unresolved None orphan entries must be invalidated on backfill"
+        );
+
+        let after_backfill = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
+        assert_eq!(
+            after_backfill,
+            vec![
+                Some("/gd/DirA/file1.mkv".to_string()),
+                Some("/gd/MissingDir/orphan.mkv".to_string()),
+                None
+            ]
+        );
+
+        // Deleting dir_a invalidates file_1 while preserving file_orphan
+        overlay.mark_deleted_dir("dir_a".into());
+        let after_delete = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
+        assert_eq!(
+            after_delete,
+            vec![None, Some("/gd/MissingDir/orphan.mkv".to_string()), None]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -1,0 +1,222 @@
+import { useEffect, useMemo, useReducer } from 'react';
+import type {
+  FmBatchRenamePreviewRow,
+  FmBatchRenameRule,
+  FmEntry,
+} from '../../../types';
+import { api } from '../../../api';
+import { getErrorMessage } from '../../../utils/error';
+
+export type BatchRenameMode = 'replace' | 'episode' | 'affix' | 'sequence';
+
+export interface BatchRenameRuleState {
+  mode: BatchRenameMode;
+  find: string;
+  replace: string;
+  useRegex: boolean;
+  caseSensitive: boolean;
+  includeExt: boolean;
+  prefix: string;
+  suffix: string;
+  trimStart: number;
+  trimEnd: number;
+  title: string;
+  season: string;
+  epOffset: number;
+  epPad: number;
+  keepTags: boolean;
+  episodeTpl: string;
+  startNum: number;
+  step: number;
+  seqTpl: string;
+}
+
+interface BatchRenameState {
+  rule: BatchRenameRuleState;
+  rows: FmBatchRenamePreviewRow[];
+  loading: boolean;
+  previewErr: string;
+  executing: boolean;
+}
+
+type SetRuleFieldAction = {
+  [K in keyof BatchRenameRuleState]: {
+    type: 'SET_RULE_FIELD';
+    field: K;
+    value: BatchRenameRuleState[K];
+  };
+}[keyof BatchRenameRuleState];
+
+type BatchRenameAction =
+  | SetRuleFieldAction
+  | { type: 'PREVIEW_START' }
+  | { type: 'PREVIEW_SUCCESS'; rows: FmBatchRenamePreviewRow[] }
+  | { type: 'PREVIEW_ERROR'; error: string }
+  | { type: 'EXECUTE_START' }
+  | { type: 'EXECUTE_END' };
+
+const initialBatchRenameState: BatchRenameState = {
+  rule: {
+    mode: 'episode',
+    find: '',
+    replace: '',
+    useRegex: false,
+    caseSensitive: false,
+    includeExt: false,
+    prefix: '',
+    suffix: '',
+    trimStart: 0,
+    trimEnd: 0,
+    title: '',
+    season: '1',
+    epOffset: 0,
+    epPad: 2,
+    keepTags: true,
+    episodeTpl: '{title} S{season}E{ep}{tags}{ext}',
+    startNum: 1,
+    step: 1,
+    seqTpl: '{title} {num}{ext}',
+  },
+  rows: [],
+  loading: false,
+  previewErr: '',
+  executing: false,
+};
+
+function batchRenameReducer(state: BatchRenameState, action: BatchRenameAction): BatchRenameState {
+  switch (action.type) {
+    case 'SET_RULE_FIELD':
+      return {
+        ...state,
+        rule: {
+          ...state.rule,
+          [action.field]: action.value,
+        },
+      };
+    case 'PREVIEW_START':
+      return { ...state, loading: true, previewErr: '' };
+    case 'PREVIEW_SUCCESS':
+      return { ...state, rows: action.rows, loading: false };
+    case 'PREVIEW_ERROR':
+      return { ...state, previewErr: action.error, loading: false };
+    case 'EXECUTE_START':
+      return { ...state, executing: true };
+    case 'EXECUTE_END':
+      return { ...state, executing: false };
+  }
+}
+
+export function useBatchRename({
+  medium,
+  driveId,
+  items,
+  onClose,
+  onDone,
+  notify,
+}: {
+  medium: string;
+  driveId: string;
+  items: FmEntry[];
+  onClose: () => void;
+  onDone: () => void;
+  notify: (type: 'success' | 'error' | 'info', text: string) => void;
+}) {
+  const [state, dispatch] = useReducer(batchRenameReducer, initialBatchRenameState);
+  const { rule: ruleState, rows, loading, previewErr, executing } = state;
+
+  const setRuleField = <K extends keyof BatchRenameRuleState>(
+    field: K,
+    value: BatchRenameRuleState[K]
+  ) => {
+    dispatch({ type: 'SET_RULE_FIELD', field, value } as SetRuleFieldAction);
+  };
+
+  const rule: FmBatchRenameRule = useMemo(
+    () => ({
+      mode: ruleState.mode,
+      find: ruleState.find,
+      replace: ruleState.replace,
+      use_regex: ruleState.useRegex,
+      case_sensitive: ruleState.caseSensitive,
+      include_ext: ruleState.includeExt,
+      prefix: ruleState.prefix,
+      suffix: ruleState.suffix,
+      trim_start: Number(ruleState.trimStart) || 0,
+      trim_end: Number(ruleState.trimEnd) || 0,
+      title: ruleState.title,
+      season: ruleState.season.trim() ? Number(ruleState.season) : null,
+      ep_offset: Number(ruleState.epOffset) || 0,
+      ep_pad: Number(ruleState.epPad) || 2,
+      keep_tags: ruleState.keepTags,
+      start_num: Number(ruleState.startNum) || 1,
+      step: Math.max(1, Number(ruleState.step) || 1),
+      template: ruleState.mode === 'episode' ? ruleState.episodeTpl : ruleState.seqTpl,
+    }),
+    [ruleState]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      dispatch({ type: 'PREVIEW_START' });
+      try {
+        const res = await api.fmBatchRenamePreview({
+          medium,
+          drive_id: driveId,
+          items: items.map((it) => ({
+            id: it.id,
+            name: it.name,
+            is_dir: it.is_dir,
+            parent_id: it.parent_id,
+          })),
+          rule,
+        });
+        if (!cancelled) dispatch({ type: 'PREVIEW_SUCCESS', rows: res });
+      } catch (e: unknown) {
+        if (!cancelled) dispatch({ type: 'PREVIEW_ERROR', error: getErrorMessage(e, '预览失败') });
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [medium, driveId, items, rule]);
+
+  const conflictCount = rows.filter((r) => Boolean(r.conflict)).length;
+  const changedCount = rows.filter((r) => r.changed).length;
+
+  const handleExecute = async () => {
+    if (conflictCount > 0 || changedCount === 0) return;
+    dispatch({ type: 'EXECUTE_START' });
+    try {
+      const res = await api.fmBatchRenameExecute({
+        medium,
+        drive_id: driveId,
+        items: rows,
+      });
+      if (res.failed > 0) {
+        notify('error', `重命名完成：成功 ${res.succeeded}，失败 ${res.failed}（${res.errors[0] || ''}）`);
+      } else {
+        notify('success', `已批量重命名 ${res.succeeded} 个项目`);
+      }
+      onDone();
+      onClose();
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '批量重命名失败'));
+    } finally {
+      dispatch({ type: 'EXECUTE_END' });
+    }
+  };
+
+  return {
+    ruleState,
+    rows,
+    loading,
+    previewErr,
+    executing,
+    conflictCount,
+    changedCount,
+    setRuleField,
+    handleExecute,
+  };
+}

@@ -4,7 +4,12 @@ use crate::integrations::RcloneRefreshHint;
 use crate::metadata::{
     compute_file_md5, evaluate_alive_metadata, is_stream_tech_cache, AliveMetaDecision,
 };
+use crate::metadata_transfer::{
+    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetaUploadOptions,
+    MetaWritePool, MetadataTransferPipeline,
+};
 use crate::models::*;
+use crate::path_utils::join_rel_path;
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use axum::body::{Body, Bytes};
@@ -4282,10 +4287,6 @@ pub async fn open_raw_stream(
     Ok((Body::from_stream(bounded), guess_ct(&node.name)))
 }
 
-fn join_rel_path(base: &Path, rel: &str) -> Result<PathBuf> {
-    safe_join_under_root(base, rel)
-}
-
 fn apply_sync_overrides(task: &mut SyncTask, req: &FmSyncSelectedReq) {
     if let Some(ref v) = req.local_mount_root {
         if !v.trim().is_empty() {
@@ -4555,22 +4556,6 @@ pub async fn sync_selected_from_cloud(
         })
         .await?;
 
-    struct FmPendingDl {
-        node: CloudNode,
-        full_cp: String,
-        rel: String,
-        dst: PathBuf,
-        dst_display: String,
-        is_overwrite: bool,
-        use_local_mount: bool,
-        local_mount_root: String,
-    }
-    struct FmPendingUp {
-        node: CloudNode,
-        rel: String,
-        dst: PathBuf,
-    }
-
     let coord_scan = coord.clone();
     let allowed_roots_scan = Arc::clone(&allowed_roots);
     let out_root_scan = out_root.clone();
@@ -4593,8 +4578,8 @@ pub async fn sync_selected_from_cloud(
                 errors: Vec::new(),
             };
             let mut events = Vec::new();
-            let mut pending_dls: Vec<FmPendingDl> = Vec::new();
-            let mut pending_ups: Vec<FmPendingUp> = Vec::new();
+            let mut pending_dls: Vec<MetaDownloadItem> = Vec::new();
+            let mut pending_ups: Vec<MetaUploadItem> = Vec::new();
 
             for (node, full_cp) in candidates {
                 let rel = SyncCoordinator::strip_monitor_scope(&full_cp, &monitor_prefix)
@@ -4773,10 +4758,10 @@ pub async fn sync_selected_from_cloud(
                             let use_local_mount = base_task_scan.meta_download_source
                                 == MetaDownloadSource::LocalMount
                                 && !base_task_scan.local_mount_root.trim().is_empty();
-                            pending_dls.push(FmPendingDl {
+                            pending_dls.push(MetaDownloadItem {
                                 node,
                                 full_cp,
-                                rel,
+                                rel_path: rel,
                                 dst,
                                 dst_display,
                                 is_overwrite,
@@ -4793,7 +4778,14 @@ pub async fn sync_selected_from_cloud(
                                 }
                                 continue;
                             }
-                            pending_ups.push(FmPendingUp { node, rel, dst });
+                            pending_ups.push(MetaUploadItem {
+                                drive_id: node.drive_id,
+                                parent_id: node.parent_id,
+                                existing_file_id: Some(node.id),
+                                file_name: node.name,
+                                rel_path: rel,
+                                src: dst,
+                            });
                         }
                         AliveMetaDecision::NoOp
                         | AliveMetaDecision::UploadNewToCloud
@@ -4808,7 +4800,9 @@ pub async fn sync_selected_from_cloud(
         .await
         .map_err(|e| anyhow!("同步扫描与 STRM 写入任务异常: {}", e))??;
 
-    // Concurrent SA-pooled metadata downloads for selected items
+    let transfer_pipeline = MetadataTransferPipeline::new(coord.gdrive.clone(), coord.db.clone());
+
+    // Concurrent SA-pooled metadata downloads for selected items (with dynamic 429 concurrency backoff)
     if !req.dry_run && !pending_dls.is_empty() {
         let (read_accts, read_pkey, read_strat, _pc, read_cd) =
             coord.resolve_drive_read_pool(&drive, &acc).await;
@@ -4831,90 +4825,61 @@ pub async fn sync_selected_from_cloud(
                     pending_dls.len(),
                 )
             });
-        let eff_conc = desired_conc.max(1).min(pending_dls.len());
-        let sem = Arc::new(Semaphore::new(eff_conc));
-        let read_accts = Arc::new(read_accts);
-        let mut handles = Vec::with_capacity(pending_dls.len());
-
-        for item in pending_dls {
-            let permit = sem.clone().acquire_owned().await?;
-            let coord_c = coord.clone();
-            let roots_c = Arc::clone(&allowed_roots);
-            let hub = coord.gdrive.clone();
-            let accts = read_accts.clone();
-            let pkey = read_pkey.clone();
-            let did = drive.drive_id.clone();
-            handles.push(tokio::spawn(async move {
-                let _permit = permit;
-                let res: Result<()> = async {
-                    if item.use_local_mount {
-                        let raw_src = join_rel_path(Path::new(&item.local_mount_root), &item.rel)?;
-                        let dst = item.dst.clone();
-                        tokio::task::spawn_blocking(move || -> Result<()> {
-                            let src = resolve_allowed_existing_path_with_roots(
-                                &coord_c,
-                                &raw_src.to_string_lossy(),
-                                &roots_c,
-                            )?;
-                            if let Some(parent) = dst.parent() {
-                                std::fs::create_dir_all(parent)?;
-                            }
-                            std::fs::copy(&src, &dst)?;
-                            Ok(())
-                        })
-                        .await
-                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
-                    } else {
-                        hub.download_file_to_path_pooled(
-                            &accts,
-                            &pkey,
-                            read_strat,
-                            read_cd,
-                            &did,
-                            &item.node.id,
-                            &item.dst,
+        let read_pool = MetaReadPool {
+            accounts: Arc::new(read_accts),
+            pool_key: read_pkey,
+            strategy: read_strat,
+            cooldown_base_secs: read_cd,
+        };
+        let coord_rl = coord.clone();
+        let coord_lm = coord.clone();
+        let roots_lm = Arc::clone(&allowed_roots);
+        let dl_outcome = transfer_pipeline
+            .download_batch(
+                pending_dls,
+                &read_pool,
+                MetaDownloadOptions {
+                    drive_id: drive.drive_id.clone(),
+                    concurrency: desired_conc,
+                    control: None,
+                    stream_to_path: true,
+                    local_mount_resolver: Some(Arc::new(move |raw_src: &Path| {
+                        resolve_allowed_existing_path_with_roots(
+                            &coord_lm,
+                            &raw_src.to_string_lossy(),
+                            &roots_lm,
                         )
-                        .await?;
-                    }
-                    Ok(())
-                }
-                .await;
-                (item, res)
-            }));
-        }
+                    })),
+                    on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+                        coord_rl.emit_log(
+                            "WARN",
+                            "FileManager",
+                            format!(
+                                "文件管理元数据并发拉取检测到连续 429 限流，自动降速：{} → {} 并发",
+                                prev, next
+                            ),
+                        );
+                    })),
+                    on_progress: None,
+                },
+            )
+            .await;
 
-        for h in handles {
-            if let Ok((item, write_res)) = h.await {
-                match write_res {
-                    Ok(()) => {
-                        out.meta_downloaded += 1;
-                        out.succeeded += 1;
-                        if out.messages.len() < 150 {
-                            out.messages.push(format!(
-                                "[{}元数据] {}",
-                                if item.is_overwrite { "~" } else { "+" },
-                                item.dst_display
-                            ));
-                        }
-                        events.push(DownstreamChangeEvent {
-                            action: if item.is_overwrite {
-                                "update_meta".into()
-                            } else {
-                                "create".into()
-                            },
-                            media_kind: "metadata".into(),
-                            is_dir: false,
-                            cloud_rel_path: item.full_cp,
-                            local_path: item.dst.to_string_lossy().to_string(),
-                            file_size: item.node.size,
-                        });
-                    }
-                    Err(e) => {
-                        out.failed += 1;
-                        out.errors.push(format!("元数据 {}: {}", item.rel, e));
-                    }
-                }
+        out.meta_downloaded += dl_outcome.downloaded;
+        out.succeeded += dl_outcome.downloaded;
+        for (_, item) in dl_outcome.succeeded_items {
+            if out.messages.len() < 150 {
+                out.messages.push(format!(
+                    "[{}元数据] {}",
+                    if item.is_overwrite { "~" } else { "+" },
+                    item.dst_display
+                ));
             }
+        }
+        events.extend(dl_outcome.events.into_iter().flatten());
+        for (rel, err) in dl_outcome.errors {
+            out.failed += 1;
+            out.errors.push(format!("元数据 {}: {}", rel, err));
         }
     }
 
@@ -4928,7 +4893,7 @@ pub async fn sync_selected_from_cloud(
                 out.failed += 1;
                 out.errors.push(format!(
                     "回传 {}: 无可用可写账号（请检查只读锁或共享盘写权限）",
-                    item.rel
+                    item.rel_path
                 ));
             }
         } else {
@@ -4938,64 +4903,34 @@ pub async fn sync_selected_from_cloud(
                 base_task.meta_upload_cap,
                 pending_ups.len(),
             );
-            let sem = Arc::new(Semaphore::new(up_conc));
-            let w_accts = Arc::new(w_accts);
-            let mut handles = Vec::with_capacity(pending_ups.len());
-            for item in pending_ups {
-                let permit = sem.clone().acquire_owned().await?;
-                let hub = coord.gdrive.clone();
-                let db = coord.db.clone();
-                let accts = w_accts.clone();
-                let pkey = w_pkey.clone();
-                handles.push(tokio::spawn(async move {
-                    let _permit = permit;
-                    match hub
-                        .upload_file_resumable_pooled(
-                            &accts,
-                            &pkey,
-                            w_strat,
-                            w_cd,
-                            &item.node.drive_id,
-                            &item.node.parent_id,
-                            Some(&item.node.id),
-                            &item.node.name,
-                            &item.dst,
-                        )
-                        .await
-                    {
-                        Ok(updated) => {
-                            let _ = db
-                                .run_blocking_write(move |db| {
-                                    let _ = db.record_self_upload(
-                                        &updated.id,
-                                        &updated.md5_checksum,
-                                    );
-                                    let _ = db.upsert_node(&updated);
-                                    Ok(())
-                                })
-                                .await;
-                            (item.rel, Ok(()))
-                        }
-                        Err(e) => (item.rel, Err(format!("回传: {}", e))),
-                    }
-                }));
-            }
-            for h in handles {
-                if let Ok((rel, res)) = h.await {
-                    match res {
-                        Ok(()) => {
-                            out.meta_uploaded += 1;
-                            out.succeeded += 1;
-                            if out.messages.len() < 150 {
-                                out.messages.push(format!("[↑回传元数据] {}", rel));
-                            }
-                        }
-                        Err(e) => {
-                            out.failed += 1;
-                            out.errors.push(format!("{} {}", rel, e));
-                        }
-                    }
+            let write_pool = MetaWritePool {
+                accounts: Arc::new(w_accts),
+                pool_key: w_pkey,
+                strategy: w_strat,
+                cooldown_base_secs: w_cd,
+            };
+            let up_outcome = transfer_pipeline
+                .upload_batch(
+                    pending_ups,
+                    &write_pool,
+                    MetaUploadOptions {
+                        concurrency: up_conc,
+                        use_resumable: true,
+                        upsert_node_immediately: true,
+                        control: None,
+                    },
+                )
+                .await;
+            for (rel, _node) in up_outcome.uploaded_items {
+                out.meta_uploaded += 1;
+                out.succeeded += 1;
+                if out.messages.len() < 150 {
+                    out.messages.push(format!("[↑回传元数据] {}", rel));
                 }
+            }
+            for (rel, err) in up_outcome.errors {
+                out.failed += 1;
+                out.errors.push(format!("{} 回传: {}", rel, err));
             }
         }
     }
