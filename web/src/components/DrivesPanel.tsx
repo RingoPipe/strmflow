@@ -33,7 +33,7 @@ import type {
   TaskFolderMapping,
 } from '../types';
 import { api } from '../api';
-import { formatNodeScale } from './AccountPoolTab';
+import { formatNodeScale } from '../utils/formatters';
 import {
   autoCloudWriteStreams,
   formatPerAccountLoad,

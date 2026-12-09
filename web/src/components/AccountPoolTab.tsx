@@ -35,6 +35,7 @@ import type {
   SaProvisionRunReport,
 } from '../types';
 import { api } from '../api';
+import { formatNodeScale } from '../utils/formatters';
 import { InvalidAccountAuditModal } from './AccountMaintenanceModals';
 import { CopySaEmailsBox } from './SaAutoProvisionTab';
 import {
@@ -125,12 +126,7 @@ export const POOL_SCALE_PRESETS: PoolScalePreset[] = [
   },
 ];
 
-export function formatNodeScale(nodes: number): string {
-  if (nodes >= 10_000) {
-    return `${(nodes / 10_000).toFixed(1)} 万`;
-  }
-  return nodes.toLocaleString();
-}
+export { formatNodeScale };
 
 export function recommendPoolSizing(nodes: number): {
   preset: PoolScalePreset;

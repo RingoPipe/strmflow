@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Database,
@@ -39,17 +39,7 @@ import type {
   SyncTask,
 } from './types';
 import { api, getStoredToken, setStoredToken } from './api';
-import { DashboardPanel } from './components/DashboardPanel';
-import { OAuthStudioPanel } from './components/OAuthStudioPanel';
-import { DrivesPanel } from './components/DrivesPanel';
-import { FileManagerPanel } from './components/FileManagerPanel';
-import { TasksPanel, createEmptyTask } from './components/TasksPanel';
-import { WorkflowsPanel } from './components/WorkflowsPanel';
-import { StoragePanel } from './components/StoragePanel';
-import { EmbyPluginPanel } from './components/EmbyPluginPanel';
-import { NotifyPipelinesPanel } from './components/NotifyPipelinesPanel';
-import { LogsCenterPanel } from './components/LogsCenterPanel';
-import { SystemSettingsPanel } from './components/SystemSettingsPanel';
+import { createEmptyTask } from './utils/taskHelpers';
 import {
   Modal,
   StatusDot,
@@ -58,6 +48,40 @@ import {
   btnSecondaryCls,
   inputCls,
 } from './components/UiPrimitives';
+
+const DashboardPanel = lazy(() =>
+  import('./components/DashboardPanel').then((m) => ({ default: m.DashboardPanel }))
+);
+const OAuthStudioPanel = lazy(() =>
+  import('./components/OAuthStudioPanel').then((m) => ({ default: m.OAuthStudioPanel }))
+);
+const DrivesPanel = lazy(() =>
+  import('./components/DrivesPanel').then((m) => ({ default: m.DrivesPanel }))
+);
+const FileManagerPanel = lazy(() =>
+  import('./components/FileManagerPanel').then((m) => ({ default: m.FileManagerPanel }))
+);
+const TasksPanel = lazy(() =>
+  import('./components/TasksPanel').then((m) => ({ default: m.TasksPanel }))
+);
+const WorkflowsPanel = lazy(() =>
+  import('./components/WorkflowsPanel').then((m) => ({ default: m.WorkflowsPanel }))
+);
+const StoragePanel = lazy(() =>
+  import('./components/StoragePanel').then((m) => ({ default: m.StoragePanel }))
+);
+const EmbyPluginPanel = lazy(() =>
+  import('./components/EmbyPluginPanel').then((m) => ({ default: m.EmbyPluginPanel }))
+);
+const NotifyPipelinesPanel = lazy(() =>
+  import('./components/NotifyPipelinesPanel').then((m) => ({ default: m.NotifyPipelinesPanel }))
+);
+const LogsCenterPanel = lazy(() =>
+  import('./components/LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
+);
+const SystemSettingsPanel = lazy(() =>
+  import('./components/SystemSettingsPanel').then((m) => ({ default: m.SystemSettingsPanel }))
+);
 
 interface ToastMsg {
   id: number;
@@ -633,7 +657,14 @@ export function App() {
           {!config ? (
             <div className="py-20 text-center text-sm text-slate-400">加载中...</div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="py-20 flex items-center justify-center gap-2 text-sm text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>加载模块中...</span>
+                </div>
+              }
+            >
               {activeTab === 'dashboard' && (
                 <DashboardPanel
                   overview={overview}
@@ -764,7 +795,7 @@ export function App() {
                   notify={notify}
                 />
               )}
-            </>
+            </Suspense>
           )}
           </div>
         </main>
