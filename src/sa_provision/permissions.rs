@@ -19,11 +19,17 @@ impl SyncCoordinator {
         drive_ids: &[String],
         candidate_emails: &[String],
     ) -> Result<Vec<DriveAdminCheckItem>> {
-        let acc = self
+        let admin_id_owned = admin_account_id.trim().to_string();
+        let (acc, all_drives) = self
             .db
-            .get_account(admin_account_id.trim())?
-            .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
-        let all_drives = self.db.list_drives()?;
+            .run_blocking(move |db| {
+                let acc = db
+                    .get_account(&admin_id_owned)?
+                    .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
+                let all_drives = db.list_drives()?;
+                Ok((acc, all_drives))
+            })
+            .await?;
         let targets: Vec<DriveRecord> = if drive_ids.is_empty() {
             all_drives
                 .into_iter()
@@ -195,7 +201,7 @@ impl SyncCoordinator {
                 handles.push(tokio::spawn(async move {
                     let _p = permit;
                     let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
-                    let _ = db.upsert_account_drive_role(&role);
+                    let _ = db.upsert_account_drive_role(&role).await;
                 }));
             }
         }
@@ -213,18 +219,19 @@ impl SyncCoordinator {
     ) -> Result<SaProvisionRevokeReport> {
         let admin_acc = self
             .db
-            .get_account(req.drive_admin_account_id.trim())?
+            .get_account(req.drive_admin_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("请选择共享盘管理员账号"))?;
         if req.drive_ids.is_empty() {
             bail!("请至少选择 1 个目标共享盘");
         }
 
-        let (target_emails, target_sa_accounts) = self.resolve_revoke_targets(req)?;
+        let (target_emails, target_sa_accounts) = self.resolve_revoke_targets(req).await?;
         if target_emails.is_empty() {
             bail!("未找到任何待收回的 SA 邮箱或群组邮箱");
         }
 
-        let all_drives = self.db.list_drives()?;
+        let all_drives = self.db.list_drives().await?;
         let target_drives: Vec<DriveRecord> = req
             .drive_ids
             .iter()
@@ -278,36 +285,43 @@ impl SyncCoordinator {
         Ok(report)
     }
 
-    fn resolve_revoke_targets(
+    async fn resolve_revoke_targets(
         &self,
         req: &SaProvisionRevokeReq,
     ) -> Result<(HashSet<String>, Vec<GoogleAccount>)> {
-        let mut target_emails: HashSet<String> = HashSet::new();
-        let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
-        if !req.group_email.trim().is_empty() {
-            target_emails.insert(req.group_email.trim().to_lowercase());
-        }
+        let group_email = req.group_email.trim().to_lowercase();
+        let pool_id = req.pool_id.trim().to_string();
+        let initial_acc_ids = req.account_ids.clone();
+        self.db
+            .run_blocking(move |db| {
+                let mut target_emails: HashSet<String> = HashSet::new();
+                let mut target_sa_accounts: Vec<GoogleAccount> = Vec::new();
+                if !group_email.is_empty() {
+                    target_emails.insert(group_email);
+                }
 
-        let mut acc_ids: Vec<String> = req.account_ids.clone();
-        if !req.pool_id.trim().is_empty() {
-            if let Some(pool) = self.db.get_pool(req.pool_id.trim())? {
-                for aid in pool.account_ids {
-                    if !acc_ids.contains(&aid) {
-                        acc_ids.push(aid);
+                let mut acc_ids: Vec<String> = initial_acc_ids;
+                if !pool_id.is_empty() {
+                    if let Some(pool) = db.get_pool(&pool_id)? {
+                        for aid in pool.account_ids {
+                            if !acc_ids.contains(&aid) {
+                                acc_ids.push(aid);
+                            }
+                        }
                     }
                 }
-            }
-        }
-        for aid in &acc_ids {
-            if let Some(acc) = self.db.get_account(aid.trim())? {
-                // Safety guard: strictly match Service Accounts from pools/ids, never personal Gmail owners
-                if acc.is_service_account() && !acc.email.trim().is_empty() {
-                    target_emails.insert(acc.email.trim().to_lowercase());
-                    target_sa_accounts.push(acc);
+                for aid in &acc_ids {
+                    if let Some(acc) = db.get_account(aid.trim())? {
+                        // Safety guard: strictly match Service Accounts from pools/ids, never personal Gmail owners
+                        if acc.is_service_account() && !acc.email.trim().is_empty() {
+                            target_emails.insert(acc.email.trim().to_lowercase());
+                            target_sa_accounts.push(acc);
+                        }
+                    }
                 }
-            }
-        }
-        Ok((target_emails, target_sa_accounts))
+                Ok((target_emails, target_sa_accounts))
+            })
+            .await
     }
 
     async fn revoke_permissions_on_drive(

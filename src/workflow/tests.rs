@@ -75,7 +75,7 @@ async fn test_dag_conditional_branching_and_parallel_merge() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     let rec = execute_workflow(
         &coord,
@@ -164,7 +164,7 @@ async fn test_workflow_http_request_blocks_ssrf_and_sanitizes_upstream_errors() 
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     // 1. Strict policy rejects loopback before connecting
     let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
@@ -229,7 +229,7 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
         last_run_at: None,
         last_status: String::new(),
     };
-    db.upsert_workflow(&wf).unwrap();
+    db.upsert_workflow(&wf).await.unwrap();
 
     // 1. While the workflow is already marked running, dispatch_internal_event must skip it.
     assert!(coord.try_mark_workflow_running(&wf.id));
@@ -258,7 +258,7 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
     // Ensure the detached dispatch_internal_event task had a chance to run and did not record a run.
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(
-        db.list_workflow_runs(&wf.id, 10).unwrap().is_empty(),
+        db.list_workflow_runs(&wf.id, 10).await.unwrap().is_empty(),
         "duplicate dispatch_internal_event while workflow is running must be skipped"
     );
 
@@ -291,7 +291,7 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
     .await
     .expect("workflow dispatched via dispatch_internal_event must complete");
 
-    let runs = db.list_workflow_runs(&wf.id, 10).unwrap();
+    let runs = db.list_workflow_runs(&wf.id, 10).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, "success");
 

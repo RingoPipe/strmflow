@@ -145,7 +145,7 @@ async fn test_action_task_sync_validation_and_local_sync() {
         "last_status": ""
     }))
     .unwrap();
-    coord.db.upsert_task(&task).unwrap();
+    coord.db.upsert_task(&task).await.unwrap();
 
     let r3 = execute_single_node(
         coord.clone(),

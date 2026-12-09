@@ -1,4 +1,4 @@
-use crate::db::Database;
+use crate::db::{BlockingDb, Database};
 use crate::gdrive::{DriveChangeEntry, GoogleDriveHub, PoolErrorKind};
 use crate::integrations::{
     is_strict_descendant_path, norm_slash_path, IntegrationDispatcher, RcloneRefreshHint,
@@ -436,7 +436,7 @@ impl StagedTreeOverlay {
         self.deleted_dir_ids.push(folder_id);
     }
 
-    fn get_effective_node(&self, db: &Database, id: &str) -> Result<Option<CloudNode>> {
+    fn get_effective_node(&self, db: &BlockingDb, id: &str) -> Result<Option<CloudNode>> {
         if self.deleted_id_set.contains(id) {
             return Ok(None);
         }
@@ -449,7 +449,20 @@ impl StagedTreeOverlay {
         }
     }
 
-    pub(crate) fn resolve_node_path(&self, db: &Database, id: &str) -> Result<Option<String>> {
+    async fn get_effective_node_async(&self, db: &Database, id: &str) -> Result<Option<CloudNode>> {
+        if self.deleted_id_set.contains(id) {
+            return Ok(None);
+        }
+        if let Some(n) = self.upserted.get(id) {
+            return Ok(if n.trashed { None } else { Some(n.clone()) });
+        }
+        match db.get_node(id).await? {
+            Some(n) if !n.trashed => Ok(Some(n)),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn resolve_node_path(&self, db: &BlockingDb, id: &str) -> Result<Option<String>> {
         let mut parts = Vec::new();
         let mut cur = id.to_string();
         let mut visited = HashSet::new();
@@ -470,9 +483,35 @@ impl StagedTreeOverlay {
         Ok(None)
     }
 
-    pub(crate) fn find_surviving_sibling(
+    pub(crate) async fn resolve_node_path_async(
         &self,
         db: &Database,
+        id: &str,
+    ) -> Result<Option<String>> {
+        let mut parts = Vec::new();
+        let mut cur = id.to_string();
+        let mut visited = HashSet::new();
+        while !cur.is_empty() {
+            if !visited.insert(cur.clone()) {
+                return Ok(None);
+            }
+            let Some(node) = self.get_effective_node_async(db, &cur).await? else {
+                return Ok(None);
+            };
+            parts.push(Database::sanitize_drive_segment(&node.name));
+            if node.parent_id.is_empty() || node.id == node.drive_id {
+                parts.reverse();
+                return Ok(Some(format!("/{}", parts.join("/"))));
+            }
+            cur = node.parent_id;
+        }
+        Ok(None)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn find_surviving_sibling(
+        &self,
+        db: &BlockingDb,
         drive_id: &str,
         parent_id: &str,
         name: &str,
@@ -514,9 +553,48 @@ impl StagedTreeOverlay {
         Ok(false)
     }
 
-    pub(crate) fn list_subtree_files_with_rel_path(
+    pub(crate) async fn find_surviving_sibling_async(
         &self,
         db: &Database,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+        excluded_id: &str,
+    ) -> Result<bool> {
+        if parent_id.is_empty() || name.is_empty() {
+            return Ok(false);
+        }
+        for n in self.upserted.values() {
+            if n.drive_id == drive_id
+                && n.parent_id == parent_id
+                && n.name == name
+                && n.id != excluded_id
+                && !n.trashed
+                && !self.deleted_id_set.contains(&n.id)
+            {
+                return Ok(true);
+            }
+        }
+        for n in db.list_siblings_by_name(drive_id, parent_id, name).await? {
+            if n.id == excluded_id || self.deleted_id_set.contains(&n.id) {
+                continue;
+            }
+            if let Some(ov) = self.upserted.get(&n.id) {
+                if ov.trashed || ov.parent_id != parent_id || ov.name != name {
+                    continue;
+                }
+            }
+            if self.resolve_node_path_async(db, &n.id).await?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn list_subtree_files_with_rel_path(
+        &self,
+        db: &BlockingDb,
         drive_id: &str,
         root_folder_id: &str,
     ) -> Result<Vec<(CloudNode, String)>> {
@@ -568,6 +646,63 @@ impl StagedTreeOverlay {
                     if visited_dirs.insert(child.id.clone()) {
                         queue.push((child.id.clone(), rel.clone()));
                     }
+                }
+                out.push((child, rel));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn list_subtree_files_with_rel_path_async(
+        &self,
+        db: &Database,
+        drive_id: &str,
+        root_folder_id: &str,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let mut upserted_by_parent: HashMap<&str, Vec<&CloudNode>> = HashMap::new();
+        for n in self.upserted.values() {
+            if n.drive_id == drive_id && !n.trashed && !self.deleted_id_set.contains(&n.id) {
+                upserted_by_parent
+                    .entry(n.parent_id.as_str())
+                    .or_default()
+                    .push(n);
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut queue: Vec<(String, String)> = vec![(root_folder_id.to_string(), String::new())];
+        let mut visited_dirs: HashSet<String> = HashSet::new();
+        visited_dirs.insert(root_folder_id.to_string());
+
+        while let Some((dir_id, prefix)) = queue.pop() {
+            let mut children: HashMap<String, CloudNode> = HashMap::new();
+            for db_child in db.list_direct_children_alive(drive_id, &dir_id).await? {
+                if self.deleted_id_set.contains(&db_child.id) {
+                    continue;
+                }
+                if let Some(ov) = self.upserted.get(&db_child.id) {
+                    if !ov.trashed && ov.parent_id == dir_id {
+                        children.insert(ov.id.clone(), ov.clone());
+                    }
+                } else {
+                    children.insert(db_child.id.clone(), db_child);
+                }
+            }
+            if let Some(ov_list) = upserted_by_parent.get(dir_id.as_str()) {
+                for ov in ov_list {
+                    children.insert(ov.id.clone(), (*ov).clone());
+                }
+            }
+
+            for child in children.into_values() {
+                let seg = Database::sanitize_drive_segment(&child.name);
+                let rel = if prefix.is_empty() {
+                    seg
+                } else {
+                    format!("{}/{}", prefix, seg)
+                };
+                if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                    queue.push((child.id.clone(), rel.clone()));
                 }
                 out.push((child, rel));
             }
@@ -1102,11 +1237,11 @@ impl SyncCoordinator {
 
     /// Synchronously registers the `tree_pull` ActiveJob before spawning so `/api/jobs/active`
     /// already contains the job before HTTP 200 returns. Returns `Ok(false)` if already pulling.
-    pub fn spawn_pull_drive_full_tree(&self, drive_id: &str) -> Result<bool> {
-        self.spawn_pull_drive_full_tree_ex(drive_id, false)
+    pub async fn spawn_pull_drive_full_tree(&self, drive_id: &str) -> Result<bool> {
+        self.spawn_pull_drive_full_tree_ex(drive_id, false).await
     }
 
-    pub fn spawn_pull_drive_full_tree_ex(
+    pub async fn spawn_pull_drive_full_tree_ex(
         &self,
         drive_id: &str,
         continue_calibrate: bool,
@@ -1116,7 +1251,8 @@ impl SyncCoordinator {
         }
         let drive = self
             .db
-            .get_drive(drive_id)?
+            .get_drive(drive_id)
+            .await?
             .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
         let job_guard = self.begin_job(
             "tree_pull",
@@ -1159,7 +1295,8 @@ impl SyncCoordinator {
 
         let drive = self
             .db
-            .get_drive(drive_id)?
+            .get_drive(drive_id)
+            .await?
             .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
         let had_prior_token = !drive.start_page_token.trim().is_empty();
 
@@ -1182,7 +1319,8 @@ impl SyncCoordinator {
             let cfg = self.db.load_config()?;
             let tasks: Vec<SyncTask> = self
                 .db
-                .list_tasks()?
+                .list_tasks()
+                .await?
                 .into_iter()
                 .filter(|t| t.enabled && t.drive_id == drive_id)
                 .collect();
@@ -1330,7 +1468,7 @@ impl SyncCoordinator {
             self.dispatch_pending_downstream(pending_downstream).await;
         }
 
-        Ok(self.db.get_drive(drive_id)?.unwrap_or(outcome.drive))
+        Ok(self.db.get_drive(drive_id).await?.unwrap_or(outcome.drive))
     }
 
     async fn fetch_drive_tree_pages_controlled(
@@ -1372,7 +1510,7 @@ impl SyncCoordinator {
         );
 
         let (pool_accounts, pool_key, pool_strategy, _legacy_conc, cooldown_base) =
-            self.resolve_drive_read_pool(drive, acc);
+            self.resolve_drive_read_pool(drive, acc).await;
         let carrier_accounts = pool_accounts.iter().filter(|a| a.enabled).count().max(1);
         let carrier_projects = crate::gdrive::count_distinct_projects(&pool_accounts);
         let rec_cap =
@@ -1510,11 +1648,15 @@ impl SyncCoordinator {
         match pulled {
             Some(res) => {
                 if let Some(cal_w) = res.calibrated_workers {
-                    if let Err(e) = self.db.save_drive_calibrated_concurrency(
-                        &drive.drive_id,
-                        cal_w,
-                        res.calibration_finalized,
-                    ) {
+                    if let Err(e) = self
+                        .db
+                        .save_drive_calibrated_concurrency(
+                            &drive.drive_id,
+                            cal_w,
+                            res.calibration_finalized,
+                        )
+                        .await
+                    {
                         self.emit_log(
                             "WARN",
                             "TreeSync",
@@ -1557,33 +1699,45 @@ impl SyncCoordinator {
     }
 
     /// Resolves the active read account pool for a drive (falls back to `[primary_acc]`).
-    pub fn resolve_drive_read_pool(
+    pub async fn resolve_drive_read_pool(
         &self,
         drive: &DriveRecord,
         primary_acc: &GoogleAccount,
     ) -> (Vec<GoogleAccount>, String, PoolScheduleStrategy, usize, u64) {
-        if !drive.pool_id.trim().is_empty() {
-            if let Ok(Some(pool)) = self.db.get_pool(drive.pool_id.trim()) {
-                let mut accts = Vec::new();
-                let mut seen = HashSet::new();
-                for aid in &pool.account_ids {
-                    if seen.insert(aid.clone()) {
-                        if let Ok(Some(a)) = self.db.get_account(aid) {
-                            if a.enabled {
-                                accts.push(a);
+        let pool_id = drive.pool_id.trim().to_string();
+        if !pool_id.is_empty() {
+            if let Ok(Some(resolved)) = self
+                .db
+                .run_blocking(move |db| {
+                    let Some(pool) = db.get_pool(&pool_id)? else {
+                        return Ok(None);
+                    };
+                    let mut accts = Vec::new();
+                    let mut seen = HashSet::new();
+                    for aid in &pool.account_ids {
+                        if seen.insert(aid.clone()) {
+                            if let Ok(Some(a)) = db.get_account(aid) {
+                                if a.enabled {
+                                    accts.push(a);
+                                }
                             }
                         }
                     }
-                }
-                if !accts.is_empty() {
-                    return (
-                        accts,
-                        pool.id,
-                        pool.strategy,
-                        pool.max_concurrency.clamp(1, 16),
-                        pool.cooldown_base_secs.max(5),
-                    );
-                }
+                    if accts.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some((
+                            accts,
+                            pool.id,
+                            pool.strategy,
+                            pool.max_concurrency.clamp(1, 16),
+                            pool.cooldown_base_secs.max(5),
+                        )))
+                    }
+                })
+                .await
+            {
+                return resolved;
             }
         }
         (
@@ -1621,82 +1775,101 @@ impl SyncCoordinator {
     /// Resolves writable accounts for a drive (for metadata upload or cloud dedupe).
     /// - If `explicit_pool_id` is non-empty, ONLY writable accounts in that pool are returned (no silent fallback).
     /// - Otherwise tries writable accounts in `drive.pool_id`, and falls back to `primary_acc` if writable.
-    pub fn resolve_drive_write_pool(
+    pub async fn resolve_drive_write_pool(
         &self,
         drive: &DriveRecord,
         primary_acc: &GoogleAccount,
         explicit_pool_id: Option<&str>,
         require_trash_move: bool,
     ) -> (Vec<GoogleAccount>, String, PoolScheduleStrategy, u64) {
-        let role_map = self
-            .db
-            .list_account_drive_roles_for_drive(&drive.drive_id)
-            .unwrap_or_default();
+        let drive_id = drive.drive_id.clone();
+        let drive_pool_id = drive.pool_id.trim().to_string();
+        let primary_acc_owned = primary_acc.clone();
+        let explicit_pid = explicit_pool_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
-        let collect_pool = |pid: &str| -> Option<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
-            let pool = self.db.get_pool(pid).ok()??;
-            let mut accts = Vec::new();
-            let mut seen = HashSet::new();
-            for aid in &pool.account_ids {
-                if seen.insert(aid.clone()) {
-                    if let Ok(Some(a)) = self.db.get_account(aid) {
-                        if Self::is_account_writable_for_drive(
-                            &a,
-                            role_map.get(&a.id),
-                            require_trash_move,
-                        ) {
-                            accts.push(a);
+        self.db
+            .run_blocking(move |db| {
+                let role_map = db
+                    .list_account_drive_roles_for_drive(&drive_id)
+                    .unwrap_or_default();
+
+                let collect_pool =
+                    |pid: &str| -> Option<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
+                        let pool = db.get_pool(pid).ok()??;
+                        let mut accts = Vec::new();
+                        let mut seen = HashSet::new();
+                        for aid in &pool.account_ids {
+                            if seen.insert(aid.clone()) {
+                                if let Ok(Some(a)) = db.get_account(aid) {
+                                    if Self::is_account_writable_for_drive(
+                                        &a,
+                                        role_map.get(&a.id),
+                                        require_trash_move,
+                                    ) {
+                                        accts.push(a);
+                                    }
+                                }
+                            }
+                        }
+                        Some((
+                            accts,
+                            format!("write:{}", pool.id),
+                            pool.strategy,
+                            pool.cooldown_base_secs.max(5),
+                        ))
+                    };
+
+                if let Some(pid) = explicit_pid.as_deref() {
+                    if let Some(res) = collect_pool(pid) {
+                        return Ok(res);
+                    }
+                    return Ok((
+                        Vec::new(),
+                        format!("write:{}", pid),
+                        PoolScheduleStrategy::LeastInflight,
+                        15,
+                    ));
+                }
+
+                if !drive_pool_id.is_empty() {
+                    if let Some((accts, key, strat, cd)) = collect_pool(&drive_pool_id) {
+                        if !accts.is_empty() {
+                            return Ok((accts, key, strat, cd));
                         }
                     }
                 }
-            }
-            Some((
-                accts,
-                format!("write:{}", pool.id),
-                pool.strategy,
-                pool.cooldown_base_secs.max(5),
-            ))
-        };
 
-        if let Some(pid) = explicit_pool_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            if let Some(res) = collect_pool(pid) {
-                return res;
-            }
-            return (
-                Vec::new(),
-                format!("write:{}", pid),
-                PoolScheduleStrategy::LeastInflight,
-                15,
-            );
-        }
-
-        if !drive.pool_id.trim().is_empty() {
-            if let Some((accts, key, strat, cd)) = collect_pool(drive.pool_id.trim()) {
-                if !accts.is_empty() {
-                    return (accts, key, strat, cd);
+                if Self::is_account_writable_for_drive(
+                    &primary_acc_owned,
+                    role_map.get(&primary_acc_owned.id),
+                    require_trash_move,
+                ) {
+                    Ok((
+                        vec![primary_acc_owned],
+                        format!("write:drive:{}", drive_id),
+                        PoolScheduleStrategy::Failover,
+                        15,
+                    ))
+                } else {
+                    Ok((
+                        Vec::new(),
+                        format!("write:drive:{}", drive_id),
+                        PoolScheduleStrategy::Failover,
+                        15,
+                    ))
                 }
-            }
-        }
-
-        if Self::is_account_writable_for_drive(
-            primary_acc,
-            role_map.get(&primary_acc.id),
-            require_trash_move,
-        ) {
-            (
-                vec![primary_acc.clone()],
-                format!("write:drive:{}", drive.drive_id),
-                PoolScheduleStrategy::Failover,
-                15,
-            )
-        } else {
-            (
-                Vec::new(),
-                format!("write:drive:{}", drive.drive_id),
-                PoolScheduleStrategy::Failover,
-                15,
-            )
-        }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                (
+                    Vec::new(),
+                    format!("write:drive:{}", drive.drive_id),
+                    PoolScheduleStrategy::Failover,
+                    15,
+                )
+            })
     }
 
     pub async fn download_cloud_file_bytes(
@@ -1705,7 +1878,8 @@ impl SyncCoordinator {
         primary_acc: &GoogleAccount,
         file_id: &str,
     ) -> Result<Vec<u8>> {
-        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        let (accts, pkey, strat, _conc, cooldown) =
+            self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
             .download_file_bytes_pooled(&accts, &pkey, strat, cooldown, &drive.drive_id, file_id)
             .await
@@ -1717,7 +1891,8 @@ impl SyncCoordinator {
         primary_acc: &GoogleAccount,
         folder_id: &str,
     ) -> Result<Vec<CloudNode>> {
-        let (accts, pkey, strat, _conc, cooldown) = self.resolve_drive_read_pool(drive, primary_acc);
+        let (accts, pkey, strat, _conc, cooldown) =
+            self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
             .list_live_folder_children_pooled(
                 &accts,
@@ -1751,14 +1926,19 @@ impl SyncCoordinator {
             Some(self.maintenance_lock_for_drive(drive_id).lock_owned().await)
         };
 
-        let drive = self
+        let drive_id_owned = drive_id.to_string();
+        let (drive, acc) = self
             .db
-            .get_drive(drive_id)?
-            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
-        let acc = self
-            .db
-            .get_account(&drive.account_id)?
-            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+            .run_blocking(move |db| {
+                let drive = db
+                    .get_drive(&drive_id_owned)?
+                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                let acc = db
+                    .get_account(&drive.account_id)?
+                    .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+                Ok((drive, acc))
+            })
+            .await?;
 
         // Phase 1: Pull Google Drive listing pages WITHOUT holding `drive_locks`.
         let t0 = Instant::now();
@@ -1790,14 +1970,19 @@ impl SyncCoordinator {
             }
             // Re-fetch DriveRecord & GoogleAccount under `drive_locks` in case the drive was
             // edited or deleted during Phase 1 (prevents overwriting edits or resurrecting a deleted drive).
-            let latest_drive = self
+            let drive_id_owned = drive_id.to_string();
+            let (latest_drive, latest_acc) = self
                 .db
-                .get_drive(drive_id)?
-                .ok_or_else(|| anyhow!("Drive '{}' was deleted during full-tree pull", drive_id))?;
-            let latest_acc = self
-                .db
-                .get_account(&latest_drive.account_id)?
-                .ok_or_else(|| anyhow!("Google account '{}' not found", latest_drive.account_id))?;
+                .run_blocking(move |db| {
+                    let latest_drive = db.get_drive(&drive_id_owned)?.ok_or_else(|| {
+                        anyhow!("Drive '{}' was deleted during full-tree pull", drive_id_owned)
+                    })?;
+                    let latest_acc = db.get_account(&latest_drive.account_id)?.ok_or_else(|| {
+                        anyhow!("Google account '{}' not found", latest_drive.account_id)
+                    })?;
+                    Ok((latest_drive, latest_acc))
+                })
+                .await?;
             self.commit_tree_pull_locked(
                 latest_drive,
                 &latest_acc,
@@ -1834,7 +2019,7 @@ impl SyncCoordinator {
         drive.start_page_token = token_before.clone();
         let drive_for_write = drive.clone();
         self.db
-            .run_blocking(move |db| db.replace_drive_tree(&drive_for_write, &nodes))
+            .run_blocking_write(move |db| db.replace_drive_tree(&drive_for_write, &nodes))
             .await?;
 
         // Immediately catch up any changes that occurred during the full-tree listing window
@@ -1847,7 +2032,8 @@ impl SyncCoordinator {
 
         let watch_acc = if drive.effective_watch_account_id() != drive.account_id {
             self.db
-                .get_account(drive.effective_watch_account_id())?
+                .get_account(drive.effective_watch_account_id())
+                .await?
                 .unwrap_or_else(|| acc.clone())
         } else {
             acc.clone()
@@ -1893,7 +2079,7 @@ impl SyncCoordinator {
                         let drive_id_owned = drive.drive_id.clone();
                         let (hints, paths, unresolved_del) = self
                             .db
-                            .run_blocking(move |db| {
+                            .run_blocking_write(move |db| {
                                 Self::apply_window_changes_to_db(
                                     &db,
                                     &drive_id_owned,
@@ -1907,7 +2093,9 @@ impl SyncCoordinator {
                         has_unresolved_delete = unresolved_del;
                     }
                 } else if !new_token.is_empty() && new_token != token_before {
-                    self.db.refresh_drive_stats_and_token(&drive.drive_id, &new_token)?;
+                    self.db
+                        .refresh_drive_stats_and_token(&drive.drive_id, &new_token)
+                        .await?;
                 }
             }
             Err(e) => {
@@ -1924,7 +2112,8 @@ impl SyncCoordinator {
 
         let updated = self
             .db
-            .get_drive(&drive.drive_id)?
+            .get_drive(&drive.drive_id)
+            .await?
             .ok_or_else(|| anyhow!("Drive missing after save"))?;
 
         self.emit_log(
@@ -1954,7 +2143,7 @@ impl SyncCoordinator {
 
     /// Read-only staging of window changes against `db` without mutating SQLite.
     fn stage_window_changes(
-        db: &Database,
+        db: &BlockingDb,
         coalesced: Vec<DriveChangeEntry>,
     ) -> Result<(StagedTreeOverlay, Vec<RcloneRefreshHint>, Vec<String>, bool)> {
         let mut rclone_hints = Vec::new();
@@ -2063,7 +2252,8 @@ impl SyncCoordinator {
     ) -> Result<bool> {
         let cur_token = self
             .db
-            .get_drive(drive_id)?
+            .get_drive(drive_id)
+            .await?
             .map(|d| d.start_page_token)
             .unwrap_or_default();
         if cur_token != expected_token_before {
@@ -2081,7 +2271,7 @@ impl SyncCoordinator {
             let drive_id_owned = drive_id.to_string();
             let wtok_owned = pending_window_token.map(|s| s.to_string());
             self.db
-                .run_blocking(move |db| {
+                .run_blocking_write(move |db| {
                     Self::apply_window_changes_to_db(
                         &db,
                         &drive_id_owned,
@@ -2183,7 +2373,7 @@ impl SyncCoordinator {
                     let drive_id_owned = drive_id.to_string();
                     let wtok_owned = wtok.to_string();
                     self.db
-                        .run_blocking(move |db| {
+                        .run_blocking_write(move |db| {
                             db.refresh_drive_stats_and_token(&drive_id_owned, &wtok_owned)
                         })
                         .await?;
@@ -2204,7 +2394,7 @@ impl SyncCoordinator {
     }
 
     fn apply_window_changes_to_db(
-        db: &Database,
+        db: &BlockingDb,
         drive_id: &str,
         coalesced: Vec<DriveChangeEntry>,
         token_to_commit: Option<&str>,
@@ -2268,17 +2458,22 @@ impl SyncCoordinator {
         dry_run: bool,
         existing_job_id: Option<&str>,
     ) -> Result<Vec<SyncExecutionStats>> {
-        let initial_drive = self
+        let drive_id_owned = drive_id.to_string();
+        let (initial_drive, tasks) = self
             .db
-            .get_drive(drive_id)?
-            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+            .run_blocking(move |db| {
+                let initial_drive = db
+                    .get_drive(&drive_id_owned)?
+                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                let tasks: Vec<SyncTask> = db
+                    .list_tasks()?
+                    .into_iter()
+                    .filter(|t| t.enabled && t.drive_id == drive_id_owned)
+                    .collect();
+                Ok((initial_drive, tasks))
+            })
+            .await?;
         let cfg = self.db.load_config()?;
-        let tasks: Vec<SyncTask> = self
-            .db
-            .list_tasks()?
-            .into_iter()
-            .filter(|t| t.enabled && t.drive_id == drive_id)
-            .collect();
 
         // Pre-flight mount health check OUTSIDE `drive_locks` BEFORE mutating SQLite or advancing start_page_token
         if !dry_run {
@@ -2345,21 +2540,27 @@ impl SyncCoordinator {
         for _attempt in 0..MAX_CAS_ATTEMPTS {
             let mut drive_guard = Some(lock.lock().await);
 
-            let drive = self
+            let drive_id_owned = drive_id.to_string();
+            let (drive, acc, watch_acc) = self
                 .db
-                .get_drive(drive_id)?
-                .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
-            let acc = self
-                .db
-                .get_account(&drive.account_id)?
-                .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
-            let watch_acc = if drive.effective_watch_account_id() != drive.account_id {
-                self.db
-                    .get_account(drive.effective_watch_account_id())?
-                    .unwrap_or_else(|| acc.clone())
-            } else {
-                acc.clone()
-            };
+                .run_blocking(move |db| {
+                    let drive = db
+                        .get_drive(&drive_id_owned)?
+                        .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                    let acc = db
+                        .get_account(&drive.account_id)?
+                        .ok_or_else(|| {
+                            anyhow!("Google account '{}' not found", drive.account_id)
+                        })?;
+                    let watch_acc = if drive.effective_watch_account_id() != drive.account_id {
+                        db.get_account(drive.effective_watch_account_id())?
+                            .unwrap_or_else(|| acc.clone())
+                    } else {
+                        acc.clone()
+                    };
+                    Ok((drive, acc, watch_acc))
+                })
+                .await?;
 
             // Guard against massive single-threaded `changes.list` backlogs (e.g. >20,000 changes after bulk dedupe/move)
             let max_inc_pages = if !dry_run && drive.is_team_drive {
@@ -2476,7 +2677,9 @@ impl SyncCoordinator {
 
             if raw_changes.is_empty() {
                 if !dry_run && new_token != drive.start_page_token {
-                    self.db.refresh_drive_stats_and_token(drive_id, &new_token)?;
+                    self.db
+                        .refresh_drive_stats_and_token(drive_id, &new_token)
+                        .await?;
                 }
                 self.emit_log(
                     "INFO",
@@ -2487,38 +2690,7 @@ impl SyncCoordinator {
             }
 
             let raw_len = raw_changes.len();
-            let filtered_raw: Vec<DriveChangeEntry> = raw_changes
-                .into_iter()
-                .filter(|ch| {
-                    if let Some(ref n) = ch.node {
-                        !self.db.is_self_upload(&n.id, &n.md5_checksum).unwrap_or(false)
-                    } else {
-                        true
-                    }
-                })
-                .collect();
-            let coalesced = Self::coalesce_raw_changes(filtered_raw);
-            if let Some(ref jid) = inc_job_id {
-                self.update_job_progress(
-                    jid,
-                    format!("正在处理 {} 条归并变更...", coalesced.len()),
-                    0,
-                    Some(coalesced.len()),
-                );
-            }
-
-            self.emit_log(
-                "INFO",
-                trigger_source,
-                format!(
-                    "网盘 '{}' 收到 {} 条变更（归并后 {} 条），开始两阶段路径解析...",
-                    drive.drive_name,
-                    raw_len,
-                    coalesced.len()
-                ),
-            );
-
-            // Pass 1: Snapshot old_node and old_path for all coalesced IDs BEFORE any DB mutations
+            // Pass 1: Filter self-uploads + coalesce + snapshot old_node/old_path in one batched DB read
             struct StagedChange {
                 entry: DriveChangeEntry,
                 is_dir: bool,
@@ -2528,44 +2700,79 @@ impl SyncCoordinator {
                 old_md5: String,
                 old_size: i64,
             }
-            let mut staged_alive: Vec<StagedChange> = Vec::new();
-            let mut staged_deleted: Vec<StagedChange> = Vec::new();
-            for ch in coalesced {
-                let old_node = self.db.get_node(&ch.file_id)?;
-                let old_path = self.db.resolve_node_path(&ch.file_id)?;
-                let is_dir = ch
-                    .node
-                    .as_ref()
-                    .map(|n| n.is_dir)
-                    .or_else(|| old_node.as_ref().map(|o| o.is_dir))
-                    .unwrap_or(false);
-                let (old_parent_id, old_name, old_md5, old_size) = old_node
-                    .as_ref()
-                    .map(|o| {
-                        (
-                            o.parent_id.clone(),
-                            o.name.clone(),
-                            o.md5_checksum.clone(),
-                            o.size,
-                        )
-                    })
-                    .unwrap_or_default();
+            let (coalesced_len, mut staged_alive, mut staged_deleted) = self
+                .db
+                .run_blocking(move |db| {
+                    let filtered_raw: Vec<DriveChangeEntry> = raw_changes
+                        .into_iter()
+                        .filter(|ch| {
+                            if let Some(ref n) = ch.node {
+                                !db.is_self_upload(&n.id, &n.md5_checksum).unwrap_or(false)
+                            } else {
+                                true
+                            }
+                        })
+                        .collect();
+                    let coalesced = Self::coalesce_raw_changes(filtered_raw);
+                    let coalesced_len = coalesced.len();
+                    let mut staged_alive: Vec<StagedChange> = Vec::new();
+                    let mut staged_deleted: Vec<StagedChange> = Vec::new();
+                    for ch in coalesced {
+                        let old_node = db.get_node(&ch.file_id)?;
+                        let old_path = db.resolve_node_path(&ch.file_id)?;
+                        let is_dir = ch
+                            .node
+                            .as_ref()
+                            .map(|n| n.is_dir)
+                            .or_else(|| old_node.as_ref().map(|o| o.is_dir))
+                            .unwrap_or(false);
+                        let (old_parent_id, old_name, old_md5, old_size) = old_node
+                            .as_ref()
+                            .map(|o| {
+                                (
+                                    o.parent_id.clone(),
+                                    o.name.clone(),
+                                    o.md5_checksum.clone(),
+                                    o.size,
+                                )
+                            })
+                            .unwrap_or_default();
 
-                let sc = StagedChange {
-                    entry: ch,
-                    is_dir,
-                    old_path,
-                    old_parent_id,
-                    old_name,
-                    old_md5,
-                    old_size,
-                };
-                if sc.entry.removed_or_trashed {
-                    staged_deleted.push(sc);
-                } else {
-                    staged_alive.push(sc);
-                }
+                        let sc = StagedChange {
+                            entry: ch,
+                            is_dir,
+                            old_path,
+                            old_parent_id,
+                            old_name,
+                            old_md5,
+                            old_size,
+                        };
+                        if sc.entry.removed_or_trashed {
+                            staged_deleted.push(sc);
+                        } else {
+                            staged_alive.push(sc);
+                        }
+                    }
+                    Ok((coalesced_len, staged_alive, staged_deleted))
+                })
+                .await?;
+            if let Some(ref jid) = inc_job_id {
+                self.update_job_progress(
+                    jid,
+                    format!("正在处理 {} 条归并变更...", coalesced_len),
+                    0,
+                    Some(coalesced_len),
+                );
             }
+
+            self.emit_log(
+                "INFO",
+                trigger_source,
+                format!(
+                    "网盘 '{}' 收到 {} 条变更（归并后 {} 条），开始两阶段路径解析...",
+                    drive.drive_name, raw_len, coalesced_len
+                ),
+            );
 
             // Pass 2: Stage all alive nodes in memory overlay (ZERO SQLite writes before tasks finish)
             staged_alive.sort_by_key(|sc| !sc.is_dir);
@@ -2587,7 +2794,7 @@ impl SyncCoordinator {
                 let Some(ref node) = sc.entry.node else {
                     continue;
                 };
-                if overlay.resolve_node_path(&self.db, &node.id)?.is_some() {
+                if overlay.resolve_node_path_async(&self.db, &node.id).await?.is_some() {
                     continue;
                 }
                 let mut cur_pid = node.parent_id.clone();
@@ -2599,10 +2806,10 @@ impl SyncCoordinator {
                 {
                     if failed_parent_ids.contains(&cur_pid)
                         || overlay.upserted.contains_key(&cur_pid)
-                        || self.db.get_node(&cur_pid)?.is_some()
+                        || self.db.get_node(&cur_pid).await?.is_some()
                     {
                         // If parent exists in overlay/DB, advance up through it in case a higher ancestor is missing
-                        if let Some(existing) = overlay.get_effective_node(&self.db, &cur_pid)? {
+                        if let Some(existing) = overlay.get_effective_node_async(&self.db, &cur_pid).await? {
                             cur_pid = existing.parent_id;
                             hops += 1;
                             continue;
@@ -2644,7 +2851,7 @@ impl SyncCoordinator {
             let mut resolved_changes = Vec::with_capacity(staged_alive.len() + staged_deleted.len());
             for sc in staged_alive {
                 let new_path = if let Some(ref node) = sc.entry.node {
-                    overlay.resolve_node_path(&self.db, &node.id)?
+                    overlay.resolve_node_path_async(&self.db, &node.id).await?
                 } else {
                     None
                 };
@@ -2696,7 +2903,11 @@ impl SyncCoordinator {
                 }
                 let mut deleted_subtree_files = 0usize;
                 if sc.is_dir {
-                    deleted_subtree_files = self.db.count_subtree_files(&sc.entry.file_id).unwrap_or(0);
+                    deleted_subtree_files = self
+                        .db
+                        .count_subtree_files(&sc.entry.file_id)
+                        .await
+                        .unwrap_or(0);
                     overlay.mark_deleted_dir(sc.entry.file_id.clone());
                     deleted_dir_ancestors.push(op.clone());
                 } else {
@@ -2786,7 +2997,8 @@ impl SyncCoordinator {
                     drive_guard = Some(lock.lock().await);
                     let cur_token = self
                         .db
-                        .get_drive(drive_id)?
+                        .get_drive(drive_id)
+                        .await?
                         .map(|d| d.start_page_token)
                         .unwrap_or_default();
                     if cur_token != drive.start_page_token {
@@ -2833,8 +3045,16 @@ impl SyncCoordinator {
                         "{}: +{} / ~{} / -{} STRM",
                         trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
                     );
-                    let _ = self.db.upsert_task(&task);
-                    let _ = self.db.append_history(&rep);
+                    let task_to_save = task.clone();
+                    let rep_to_save = rep.clone();
+                    let _ = self
+                        .db
+                        .run_blocking_write(move |db| {
+                            let _ = db.upsert_task(&task_to_save);
+                            let _ = db.append_history(&rep_to_save);
+                            Ok(())
+                        })
+                        .await;
                     let outcome = if !rep.errors.is_empty() {
                         "error"
                     } else {
@@ -2863,7 +3083,7 @@ impl SyncCoordinator {
                     Some(new_token.clone())
                 };
                 self.db
-                    .run_blocking(move |db| {
+                    .run_blocking_write(move |db| {
                         db.commit_incremental_batch(
                             &drive_id_owned,
                             &ordered_upserts,
@@ -3041,7 +3261,12 @@ impl SyncCoordinator {
                                 }
                             }
                             if let Ok(descendants) = overlay
-                                .list_subtree_files_with_rel_path(&self.db, &drive.drive_id, &ch.file_id)
+                                .list_subtree_files_with_rel_path_async(
+                                    &self.db,
+                                    &drive.drive_id,
+                                    &ch.file_id,
+                                )
+                                .await
                             {
                                 for (d_node, sub_rel) in descendants {
                                     if !d_node.is_dir {
@@ -3080,13 +3305,14 @@ impl SyncCoordinator {
                     (Some(o_rel), None) => {
                         if !ch.old_parent_id.is_empty() && !ch.old_name.is_empty() {
                             if overlay
-                                .find_surviving_sibling(
+                                .find_surviving_sibling_async(
                                     &self.db,
                                     &drive.drive_id,
                                     &ch.old_parent_id,
                                     &ch.old_name,
                                     &ch.file_id,
                                 )
+                                .await
                                 .unwrap_or(false)
                             {
                                 stats.duplicate_siblings_spared += 1;
@@ -3263,11 +3489,12 @@ impl SyncCoordinator {
                                     }
                                 }
                                 if let Ok(descendants) = overlay
-                                    .list_subtree_files_with_rel_path(
+                                    .list_subtree_files_with_rel_path_async(
                                         &self.db,
                                         &drive.drive_id,
                                         &ch.file_id,
                                     )
+                                    .await
                                 {
                                     for (d_node, sub_rel) in descendants {
                                         if !d_node.is_dir {
@@ -3301,13 +3528,14 @@ impl SyncCoordinator {
                                 let has_old_sibling = !ch.old_parent_id.is_empty()
                                     && !ch.old_name.is_empty()
                                     && overlay
-                                        .find_surviving_sibling(
+                                        .find_surviving_sibling_async(
                                             &self.db,
                                             &drive.drive_id,
                                             &ch.old_parent_id,
                                             &ch.old_name,
                                             &ch.file_id,
                                         )
+                                        .await
                                         .unwrap_or(false);
                                 if has_old_sibling {
                                     stats.duplicate_siblings_spared += 1;
@@ -3516,7 +3744,7 @@ impl SyncCoordinator {
                     .map(|(p, _, _, _, _)| p.to_string_lossy().to_string())
                     .collect(),
             };
-            self.db.save_pending_approval(&batch)?;
+            self.db.save_pending_approval(&batch).await?;
             stats.circuit_breaker_triggered = true;
             stats.pending_approval_id = Some(batch.id.clone());
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
@@ -3690,7 +3918,8 @@ impl SyncCoordinator {
                     task,
                     &downstream_events,
                     stats.meta_deleted_or_gc,
-                );
+                )
+                .await;
             }
             Some(PendingTaskDownstream {
                 cfg: cfg.clone(),
@@ -3738,7 +3967,8 @@ impl SyncCoordinator {
     ) -> Result<SyncExecutionStats> {
         let task_meta = self
             .db
-            .get_task(task_id)?
+            .get_task(task_id)
+            .await?
             .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
         let drive_id = task_meta.drive_id.clone();
 
@@ -3821,7 +4051,8 @@ impl SyncCoordinator {
     ) -> Result<SyncExecutionStats> {
         let task = self
             .db
-            .get_task(task_id)?
+            .get_task(task_id)
+            .await?
             .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
 
         let cfg = self.db.load_config()?;
@@ -3904,7 +4135,7 @@ impl SyncCoordinator {
             && mode_override != Some("TreeRebuildReconcile")
         {
             // Ensure local SQLite tree is fresh before reconciling!
-            if let Ok(Some(drv)) = self.db.get_drive(&task.drive_id) {
+            if let Ok(Some(drv)) = self.db.get_drive(&task.drive_id).await {
                 if !dry_run {
                     if drv.total_nodes == 0 || drv.start_page_token.trim().is_empty() {
                         self.emit_log(
@@ -4004,12 +4235,20 @@ impl SyncCoordinator {
                     }
                 } else if !drv.start_page_token.trim().is_empty() {
                     // Read-only staleness peek for Dry-Run without advancing cursor
+                    let watch_aid = drv.effective_watch_account_id().to_string();
+                    let primary_aid = drv.account_id.clone();
                     let peek_acc = self
                         .db
-                        .get_account(drv.effective_watch_account_id())
+                        .run_blocking(move |db| {
+                            Ok(db
+                                .get_account(&watch_aid)
+                                .ok()
+                                .flatten()
+                                .or_else(|| db.get_account(&primary_aid).ok().flatten()))
+                        })
+                        .await
                         .ok()
-                        .flatten()
-                        .or_else(|| self.db.get_account(&drv.account_id).ok().flatten());
+                        .flatten();
                     if let Some(acc) = peek_acc {
                         match self
                             .gdrive
@@ -4165,15 +4404,21 @@ impl SyncCoordinator {
         // (mapping_strm_root, cloud_monitor_path)
         let mut scanned_roots: Vec<(PathBuf, String)> = Vec::new();
 
-        let maybe_drive = if !task.drive_id.is_empty() {
-            self.db.get_drive(&task.drive_id)?
+        let (maybe_drive, maybe_acc) = if !task.drive_id.is_empty() {
+            let did = task.drive_id.clone();
+            self.db
+                .run_blocking(move |db| {
+                    let maybe_drive = db.get_drive(&did)?;
+                    let maybe_acc = if let Some(ref d) = maybe_drive {
+                        db.get_account(&d.account_id)?
+                    } else {
+                        None
+                    };
+                    Ok((maybe_drive, maybe_acc))
+                })
+                .await?
         } else {
-            None
-        };
-        let maybe_acc = if let Some(ref d) = maybe_drive {
-            self.db.get_account(&d.account_id)?
-        } else {
-            None
+            (None, None)
         };
         let drive_name_str = maybe_drive
             .as_ref()
@@ -4455,25 +4700,32 @@ impl SyncCoordinator {
                     );
                 }
 
-                let root_folder_id = if !m.cloud_folder_id.trim().is_empty() {
-                    m.cloud_folder_id.trim().to_string()
-                } else {
-                    self.db
-                        .find_folder_id_by_path(&drive.drive_id, &m.cloud_path)?
-                        .ok_or_else(|| {
-                            anyhow!(
-                                "在网盘 '{}' 目录树中未找到路径 '{}'",
-                                drive.drive_name,
-                                m.cloud_path
-                            )
-                        })?
-                };
-
+                let drive_id_owned = drive.drive_id.clone();
+                let drive_name_owned = drive.drive_name.clone();
+                let explicit_folder_id = m.cloud_folder_id.trim().to_string();
+                let cloud_path_owned = m.cloud_path.clone();
+                let (root_folder_id, subtree_items) = self
+                    .db
+                    .run_blocking(move |db| {
+                        let root_folder_id = if !explicit_folder_id.is_empty() {
+                            explicit_folder_id
+                        } else {
+                            db.find_folder_id_by_path(&drive_id_owned, &cloud_path_owned)?
+                                .ok_or_else(|| {
+                                    anyhow!(
+                                        "在网盘 '{}' 目录树中未找到路径 '{}'",
+                                        drive_name_owned,
+                                        cloud_path_owned
+                                    )
+                                })?
+                        };
+                        let items =
+                            db.list_subtree_files_with_rel_path(&drive_id_owned, &root_folder_id)?;
+                        Ok((root_folder_id, items))
+                    })
+                    .await?;
                 let monitor_prefix =
                     Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
-                let subtree_items = self
-                    .db
-                    .list_subtree_files_with_rel_path(&drive.drive_id, &root_folder_id)?;
                 let subtree_total = subtree_items.len();
                 self.update_job_progress(
                     &task_job_id,
@@ -4839,7 +5091,7 @@ impl SyncCoordinator {
                     let dl_total = pending_meta_dls.len();
                     let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
                     let (read_accts, read_pkey, read_strat, _pc, read_cd) =
-                        self.resolve_drive_read_pool(drive, acc);
+                        self.resolve_drive_read_pool(drive, acc).await;
                     let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
                     let is_auto_conc = scoped_task.num_threads == 0;
                     let dl_conc = Self::resolve_meta_download_streams(
@@ -4997,7 +5249,7 @@ impl SyncCoordinator {
                 // Gentle concurrent metadata overwrite uploads using writable accounts
                 if !was_cancelled && !pending_meta_ups.is_empty() {
                     let (w_accts, w_pkey, w_strat, w_cd) =
-                        self.resolve_drive_write_pool(drive, acc, None, false);
+                        self.resolve_drive_write_pool(drive, acc, None, false).await;
                     if w_accts.is_empty() {
                         stats.errors.push(
                             "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）"
@@ -5045,11 +5297,16 @@ impl SyncCoordinator {
                                     .await
                                 {
                                     Ok(up_node) => {
-                                        let _ = db.record_self_upload(
-                                            &up_node.id,
-                                            &up_node.md5_checksum,
-                                        );
-                                        let _ = db.upsert_node(&up_node);
+                                        let _ = db
+                                            .run_blocking_write(move |db| {
+                                                let _ = db.record_self_upload(
+                                                    &up_node.id,
+                                                    &up_node.md5_checksum,
+                                                );
+                                                let _ = db.upsert_node(&up_node);
+                                                Ok(())
+                                            })
+                                            .await;
                                         Ok(())
                                     }
                                     Err(e) => Err(e.to_string()),
@@ -5181,7 +5438,7 @@ impl SyncCoordinator {
                     .collect(),
                 delete_folder_paths: Vec::new(),
             };
-            self.db.save_pending_approval(&batch)?;
+            self.db.save_pending_approval(&batch).await?;
             stats.circuit_breaker_triggered = true;
             stats.pending_approval_id = Some(batch.id);
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
@@ -5259,9 +5516,10 @@ impl SyncCoordinator {
                         } else {
                             format!("{}/{}", m_cloud_path.trim_end_matches('/'), parent_rel)
                         };
-                        if let Ok(Some(parent_fid)) =
-                            self.db
-                                .find_folder_id_by_path(&drive.drive_id, &full_parent_cp)
+                        if let Ok(Some(parent_fid)) = self
+                            .db
+                            .find_folder_id_by_path(&drive.drive_id, &full_parent_cp)
+                            .await
                         {
                             if dry_run {
                                 stats.meta_uploaded += 1;
@@ -5290,7 +5548,7 @@ impl SyncCoordinator {
         if !was_cancelled && !pending_local_uploads.is_empty() {
             if let (Some(ref drive), Some(ref acc)) = (&maybe_drive, &maybe_acc) {
                 let (w_accts, w_pkey, w_strat, w_cd) =
-                    self.resolve_drive_write_pool(drive, acc, None, false);
+                    self.resolve_drive_write_pool(drive, acc, None, false).await;
                 if w_accts.is_empty() {
                     stats.errors.push(
                         "本地新增元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）"
@@ -5338,11 +5596,16 @@ impl SyncCoordinator {
                                 .await
                             {
                                 Ok(uploaded_node) => {
-                                    let _ = db.record_self_upload(
-                                        &uploaded_node.id,
-                                        &uploaded_node.md5_checksum,
-                                    );
-                                    let _ = db.upsert_node(&uploaded_node);
+                                    let _ = db
+                                        .run_blocking_write(move |db| {
+                                            let _ = db.record_self_upload(
+                                                &uploaded_node.id,
+                                                &uploaded_node.md5_checksum,
+                                            );
+                                            let _ = db.upsert_node(&uploaded_node);
+                                            Ok(())
+                                        })
+                                        .await;
                                     (item.rel_s, Ok(()))
                                 }
                                 Err(e) => (item.rel_s, Err(e.to_string())),
@@ -5412,8 +5675,16 @@ impl SyncCoordinator {
                         mode_label, stats.strm_created, stats.strm_deleted, stats.duration_ms
                     )
                 };
-                let _ = self.db.upsert_task(&task);
-                let _ = self.db.append_history(&stats);
+                let task_to_save = task.clone();
+                let stats_to_save = stats.clone();
+                let _ = self
+                    .db
+                    .run_blocking_write(move |db| {
+                        let _ = db.upsert_task(&task_to_save);
+                        let _ = db.append_history(&stats_to_save);
+                        Ok(())
+                    })
+                    .await;
                 let sync_mode = match mode {
                     SyncTriggerMode::FullTree => "full_tree",
                     SyncTriggerMode::FullLocal => "full_local",
@@ -5495,7 +5766,8 @@ impl SyncCoordinator {
                         &task,
                         &downstream_events,
                         stats.meta_deleted_or_gc,
-                    );
+                    )
+                    .await;
                 }
                 Some(PendingTaskDownstream {
                     cfg,
@@ -5598,7 +5870,7 @@ impl SyncCoordinator {
                         let src = Self::join_rel(Path::new(&task.local_mount_root), rel_path)?;
                         std::fs::copy(src, &dst)?;
                     } else {
-                        let bytes = if let Ok(Some(drv)) = self.db.get_drive(&node.drive_id) {
+                        let bytes = if let Ok(Some(drv)) = self.db.get_drive(&node.drive_id).await {
                             self.download_cloud_file_bytes(&drv, acc, &node.id).await?
                         } else {
                             self.gdrive.download_file_bytes(acc, &node.id).await?
@@ -5649,8 +5921,15 @@ impl SyncCoordinator {
                         Ok(up_node) => {
                             let _ = self
                                 .db
-                                .record_self_upload(&up_node.id, &up_node.md5_checksum);
-                            let _ = self.db.upsert_node(&up_node);
+                                .run_blocking_write(move |db| {
+                                    let _ = db.record_self_upload(
+                                        &up_node.id,
+                                        &up_node.md5_checksum,
+                                    );
+                                    let _ = db.upsert_node(&up_node);
+                                    Ok(())
+                                })
+                                .await;
                             stats.meta_uploaded += 1;
                         }
                         Err(e) => stats.errors.push(e.to_string()),
@@ -5665,9 +5944,10 @@ impl SyncCoordinator {
         let t0 = Instant::now();
         let batch = self
             .db
-            .take_pending_approval(batch_id)?
+            .take_pending_approval(batch_id)
+            .await?
             .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
-        let task = self.db.get_task(&batch.task_id)?;
+        let task = self.db.get_task(&batch.task_id).await?;
         let strm_root = task
             .as_ref()
             .map(|t| PathBuf::from(&t.strm_output_dir))
@@ -5733,7 +6013,7 @@ impl SyncCoordinator {
         }
         drop(drive_guard);
         stats.duration_ms = t0.elapsed().as_millis();
-        self.db.append_history(&stats)?;
+        self.db.append_history(&stats).await?;
         let outcome = if !stats.errors.is_empty() {
             "error"
         } else {
@@ -5781,7 +6061,7 @@ impl SyncCoordinator {
         None
     }
 
-    fn record_downstream_media_activities(
+    async fn record_downstream_media_activities(
         &self,
         task: &SyncTask,
         events: &[DownstreamChangeEvent],
@@ -5834,7 +6114,7 @@ impl SyncCoordinator {
                 break;
             }
         }
-        let _ = self.db.append_media_activities(&records);
+        let _ = self.db.append_media_activities(&records).await;
     }
 
     pub fn coalesce_raw_changes(raw_changes: Vec<DriveChangeEntry>) -> Vec<DriveChangeEntry> {
@@ -6014,7 +6294,7 @@ impl SyncCoordinator {
     /// Spawn a background cloud deduplication / merge job for a drive.
     /// Returns `Ok(true)` if a new background job was started, or `Ok(false)` if a `drive_dedupe`
     /// job is already running on this drive. Validates drive & writable accounts synchronously.
-    pub fn spawn_reconcile_drive_duplicates(
+    pub async fn spawn_reconcile_drive_duplicates(
         &self,
         drive_id: &str,
         mut opts: DriveDedupeOptions,
@@ -6024,22 +6304,28 @@ impl SyncCoordinator {
             return Ok(false);
         }
 
-        let drive = self
+        let drive_id_owned = drive_id.to_string();
+        let (drive, acc) = self
             .db
-            .get_drive(drive_id)?
-            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
-        let acc = self
-            .db
-            .get_account(&drive.account_id)?
-            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+            .run_blocking(move |db| {
+                let drive = db
+                    .get_drive(&drive_id_owned)?
+                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                let acc = db
+                    .get_account(&drive.account_id)?
+                    .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+                Ok((drive, acc))
+            })
+            .await?;
 
         let explicit_wp = if opts.write_pool_id.trim().is_empty() {
             None
         } else {
             Some(opts.write_pool_id.trim())
         };
-        let (write_accts, _, _, _) =
-            self.resolve_drive_write_pool(&drive, &acc, explicit_wp, true);
+        let (write_accts, _, _, _) = self
+            .resolve_drive_write_pool(&drive, &acc, explicit_wp, true)
+            .await;
 
         if write_accts.is_empty() {
             if explicit_wp.is_some() {
@@ -6109,24 +6395,30 @@ impl SyncCoordinator {
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
         let _maint_guard = maint_lock.lock().await;
 
-        let drive = self
+        let drive_id_owned = drive_id.to_string();
+        let (drive, acc) = self
             .db
-            .get_drive(drive_id)?
-            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
-        let acc = self
-            .db
-            .get_account(&drive.account_id)?
-            .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+            .run_blocking(move |db| {
+                let drive = db
+                    .get_drive(&drive_id_owned)?
+                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                let acc = db
+                    .get_account(&drive.account_id)?
+                    .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+                Ok((drive, acc))
+            })
+            .await?;
 
         let (read_accts, read_pkey, read_strat, _rc, read_cd) =
-            self.resolve_drive_read_pool(&drive, &acc);
+            self.resolve_drive_read_pool(&drive, &acc).await;
         let explicit_wp = if opts.write_pool_id.trim().is_empty() {
             None
         } else {
             Some(opts.write_pool_id.trim())
         };
-        let (write_accts, write_pkey, write_strat, write_cd) =
-            self.resolve_drive_write_pool(&drive, &acc, explicit_wp, true);
+        let (write_accts, write_pkey, write_strat, write_cd) = self
+            .resolve_drive_write_pool(&drive, &acc, explicit_wp, true)
+            .await;
 
         if !opts.dry_run && write_accts.is_empty() {
             if explicit_wp.is_some() {
@@ -6174,7 +6466,7 @@ impl SyncCoordinator {
         let nodes_vec = {
             let lock = self.lock_for_drive(drive_id);
             let _guard = lock.lock().await;
-            self.db.list_all_drive_nodes(drive_id)?
+            self.db.list_all_drive_nodes(drive_id).await?
         };
         let (mut report, rclone_hints) = self
             .execute_dedupe_on_nodes(
@@ -6297,6 +6589,7 @@ impl SyncCoordinator {
                 let has_token = self
                     .db
                     .get_drive(drive_id)
+                    .await
                     .ok()
                     .flatten()
                     .map(|d| !d.start_page_token.trim().is_empty())
@@ -7681,7 +7974,7 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        db.blocking().upsert_drive(&drive).unwrap();
         let initial_nodes = vec![
             CloudNode {
                 id: "sb".into(),
@@ -7712,7 +8005,7 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+        db.blocking().replace_drive_tree(&drive, &initial_nodes).unwrap();
 
         // Simulate window changes: child before new parent folder + rename + delete of already-vanished node
         let window_changes = vec![
@@ -7777,8 +8070,9 @@ mod tests {
             },
         ];
 
+        let bdb = db.blocking();
         let (hints, paths, unresolved_del) = SyncCoordinator::apply_window_changes_to_db(
-            &db,
+            &bdb,
             "drv1",
             window_changes,
             Some("tok_after_window"),
@@ -7786,11 +8080,11 @@ mod tests {
         .unwrap();
         assert!(unresolved_del);
         assert_eq!(
-            db.resolve_node_path("new_ep").unwrap().as_deref(),
+            bdb.resolve_node_path("new_ep").unwrap().as_deref(),
             Some("/pilipili2/_strmflow_e2e_test/NewShow/E13.mkv")
         );
         assert_eq!(
-            db.resolve_node_path("ep_old").unwrap().as_deref(),
+            bdb.resolve_node_path("ep_old").unwrap().as_deref(),
             Some("/pilipili2/_strmflow_e2e_test/E01_2160p.mkv")
         );
         assert!(paths.iter().any(|p| p == "/pilipili2/_strmflow_e2e_test/E01.mkv"));
@@ -7899,7 +8193,7 @@ mod tests {
             read_only_lock: true,
             created_at: Utc::now(),
         };
-        db.upsert_account(&acc).unwrap();
+        db.upsert_account(&acc).await.unwrap();
 
         let drive = DriveRecord {
             drive_id: "drv1".into(),
@@ -7921,7 +8215,7 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
 
         let mk_dir = |id: &str, pid: &str, name: &str, mt: i64| CloudNode {
             id: id.into(),
@@ -7993,7 +8287,7 @@ mod tests {
             mk_dir("outside_a", "drv1", "OtherShow", 10),
             mk_dir("outside_b", "drv1", "OtherShow", 20),
         ];
-        db.replace_drive_tree(&drive, &nodes).unwrap();
+        db.replace_drive_tree(&drive, &nodes).await.unwrap();
 
         // 1. Live mode MUST fail loudly when account has read_only_lock = true
         let live_err = coord
@@ -8119,7 +8413,8 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        let bdb = db.blocking();
+        bdb.upsert_drive(&drive).unwrap();
         let nodes = vec![
             CloudNode {
                 id: "show1".into(),
@@ -8150,15 +8445,15 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.replace_drive_tree(&drive, &nodes).unwrap();
+        bdb.replace_drive_tree(&drive, &nodes).unwrap();
 
-        let p = db.resolve_node_path("ep1").unwrap().unwrap();
+        let p = bdb.resolve_node_path("ep1").unwrap().unwrap();
         assert_eq!(
             p,
             "/pilipili2/《星球大战：愿景》／第九位绝地武士 (2026)/《星球大战：愿景》／第九位绝地武士 S01E01.mkv"
         );
 
-        let sub = db.list_subtree_files_with_rel_path("drv1", "drv1").unwrap();
+        let sub = bdb.list_subtree_files_with_rel_path("drv1", "drv1").unwrap();
         let (_, rel) = sub.iter().find(|(n, _)| n.id == "ep1").unwrap();
         assert_eq!(
             rel,
@@ -8201,7 +8496,7 @@ mod tests {
             read_only_lock: false,
             created_at: Utc::now(),
         };
-        db.upsert_account(&acc).unwrap();
+        db.upsert_account(&acc).await.unwrap();
 
         let drive = DriveRecord {
             drive_id: "drv1".into(),
@@ -8223,7 +8518,7 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
 
         let mk_dir = |id: &str, pid: &str, name: &str| CloudNode {
             id: id.into(),
@@ -8269,7 +8564,7 @@ mod tests {
             mk_vid("dup_file_2", "show_ok", "E05.mkv"),
             mk_vid("normal_ep", "show_ok", "E06.mkv"),
         ];
-        db.replace_drive_tree(&drive, &nodes).unwrap();
+        db.replace_drive_tree(&drive, &nodes).await.unwrap();
 
         // Pre-create E01.strm locally to prove existing STRM is preserved & not orphan-deleted
         let existing_strm = strm_dir.join("魔剑谭").join("Season 1").join("E01.strm");
@@ -8320,7 +8615,7 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_task(&task).unwrap();
+        db.upsert_task(&task).await.unwrap();
 
         // 1. Default Skip policy: E06 created, E02 (duplicate_dir=3) & E05 (duplicate_file=2) skipped, E01 kept
         let rep_skip = coord
@@ -8561,7 +8856,7 @@ mod tests {
         let acc_cm_locked = mk_acc("sa_cm_locked", true);
         let acc_cm_ok = mk_acc("sa_cm_ok", false);
         for a in [&acc_viewer, &acc_contrib, &acc_cm_locked, &acc_cm_ok] {
-            db.upsert_account(a).unwrap();
+            db.upsert_account(a).await.unwrap();
         }
         let pool = AccountPool {
             id: "pool_mix".into(),
@@ -8578,7 +8873,7 @@ mod tests {
             cooldown_base_secs: 15,
             created_at: Utc::now(),
         };
-        db.upsert_pool(&pool).unwrap();
+        db.upsert_pool(&pool).await.unwrap();
 
         let drive = DriveRecord {
             drive_id: "drv_smart".into(),
@@ -8600,7 +8895,7 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
 
         let mk_role = |aid: &str, role: &str, can_up: bool, can_tm: bool| AccountDriveRole {
             account_id: aid.into(),
@@ -8612,19 +8907,29 @@ mod tests {
             error: String::new(),
             checked_at: Utc::now(),
         };
-        db.upsert_account_drive_role(&mk_role("sa_viewer", "viewer", false, false)).unwrap();
-        db.upsert_account_drive_role(&mk_role("sa_contrib", "contributor", true, false)).unwrap();
-        db.upsert_account_drive_role(&mk_role("sa_cm_locked", "content_manager", true, true)).unwrap();
-        db.upsert_account_drive_role(&mk_role("sa_cm_ok", "content_manager", true, true)).unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_viewer", "viewer", false, false))
+            .await
+            .unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_contrib", "contributor", true, false))
+            .await
+            .unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_cm_locked", "content_manager", true, true))
+            .await
+            .unwrap();
+        db.upsert_account_drive_role(&mk_role("sa_cm_ok", "content_manager", true, true))
+            .await
+            .unwrap();
 
         // 1. Write pool role filtering: trash/move allows ONLY unlocked content_manager; upload allows contributor + unlocked CM
-        let (trash_accts, _, _, _) =
-            coord.resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), true);
+        let (trash_accts, _, _, _) = coord
+            .resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), true)
+            .await;
         assert_eq!(trash_accts.len(), 1);
         assert_eq!(trash_accts[0].id, "sa_cm_ok");
 
-        let (upload_accts, _, _, _) =
-            coord.resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), false);
+        let (upload_accts, _, _, _) = coord
+            .resolve_drive_write_pool(&drive, &acc_viewer, Some("pool_mix"), false)
+            .await;
         assert_eq!(upload_accts.len(), 2);
         assert!(upload_accts.iter().any(|a| a.id == "sa_contrib"));
         assert!(upload_accts.iter().any(|a| a.id == "sa_cm_ok"));
@@ -8653,7 +8958,7 @@ mod tests {
             mk_file("vid_new_small", "E01.mkv", 300_000_000, 2000),
             mk_file("vid_old_big", "E01.mkv", 800_000_000, 1000),
         ];
-        db.replace_drive_tree(&drive, &nodes).unwrap();
+        db.replace_drive_tree(&drive, &nodes).await.unwrap();
 
         // KeepNewestValid: trashes nfo_zero + nfo_old_big + vid_old_big (keeps nfo_new_small & vid_new_small)
         let rep_newest = coord
@@ -8761,7 +9066,8 @@ mod tests {
             last_full_sync_at: None,
             last_inc_sync_at: None,
         };
-        db.upsert_drive(&drive).unwrap();
+        let bdb = db.blocking();
+        bdb.upsert_drive(&drive).unwrap();
         let initial_nodes = vec![
             CloudNode {
                 id: "dir_anime".into(),
@@ -8820,7 +9126,7 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+        bdb.replace_drive_tree(&drive, &initial_nodes).unwrap();
 
         // Stage rename of dup_a -> E01_alt.mkv and delete of del_me in overlay ONLY (DB untouched yet!)
         let mut overlay = StagedTreeOverlay::default();
@@ -8831,27 +9137,27 @@ mod tests {
 
         // Before commit, SQLite still holds pre-batch state & old token (crash-safe!)
         assert_eq!(
-            db.resolve_node_path("dup_a").unwrap().as_deref(),
+            bdb.resolve_node_path("dup_a").unwrap().as_deref(),
             Some("/gdshare/Anime/E01.mkv")
         );
-        assert!(db.get_node("del_me").unwrap().is_some());
-        assert_eq!(db.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_old");
+        assert!(bdb.get_node("del_me").unwrap().is_some());
+        assert_eq!(bdb.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_old");
 
         // Overlay sees post-mutation paths AND detects surviving sibling dup_b for dup_a's old name
         assert_eq!(
-            overlay.resolve_node_path(&db, "dup_a").unwrap().as_deref(),
+            overlay.resolve_node_path(&bdb, "dup_a").unwrap().as_deref(),
             Some("/gdshare/Anime/E01_alt.mkv")
         );
         assert!(overlay
-            .find_surviving_sibling(&db, "drv1", "dir_anime", "E01.mkv", "dup_a")
+            .find_surviving_sibling(&bdb, "drv1", "dir_anime", "E01.mkv", "dup_a")
             .unwrap());
         assert!(!overlay
-            .find_surviving_sibling(&db, "drv1", "dir_anime", "E02.mkv", "del_me")
+            .find_surviving_sibling(&bdb, "drv1", "dir_anime", "E02.mkv", "del_me")
             .unwrap());
 
         // Atomic single-transaction commit advances tree AND token together
         let ordered = overlay.ordered_upserts();
-        db.commit_incremental_batch(
+        bdb.commit_incremental_batch(
             "drv1",
             &ordered,
             &overlay.deleted_dir_ids,
@@ -8860,11 +9166,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.resolve_node_path("dup_a").unwrap().as_deref(),
+            bdb.resolve_node_path("dup_a").unwrap().as_deref(),
             Some("/gdshare/Anime/E01_alt.mkv")
         );
-        assert!(db.get_node("del_me").unwrap().is_none());
-        assert_eq!(db.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_new");
+        assert!(bdb.get_node("del_me").unwrap().is_none());
+        assert_eq!(bdb.get_drive("drv1").unwrap().unwrap().start_page_token, "tok_new");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
@@ -9201,7 +9507,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.logging.log_save_enabled = true;
         cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db,
@@ -9360,7 +9666,7 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_task(&task).unwrap();
+        db.upsert_task(&task).await.unwrap();
 
         let stats = coord
             .run_task_full_sync(&task.id, SyncTriggerMode::FullLocal, false, false)
@@ -9430,7 +9736,7 @@ mod tests {
             regex_mappings: vec![],
             path_mappings: vec![],
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let task = SyncTask {
             id: "task_slow_wh".into(),
@@ -9476,7 +9782,7 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_task(&task).unwrap();
+        db.upsert_task(&task).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db,
@@ -9652,8 +9958,8 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.upsert_drive(&drive).unwrap();
-        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.replace_drive_tree(&drive, &initial_nodes).await.unwrap();
 
         let deferred = vec![
             DriveChangeEntry {
@@ -9683,15 +9989,15 @@ mod tests {
 
         // 1. Read-only staging must compute hints/paths WITHOUT mutating `gd_nodes` or `start_page_token`
         let (_overlay, hints, changed_paths, unresolved_del) =
-            SyncCoordinator::stage_window_changes(&db, deferred.clone()).unwrap();
+            SyncCoordinator::stage_window_changes(&db.blocking(), deferred.clone()).unwrap();
         assert!(!unresolved_del);
         assert_eq!(hints.len(), 2);
         assert!(changed_paths.iter().any(|p| p.ends_with("/Movies/New.mkv")));
         assert!(changed_paths.iter().any(|p| p.ends_with("/Movies/Old.mkv")));
-        assert!(db.get_node("file_new").unwrap().is_none());
-        assert!(db.get_node("file_old").unwrap().is_some());
+        assert!(db.get_node("file_new").await.unwrap().is_none());
+        assert!(db.get_node("file_old").await.unwrap().is_some());
         assert_eq!(
-            db.get_drive("drv_win").unwrap().unwrap().start_page_token,
+            db.get_drive("drv_win").await.unwrap().unwrap().start_page_token,
             "tok_100"
         );
 
@@ -9704,6 +10010,7 @@ mod tests {
         // 2. If a concurrent incremental sync advanced cursor to `tok_200` during the unlocked gap,
         //    CAS commit must refuse to overwrite `start_page_token` backwards to `tok_150` or re-apply stale changes.
         db.refresh_drive_stats_and_token("drv_win", "tok_200")
+            .await
             .unwrap();
         let applied_when_advanced = coord
             .commit_deferred_window_changes_cas_locked(
@@ -9717,13 +10024,14 @@ mod tests {
             .unwrap();
         assert!(!applied_when_advanced);
         assert_eq!(
-            db.get_drive("drv_win").unwrap().unwrap().start_page_token,
+            db.get_drive("drv_win").await.unwrap().unwrap().start_page_token,
             "tok_200"
         );
-        assert!(db.get_node("file_new").unwrap().is_none());
+        assert!(db.get_node("file_new").await.unwrap().is_none());
 
         // 3. When cursor still matches `token_before`, CAS commit atomically applies `gd_nodes` + `tok_150`.
         db.refresh_drive_stats_and_token("drv_win", "tok_100")
+            .await
             .unwrap();
         let applied_when_matching = coord
             .commit_deferred_window_changes_cas_locked(
@@ -9737,11 +10045,11 @@ mod tests {
             .unwrap();
         assert!(applied_when_matching);
         assert_eq!(
-            db.get_drive("drv_win").unwrap().unwrap().start_page_token,
+            db.get_drive("drv_win").await.unwrap().unwrap().start_page_token,
             "tok_150"
         );
-        assert!(db.get_node("file_new").unwrap().is_some());
-        assert!(db.get_node("file_old").unwrap().is_none());
+        assert!(db.get_node("file_new").await.unwrap().is_some());
+        assert!(db.get_node("file_old").await.unwrap().is_none());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
@@ -9796,7 +10104,7 @@ mod tests {
 
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let cfg = AppConfig::default();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         db.upsert_account(&GoogleAccount {
             id: "acc1".into(),
             name: "TestAcc".into(),
@@ -9814,6 +10122,7 @@ mod tests {
             read_only_lock: false,
             created_at: Utc::now(),
         })
+        .await
         .unwrap();
 
         // Phase 2 replaced `gd_nodes` with the mid-flight listing (New.mkv present, Old.mkv gone),
@@ -9882,8 +10191,8 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.upsert_drive(&drive).unwrap();
-        db.replace_drive_tree(&drive, &nodes).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.replace_drive_tree(&drive, &nodes).await.unwrap();
 
         let task = SyncTask {
             id: "task_rec_adv".into(),
@@ -9929,7 +10238,7 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_task(&task).unwrap();
+        db.upsert_task(&task).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db.clone(),
@@ -9974,10 +10283,10 @@ mod tests {
         // Cursor must NOT be overwritten backwards from `tok_200` to `tok_150`, and stale deferred
         // window changes must NOT be re-applied.
         assert_eq!(
-            db.get_drive("drv_rec_adv").unwrap().unwrap().start_page_token,
+            db.get_drive("drv_rec_adv").await.unwrap().unwrap().start_page_token,
             "tok_200"
         );
-        assert!(db.get_node("file_stale").unwrap().is_none());
+        assert!(db.get_node("file_stale").await.unwrap().is_none());
 
         // Crucially, `healthy_tasks` MUST still have been reconciled against `gd_nodes`:
         // `New.strm` created and orphaned `Old.strm` removed.
@@ -10007,7 +10316,7 @@ mod tests {
 
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let cfg = AppConfig::default();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         db.upsert_account(&GoogleAccount {
             id: "acc1".into(),
             name: "TestAcc".into(),
@@ -10025,6 +10334,7 @@ mod tests {
             read_only_lock: false,
             created_at: Utc::now(),
         })
+        .await
         .unwrap();
 
         let drive = DriveRecord {
@@ -10091,8 +10401,8 @@ mod tests {
                 trashed: false,
             },
         ];
-        db.upsert_drive(&drive).unwrap();
-        db.replace_drive_tree(&drive, &initial_nodes).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+        db.replace_drive_tree(&drive, &initial_nodes).await.unwrap();
 
         let mk_task = |id: &str, out_dir: &std::path::Path| SyncTask {
             id: id.into(),
@@ -10141,8 +10451,8 @@ mod tests {
 
         let failing_task = mk_task("task_fail", &blocking_file);
         let ok_task = mk_task("task_ok", &valid_strm_dir);
-        db.upsert_task(&failing_task).unwrap();
-        db.upsert_task(&ok_task).unwrap();
+        db.upsert_task(&failing_task).await.unwrap();
+        db.upsert_task(&ok_task).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db.clone(),
@@ -10195,10 +10505,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!all_ok_fail);
-        assert!(db.get_node("file_new").unwrap().is_some());
-        assert!(db.get_node("file_old").unwrap().is_none());
+        assert!(db.get_node("file_new").await.unwrap().is_some());
+        assert!(db.get_node("file_old").await.unwrap().is_none());
         assert_eq!(
             db.get_drive("drv_rec_fail")
+                .await
                 .unwrap()
                 .unwrap()
                 .start_page_token,
@@ -10224,6 +10535,7 @@ mod tests {
         assert!(valid_strm_dir.join("New.strm").exists());
         assert_eq!(
             db.get_drive("drv_rec_fail")
+                .await
                 .unwrap()
                 .unwrap()
                 .start_page_token,
@@ -10509,7 +10821,7 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        db.upsert_task(&task).unwrap();
+        db.upsert_task(&task).await.unwrap();
 
         let batch = PendingApprovalBatch {
             id: "batch_lock_1".into(),
@@ -10520,7 +10832,7 @@ mod tests {
             delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
             delete_folder_paths: vec![],
         };
-        db.save_pending_approval(&batch).unwrap();
+        db.save_pending_approval(&batch).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db,
@@ -10575,7 +10887,7 @@ mod tests {
         // Silence noisy log output during high-frequency stress test.
         let mut cfg = db.load_config().unwrap();
         cfg.logging.log_level = "quiet".into();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db,

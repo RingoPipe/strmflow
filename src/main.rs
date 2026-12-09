@@ -208,16 +208,26 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
 
         loop {
             ticker.tick().await;
-            crate::workflow::tick_cron_workflows(&coord, &mut fired_cron_minutes);
             let Ok(cfg) = coord.db.load_config() else {
                 continue;
             };
-            let Ok(tasks) = coord.db.list_tasks() else {
+            let Ok((workflows, tasks, drives)) = coord
+                .db
+                .run_blocking(|db| {
+                    let workflows = db.list_workflows()?;
+                    let tasks = db.list_tasks()?;
+                    let drives = db.list_drives()?;
+                    Ok((workflows, tasks, drives))
+                })
+                .await
+            else {
                 continue;
             };
-            let Ok(drives) = coord.db.list_drives() else {
-                continue;
-            };
+            crate::workflow::tick_cron_workflows_with_loaded(
+                &coord,
+                workflows,
+                &mut fired_cron_minutes,
+            );
 
             let now = Instant::now();
 
@@ -319,17 +329,29 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                             // Reload fresh drive state right before renewing so we use the latest
                             // start_page_token and abort if the watch channel was stopped or
                             // already renewed by an API call.
-                            let Ok(Some(fresh_drive)) = coord_bg.db.get_drive(&drive_id) else {
+                            let drive_id_for_read = drive_id.clone();
+                            let Ok(Some((fresh_drive, acc))) = coord_bg
+                                .db
+                                .run_blocking(move |db| {
+                                    let Some(fresh_drive) = db.get_drive(&drive_id_for_read)?
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    let watch_acc_id =
+                                        fresh_drive.effective_watch_account_id().to_string();
+                                    let Some(acc) = db.get_account(&watch_acc_id)? else {
+                                        return Ok(None);
+                                    };
+                                    Ok(Some((fresh_drive, acc)))
+                                })
+                                .await
+                            else {
                                 return;
                             };
                             let fresh_now_ms = chrono::Utc::now().timestamp() * 1000;
                             if !should_renew_watch_channel(&fresh_drive, fresh_now_ms) {
                                 return;
                             }
-                            let watch_acc_id = fresh_drive.effective_watch_account_id().to_string();
-                            let Ok(Some(acc)) = coord_bg.db.get_account(&watch_acc_id) else {
-                                return;
-                            };
                             let old_channel_id = fresh_drive.watch_channel_id.clone();
                             let old_resource_id = fresh_drive.watch_resource_id.clone();
                             let cb = format!(
@@ -351,12 +373,16 @@ fn spawn_background_schedulers(coord: SyncCoordinator) {
                                 )
                                 .await
                             {
-                                if let Err(e) = coord_bg.db.update_drive_watch_channel(
-                                    &fresh_drive.drive_id,
-                                    &reg.channel_id,
-                                    &reg.resource_id,
-                                    Some(reg.expiration_ms),
-                                ) {
+                                if let Err(e) = coord_bg
+                                    .db
+                                    .update_drive_watch_channel(
+                                        &fresh_drive.drive_id,
+                                        &reg.channel_id,
+                                        &reg.resource_id,
+                                        Some(reg.expiration_ms),
+                                    )
+                                    .await
+                                {
                                     tracing::warn!(
                                         "Failed to persist renewed watch channel for drive {}: {}",
                                         fresh_drive.drive_id,

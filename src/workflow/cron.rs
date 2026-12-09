@@ -162,16 +162,15 @@ fn collect_due_cron_nodes(
     due_nodes
 }
 
-/// Checks enabled Cron trigger nodes against current local minute, firing each matching node at most once per minute.
-pub fn tick_cron_workflows(
+/// Checks enabled Cron trigger nodes against current local minute using preloaded workflows,
+/// firing each matching node at most once per minute without blocking Tokio worker threads.
+pub fn tick_cron_workflows_with_loaded(
     coord: &SyncCoordinator,
+    workflows: Vec<WorkflowDefinition>,
     fired_minutes: &mut HashMap<String, String>,
 ) {
     let now_local = Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
-    let Ok(workflows) = coord.db.list_workflows() else {
-        return;
-    };
 
     for wf in workflows.into_iter().filter(|w| w.enabled) {
         let due_nodes = collect_due_cron_nodes(&wf, &now_local, &minute_key, fired_minutes);
@@ -191,6 +190,18 @@ pub fn tick_cron_workflows(
             .await;
         });
     }
+}
+
+/// Checks enabled Cron trigger nodes against current local minute, firing each matching node at most once per minute.
+#[allow(dead_code)]
+pub async fn tick_cron_workflows(
+    coord: &SyncCoordinator,
+    fired_minutes: &mut HashMap<String, String>,
+) {
+    let Ok(workflows) = coord.db.list_workflows().await else {
+        return;
+    };
+    tick_cron_workflows_with_loaded(coord, workflows, fired_minutes);
 }
 
 #[cfg(test)]

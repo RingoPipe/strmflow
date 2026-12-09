@@ -1,4 +1,4 @@
-use crate::db::Database;
+use crate::db::{BlockingDb, Database};
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
@@ -11,14 +11,14 @@ use crate::sa_provision::provision::resolve_provision_auth_mode;
 use chrono::Utc;
 use uuid::Uuid;
 
-fn new_test_coordinator(prefix: &str) -> (std::path::PathBuf, Database, SyncCoordinator) {
+fn new_test_coordinator(prefix: &str) -> (std::path::PathBuf, BlockingDb, SyncCoordinator) {
     let tmp_dir = std::env::temp_dir().join(format!("{}_{}", prefix, Uuid::new_v4().simple()));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
-    (tmp_dir, db, coord)
+    (tmp_dir, db.blocking(), coord)
 }
 
 fn make_test_account(id: &str, email: &str, is_sa: bool, project_id: &str) -> GoogleAccount {
@@ -296,13 +296,14 @@ async fn test_run_sa_cleanup_validation_and_dry_run_isolation() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
-#[test]
-fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
+#[tokio::test]
+async fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
     let (tmp_dir, db, coord) = new_test_coordinator("strmflow_pool_opts");
 
     // Missing pool returns an error
     assert!(coord
         .delete_pool_with_options("no_such_pool", true)
+        .await
         .is_err());
 
     db.upsert_account(&make_test_account(
@@ -325,7 +326,10 @@ fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
     .unwrap();
 
     // delete_sa_members=false deletes pool but preserves exclusive SA
-    let (deleted_sas, unbound) = coord.delete_pool_with_options("pool_keep", false).unwrap();
+    let (deleted_sas, unbound) = coord
+        .delete_pool_with_options("pool_keep", false)
+        .await
+        .unwrap();
     assert_eq!(deleted_sas, 0);
     assert!(unbound.is_empty());
     assert!(db.get_pool("pool_keep").unwrap().is_none());
@@ -425,7 +429,10 @@ async fn test_delete_pool_and_local_cleanup_safety_isolation() {
     assert!(db.get_account("sa_excl").unwrap().is_some());
 
     // Live delete_pool_with_options deletes ONLY sa_excl and unbinds DemoDrive
-    let (deleted_sas, unbound) = coord.delete_pool_with_options("pool_target", true).unwrap();
+    let (deleted_sas, unbound) = coord
+        .delete_pool_with_options("pool_target", true)
+        .await
+        .unwrap();
     assert_eq!(deleted_sas, 1);
     assert_eq!(unbound, vec!["DemoDrive".to_string()]);
     assert!(db.get_pool("pool_target").unwrap().is_none());
@@ -488,7 +495,10 @@ async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() 
     assert_eq!(loaded.effective_watch_account_id(), "sa_watch_bound");
 
     // Pool deletion with delete_sa_members=true must PROTECT sa_watch_bound while deleting sa_unused
-    let (deleted_sas, _unbound) = coord.delete_pool_with_options("pool_w", true).unwrap();
+    let (deleted_sas, _unbound) = coord
+        .delete_pool_with_options("pool_w", true)
+        .await
+        .unwrap();
     assert_eq!(deleted_sas, 1);
     assert!(db.get_account("sa_watch_bound").unwrap().is_some());
     assert!(db.get_account("sa_unused").unwrap().is_none());
@@ -502,17 +512,21 @@ async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() 
     // Free @googlegroups.com history dedup, domain filtering & local listing
     coord
         .record_free_group_history("not-free@example.com")
+        .await
         .unwrap();
     coord
         .record_free_group_history("My-Pool@GoogleGroups.com")
+        .await
         .unwrap();
     coord
         .record_free_group_history("second-pool@googlegroups.com")
+        .await
         .unwrap();
     coord
         .record_free_group_history("my-pool@googlegroups.com")
+        .await
         .unwrap();
-    let hist = coord.list_free_group_history().unwrap();
+    let hist = coord.list_free_group_history().await.unwrap();
     assert_eq!(
         hist,
         vec![

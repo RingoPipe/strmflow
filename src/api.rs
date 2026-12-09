@@ -909,20 +909,17 @@ async fn get_dashboard_media(State(st): State<ApiState>) -> ApiResult<DashboardM
         .fetch_emby_dashboard_snapshot(&cfg.emby_servers, 16)
         .await;
 
-    let mut recent_added = st
+    let (mut recent_added, mut recent_deleted, (today_added_count, today_deleted_count)) = st
         .coord
         .db
-        .list_media_activities(&["added", "updated"], 20)
-        .map_err(internal_err)?;
-    let mut recent_deleted = st
-        .coord
-        .db
-        .list_media_activities(&["deleted", "folder_deleted", "spared"], 20)
-        .map_err(internal_err)?;
-    let (today_added_count, today_deleted_count) = st
-        .coord
-        .db
-        .count_today_media_activities()
+        .run_blocking(|db| {
+            let recent_added = db.list_media_activities(&["added", "updated"], 20)?;
+            let recent_deleted =
+                db.list_media_activities(&["deleted", "folder_deleted", "spared"], 20)?;
+            let counts = db.count_today_media_activities()?;
+            Ok((recent_added, recent_deleted, counts))
+        })
+        .await
         .map_err(internal_err)?;
 
     for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
@@ -974,7 +971,7 @@ async fn proxy_emby_poster(
 
 async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let up_secs = st.coord.started_at.elapsed().as_secs();
-    let (today_cnt, hist_cnt) = st.coord.db.count_completed_runs().unwrap_or((0, 0));
+    let (today_cnt, hist_cnt) = st.coord.db.count_completed_runs().await.unwrap_or((0, 0));
     Ok(Json(json!({
         "status": "online",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1127,7 +1124,7 @@ fn merge_oauth_draft_secrets(mut draft: OAuthAppDraft, existing: &OAuthAppDraft)
     draft
 }
 
-fn resolve_oauth_draft_secrets(
+async fn resolve_oauth_draft_secrets(
     st: &ApiState,
     mut draft: OAuthAppDraft,
     existing: &OAuthAppDraft,
@@ -1139,7 +1136,7 @@ fn resolve_oauth_draft_secrets(
         draft.reuse_account_id.trim().to_string()
     };
     if !source_id.is_empty() {
-        if let Ok(Some(src)) = st.coord.db.get_account(&source_id) {
+        if let Ok(Some(src)) = st.coord.db.get_account(&source_id).await {
             if !src.is_service_account() {
                 if draft.client_id.trim().is_empty() && !src.client_id.trim().is_empty() {
                     draft.client_id = src.client_id;
@@ -1534,7 +1531,7 @@ async fn put_config(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     );
-    st.coord.db.save_config(&cfg).map_err(internal_err)?;
+    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
     if cfg.auth.api_token != existing.auth.api_token
         || cfg.auth.password != existing.auth.password
         || cfg.auth.username != existing.auth.username
@@ -1553,7 +1550,7 @@ async fn generate_oauth_url(
     Json(draft): Json<OAuthAppDraft>,
 ) -> ApiResult<serde_json::Value> {
     let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let draft = resolve_oauth_draft_secrets(&st, draft, &cfg.oauth_draft);
+    let draft = resolve_oauth_draft_secrets(&st, draft, &cfg.oauth_draft).await;
     if draft.client_id.trim().is_empty() || draft.client_secret.trim().is_empty() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
@@ -1564,7 +1561,7 @@ async fn generate_oauth_url(
     // Only persist global draft for normal "Add new OAuth account" flow; never pollute it with target_account_id
     if !is_reauth {
         cfg.oauth_draft = draft.clone();
-        st.coord.db.save_config(&cfg).map_err(internal_err)?;
+        st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
     }
 
     let state_token = Uuid::new_v4().simple().to_string();
@@ -1776,7 +1773,7 @@ async fn exchange_oauth_code_manual(
 
     let existing_draft = st.coord.db.load_config().map_err(internal_err)?.oauth_draft;
     let draft = match req.draft {
-        Some(d) => resolve_oauth_draft_secrets(&st, d, &existing_draft),
+        Some(d) => resolve_oauth_draft_secrets(&st, d, &existing_draft).await,
         None => existing_draft,
     };
     let acc = finish_oauth_exchange(&st, &draft, &extracted_code)
@@ -1869,7 +1866,8 @@ async fn finish_oauth_exchange(
     let existing = if !target_id.is_empty() {
         st.coord
             .db
-            .get_account(target_id)?
+            .get_account(target_id)
+            .await?
             .filter(|a| !a.is_service_account())
     } else {
         None
@@ -1882,7 +1880,7 @@ async fn finish_oauth_exchange(
             acc.email = email;
         }
     }
-    st.coord.db.upsert_account(&acc)?;
+    st.coord.db.upsert_account(&acc).await?;
     st.coord.gdrive.invalidate_account_cache(&acc.id);
     st.coord.emit_log(
         "SUCCESS",
@@ -1982,7 +1980,7 @@ async fn import_rclone_conf(
             if let Ok(email) = st.coord.gdrive.fetch_account_email(&acc).await {
                 acc.email = email;
             }
-            st.coord.db.upsert_account(&acc).map_err(internal_err)?;
+            st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
             reuse_by_refresh.insert(rt.to_string(), acc.id.clone());
             accounts_added += 1;
             acc.id
@@ -2010,7 +2008,7 @@ async fn import_rclone_conf(
                     last_full_sync_at: None,
                     last_inc_sync_at: None,
                 };
-                st.coord.db.upsert_drive(&rec).map_err(internal_err)?;
+                st.coord.db.upsert_drive(&rec).await.map_err(internal_err)?;
                 drives_added += 1;
             }
         }
@@ -2053,6 +2051,7 @@ async fn list_accounts(State(st): State<ApiState>) -> ApiResult<Vec<GoogleAccoun
         .coord
         .db
         .list_accounts()
+        .await
         .map_err(internal_err)?
         .into_iter()
         .map(redact_account)
@@ -2066,7 +2065,7 @@ async fn upsert_account(
 ) -> ApiResult<GoogleAccount> {
     let existing = if let Some(ref id) = req.id.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty())
     {
-        st.coord.db.get_account(id).map_err(internal_err)?
+        st.coord.db.get_account(id).await.map_err(internal_err)?
     } else {
         None
     };
@@ -2164,7 +2163,7 @@ async fn upsert_account(
             acc.email = email;
         }
     }
-    st.coord.db.upsert_account(&acc).map_err(internal_err)?;
+    st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "Account",
@@ -2194,7 +2193,7 @@ async fn import_service_accounts(
 ) -> ApiResult<serde_json::Value> {
     let parsed = GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text)
         .map_err(internal_err)?;
-    let existing_accounts = st.coord.db.list_accounts().map_err(internal_err)?;
+    let existing_accounts = st.coord.db.list_accounts().await.map_err(internal_err)?;
     let prefix = req.name_prefix.trim();
 
     let mut added_ids = Vec::new();
@@ -2242,7 +2241,7 @@ async fn import_service_accounts(
         GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp())
             .map_err(internal_err)?;
 
-        st.coord.db.upsert_account(&acc).map_err(internal_err)?;
+        st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
         st.coord.gdrive.invalidate_account_cache(&acc.id);
         added_ids.push(acc.id.clone());
         if existing.is_some() {
@@ -2255,15 +2254,26 @@ async fn import_service_accounts(
     // Optionally attach imported SAs to an existing or newly created pool
     let mut attached_pool_id: Option<String> = None;
     if !req.pool_id.trim().is_empty() {
-        if let Some(mut pool) = st.coord.db.get_pool(req.pool_id.trim()).map_err(internal_err)? {
-            for aid in &added_ids {
-                if !pool.account_ids.contains(aid) {
-                    pool.account_ids.push(aid.clone());
+        let pool_id = req.pool_id.trim().to_string();
+        let added_for_pool = added_ids.clone();
+        attached_pool_id = st
+            .coord
+            .db
+            .run_blocking_write(move |db| {
+                if let Some(mut pool) = db.get_pool(&pool_id)? {
+                    for aid in &added_for_pool {
+                        if !pool.account_ids.contains(aid) {
+                            pool.account_ids.push(aid.clone());
+                        }
+                    }
+                    db.upsert_pool(&pool)?;
+                    Ok(Some(pool.id))
+                } else {
+                    Ok(None)
                 }
-            }
-            st.coord.db.upsert_pool(&pool).map_err(internal_err)?;
-            attached_pool_id = Some(pool.id);
-        }
+            })
+            .await
+            .map_err(internal_err)?;
     } else if !req.new_pool_name.trim().is_empty() && !added_ids.is_empty() {
         let pool = AccountPool {
             id: format!("pool-{}", Uuid::new_v4().simple()),
@@ -2275,7 +2285,7 @@ async fn import_service_accounts(
             cooldown_base_secs: 15,
             created_at: Utc::now(),
         };
-        st.coord.db.upsert_pool(&pool).map_err(internal_err)?;
+        st.coord.db.upsert_pool(&pool).await.map_err(internal_err)?;
         attached_pool_id = Some(pool.id);
     }
 
@@ -2298,7 +2308,7 @@ async fn import_service_accounts(
 async fn list_account_health(
     State(st): State<ApiState>,
 ) -> ApiResult<Vec<AccountHealthSnapshot>> {
-    let accts = st.coord.db.list_accounts().map_err(internal_err)?;
+    let accts = st.coord.db.list_accounts().await.map_err(internal_err)?;
     Ok(Json(st.coord.gdrive.get_account_health_snapshots(&accts)))
 }
 
@@ -2383,12 +2393,22 @@ async fn update_account_drive_roles(
         ));
     }
 
-    let target_acc = st
+    let target_id_trimmed = target_id.trim().to_string();
+    let admin_id_trimmed = req.admin_account_id.trim().to_string();
+    let (target_acc_opt, admin_acc_opt, all_drives) = st
         .coord
         .db
-        .get_account(target_id.trim())
-        .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "未找到目标账号"))?;
+        .run_blocking(move |db| {
+            let target_acc = db.get_account(&target_id_trimmed)?;
+            let admin_acc = db.get_account(&admin_id_trimmed)?;
+            let all_drives = db.list_drives()?;
+            Ok((target_acc, admin_acc, all_drives))
+        })
+        .await
+        .map_err(internal_err)?;
+
+    let target_acc =
+        target_acc_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "未找到目标账号"))?;
     let target_email = target_acc.email.trim().to_string();
     if target_email.is_empty() {
         return Err(err_resp(
@@ -2397,11 +2417,7 @@ async fn update_account_drive_roles(
         ));
     }
 
-    let admin_acc = st
-        .coord
-        .db
-        .get_account(req.admin_account_id.trim())
-        .map_err(internal_err)?
+    let admin_acc = admin_acc_opt
         .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "未找到指定的共享盘管理员账号"))?;
     if !admin_acc.enabled {
         return Err(err_resp(
@@ -2425,7 +2441,6 @@ async fn update_account_drive_roles(
         ));
     }
 
-    let all_drives = st.coord.db.list_drives().map_err(internal_err)?;
     let drive_map: HashMap<String, DriveRecord> = all_drives
         .into_iter()
         .map(|d| (d.drive_id.clone(), d))
@@ -2559,7 +2574,7 @@ async fn update_account_drive_roles(
             .gdrive
             .probe_account_drive_role(&target_acc, &drv.drive_id, true)
             .await;
-        let _ = st.coord.db.upsert_account_drive_role(&probed);
+        let _ = st.coord.db.upsert_account_drive_role(&probed).await;
 
         if drive_role_rank(&probed.role) > drive_role_rank(norm_role) {
             note = format!(
@@ -2679,13 +2694,17 @@ async fn audit_accounts(
     State(st): State<ApiState>,
     Json(req): Json<AuditAccountsReq>,
 ) -> ApiResult<serde_json::Value> {
-    let all_accounts = st.coord.db.list_accounts().map_err(internal_err)?;
-    let all_pools = st.coord.db.list_pools().map_err(internal_err)?;
-    let all_drives = st.coord.db.list_drives().map_err(internal_err)?;
-    let all_roles = st
+    let (all_accounts, all_pools, all_drives, all_roles) = st
         .coord
         .db
-        .list_account_drive_roles()
+        .run_blocking(|db| {
+            let all_accounts = db.list_accounts()?;
+            let all_pools = db.list_pools()?;
+            let all_drives = db.list_drives()?;
+            let all_roles = db.list_account_drive_roles()?;
+            Ok((all_accounts, all_pools, all_drives, all_roles))
+        })
+        .await
         .map_err(internal_err)?;
 
     let acc_by_id: HashMap<String, GoogleAccount> = all_accounts
@@ -2923,106 +2942,125 @@ async fn cleanup_invalid_accounts(
 
     let mut deleted_accounts: Vec<String> = Vec::new();
     let mut removed_from_pool = 0usize;
-    let mut dangling_pruned = 0usize;
+    let dangling_pruned;
     let mut skipped_bound: Vec<serde_json::Value> = Vec::new();
 
     if mode == "remove_from_pool" {
-        let pid = req.pool_id.trim();
+        let pid = req.pool_id.trim().to_string();
         if pid.is_empty() {
             return Err(err_resp(
                 StatusCode::BAD_REQUEST,
                 "remove_from_pool 模式必须指定 pool_id",
             ));
         }
-        let mut pool = st
+        let prune_dangling = req.prune_dangling_refs;
+        let targets_for_db = target_set.clone();
+        let outcome = st
             .coord
             .db
-            .get_pool(pid)
-            .map_err(internal_err)?
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
-        let existing_ids: std::collections::HashSet<String> = st
-            .coord
-            .db
-            .list_accounts()
-            .map_err(internal_err)?
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
+            .run_blocking_write(move |db| {
+                let Some(mut pool) = db.get_pool(&pid)? else {
+                    return Ok(None);
+                };
+                let existing_ids: std::collections::HashSet<String> =
+                    db.list_accounts()?.into_iter().map(|a| a.id).collect();
 
-        let mut next_ids = Vec::with_capacity(pool.account_ids.len());
-        for aid in &pool.account_ids {
-            if target_set.contains(aid) {
-                removed_from_pool += 1;
-            } else if req.prune_dangling_refs && !existing_ids.contains(aid) {
-                dangling_pruned += 1;
-            } else {
-                next_ids.push(aid.clone());
-            }
-        }
-        pool.account_ids = next_ids;
-        st.coord.db.upsert_pool(&pool).map_err(internal_err)?;
+                let mut removed = 0usize;
+                let mut pruned = 0usize;
+                let mut next_ids = Vec::with_capacity(pool.account_ids.len());
+                for aid in &pool.account_ids {
+                    if targets_for_db.contains(aid) {
+                        removed += 1;
+                    } else if prune_dangling && !existing_ids.contains(aid) {
+                        pruned += 1;
+                    } else {
+                        next_ids.push(aid.clone());
+                    }
+                }
+                pool.account_ids = next_ids;
+                db.upsert_pool(&pool)?;
+                Ok(Some((removed, pruned)))
+            })
+            .await
+            .map_err(internal_err)?;
+        let (removed, pruned) =
+            outcome.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
+        removed_from_pool = removed;
+        dangling_pruned = pruned;
     } else {
-        let drives = st.coord.db.list_drives().map_err(internal_err)?;
-        let mut primary_drive_names: HashMap<String, Vec<String>> = HashMap::new();
-        for d in &drives {
-            if !d.account_id.trim().is_empty() {
-                primary_drive_names
-                    .entry(d.account_id.clone())
-                    .or_default()
-                    .push(d.drive_name.clone());
-            }
-        }
+        let allow_bound = req.allow_bound_drives;
+        let prune_dangling = req.prune_dangling_refs;
+        let target_pid = req.pool_id.trim().to_string();
+        let targets_for_db = target_set.clone();
+        let (deleted_acc, pruned, skipped) = st
+            .coord
+            .db
+            .run_blocking_write(move |db| {
+                let drives = db.list_drives()?;
+                let mut primary_drive_names: HashMap<String, Vec<String>> = HashMap::new();
+                for d in &drives {
+                    if !d.account_id.trim().is_empty() {
+                        primary_drive_names
+                            .entry(d.account_id.clone())
+                            .or_default()
+                            .push(d.drive_name.clone());
+                    }
+                }
 
-        for aid in &target_set {
-            if !req.allow_bound_drives {
-                if let Some(dnames) = primary_drive_names.get(aid) {
-                    let name = st
-                        .coord
-                        .db
-                        .get_account(aid)
-                        .ok()
-                        .flatten()
-                        .map(|a| a.name)
-                        .unwrap_or_else(|| aid.clone());
-                    skipped_bound.push(json!({
-                        "account_id": aid,
-                        "name": name,
-                        "drives": dnames,
-                    }));
-                    continue;
+                let mut deleted_acc: Vec<String> = Vec::new();
+                let mut skipped: Vec<serde_json::Value> = Vec::new();
+                for aid in &targets_for_db {
+                    if !allow_bound {
+                        if let Some(dnames) = primary_drive_names.get(aid) {
+                            let name = db
+                                .get_account(aid)
+                                .ok()
+                                .flatten()
+                                .map(|a| a.name)
+                                .unwrap_or_else(|| aid.clone());
+                            skipped.push(json!({
+                                "account_id": aid,
+                                "name": name,
+                                "drives": dnames,
+                            }));
+                            continue;
+                        }
+                    }
+                    if db.get_account(aid)?.is_some() {
+                        db.delete_account(aid)?;
+                        deleted_acc.push(aid.clone());
+                    }
                 }
-            }
-            if st.coord.db.get_account(aid).map_err(internal_err)?.is_some() {
-                st.coord.db.delete_account(aid).map_err(internal_err)?;
-                st.coord.gdrive.invalidate_account_cache(aid);
-                deleted_accounts.push(aid.clone());
-            }
-        }
 
-        if req.prune_dangling_refs {
-            let existing_ids: std::collections::HashSet<String> = st
-                .coord
-                .db
-                .list_accounts()
-                .map_err(internal_err)?
-                .into_iter()
-                .map(|a| a.id)
-                .collect();
-            let pools = st.coord.db.list_pools().map_err(internal_err)?;
-            let target_pid = req.pool_id.trim();
-            for mut pool in pools {
-                if !target_pid.is_empty() && pool.id != target_pid {
-                    continue;
+                let mut pruned = 0usize;
+                if prune_dangling {
+                    let existing_ids: std::collections::HashSet<String> =
+                        db.list_accounts()?.into_iter().map(|a| a.id).collect();
+                    let pools = db.list_pools()?;
+                    for mut pool in pools {
+                        if !target_pid.is_empty() && pool.id != target_pid {
+                            continue;
+                        }
+                        let before = pool.account_ids.len();
+                        pool.account_ids.retain(|id| existing_ids.contains(id));
+                        let diff = before - pool.account_ids.len();
+                        if diff > 0 {
+                            pruned += diff;
+                            db.upsert_pool(&pool)?;
+                        }
+                    }
                 }
-                let before = pool.account_ids.len();
-                pool.account_ids.retain(|id| existing_ids.contains(id));
-                let diff = before - pool.account_ids.len();
-                if diff > 0 {
-                    dangling_pruned += diff;
-                    st.coord.db.upsert_pool(&pool).map_err(internal_err)?;
-                }
-            }
+                Ok((deleted_acc, pruned, skipped))
+            })
+            .await
+            .map_err(internal_err)?;
+
+        for aid in &deleted_acc {
+            st.coord.gdrive.invalidate_account_cache(aid);
         }
+        deleted_accounts = deleted_acc;
+        dangling_pruned = pruned;
+        skipped_bound = skipped;
     }
 
     st.coord.emit_log(
@@ -3071,14 +3109,18 @@ fn default_pool_cd_api() -> u64 {
 }
 
 async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
-    let pools = st.coord.db.list_pools().map_err(internal_err)?;
-    let accts = st.coord.db.list_accounts().map_err(internal_err)?;
-    let health = st.coord.gdrive.get_account_health_snapshots(&accts);
-    let drive_roles = st
+    let (pools, accts, drive_roles) = st
         .coord
         .db
-        .list_account_drive_roles()
-        .unwrap_or_default();
+        .run_blocking(|db| {
+            let pools = db.list_pools()?;
+            let accts = db.list_accounts()?;
+            let drive_roles = db.list_account_drive_roles().unwrap_or_default();
+            Ok((pools, accts, drive_roles))
+        })
+        .await
+        .map_err(internal_err)?;
+    let health = st.coord.gdrive.get_account_health_snapshots(&accts);
     Ok(Json(json!({
         "pools": pools,
         "health": health,
@@ -3092,7 +3134,7 @@ async fn save_pool_inner(st: &ApiState, id_opt: Option<String>, req: UpsertPoolR
         return Err(err_resp(StatusCode::BAD_REQUEST, "请填写号池名称"));
     }
     let existing = if let Some(ref pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        st.coord.db.get_pool(pid).map_err(internal_err)?
+        st.coord.db.get_pool(pid).await.map_err(internal_err)?
     } else {
         None
     };
@@ -3117,7 +3159,7 @@ async fn save_pool_inner(st: &ApiState, id_opt: Option<String>, req: UpsertPoolR
         cooldown_base_secs: req.cooldown_base_secs.clamp(5, 600),
         created_at: existing.map(|e| e.created_at).unwrap_or_else(Utc::now),
     };
-    st.coord.db.upsert_pool(&pool).map_err(internal_err)?;
+    st.coord.db.upsert_pool(&pool).await.map_err(internal_err)?;
     st.coord.emit_log(
         "INFO",
         "AccountPool",
@@ -3161,6 +3203,7 @@ async fn delete_pool(
     let (deleted_sa_count, unbound_drives) = st
         .coord
         .delete_pool_with_options(&id, q.delete_sa_members)
+        .await
         .map_err(internal_err)?;
     Ok(Json(json!({
         "ok": true,
@@ -3177,6 +3220,7 @@ async fn reset_pool_health(
         .coord
         .db
         .get_pool(&id)
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     st.coord.gdrive.reset_accounts_health(&pool.account_ids);
@@ -3187,19 +3231,28 @@ async fn test_pool_accounts(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    let pool = st
+    let (pool, members) = st
         .coord
         .db
-        .get_pool(&id)
+        .run_blocking(move |db| {
+            let Some(pool) = db.get_pool(&id)? else {
+                return Ok(None);
+            };
+            let mut members = Vec::new();
+            for aid in &pool.account_ids {
+                if let Some(acc) = db.get_account(aid)? {
+                    members.push(acc);
+                }
+            }
+            Ok(Some((pool, members)))
+        })
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
 
     let sem = Arc::new(tokio::sync::Semaphore::new(POOL_ACCOUNT_TEST_CONCURRENCY));
     let mut tasks = Vec::new();
-    for aid in &pool.account_ids {
-        let Some(acc) = st.coord.db.get_account(aid).map_err(internal_err)? else {
-            continue;
-        };
+    for acc in members {
         let permit = sem.clone().acquire_owned().await.map_err(internal_err)?;
         let hub = st.coord.gdrive.clone();
         tasks.push(tokio::spawn(async move {
@@ -3265,13 +3318,25 @@ async fn probe_pool_drive_roles(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ProbePoolRolesReq>>,
 ) -> ApiResult<serde_json::Value> {
-    let pool = st
+    let (pool, all_drives, members) = st
         .coord
         .db
-        .get_pool(&id)
+        .run_blocking(move |db| {
+            let Some(pool) = db.get_pool(&id)? else {
+                return Ok(None);
+            };
+            let all_drives = db.list_drives()?;
+            let mut members = Vec::new();
+            for aid in &pool.account_ids {
+                if let Some(acc) = db.get_account(aid)? {
+                    members.push(acc);
+                }
+            }
+            Ok(Some((pool, all_drives, members)))
+        })
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
-    let all_drives = st.coord.db.list_drives().map_err(internal_err)?;
     let req_drive_id = body
         .map(|Json(b)| b.drive_id.trim().to_string())
         .unwrap_or_default();
@@ -3301,13 +3366,6 @@ async fn probe_pool_drive_roles(
         ));
     }
 
-    let mut members = Vec::new();
-    for aid in &pool.account_ids {
-        if let Some(acc) = st.coord.db.get_account(aid).map_err(internal_err)? {
-            members.push(acc);
-        }
-    }
-
     let sem = Arc::new(tokio::sync::Semaphore::new(16));
     let mut handles = Vec::new();
     for drv in &target_drives {
@@ -3321,7 +3379,7 @@ async fn probe_pool_drive_roles(
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
-                let _ = db.upsert_account_drive_role(&role);
+                let _ = db.upsert_account_drive_role(&role).await;
                 role
             }));
         }
@@ -3391,21 +3449,27 @@ async fn get_pool_sa_emails(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    let pool = st
+    let (pool, emails) = st
         .coord
         .db
-        .get_pool(&id)
+        .run_blocking(move |db| {
+            let Some(pool) = db.get_pool(&id)? else {
+                return Ok(None);
+            };
+            let mut emails = Vec::new();
+            for aid in &pool.account_ids {
+                if let Some(acc) = db.get_account(aid)? {
+                    // Strictly export Service Account emails only (never personal OAuth emails or secrets)
+                    if acc.is_service_account() && !acc.email.trim().is_empty() {
+                        emails.push(acc.email.trim().to_string());
+                    }
+                }
+            }
+            Ok(Some((pool, emails)))
+        })
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
-    let mut emails = Vec::new();
-    for aid in &pool.account_ids {
-        if let Some(acc) = st.coord.db.get_account(aid).map_err(internal_err)? {
-            // Strictly export Service Account emails only (never personal OAuth emails or secrets)
-            if acc.is_service_account() && !acc.email.trim().is_empty() {
-                emails.push(acc.email.trim().to_string());
-            }
-        }
-    }
     let chunks: Vec<Vec<String>> = emails.chunks(10).map(|c| c.to_vec()).collect();
     Ok(Json(json!({
         "pool_id": pool.id,
@@ -3461,20 +3525,26 @@ async fn sa_provision_check_drives(
 ) -> ApiResult<Vec<DriveAdminCheckItem>> {
     let mut cands = req.candidate_emails;
     if !req.pool_id.trim().is_empty() {
-        if let Some(pool) = st
+        let pool_id = req.pool_id.trim().to_string();
+        let pool_emails = st
             .coord
             .db
-            .get_pool(req.pool_id.trim())
-            .map_err(internal_err)?
-        {
-            for aid in &pool.account_ids {
-                if let Some(acc) = st.coord.db.get_account(aid).map_err(internal_err)? {
-                    if acc.is_service_account() && !acc.email.trim().is_empty() {
-                        cands.push(acc.email);
+            .run_blocking(move |db| {
+                let mut found = Vec::new();
+                if let Some(pool) = db.get_pool(&pool_id)? {
+                    for aid in &pool.account_ids {
+                        if let Some(acc) = db.get_account(aid)? {
+                            if acc.is_service_account() && !acc.email.trim().is_empty() {
+                                found.push(acc.email);
+                            }
+                        }
                     }
                 }
-            }
-        }
+                Ok(found)
+            })
+            .await
+            .map_err(internal_err)?;
+        cands.extend(pool_emails);
     }
     let items = st
         .coord
@@ -3576,7 +3646,7 @@ async fn delete_account(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.db.delete_account(&id).map_err(internal_err)?;
+    st.coord.db.delete_account(&id).await.map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -3588,6 +3658,7 @@ async fn discover_drives(
         .coord
         .db
         .get_account(&id)
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Account not found"))?;
     let email = st
@@ -3624,7 +3695,7 @@ struct CreateDriveReq {
 }
 
 async fn list_drives(State(st): State<ApiState>) -> ApiResult<Vec<DriveRecord>> {
-    Ok(Json(st.coord.db.list_drives().map_err(internal_err)?))
+    Ok(Json(st.coord.db.list_drives().await.map_err(internal_err)?))
 }
 
 async fn upsert_drive(
@@ -3635,6 +3706,7 @@ async fn upsert_drive(
         .coord
         .db
         .get_drive(req.drive_id.trim())
+        .await
         .map_err(internal_err)?;
     let rec = DriveRecord {
         drive_id: req.drive_id.trim().to_string(),
@@ -3682,7 +3754,7 @@ async fn upsert_drive(
         last_full_sync_at: existing.as_ref().and_then(|e| e.last_full_sync_at),
         last_inc_sync_at: existing.as_ref().and_then(|e| e.last_inc_sync_at),
     };
-    st.coord.db.upsert_drive(&rec).map_err(internal_err)?;
+    st.coord.db.upsert_drive(&rec).await.map_err(internal_err)?;
     Ok(Json(rec))
 }
 
@@ -3707,6 +3779,7 @@ async fn update_drive_remark(
         .coord
         .db
         .get_drive(&id)
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
 
@@ -3724,6 +3797,7 @@ async fn update_drive_remark(
                 .coord
                 .db
                 .get_account(new_acc_id)
+                .await
                 .map_err(internal_err)?
                 .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "目标 Google 账号不存在"))?;
             drive.account_id = new_acc.id;
@@ -3754,6 +3828,7 @@ async fn update_drive_remark(
                 .coord
                 .db
                 .get_account(wid)
+                .await
                 .map_err(internal_err)?
                 .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "目标 Webhook 通知账号不存在"))?;
             drive.watch_account_id = watch_acc.id;
@@ -3771,7 +3846,7 @@ async fn update_drive_remark(
     // Stop the active Push channel ONLY if the effective watch account actually changed
     let new_eff_watch_id = drive.effective_watch_account_id().to_string();
     if new_eff_watch_id != old_eff_watch_id && !drive.watch_channel_id.is_empty() {
-        if let Ok(Some(old_watch_acc)) = st.coord.db.get_account(&old_eff_watch_id) {
+        if let Ok(Some(old_watch_acc)) = st.coord.db.get_account(&old_eff_watch_id).await {
             let _ = st
                 .coord
                 .gdrive
@@ -3789,6 +3864,7 @@ async fn update_drive_remark(
             .coord
             .db
             .get_account(&new_eff_watch_id)
+            .await
             .ok()
             .flatten()
             .map(|a| a.name)
@@ -3808,6 +3884,7 @@ async fn update_drive_remark(
                 .coord
                 .db
                 .get_pool(pid)
+                .await
                 .map_err(internal_err)?
                 .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "目标号池不存在"))?;
             drive.pool_id = pool.id;
@@ -3868,7 +3945,7 @@ async fn update_drive_remark(
     }
 
     drive.remark = req.remark.trim().to_string();
-    st.coord.db.upsert_drive(&drive).map_err(internal_err)?;
+    st.coord.db.upsert_drive(&drive).await.map_err(internal_err)?;
     Ok(Json(json!({
         "drive": drive,
         "notice": notice
@@ -3879,7 +3956,7 @@ async fn delete_drive(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.db.delete_drive(&id).map_err(internal_err)?;
+    st.coord.db.delete_drive(&id).await.map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -3900,12 +3977,14 @@ async fn trigger_pull_tree(
         st.coord
             .db
             .reset_drive_calibration(&id)
+            .await
             .map_err(internal_err)?;
     }
     let continue_round = q.continue_calibrate && !q.recalibrate;
     let started = st
         .coord
         .spawn_pull_drive_full_tree_ex(&id, continue_round)
+        .await
         .map_err(internal_err)?;
     Ok(Json(json!({
         "started": started,
@@ -3929,14 +4008,14 @@ async fn recalibrate_drive(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
-    st.coord
-        .db
-        .reset_drive_calibration(&id)
-        .map_err(internal_err)?;
     let drive = st
         .coord
         .db
-        .get_drive(&id)
+        .run_blocking_write(move |db| {
+            db.reset_drive_calibration(&id)?;
+            db.get_drive(&id)
+        })
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     st.coord.emit_log(
@@ -3980,19 +4059,23 @@ async fn register_drive_watch(
             "注册 Google Drive Webhook 要求在「系统全局设置」填写以 https:// 开头的公网回调域名",
         ));
     }
-    let mut drive = st
+    let id_for_db = id.clone();
+    let (drive_opt, acc_opt) = st
         .coord
         .db
-        .get_drive(&id)
-        .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
-    let watch_acc_id = drive.effective_watch_account_id().to_string();
-    let acc = st
-        .coord
-        .db
-        .get_account(&watch_acc_id)
-        .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Webhook 通知账号不存在"))?;
+        .run_blocking(move |db| {
+            let Some(drive) = db.get_drive(&id_for_db)? else {
+                return Ok((None, None));
+            };
+            let watch_acc_id = drive.effective_watch_account_id().to_string();
+            let acc = db.get_account(&watch_acc_id)?;
+            Ok((Some(drive), acc))
+        })
+        .await
+        .map_err(internal_err)?;
+    let mut drive =
+        drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    let acc = acc_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Webhook 通知账号不存在"))?;
 
     if drive.start_page_token.trim().is_empty() || drive.total_nodes <= 0 {
         return Err(err_resp(
@@ -4032,6 +4115,7 @@ async fn register_drive_watch(
             &drive.watch_resource_id,
             drive.watch_expiration,
         )
+        .await
         .map_err(internal_err)?;
 
     // Stop previous watch channel ONLY AFTER the new channel is registered and persisted
@@ -4058,6 +4142,7 @@ async fn register_drive_watch(
         .coord
         .db
         .get_drive(&id)
+        .await
         .map_err(internal_err)?
         .unwrap_or(drive);
     Ok(Json(drive))
@@ -4067,14 +4152,23 @@ async fn stop_drive_watch(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
-    let mut drive = st
+    let id_for_db = id.clone();
+    let (drive_opt, acc_opt) = st
         .coord
         .db
-        .get_drive(&id)
-        .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
-    let watch_acc_id = drive.effective_watch_account_id().to_string();
-    if let Ok(Some(acc)) = st.coord.db.get_account(&watch_acc_id) {
+        .run_blocking(move |db| {
+            let Some(drive) = db.get_drive(&id_for_db)? else {
+                return Ok((None, None));
+            };
+            let watch_acc_id = drive.effective_watch_account_id().to_string();
+            let acc = db.get_account(&watch_acc_id).ok().flatten();
+            Ok((Some(drive), acc))
+        })
+        .await
+        .map_err(internal_err)?;
+    let mut drive =
+        drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    if let Some(acc) = acc_opt {
         let _ = st
             .coord
             .gdrive
@@ -4084,14 +4178,16 @@ async fn stop_drive_watch(
     drive.watch_channel_id.clear();
     drive.watch_resource_id.clear();
     drive.watch_expiration = None;
-    st.coord
-        .db
-        .update_drive_watch_channel(&drive.drive_id, "", "", None)
-        .map_err(internal_err)?;
+    let drive_id_for_write = drive.drive_id.clone();
+    let id_for_read = id.clone();
     let drive = st
         .coord
         .db
-        .get_drive(&id)
+        .run_blocking_write(move |db| {
+            db.update_drive_watch_channel(&drive_id_for_write, "", "", None)?;
+            db.get_drive(&id_for_read)
+        })
+        .await
         .map_err(internal_err)?
         .unwrap_or(drive);
     Ok(Json(drive))
@@ -4178,6 +4274,7 @@ async fn start_drive_dedupe(
     let started = st
         .coord
         .spawn_reconcile_drive_duplicates(&id, opts)
+        .await
         .map_err(internal_err)?;
     Ok(Json(serde_json::json!({
         "started": started,
@@ -4298,7 +4395,7 @@ async fn import_existing_sqlite_tree(
     let (drives_imported, total_imported) = st
         .coord
         .db
-        .run_blocking(move |db| {
+        .run_blocking_write(move |db| {
             // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
             // Imported snapshots should be closed or in rollback journal mode so SQLite
             // does not need to create WAL/SHM sidecar files.
@@ -4400,7 +4497,7 @@ async fn import_existing_sqlite_tree(
 
 // ---------------- Sync Tasks ----------------
 async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
-    Ok(Json(st.coord.db.list_tasks().map_err(internal_err)?))
+    Ok(Json(st.coord.db.list_tasks().await.map_err(internal_err)?))
 }
 
 fn validate_task_local_roots(
@@ -4437,7 +4534,7 @@ async fn create_task(
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
-    st.coord.db.upsert_task(&task).map_err(internal_err)?;
+    st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
     st.coord
         .emit_log("SUCCESS", "Task", format!("已保存同步任务 '{}'", task.name));
     Ok(Json(task))
@@ -4451,7 +4548,7 @@ async fn update_task(
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st.coord, &task)?;
     task.id = id;
-    st.coord.db.upsert_task(&task).map_err(internal_err)?;
+    st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
     st.coord
         .emit_log("INFO", "Task", format!("已更新同步任务 '{}'", task.name));
     Ok(Json(task))
@@ -4461,7 +4558,7 @@ async fn delete_task(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.db.delete_task(&id).map_err(internal_err)?;
+    st.coord.db.delete_task(&id).await.map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4487,6 +4584,7 @@ async fn run_task_now(
                 .coord
                 .db
                 .get_task(&id)
+                .await
                 .map_err(internal_err)?
                 .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
             let mut list = st
@@ -4531,6 +4629,7 @@ async fn list_approvals(State(st): State<ApiState>) -> ApiResult<Vec<PendingAppr
         st.coord
             .db
             .list_pending_approvals()
+            .await
             .map_err(internal_err)?,
     ))
 }
@@ -4555,6 +4654,7 @@ async fn reject_batch(
         .coord
         .db
         .take_pending_approval(&id)
+        .await
         .map_err(internal_err)?;
     st.coord
         .emit_log("INFO", "CircuitBreaker", "已丢弃挂起的批量删除批次");
@@ -4782,7 +4882,7 @@ async fn handle_emby_inbound_webhook(
                 .map(|e| e.eq_ignore_ascii_case("strm"))
                 .unwrap_or(false);
             if is_strm_candidate {
-                let tasks = st.coord.db.list_tasks().unwrap_or_default();
+                let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
                 let allowed_roots = collect_canonical_strm_roots(&cfg, &tasks);
                 if let Some((matched_root, canonical_strm)) =
                     resolve_confined_strm_path(&pb, &allowed_roots)
@@ -4865,7 +4965,7 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
 }
 
 async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
-    let drives = st.coord.db.list_drives().map_err(internal_err)?;
+    let drives = st.coord.db.list_drives().await.map_err(internal_err)?;
     let drives_to_sync: Vec<String> = drives
         .into_iter()
         .filter(|d| !d.start_page_token.is_empty())
@@ -5120,7 +5220,9 @@ async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Va
 async fn list_history(
     State(st): State<ApiState>,
 ) -> ApiResult<Vec<(String, SyncExecutionStats)>> {
-    Ok(Json(st.coord.db.list_history(80).map_err(internal_err)?))
+    Ok(Json(
+        st.coord.db.list_history(80).await.map_err(internal_err)?,
+    ))
 }
 
 async fn sse_events(
@@ -5170,7 +5272,7 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
         return StatusCode::FORBIDDEN;
     }
 
-    let Ok(Some(drive)) = st.coord.db.find_drive_by_channel(&channel_id) else {
+    let Ok(Some(drive)) = st.coord.db.find_drive_by_channel(&channel_id).await else {
         // Silently ignore unknown/expired channels without flooding logs
         return StatusCode::NO_CONTENT;
     };
@@ -5320,6 +5422,7 @@ async fn list_workflows(State(st): State<ApiState>) -> ApiResult<Vec<WorkflowDef
         .coord
         .db
         .list_workflows()
+        .await
         .map_err(internal_err)?
         .into_iter()
         .map(redact_workflow)
@@ -5345,7 +5448,7 @@ async fn create_workflow(
     let now = Utc::now();
     wf.created_at = now;
     wf.updated_at = now;
-    st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
+    st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     st.coord.emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
     Ok(Json(wf))
 }
@@ -5361,6 +5464,7 @@ async fn update_workflow(
             .coord
             .db
             .get_workflow(&id)
+            .await
             .map_err(internal_err)?
             .map(|e| e.webhook_token)
             .filter(|t| !t.trim().is_empty())
@@ -5372,7 +5476,7 @@ async fn update_workflow(
     }
     crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
     wf.updated_at = Utc::now();
-    st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
+    st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     Ok(Json(redact_workflow(wf)))
 }
 
@@ -5384,11 +5488,12 @@ async fn rotate_workflow_token(
         .coord
         .db
         .get_workflow(&id)
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     wf.webhook_token = Uuid::new_v4().simple().to_string();
     wf.updated_at = Utc::now();
-    st.coord.db.upsert_workflow(&wf).map_err(internal_err)?;
+    st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     st.coord.emit_log(
         "INFO",
         "Workflow",
@@ -5401,7 +5506,7 @@ async fn delete_workflow(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.db.delete_workflow(&id).map_err(internal_err)?;
+    st.coord.db.delete_workflow(&id).await.map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5422,6 +5527,7 @@ async fn run_workflow_manual(
         .coord
         .db
         .get_workflow(&id)
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     let req = body.map(|b| b.0).unwrap_or_default();
@@ -5445,6 +5551,7 @@ async fn list_workflow_runs_api(
         st.coord
             .db
             .list_workflow_runs(&id, 30)
+            .await
             .map_err(internal_err)?,
     ))
 }
@@ -5468,6 +5575,7 @@ async fn trigger_workflow_webhook(
         .coord
         .db
         .get_workflow(&id)
+        .await
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Workflow not found"))?;
     if !wf.enabled {
@@ -5543,7 +5651,9 @@ async fn trigger_workflow_webhook(
 // ============================================================================
 
 async fn fm_list_media(State(st): State<ApiState>) -> ApiResult<Vec<filemanager::FmStorageMedium>> {
-    let list = filemanager::list_storage_media(&st.coord).map_err(internal_err)?;
+    let list = filemanager::list_storage_media(&st.coord)
+        .await
+        .map_err(internal_err)?;
     Ok(Json(list))
 }
 
@@ -5583,7 +5693,7 @@ async fn fm_add_root(
         path: norm_path,
     };
     cfg.file_manager_roots.push(item.clone());
-    st.coord.db.save_config(&cfg).map_err(internal_err)?;
+    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
     Ok(Json(item))
 }
 
@@ -5591,7 +5701,9 @@ async fn fm_init_root(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmInitRootReq>,
 ) -> ApiResult<serde_json::Value> {
-    let created_path = filemanager::init_local_root(&st.coord, &req.path).map_err(fm_err)?;
+    let created_path = filemanager::init_local_root(&st.coord, &req.path)
+        .await
+        .map_err(fm_err)?;
     Ok(Json(json!({ "ok": true, "path": created_path })))
 }
 
@@ -5603,7 +5715,7 @@ async fn fm_delete_root(
     let before = cfg.file_manager_roots.len();
     cfg.file_manager_roots.retain(|r| r.id != id);
     if cfg.file_manager_roots.len() != before {
-        st.coord.db.save_config(&cfg).map_err(internal_err)?;
+        st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -5622,10 +5734,8 @@ async fn fm_search(
     State(st): State<ApiState>,
     Query(q): Query<filemanager::FmSearchQuery>,
 ) -> ApiResult<filemanager::FmSearchResp> {
-    let coord = st.coord.clone();
-    let resp = tokio::task::spawn_blocking(move || filemanager::search_files(&coord, &q))
+    let resp = filemanager::search_files(&st.coord, &q)
         .await
-        .map_err(|e| internal_err(anyhow::anyhow!("文件搜索任务异常: {}", e)))?
         .map_err(fm_err)?;
     Ok(Json(resp))
 }
@@ -5654,7 +5764,9 @@ async fn fm_batch_rename_preview(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmBatchRenamePreviewReq>,
 ) -> ApiResult<Vec<filemanager::FmBatchRenamePreviewRow>> {
-    let rows = filemanager::preview_batch_rename(&st.coord, &req).map_err(fm_err)?;
+    let rows = filemanager::preview_batch_rename(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
     Ok(Json(rows))
 }
 
@@ -5749,13 +5861,9 @@ async fn fm_compare_strm(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmCompareStrmReq>,
 ) -> ApiResult<filemanager::FmCompareStrmResp> {
-    let coord = st.coord.clone();
-    let resp = tokio::task::spawn_blocking(move || {
-        filemanager::compare_cloud_vs_local_strm(&coord, &req)
-    })
-    .await
-    .map_err(|e| internal_err(anyhow::anyhow!("STRM 对账任务异常: {}", e)))?
-    .map_err(fm_err)?;
+    let resp = filemanager::compare_cloud_vs_local_strm(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -5773,12 +5881,9 @@ async fn fm_local_organize(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmLocalOrganizeReq>,
 ) -> ApiResult<filemanager::FmLocalOrganizeResp> {
-    let coord = st.coord.clone();
-    let resp =
-        tokio::task::spawn_blocking(move || filemanager::organize_local_dir(&coord, &req))
-            .await
-            .map_err(|e| internal_err(anyhow::anyhow!("本地目录整理任务异常: {}", e)))?
-            .map_err(fm_err)?;
+    let resp = filemanager::organize_local_dir(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
     Ok(Json(resp))
 }
 
@@ -6025,7 +6130,7 @@ mod tests {
             name: "Library".into(),
             path: allowed_root.to_string_lossy().to_string(),
         });
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         // Seed a minimal DriveRecord for /fm/sync and /fm/compare-strm
         db.upsert_account(&GoogleAccount {
@@ -6045,6 +6150,7 @@ mod tests {
             read_only_lock: false,
             created_at: Utc::now(),
         })
+        .await
         .unwrap();
         db.upsert_drive(&DriveRecord {
             drive_id: "drv-fm".into(),
@@ -6066,6 +6172,7 @@ mod tests {
             watch_expiration: None,
             total_nodes: 0,
         })
+        .await
         .unwrap();
 
         let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
@@ -6512,7 +6619,7 @@ mod tests {
         let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
         let mut cfg = db.load_config().unwrap();
         cfg.auth.enabled = false;
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         db.upsert_account(&GoogleAccount {
             id: "acc-pol".into(),
@@ -6531,6 +6638,7 @@ mod tests {
             read_only_lock: false,
             created_at: Utc::now(),
         })
+        .await
         .unwrap();
         db.upsert_drive(&DriveRecord {
             drive_id: "drv-pol".into(),
@@ -6552,6 +6660,7 @@ mod tests {
             watch_expiration: None,
             total_nodes: 0,
         })
+        .await
         .unwrap();
 
         let coord = SyncCoordinator::new(
@@ -6740,7 +6849,7 @@ mod tests {
         let db2 = crate::db::Database::open(&data_dir2.join("strmflow.db")).unwrap();
         let mut cfg2 = db2.load_config().unwrap();
         cfg2.auth.enabled = false;
-        db2.save_config(&cfg2).unwrap();
+        db2.save_config(&cfg2).await.unwrap();
 
         let coord2 = SyncCoordinator::new(
             db2,
@@ -6902,7 +7011,7 @@ mod tests {
         let mut cfg = db.load_config().unwrap();
         cfg.auth.enabled = false;
         cfg.auth.password = hash_password("CorrectHorseBatteryStaple!");
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let blank_resp = app
             .clone()
@@ -6957,7 +7066,7 @@ mod tests {
         let mut cfg = db.load_config().unwrap();
         cfg.auth.enabled = false;
         let token = cfg.auth.api_token.clone();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         db.corrupt_kv_for_test("config", "{corrupt-json").unwrap();
 
@@ -7021,7 +7130,7 @@ mod tests {
         cfg.auth.enabled = false;
         cfg.auth.password = hash_password("InitialSecret1!");
         let old_token = cfg.auth.api_token.clone();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         // 1. Transition auth.enabled from false -> true via PUT /api/config
         let mut enable_payload = redact_config(cfg.clone());
@@ -7282,7 +7391,7 @@ mod tests {
         cfg.auth.username = "admin".to_string();
         cfg.auth.password = hash_password("TestPass-001!");
         cfg.auth.api_token = "inert-verify-token-001".to_string();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         // 1. Unauthenticated /api/overview -> 401
         let unauth = app
@@ -7445,7 +7554,7 @@ mod tests {
         // Toggling unimplemented cfg.server.ssl_enabled must NOT set Secure on plain HTTP
         let mut ssl_cfg = db.load_config().unwrap();
         ssl_cfg.server.ssl_enabled = true;
-        db.save_config(&ssl_cfg).unwrap();
+        db.save_config(&ssl_cfg).await.unwrap();
         let plain_http_with_ssl_flag = app
             .clone()
             .oneshot(
@@ -7468,7 +7577,7 @@ mod tests {
             .unwrap()
             .contains("Secure"));
         ssl_cfg.server.ssl_enabled = false;
-        db.save_config(&ssl_cfg).unwrap();
+        db.save_config(&ssl_cfg).await.unwrap();
 
         // 6. Session cookie authenticates /api/overview, /api/events, /api/fm/raw, /api/emby/poster/*
         let overview_cookie = app
@@ -7574,7 +7683,7 @@ mod tests {
         cfg.auth.enabled = true;
         cfg.auth.password = hash_password("CsrfTestPass-001!");
         cfg.auth.api_token = "csrf-bearer-token-001".to_string();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let login_resp = app
             .clone()
@@ -7820,7 +7929,7 @@ mod tests {
 
     fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
         let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
-        db.save_config(cfg).expect("save test config");
+        db.blocking().save_config(cfg).expect("save test config");
         let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, 10.0).expect("init gdrive hub");
         let dispatcher = IntegrationDispatcher::new_with_policy(
             cfg.server.block_private_outbound,
@@ -8041,7 +8150,12 @@ mod tests {
 
         // Empty configured callback_secret must also fail closed with 403
         cfg.emby_webhook.callback_secret = "   ".into();
-        state.coord.db.save_config(&cfg).expect("save empty secret");
+        state
+            .coord
+            .db
+            .save_config(&cfg)
+            .await
+            .expect("save empty secret");
         assert_eq!(
             send_emby_webhook_request(
                 state,
@@ -8175,6 +8289,7 @@ mod tests {
             .coord
             .db
             .upsert_task(&saved_task)
+            .await
             .expect("upsert sync task");
 
         let task_payload = json!({
@@ -8579,7 +8694,7 @@ mod tests {
         crate::metrics::record_workflow_run("success", 0.42);
 
         // 4. Trigger SQLite reader, writer, and pending approval batch gauge
-        let _ = state.coord.db.list_drives().unwrap();
+        let _ = state.coord.db.list_drives().await.unwrap();
         let batch = PendingApprovalBatch {
             id: "batch-metrics-test".into(),
             task_id: "task-1".into(),
@@ -8589,7 +8704,7 @@ mod tests {
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
         };
-        state.coord.db.save_pending_approval(&batch).unwrap();
+        state.coord.db.save_pending_approval(&batch).await.unwrap();
 
         // Scrape /metrics (default config requires loopback peer + auth.api_token when metrics_token is unset)
         let mut req_metrics = Request::builder()
@@ -9119,6 +9234,7 @@ mod tests {
                 .coord
                 .db
                 .get_workflow("wf-sec-test")
+                .await
                 .unwrap()
                 .unwrap()
                 .webhook_token,
@@ -9145,6 +9261,7 @@ mod tests {
                 .coord
                 .db
                 .get_workflow("wf-sec-test")
+                .await
                 .unwrap()
                 .unwrap()
                 .webhook_token,
@@ -9887,9 +10004,9 @@ mod tests {
                 mode: "incremental".into(),
                 ..Default::default()
             };
-            state.coord.db.append_history(&stats).unwrap();
+            state.coord.db.append_history(&stats).await.unwrap();
         }
-        let (_, hist_total) = state.coord.db.count_completed_runs().unwrap();
+        let (_, hist_total) = state.coord.db.count_completed_runs().await.unwrap();
         assert_eq!(hist_total, 500, "sync_history should remain capped at 500");
 
         let before = parse_prom_metric_value(
@@ -9994,7 +10111,7 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert!(
-            state.coord.db.list_drives().unwrap().is_empty(),
+            state.coord.db.list_drives().await.unwrap().is_empty(),
             "external DB rows must not be imported"
         );
 
@@ -10009,7 +10126,7 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
             assert!(
-                state.coord.db.list_drives().unwrap().is_empty(),
+                state.coord.db.list_drives().await.unwrap().is_empty(),
                 "symlink escape must not import rows"
             );
         }
@@ -10026,7 +10143,7 @@ mod tests {
                 .await,
             StatusCode::BAD_REQUEST
         );
-        assert!(state.coord.db.list_drives().unwrap().is_empty());
+        assert!(state.coord.db.list_drives().await.unwrap().is_empty());
 
         // 5. Malformed drive_name or node name (empty, '.', '..', NUL/control chars) returns 400 and persists nothing
         let bad_drive_db = data_dir.join("bad_drive.sqlite");
@@ -10045,7 +10162,7 @@ mod tests {
             .await,
             StatusCode::BAD_REQUEST
         );
-        assert!(state.coord.db.list_drives().unwrap().is_empty());
+        assert!(state.coord.db.list_drives().await.unwrap().is_empty());
 
         let bad_node_db = data_dir.join("bad_node.sqlite3");
         create_sample_bench_sqlite(
@@ -10067,7 +10184,7 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert!(
-            state.coord.db.list_drives().unwrap().is_empty(),
+            state.coord.db.list_drives().await.unwrap().is_empty(),
             "malformed node name must abort import without partial drive persistence"
         );
 
@@ -10087,7 +10204,7 @@ mod tests {
             .await,
             StatusCode::BAD_REQUEST
         );
-        assert!(state.coord.db.list_drives().unwrap().is_empty());
+        assert!(state.coord.db.list_drives().await.unwrap().is_empty());
 
         // 6. Valid read-only import inside import root succeeds without creating WAL/SHM sidecars,
         //    preserving exact Drive names (including leading/trailing spaces and literal '/' such as Fate/Zero, AC/DC)
@@ -10118,13 +10235,13 @@ mod tests {
             StatusCode::OK
         );
 
-        let drives = state.coord.db.list_drives().unwrap();
+        let drives = state.coord.db.list_drives().await.unwrap();
         assert_eq!(drives.len(), 1);
         assert_eq!(drives[0].drive_id, "valid-d");
         assert_eq!(drives[0].drive_name, "  MyMediaDrive  ");
         assert_eq!(drives[0].total_nodes, 2);
         assert_eq!(
-            state.coord.db.resolve_node_path("n1").unwrap().as_deref(),
+            state.coord.db.resolve_node_path("n1").await.unwrap().as_deref(),
             Some("/  MyMediaDrive  /Fate\u{FF0F}Zero/AC\u{FF0F}DC - Live.mkv")
         );
         assert!(
@@ -10145,7 +10262,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.logging.log_save_enabled = true;
         cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
 
         let coord = SyncCoordinator::new(
             db,
@@ -10641,7 +10758,12 @@ mod tests {
             last_run_at: None,
             last_status: String::new(),
         };
-        state.coord.db.upsert_workflow(&wf).expect("insert workflow");
+        state
+            .coord
+            .db
+            .upsert_workflow(&wf)
+            .await
+            .expect("insert workflow");
 
         // Exhaust all async workflow webhook permits
         let held_permits = state
@@ -10809,6 +10931,7 @@ mod tests {
                 .coord
                 .db
                 .upsert_account(&acc)
+                .await
                 .expect("insert test SA account");
             account_ids.push(acc_id);
         }
@@ -10827,6 +10950,7 @@ mod tests {
             .coord
             .db
             .upsert_pool(&pool)
+            .await
             .expect("insert test pool");
 
         let mut app = build_router(state.clone());
@@ -11059,7 +11183,7 @@ mod tests {
         // Empty configured api_token with auth enabled must fail closed with 401
         let mut empty_tok_cfg = cfg;
         empty_tok_cfg.auth.api_token.clear();
-        db.save_config(&empty_tok_cfg).unwrap();
+        db.save_config(&empty_tok_cfg).await.unwrap();
         let empty_tok_resp = app
             .oneshot(
                 Request::builder()
@@ -11082,7 +11206,7 @@ mod tests {
         cfg.auth.enabled = true;
         cfg.auth.username = "admin".to_string();
         cfg.auth.password = hash_password("QueryCookieTest1!");
-        db.save_config(&cfg).unwrap();
+        db.save_config(&cfg).await.unwrap();
         let token = cfg.auth.api_token.clone();
 
         // Query-string ?token=<valid> must be rejected across all protected routes and methods
@@ -11277,7 +11401,7 @@ mod tests {
         assert_eq!(gd_503.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         // Restore valid config: GD webhook enforces secret with 403 and returns 204 for unknown channel
-        db.save_config(&valid_cfg).unwrap();
+        db.save_config(&valid_cfg).await.unwrap();
 
         let gd_403 = app
             .clone()

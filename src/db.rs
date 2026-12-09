@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 const READER_POOL_SIZE: usize = 6;
 
 struct ReaderPool {
@@ -25,18 +27,23 @@ impl ReaderPool {
         }
     }
 
-    fn acquire(&self) -> ReaderGuard<'_> {
-        let wait_start = Instant::now();
+    fn acquire_with_metrics(&self, record_wait: bool, track_active: bool) -> ReaderGuard<'_> {
+        let wait_start = record_wait.then(Instant::now);
         let mut guard = self.conns.lock();
         while guard.is_empty() {
             self.available.wait(&mut guard);
         }
         let conn = guard.pop().expect("reader pool non-empty after wait");
-        crate::metrics::record_sqlite_reader_wait(wait_start.elapsed());
-        crate::metrics::inc_sqlite_active_readers();
+        if let Some(start) = wait_start {
+            crate::metrics::record_sqlite_reader_wait(start.elapsed());
+        }
+        if track_active {
+            crate::metrics::inc_sqlite_active_readers();
+        }
         ReaderGuard {
             pool: self,
             conn: Some(conn),
+            track_active,
         }
     }
 }
@@ -44,6 +51,7 @@ impl ReaderPool {
 struct ReaderGuard<'a> {
     pool: &'a ReaderPool,
     conn: Option<Connection>,
+    track_active: bool,
 }
 
 impl Deref for ReaderGuard<'_> {
@@ -60,19 +68,68 @@ impl Drop for ReaderGuard<'_> {
             let mut guard = self.pool.conns.lock();
             guard.push(conn);
             self.pool.available.notify_one();
-            crate::metrics::dec_sqlite_active_readers();
+            if self.track_active {
+                crate::metrics::dec_sqlite_active_readers();
+            }
+        }
+    }
+}
+
+/// Holds an async reader semaphore permit and keeps `strmflow_sqlite_active_readers`
+/// in sync for the lifetime of an offloaded reader task (even on panic or cancellation).
+struct ActiveReaderGuard {
+    _permit: OwnedSemaphorePermit,
+}
+
+impl ActiveReaderGuard {
+    fn new(permit: OwnedSemaphorePermit) -> Self {
+        crate::metrics::inc_sqlite_active_readers();
+        Self { _permit: permit }
+    }
+}
+
+impl Drop for ActiveReaderGuard {
+    fn drop(&mut self) {
+        crate::metrics::dec_sqlite_active_readers();
+    }
+}
+
+struct DatabaseInner {
+    writer: Mutex<Connection>,
+    readers: ReaderPool,
+    reader_sem: Arc<Semaphore>,
+    writer_sem: Arc<Semaphore>,
+    config_cache: RwLock<std::result::Result<AppConfig, String>>,
+    db_path: PathBuf,
+    data_dir: Option<PathBuf>,
+    fts5_trigram_enabled: bool,
+}
+
+/// Restricted synchronous SQLite handle accessible only inside `Database::run_blocking` /
+/// `Database::run_blocking_write` closures (and `#[cfg(test)]`).
+///
+/// Keeping all synchronous `rusqlite` methods on `BlockingDb` ensures the compiler rejects
+/// accidental blocking SQLite calls directly from async production code.
+pub struct BlockingDb {
+    inner: Arc<DatabaseInner>,
+    reader_permit_held: bool,
+    writer_permit_held: bool,
+}
+
+#[cfg(test)]
+impl Clone for BlockingDb {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            reader_permit_held: false,
+            writer_permit_held: false,
         }
     }
 }
 
 #[derive(Clone)]
 pub struct Database {
-    writer: Arc<Mutex<Connection>>,
-    readers: Arc<ReaderPool>,
-    config_cache: Arc<RwLock<std::result::Result<AppConfig, String>>>,
-    db_path: Arc<PathBuf>,
-    data_dir: Option<PathBuf>,
-    fts5_trigram_enabled: bool,
+    inner: Arc<DatabaseInner>,
 }
 
 impl Database {
@@ -127,30 +184,46 @@ impl Database {
             });
 
         Ok(Self {
-            writer: Arc::new(Mutex::new(writer)),
-            readers: Arc::new(ReaderPool::new(reader_conns)),
-            config_cache: Arc::new(RwLock::new(Ok(initial_config))),
-            db_path: Arc::new(path.to_path_buf()),
-            data_dir,
-            fts5_trigram_enabled,
+            inner: Arc::new(DatabaseInner {
+                writer: Mutex::new(writer),
+                readers: ReaderPool::new(reader_conns),
+                reader_sem: Arc::new(Semaphore::new(READER_POOL_SIZE)),
+                writer_sem: Arc::new(Semaphore::new(1)),
+                config_cache: RwLock::new(Ok(initial_config)),
+                db_path: path.to_path_buf(),
+                data_dir,
+                fts5_trigram_enabled,
+            }),
         })
     }
 
-    fn lock_writer(&self) -> parking_lot::MutexGuard<'_, Connection> {
-        let wait_start = Instant::now();
-        let guard = self.writer.lock();
-        crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
-        guard
+    #[cfg(test)]
+    pub fn blocking(&self) -> BlockingDb {
+        BlockingDb {
+            inner: Arc::clone(&self.inner),
+            reader_permit_held: false,
+            writer_permit_held: false,
+        }
     }
 
     #[cfg(test)]
     pub fn lock_writer_raw(&self) -> parking_lot::MutexGuard<'_, Connection> {
-        self.writer.lock()
+        self.inner.writer.lock()
+    }
+
+    #[cfg(test)]
+    pub fn reader_available_permits(&self) -> usize {
+        self.inner.reader_sem.available_permits()
+    }
+
+    #[cfg(test)]
+    pub fn writer_available_permits(&self) -> usize {
+        self.inner.writer_sem.available_permits()
     }
 
     /// Returns the current SQLite WAL file size in bytes using a non-blocking filesystem stat.
     pub fn wal_size_bytes(&self) -> u64 {
-        let mut wal_os = self.db_path.as_os_str().to_os_string();
+        let mut wal_os = self.inner.db_path.as_os_str().to_os_string();
         wal_os.push("-wal");
         std::fs::metadata(PathBuf::from(wal_os))
             .map(|m| m.len())
@@ -158,22 +231,90 @@ impl Database {
     }
 
     pub fn data_dir(&self) -> Option<&Path> {
-        self.data_dir.as_deref()
+        self.inner.data_dir.as_deref()
     }
 
-    fn read_conn(&self) -> ReaderGuard<'_> {
-        self.readers.acquire()
+    /// Sanitizes a single Google Drive folder/file name segment for safe local filesystem paths:
+    /// - Maps literal half-width `/` to full-width `／` (U+FF0F), matching Rclone's standard encoding
+    /// - Maps literal `\` to full-width `＼` (U+FF3C) to neutralize backslash path separators
+    /// - Strips NUL bytes and control characters
+    /// - Neutralizes reserved/empty segments (`.`, `..`, empty) so no segment can traverse parents
+    pub fn sanitize_drive_segment(name: &str) -> String {
+        let mut out = String::with_capacity(name.len());
+        for ch in name.chars() {
+            match ch {
+                '/' => out.push('\u{FF0F}'),
+                '\\' => out.push('\u{FF3C}'),
+                c if c == '\0' || c.is_control() => {}
+                c => out.push(c),
+            }
+        }
+        match out.as_str() {
+            "" => "_".to_string(),
+            "." => "\u{FF0E}".to_string(),
+            ".." => "\u{FF0E}\u{FF0E}".to_string(),
+            _ => out,
+        }
     }
 
+    /// Acquires an async reader semaphore permit before dispatching a batched read closure
+    /// to Tokio's blocking thread pool so Tokio worker threads never park on SQLite locks.
     pub async fn run_blocking<F, T>(&self, f: F) -> Result<T>
     where
-        F: FnOnce(Database) -> Result<T> + Send + 'static,
+        F: FnOnce(BlockingDb) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        let db = self.clone();
-        tokio::task::spawn_blocking(move || f(db))
+        let wait_start = Instant::now();
+        let permit = self
+            .inner
+            .reader_sem
+            .clone()
+            .acquire_owned()
             .await
-            .map_err(|e| anyhow::anyhow!("Database blocking task failed: {}", e))?
+            .map_err(|_| anyhow::anyhow!("SQLite reader semaphore closed"))?;
+        crate::metrics::record_sqlite_reader_wait(wait_start.elapsed());
+        let active_guard = ActiveReaderGuard::new(permit);
+        let db = BlockingDb {
+            inner: Arc::clone(&self.inner),
+            reader_permit_held: true,
+            writer_permit_held: false,
+        };
+        tokio::task::spawn_blocking(move || {
+            let _guard = active_guard;
+            f(db)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Database blocking task failed: {}", e))?
+    }
+
+    /// Acquires the single async writer semaphore permit before dispatching a write (or
+    /// mixed read/write) closure to Tokio's blocking thread pool so contending writers
+    /// suspend asynchronously without occupying extra blocking threads.
+    pub async fn run_blocking_write<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(BlockingDb) -> Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let wait_start = Instant::now();
+        let permit = self
+            .inner
+            .writer_sem
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow::anyhow!("SQLite writer semaphore closed"))?;
+        crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
+        let db = BlockingDb {
+            inner: Arc::clone(&self.inner),
+            reader_permit_held: false,
+            writer_permit_held: true,
+        };
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            f(db)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Database blocking write task failed: {}", e))?
     }
 
     fn load_or_init_config_on_conn(conn: &Connection) -> Result<AppConfig> {
@@ -484,10 +625,45 @@ impl Database {
     }
 
     pub fn load_config(&self) -> Result<AppConfig> {
-        match &*self.config_cache.read() {
+        match &*self.inner.config_cache.read() {
             Ok(cfg) => Ok(cfg.clone()),
             Err(err) => Err(anyhow::anyhow!("{}", err)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt_kv_for_test(&self, key: &str, val: &str) -> Result<()> {
+        self.blocking().corrupt_kv_for_test(key, val)
+    }
+}
+
+impl BlockingDb {
+    fn lock_writer(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        let wait_start = (!self.writer_permit_held).then(Instant::now);
+        let guard = self.inner.writer.lock();
+        if let Some(start) = wait_start {
+            crate::metrics::record_sqlite_writer_wait(start.elapsed());
+        }
+        guard
+    }
+
+    fn read_conn(&self) -> ReaderGuard<'_> {
+        self.inner
+            .readers
+            .acquire_with_metrics(!self.reader_permit_held, !self.reader_permit_held)
+    }
+
+    #[allow(dead_code)]
+    pub fn load_config(&self) -> Result<AppConfig> {
+        match &*self.inner.config_cache.read() {
+            Ok(cfg) => Ok(cfg.clone()),
+            Err(err) => Err(anyhow::anyhow!("{}", err)),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.inner.data_dir.as_deref()
     }
 
     #[allow(dead_code)]
@@ -502,23 +678,23 @@ impl Database {
             Ok(v) => v,
             Err(e) => {
                 let msg = format!("Failed to load config from database: {}", e);
-                *self.config_cache.write() = Err(msg.clone());
+                *self.inner.config_cache.write() = Err(msg.clone());
                 return Err(anyhow::anyhow!(msg));
             }
         };
         let Some(s) = raw else {
             let msg = "Persisted config entry missing from app_kv".to_string();
-            *self.config_cache.write() = Err(msg.clone());
+            *self.inner.config_cache.write() = Err(msg.clone());
             return Err(anyhow::anyhow!(msg));
         };
         match serde_json::from_str::<AppConfig>(&s) {
             Ok(cfg) => {
-                *self.config_cache.write() = Ok(cfg.clone());
+                *self.inner.config_cache.write() = Ok(cfg.clone());
                 Ok(cfg)
             }
             Err(e) => {
                 let msg = format!("Failed to deserialize persisted AppConfig: {}", e);
-                *self.config_cache.write() = Err(msg.clone());
+                *self.inner.config_cache.write() = Err(msg.clone());
                 Err(anyhow::anyhow!(msg))
             }
         }
@@ -531,7 +707,7 @@ impl Database {
             "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
             params![s],
         )?;
-        *self.config_cache.write() = Ok(cfg.clone());
+        *self.inner.config_cache.write() = Ok(cfg.clone());
         Ok(())
     }
 
@@ -559,7 +735,7 @@ impl Database {
             params![key, val],
         )?;
         if let Some(cfg) = parsed_config {
-            *self.config_cache.write() = Ok(cfg);
+            *self.inner.config_cache.write() = Ok(cfg);
         }
         Ok(())
     }
@@ -567,7 +743,7 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn corrupt_kv_for_test(&self, key: &str, val: &str) -> Result<()> {
         {
-            let conn = self.writer.lock();
+            let conn = self.inner.writer.lock();
             conn.execute(
                 "INSERT OR REPLACE INTO app_kv (key, val) VALUES (?1, ?2)",
                 params![key, val],
@@ -1050,29 +1226,6 @@ impl Database {
         .map_err(Into::into)
     }
 
-    /// Sanitizes a single Google Drive folder/file name segment for safe local filesystem paths:
-    /// - Maps literal half-width `/` to full-width `／` (U+FF0F), matching Rclone's standard encoding
-    /// - Maps literal `\` to full-width `＼` (U+FF3C) to neutralize backslash path separators
-    /// - Strips NUL bytes and control characters
-    /// - Neutralizes reserved/empty segments (`.`, `..`, empty) so no segment can traverse parents
-    pub fn sanitize_drive_segment(name: &str) -> String {
-        let mut out = String::with_capacity(name.len());
-        for ch in name.chars() {
-            match ch {
-                '/' => out.push('\u{FF0F}'),
-                '\\' => out.push('\u{FF3C}'),
-                c if c == '\0' || c.is_control() => {}
-                c => out.push(c),
-            }
-        }
-        match out.as_str() {
-            "" => "_".to_string(),
-            "." => "\u{FF0E}".to_string(),
-            ".." => "\u{FF0E}\u{FF0E}".to_string(),
-            _ => out,
-        }
-    }
-
     pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
         let conn = self.read_conn();
         Self::resolve_node_path_on_conn(&conn, id)
@@ -1092,7 +1245,7 @@ impl Database {
             if node.trashed {
                 return Ok(None);
             }
-            parts.push(Self::sanitize_drive_segment(&node.name));
+            parts.push(Database::sanitize_drive_segment(&node.name));
             if node.parent_id.is_empty() || node.id == node.drive_id {
                 parts.reverse();
                 return Ok(Some(format!("/{}", parts.join("/"))));
@@ -1136,7 +1289,7 @@ impl Database {
                 cache.insert(id, None);
                 break None;
             }
-            let seg = Self::sanitize_drive_segment(&name);
+            let seg = Database::sanitize_drive_segment(&name);
             if parent_id.is_empty() || id == drive_id {
                 let root_path = format!("/{}", seg);
                 cache.insert(id, Some(root_path.clone()));
@@ -1174,7 +1327,7 @@ impl Database {
         if n.trashed {
             return Ok(format!("/{}", n.name));
         }
-        let seg = Self::sanitize_drive_segment(&n.name);
+        let seg = Database::sanitize_drive_segment(&n.name);
         let resolved = if n.parent_id.is_empty() || n.id == n.drive_id {
             Some(format!("/{}", seg))
         } else if n.parent_id == n.id {
@@ -1608,7 +1761,7 @@ impl Database {
         while let Some((dir_id, prefix)) = queue.pop_front() {
             if let Some(children) = by_parent.remove(&dir_id) {
                 for child in children {
-                    let seg = Self::sanitize_drive_segment(&child.name);
+                    let seg = Database::sanitize_drive_segment(&child.name);
                     let rel = if prefix.is_empty() {
                         seg
                     } else {
@@ -1827,7 +1980,7 @@ impl Database {
             (cap * 4).min(2000)
         };
         let use_fts5 =
-            self.fts5_trigram_enabled && kw.chars().count() >= 3 && !kw.contains('\0');
+            self.inner.fts5_trigram_enabled && kw.chars().count() >= 3 && !kw.contains('\0');
 
         let conn = self.read_conn();
         let nodes: Vec<CloudNode> = if use_fts5 {
@@ -2009,7 +2162,7 @@ impl Database {
                 }
                 if let Some(node) = node_map.get(&cur) {
                     if !node.name.is_empty() {
-                        segs.push(Self::sanitize_drive_segment(&node.name));
+                        segs.push(Database::sanitize_drive_segment(&node.name));
                     }
                     if node.parent_id.is_empty() || node.id == node.parent_id {
                         break;
@@ -2505,10 +2658,516 @@ impl Database {
     }
 }
 
+/// Async semaphore-gated facade for single-operation SQLite queries and mutations.
+///
+/// Reader operations acquire a permit from `reader_sem` (`READER_POOL_SIZE` permits) before
+/// dispatching to `tokio::task::spawn_blocking`. Writer operations acquire the single permit
+/// from `writer_sem` before dispatching so contending writers suspend asynchronously without
+/// parking Tokio worker threads or occupying extra blocking threads.
+#[allow(dead_code)]
+impl Database {
+    pub async fn reload_config(&self) -> Result<AppConfig> {
+        self.run_blocking(|db| db.reload_config()).await
+    }
+
+    pub async fn save_config(&self, cfg: &AppConfig) -> Result<()> {
+        let cfg = cfg.clone();
+        self.run_blocking_write(move |db| db.save_config(&cfg)).await
+    }
+
+    pub async fn get_kv(&self, key: &str) -> Result<Option<String>> {
+        let key = key.to_string();
+        self.run_blocking(move |db| db.get_kv(&key)).await
+    }
+
+    pub async fn set_kv(&self, key: &str, val: &str) -> Result<()> {
+        let key = key.to_string();
+        let val = val.to_string();
+        self.run_blocking_write(move |db| db.set_kv(&key, &val))
+            .await
+    }
+
+    pub async fn list_accounts(&self) -> Result<Vec<GoogleAccount>> {
+        self.run_blocking(|db| db.list_accounts()).await
+    }
+
+    pub async fn get_account(&self, id: &str) -> Result<Option<GoogleAccount>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_account(&id)).await
+    }
+
+    pub async fn upsert_account(&self, acc: &GoogleAccount) -> Result<()> {
+        let acc = acc.clone();
+        self.run_blocking_write(move |db| db.upsert_account(&acc))
+            .await
+    }
+
+    pub async fn delete_account(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_account(&id))
+            .await
+    }
+
+    pub async fn list_pools(&self) -> Result<Vec<AccountPool>> {
+        self.run_blocking(|db| db.list_pools()).await
+    }
+
+    pub async fn get_pool(&self, id: &str) -> Result<Option<AccountPool>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_pool(&id)).await
+    }
+
+    pub async fn upsert_pool(&self, pool: &AccountPool) -> Result<()> {
+        let pool = pool.clone();
+        self.run_blocking_write(move |db| db.upsert_pool(&pool))
+            .await
+    }
+
+    pub async fn delete_pool(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_pool(&id)).await
+    }
+
+    pub async fn upsert_account_drive_role(&self, r: &AccountDriveRole) -> Result<()> {
+        let r = r.clone();
+        self.run_blocking_write(move |db| db.upsert_account_drive_role(&r))
+            .await
+    }
+
+    pub async fn list_account_drive_roles(&self) -> Result<Vec<AccountDriveRole>> {
+        self.run_blocking(|db| db.list_account_drive_roles()).await
+    }
+
+    pub async fn list_account_drive_roles_for_drive(
+        &self,
+        drive_id: &str,
+    ) -> Result<HashMap<String, AccountDriveRole>> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking(move |db| db.list_account_drive_roles_for_drive(&drive_id))
+            .await
+    }
+
+    pub async fn list_drives(&self) -> Result<Vec<DriveRecord>> {
+        self.run_blocking(|db| db.list_drives()).await
+    }
+
+    pub async fn get_drive(&self, drive_id: &str) -> Result<Option<DriveRecord>> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking(move |db| db.get_drive(&drive_id)).await
+    }
+
+    pub async fn find_drive_by_channel(&self, channel_id: &str) -> Result<Option<DriveRecord>> {
+        let channel_id = channel_id.to_string();
+        self.run_blocking(move |db| db.find_drive_by_channel(&channel_id))
+            .await
+    }
+
+    pub async fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
+        let d = d.clone();
+        self.run_blocking_write(move |db| db.upsert_drive(&d)).await
+    }
+
+    pub async fn save_drive_calibrated_concurrency(
+        &self,
+        drive_id: &str,
+        concurrency: usize,
+        finalized: bool,
+    ) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking_write(move |db| {
+            db.save_drive_calibrated_concurrency(&drive_id, concurrency, finalized)
+        })
+        .await
+    }
+
+    pub async fn reset_drive_calibration(&self, drive_id: &str) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking_write(move |db| db.reset_drive_calibration(&drive_id))
+            .await
+    }
+
+    pub async fn update_drive_watch_channel(
+        &self,
+        drive_id: &str,
+        watch_channel_id: &str,
+        watch_resource_id: &str,
+        watch_expiration: Option<i64>,
+    ) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        let watch_channel_id = watch_channel_id.to_string();
+        let watch_resource_id = watch_resource_id.to_string();
+        self.run_blocking_write(move |db| {
+            db.update_drive_watch_channel(
+                &drive_id,
+                &watch_channel_id,
+                &watch_resource_id,
+                watch_expiration,
+            )
+        })
+        .await
+    }
+
+    pub async fn delete_drive(&self, drive_id: &str) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking_write(move |db| db.delete_drive(&drive_id))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn replace_drive_tree(&self, drive: &DriveRecord, nodes: &[CloudNode]) -> Result<()> {
+        let drive = drive.clone();
+        let nodes = nodes.to_vec();
+        self.run_blocking_write(move |db| db.replace_drive_tree(&drive, &nodes))
+            .await
+    }
+
+    pub async fn get_node(&self, id: &str) -> Result<Option<CloudNode>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_node(&id)).await
+    }
+
+    pub async fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.resolve_node_path(&id)).await
+    }
+
+    pub async fn upsert_node(&self, n: &CloudNode) -> Result<()> {
+        let n = n.clone();
+        self.run_blocking_write(move |db| db.upsert_node(&n)).await
+    }
+
+    pub async fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
+        let folder_id = folder_id.to_string();
+        self.run_blocking_write(move |db| db.delete_node_subtree(&folder_id))
+            .await
+    }
+
+    pub async fn delete_single_node(&self, file_id: &str) -> Result<()> {
+        let file_id = file_id.to_string();
+        self.run_blocking_write(move |db| db.delete_single_node(&file_id))
+            .await
+    }
+
+    pub async fn update_node_parent(&self, file_id: &str, new_parent_id: &str) -> Result<()> {
+        let file_id = file_id.to_string();
+        let new_parent_id = new_parent_id.to_string();
+        self.run_blocking_write(move |db| db.update_node_parent(&file_id, &new_parent_id))
+            .await
+    }
+
+    pub async fn update_node_name(&self, file_id: &str, new_name: &str) -> Result<()> {
+        let file_id = file_id.to_string();
+        let new_name = new_name.to_string();
+        self.run_blocking_write(move |db| db.update_node_name(&file_id, &new_name))
+            .await
+    }
+
+    pub async fn refresh_drive_node_count(&self, drive_id: &str) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking_write(move |db| db.refresh_drive_node_count(&drive_id))
+            .await
+    }
+
+    pub async fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking(move |db| db.list_all_drive_nodes(&drive_id))
+            .await
+    }
+
+    pub async fn refresh_drive_stats_and_token(
+        &self,
+        drive_id: &str,
+        new_token: &str,
+    ) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        let new_token = new_token.to_string();
+        self.run_blocking_write(move |db| db.refresh_drive_stats_and_token(&drive_id, &new_token))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn commit_incremental_batch(
+        &self,
+        drive_id: &str,
+        upserts: &[CloudNode],
+        deleted_dir_ids: &[String],
+        deleted_file_ids: &[String],
+        new_token: Option<&str>,
+    ) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        let upserts = upserts.to_vec();
+        let deleted_dir_ids = deleted_dir_ids.to_vec();
+        let deleted_file_ids = deleted_file_ids.to_vec();
+        let new_token = new_token.map(str::to_string);
+        self.run_blocking_write(move |db| {
+            db.commit_incremental_batch(
+                &drive_id,
+                &upserts,
+                &deleted_dir_ids,
+                &deleted_file_ids,
+                new_token.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
+        let folder_id = folder_id.to_string();
+        self.run_blocking(move |db| db.count_subtree_files(&folder_id))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn list_siblings_by_name(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+    ) -> Result<Vec<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        let parent_id = parent_id.to_string();
+        let name = name.to_string();
+        self.run_blocking(move |db| db.list_siblings_by_name(&drive_id, &parent_id, &name))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn list_direct_children_alive(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+    ) -> Result<Vec<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        let parent_id = parent_id.to_string();
+        self.run_blocking(move |db| db.list_direct_children_alive(&drive_id, &parent_id))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn find_surviving_sibling(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+        name: &str,
+        excluded_id: &str,
+    ) -> Result<Option<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        let parent_id = parent_id.to_string();
+        let name = name.to_string();
+        let excluded_id = excluded_id.to_string();
+        self.run_blocking(move |db| {
+            db.find_surviving_sibling(&drive_id, &parent_id, &name, &excluded_id)
+        })
+        .await
+    }
+
+    pub async fn list_subtree_files_with_rel_path(
+        &self,
+        drive_id: &str,
+        root_folder_id: &str,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let drive_id = drive_id.to_string();
+        let root_folder_id = root_folder_id.to_string();
+        self.run_blocking(move |db| db.list_subtree_files_with_rel_path(&drive_id, &root_folder_id))
+            .await
+    }
+
+    pub async fn find_folder_id_by_path(
+        &self,
+        drive_id: &str,
+        cloud_path: &str,
+    ) -> Result<Option<String>> {
+        let drive_id = drive_id.to_string();
+        let cloud_path = cloud_path.to_string();
+        self.run_blocking(move |db| db.find_folder_id_by_path(&drive_id, &cloud_path))
+            .await
+    }
+
+    pub async fn browse_children(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+    ) -> Result<Vec<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        let parent_id = parent_id.to_string();
+        self.run_blocking(move |db| db.browse_children(&drive_id, &parent_id))
+            .await
+    }
+
+    pub async fn replace_folder_direct_children(
+        &self,
+        drive_id: &str,
+        parent_id: &str,
+        live_children: &[CloudNode],
+    ) -> Result<()> {
+        let drive_id = drive_id.to_string();
+        let parent_id = parent_id.to_string();
+        let live_children = live_children.to_vec();
+        self.run_blocking_write(move |db| {
+            db.replace_folder_direct_children(&drive_id, &parent_id, &live_children)
+        })
+        .await
+    }
+
+    pub async fn search_drive_nodes(
+        &self,
+        drive_id: &str,
+        keyword: &str,
+        kind_filter: &str,
+        limit: usize,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let drive_id = drive_id.to_string();
+        let keyword = keyword.to_string();
+        let kind_filter = kind_filter.to_string();
+        self.run_blocking(move |db| db.search_drive_nodes(&drive_id, &keyword, &kind_filter, limit))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn inspect_duplicate_siblings_summary(
+        &self,
+        drive_id: &str,
+        account_read_only: bool,
+    ) -> Result<DriveDuplicatesSummary> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking(move |db| {
+            db.inspect_duplicate_siblings_summary(&drive_id, account_read_only)
+        })
+        .await
+    }
+
+    pub async fn record_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<()> {
+        let file_id = file_id.to_string();
+        let md5_checksum = md5_checksum.to_string();
+        self.run_blocking_write(move |db| db.record_self_upload(&file_id, &md5_checksum))
+            .await
+    }
+
+    pub async fn is_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<bool> {
+        let file_id = file_id.to_string();
+        let md5_checksum = md5_checksum.to_string();
+        self.run_blocking(move |db| db.is_self_upload(&file_id, &md5_checksum))
+            .await
+    }
+
+    pub async fn list_tasks(&self) -> Result<Vec<SyncTask>> {
+        self.run_blocking(|db| db.list_tasks()).await
+    }
+
+    pub async fn get_task(&self, id: &str) -> Result<Option<SyncTask>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_task(&id)).await
+    }
+
+    pub async fn upsert_task(&self, task: &SyncTask) -> Result<()> {
+        let task = task.clone();
+        self.run_blocking_write(move |db| db.upsert_task(&task))
+            .await
+    }
+
+    pub async fn delete_task(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_task(&id)).await
+    }
+
+    pub async fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
+        let batch = batch.clone();
+        self.run_blocking_write(move |db| db.save_pending_approval(&batch))
+            .await
+    }
+
+    pub async fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
+        self.run_blocking(|db| db.list_pending_approvals()).await
+    }
+
+    pub async fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.take_pending_approval(&id))
+            .await
+    }
+
+    pub async fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
+        let stats = stats.clone();
+        self.run_blocking_write(move |db| db.append_history(&stats))
+            .await
+    }
+
+    pub async fn count_completed_runs(&self) -> Result<(usize, usize)> {
+        self.run_blocking(|db| db.count_completed_runs()).await
+    }
+
+    pub async fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
+        self.run_blocking(move |db| db.list_history(limit)).await
+    }
+
+    pub async fn list_workflows(&self) -> Result<Vec<WorkflowDefinition>> {
+        self.run_blocking(|db| db.list_workflows()).await
+    }
+
+    pub async fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>> {
+        let id = id.to_string();
+        self.run_blocking(move |db| db.get_workflow(&id)).await
+    }
+
+    pub async fn upsert_workflow(&self, wf: &WorkflowDefinition) -> Result<()> {
+        let wf = wf.clone();
+        self.run_blocking_write(move |db| db.upsert_workflow(&wf))
+            .await
+    }
+
+    pub async fn delete_workflow(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.run_blocking_write(move |db| db.delete_workflow(&id))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn append_workflow_run(&self, run: &WorkflowRunRecord) -> Result<()> {
+        let run = run.clone();
+        self.run_blocking_write(move |db| db.append_workflow_run(&run))
+            .await
+    }
+
+    pub async fn list_workflow_runs(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowRunRecord>> {
+        let workflow_id = workflow_id.to_string();
+        self.run_blocking(move |db| db.list_workflow_runs(&workflow_id, limit))
+            .await
+    }
+
+    pub async fn append_media_activities(&self, records: &[MediaActivityRecord]) -> Result<()> {
+        let records = records.to_vec();
+        self.run_blocking_write(move |db| db.append_media_activities(&records))
+            .await
+    }
+
+    pub async fn list_media_activities(
+        &self,
+        actions: &[&str],
+        limit: usize,
+    ) -> Result<Vec<MediaActivityRecord>> {
+        let actions: Vec<String> = actions.iter().map(|s| (*s).to_string()).collect();
+        self.run_blocking(move |db| {
+            let refs: Vec<&str> = actions.iter().map(String::as_str).collect();
+            db.list_media_activities(&refs, limit)
+        })
+        .await
+    }
+
+    pub async fn count_today_media_activities(&self) -> Result<(usize, usize)> {
+        self.run_blocking(|db| db.count_today_media_activities())
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::TransactionBehavior;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     fn sample_drive(id: &str, name: &str) -> DriveRecord {
@@ -2558,7 +3217,9 @@ mod tests {
     #[test]
     fn test_reader_pool_reads_concurrently_during_open_write_transaction() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("wal_concurrent.db")).unwrap();
+        let db = Database::open(&tmp.path().join("wal_concurrent.db"))
+            .unwrap()
+            .blocking();
         let drive = sample_drive("drv1", "MediaDrive");
         db.upsert_drive(&drive).unwrap();
         db.replace_drive_tree(
@@ -2571,7 +3232,7 @@ mod tests {
         .unwrap();
 
         // Hold both the writer mutex and an active SQLite IMMEDIATE write transaction.
-        let mut writer = db.writer.lock();
+        let mut writer = db.inner.writer.lock();
         let tx = writer
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
@@ -2612,7 +3273,9 @@ mod tests {
     #[test]
     fn test_reader_connections_enforce_query_only() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("readonly_check.db")).unwrap();
+        let db = Database::open(&tmp.path().join("readonly_check.db"))
+            .unwrap()
+            .blocking();
         let rconn = db.read_conn();
         let res = rconn.execute(
             "INSERT INTO app_kv (key, val) VALUES ('should_fail', '1')",
@@ -2625,7 +3288,7 @@ mod tests {
     fn test_save_config_immediately_updates_cached_load_config() {
         let tmp = TempDir::new().unwrap();
         let db_path = tmp.path().join("cfg_cache.db");
-        let db = Database::open(&db_path).unwrap();
+        let db = Database::open(&db_path).unwrap().blocking();
 
         let mut cfg = db.load_config().unwrap();
         assert!(cfg.auth.enabled);
@@ -2638,7 +3301,7 @@ mod tests {
         db.save_config(&cfg).unwrap();
 
         // Immediate in-memory cache update (even while writer mutex is held).
-        let _writer_guard = db.writer.lock();
+        let _writer_guard = db.inner.writer.lock();
         let loaded = db.load_config().unwrap();
         assert!(loaded.auth.enabled);
         assert_eq!(loaded.auth.username, "operator");
@@ -2659,7 +3322,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let db = Database::open(&tmp.path().join("blocking.db")).unwrap();
         let drive = sample_drive("drv_b", "BlockingDrive");
-        db.upsert_drive(&drive).unwrap();
+        db.upsert_drive(&drive).await.unwrap();
 
         let count = db
             .run_blocking(|db| Ok(db.list_drives()?.len()))
@@ -2704,7 +3367,9 @@ mod tests {
     #[test]
     fn test_list_subtree_files_with_rel_path_sanitizes_traversal_segments() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("subtree_sanitize.db")).unwrap();
+        let db = Database::open(&tmp.path().join("subtree_sanitize.db"))
+            .unwrap()
+            .blocking();
         let drive = sample_drive("drv_sec", "SecDrive");
         db.upsert_drive(&drive).unwrap();
 
@@ -2800,7 +3465,7 @@ mod tests {
     fn test_corrupt_config_json_propagates_error_instead_of_default() {
         let tmp = TempDir::new().unwrap();
         let db_path = tmp.path().join("corrupt_cfg.db");
-        let db = Database::open(&db_path).unwrap();
+        let db = Database::open(&db_path).unwrap().blocking();
 
         // Corrupting the persisted config directly in SQLite must cause load_config() and reload_config() to fail closed.
         db.corrupt_kv_for_test("config", "{not valid json").unwrap();
@@ -2813,7 +3478,7 @@ mod tests {
     }
 
     fn reference_baseline_search(
-        db: &Database,
+        db: &BlockingDb,
         drive_id: &str,
         keyword: &str,
         kind_filter: &str,
@@ -2848,7 +3513,7 @@ mod tests {
             };
             let rows = stmt.query_map(
                 params![drive_id, pattern, fetch_cap],
-                Database::map_cloud_node_row,
+                BlockingDb::map_cloud_node_row,
             )?;
             let mut v = Vec::new();
             for r in rows {
@@ -2876,7 +3541,7 @@ mod tests {
             if !keep {
                 continue;
             }
-            let full_path = Database::resolve_node_path_on_conn(&conn, &n.id)?
+            let full_path = BlockingDb::resolve_node_path_on_conn(&conn, &n.id)?
                 .unwrap_or_else(|| format!("/{}", n.name));
             out.push((n, full_path));
             if out.len() >= limit.clamp(1, 500) {
@@ -2886,8 +3551,8 @@ mod tests {
         Ok(out)
     }
 
-    fn assert_fts5_integrity(db: &Database) {
-        let conn = db.writer.lock();
+    fn assert_fts5_integrity(db: &BlockingDb) {
+        let conn = db.inner.writer.lock();
         conn.execute(
             "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('integrity-check')",
             [],
@@ -2898,8 +3563,10 @@ mod tests {
     #[test]
     fn test_search_drive_nodes_parity_across_queries_and_filters() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("search_parity.db")).unwrap();
-        assert!(db.fts5_trigram_enabled, "bundled SQLite should support FTS5 trigram");
+        let db = Database::open(&tmp.path().join("search_parity.db"))
+            .unwrap()
+            .blocking();
+        assert!(db.inner.fts5_trigram_enabled, "bundled SQLite should support FTS5 trigram");
 
         let drive = sample_drive("drv1", "MediaDrive");
         let other_drive = sample_drive("drv2", "OtherDrive");
@@ -3055,8 +3722,8 @@ mod tests {
             .unwrap();
         }
 
-        let db = Database::open(&db_path).unwrap();
-        assert!(db.fts5_trigram_enabled);
+        let db = Database::open(&db_path).unwrap().blocking();
+        assert!(db.inner.fts5_trigram_enabled);
         let backfilled = db.search_drive_nodes("drv1", "LegacyEpisode", "all", 10).unwrap();
         assert_eq!(backfilled.len(), 1);
         assert_eq!(backfilled[0].0.id, "legacy1");
@@ -3064,7 +3731,7 @@ mod tests {
 
         // Reopen DB to verify backfill is idempotent and doesn't corrupt FTS5.
         drop(db);
-        let db = Database::open(&db_path).unwrap();
+        let db = Database::open(&db_path).unwrap().blocking();
         let drive = sample_drive("drv1", "LegacyDrive");
         db.upsert_drive(&drive).unwrap();
         assert_fts5_integrity(&db);
@@ -3153,7 +3820,9 @@ mod tests {
     #[test]
     fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("ancestor_cache.db")).unwrap();
+        let db = Database::open(&tmp.path().join("ancestor_cache.db"))
+            .unwrap()
+            .blocking();
         let drive = sample_drive("drv1", "MediaRoot");
         db.upsert_drive(&drive).unwrap();
 
@@ -3216,7 +3885,7 @@ mod tests {
             let mut resolved = Vec::new();
             for n in &matched {
                 resolved.push(
-                    Database::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
+                    BlockingDb::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
                         .unwrap(),
                 );
             }
@@ -3253,7 +3922,9 @@ mod tests {
     #[test]
     fn test_search_drive_nodes_50k_benchmark() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("bench_50k.db")).unwrap();
+        let db = Database::open(&tmp.path().join("bench_50k.db"))
+            .unwrap()
+            .blocking();
         let drive = sample_drive("bench_drive", "BenchDrive");
         db.upsert_drive(&drive).unwrap();
 
@@ -3358,7 +4029,9 @@ mod tests {
     #[test]
     fn test_update_drive_watch_channel_preserves_sync_cursors_and_metadata() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("partial_watch.db")).unwrap();
+        let db = Database::open(&tmp.path().join("partial_watch.db"))
+            .unwrap()
+            .blocking();
 
         let full_ts = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
             .unwrap()
@@ -3424,7 +4097,9 @@ mod tests {
     #[test]
     fn test_reader_pool_saturation_with_concurrent_writer() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("reader_saturation.db")).unwrap();
+        let db = Database::open(&tmp.path().join("reader_saturation.db"))
+            .unwrap()
+            .blocking();
         let drive = sample_drive("drv_sat", "SatDrive");
         db.upsert_drive(&drive).unwrap();
         db.replace_drive_tree(
@@ -3483,7 +4158,9 @@ mod tests {
     #[test]
     fn test_replace_folder_direct_children_concurrent_atomicity() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("replace_children_conc.db")).unwrap();
+        let db = Database::open(&tmp.path().join("replace_children_conc.db"))
+            .unwrap()
+            .blocking();
         let drive = sample_drive("drv_rep", "ReplaceDrive");
         db.upsert_drive(&drive).unwrap();
         db.replace_drive_tree(
@@ -3548,7 +4225,9 @@ mod tests {
     #[test]
     fn test_set_kv_rejects_invalid_config_without_mutating_db_or_cache() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("set_kv_validate.db")).unwrap();
+        let db = Database::open(&tmp.path().join("set_kv_validate.db"))
+            .unwrap()
+            .blocking();
 
         let mut cfg = db.load_config().unwrap();
         cfg.logging.log_level = "debug".to_string();
@@ -3574,7 +4253,9 @@ mod tests {
     #[test]
     fn test_transactional_writes_save_pending_approval_delete_account_delete_pool() {
         let tmp = TempDir::new().unwrap();
-        let db = Database::open(&tmp.path().join("tx_writes.db")).unwrap();
+        let db = Database::open(&tmp.path().join("tx_writes.db"))
+            .unwrap()
+            .blocking();
 
         // 1. save_pending_approval deduplicates and commits atomically under concurrency.
         let barrier = Arc::new(std::sync::Barrier::new(4));
@@ -3665,5 +4346,314 @@ mod tests {
         db.delete_pool("pool_tx_1").unwrap();
         assert!(db.get_pool("pool_tx_1").unwrap().is_none());
         assert_eq!(db.get_drive("drv_tx").unwrap().unwrap().pool_id, "");
+    }
+
+    #[test]
+    fn test_reader_saturation_does_not_stall_two_worker_runtime() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let tmp = TempDir::new().unwrap();
+            let db = Database::open(&tmp.path().join("reader_sat_async.db")).unwrap();
+            db.upsert_drive(&sample_drive("drv_async_sat", "AsyncSatDrive"))
+                .await
+                .unwrap();
+
+            let entered = Arc::new(AtomicUsize::new(0));
+            let mut release_txs = Vec::with_capacity(READER_POOL_SIZE);
+            let mut held_handles = Vec::with_capacity(READER_POOL_SIZE);
+
+            for _ in 0..READER_POOL_SIZE {
+                let db_c = db.clone();
+                let entered_c = Arc::clone(&entered);
+                let (tx, rx) = std::sync::mpsc::channel::<()>();
+                release_txs.push(tx);
+                held_handles.push(tokio::spawn(async move {
+                    db_c.run_blocking(move |bdb| {
+                        entered_c.fetch_add(1, Ordering::SeqCst);
+                        let drives = bdb.list_drives()?;
+                        assert_eq!(drives.len(), 1);
+                        rx.recv().expect("release signal");
+                        Ok(())
+                    })
+                    .await
+                }));
+            }
+
+            // Wait for all 6 reader permits to be checked out inside spawn_blocking.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while entered.load(Ordering::SeqCst) < READER_POOL_SIZE {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for all {} reader permits to be acquired",
+                    READER_POOL_SIZE
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(db.reader_available_permits(), 0);
+
+            // Queue additional async readers while all 6 reader permits are saturated.
+            let mut queued_handles = Vec::new();
+            for _ in 0..4 {
+                let db_c = db.clone();
+                queued_handles.push(tokio::spawn(async move { db_c.list_drives().await }));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(db.reader_available_permits(), 0);
+
+            // An unrelated async timer and spawned task on this 2-worker runtime must complete
+            // promptly without stalling behind saturated SQLite readers.
+            let t0 = Instant::now();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let unrelated_val = tokio::spawn(async { 40usize + 2usize }).await.unwrap();
+            let elapsed = t0.elapsed();
+            assert_eq!(unrelated_val, 42);
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "unrelated async timer stalled on 2-worker runtime while readers were saturated: {:?}",
+                elapsed
+            );
+
+            // Release all held readers and verify every held and queued reader completes cleanly.
+            for tx in release_txs {
+                tx.send(()).unwrap();
+            }
+            for h in held_handles {
+                h.await.unwrap().unwrap();
+            }
+            for h in queued_handles {
+                let drives = h.await.unwrap().unwrap();
+                assert_eq!(drives.len(), 1);
+            }
+            assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_writer_contention_suspends_on_semaphore_without_extra_blocking_threads() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("writer_contend.db")).unwrap();
+
+        let entered = Arc::new(AtomicBool::new(false));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let db_w0 = db.clone();
+        let entered_w0 = Arc::clone(&entered);
+        let in_flight_w0 = Arc::clone(&in_flight);
+        let max_w0 = Arc::clone(&max_in_flight);
+        let writer0 = tokio::spawn(async move {
+            db_w0
+                .run_blocking_write(move |bdb| {
+                    let cur = in_flight_w0.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_w0.fetch_max(cur, Ordering::SeqCst);
+                    entered_w0.store(true, Ordering::SeqCst);
+                    bdb.set_kv("writer_test_0", "held")?;
+                    release_rx.recv().expect("release writer0");
+                    in_flight_w0.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !entered.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "timed out waiting for writer0 to enter");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(db.writer_available_permits(), 0);
+        assert_eq!(in_flight.load(Ordering::SeqCst), 1);
+
+        // Spawn 4 contending async writers; all must suspend on writer_sem without entering
+        // spawn_blocking until writer0 finishes.
+        let mut pending = Vec::new();
+        for i in 1..=4usize {
+            let db_c = db.clone();
+            let in_flight_c = Arc::clone(&in_flight);
+            let max_c = Arc::clone(&max_in_flight);
+            pending.push(tokio::spawn(async move {
+                db_c.run_blocking_write(move |bdb| {
+                    let cur = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_c.fetch_max(cur, Ordering::SeqCst);
+                    bdb.set_kv(&format!("writer_test_{}", i), "ok")?;
+                    in_flight_c.fetch_sub(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await
+            }));
+        }
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(db.writer_available_permits(), 0);
+        assert_eq!(
+            in_flight.load(Ordering::SeqCst),
+            1,
+            "pending writers must suspend on writer_sem without occupying extra spawn_blocking threads"
+        );
+        for h in &pending {
+            assert!(!h.is_finished(), "pending writer should still be awaiting semaphore");
+        }
+
+        // Release writer0 and verify all writers finish sequentially and persist their data.
+        release_tx.send(()).unwrap();
+        writer0.await.unwrap().unwrap();
+        for h in pending {
+            h.await.unwrap().unwrap();
+        }
+
+        assert_eq!(
+            max_in_flight.load(Ordering::SeqCst),
+            1,
+            "at most one writer closure may occupy a spawn_blocking thread at a time"
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+        assert_eq!(db.writer_available_permits(), 1);
+        assert_eq!(db.get_kv("writer_test_0").await.unwrap().as_deref(), Some("held"));
+        for i in 1..=4usize {
+            assert_eq!(
+                db.get_kv(&format!("writer_test_{}", i)).await.unwrap().as_deref(),
+                Some("ok")
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn parse_prom_value(rendered: &str, metric: &str) -> Option<f64> {
+            for line in rendered.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix(metric) {
+                    if rest.starts_with(' ') || rest.starts_with('\t') {
+                        return rest.trim().parse::<f64>().ok();
+                    }
+                }
+            }
+            None
+        }
+
+        let handle = crate::metrics::install_prometheus_recorder().unwrap();
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("prom_metrics.db")).unwrap();
+        db.upsert_drive(&sample_drive("drv_prom", "PromDrive"))
+            .await
+            .unwrap();
+
+        let before = handle.render();
+        let reader_count_before =
+            parse_prom_value(&before, "strmflow_sqlite_reader_wait_seconds_count").unwrap_or(0.0);
+        let writer_count_before =
+            parse_prom_value(&before, "strmflow_sqlite_writer_wait_seconds_count").unwrap_or(0.0);
+
+        // Hold 3 concurrent readers and verify active_readers gauge reflects them.
+        let held_count = 3usize;
+        let entered = Arc::new(AtomicUsize::new(0));
+        let mut release_txs = Vec::with_capacity(held_count);
+        let mut held_readers = Vec::with_capacity(held_count);
+        for _ in 0..held_count {
+            let db_c = db.clone();
+            let entered_c = Arc::clone(&entered);
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            release_txs.push(tx);
+            held_readers.push(tokio::spawn(async move {
+                db_c.run_blocking(move |bdb| {
+                    entered_c.fetch_add(1, Ordering::SeqCst);
+                    let _ = bdb.list_drives()?;
+                    rx.recv().expect("release metric reader");
+                    Ok(())
+                })
+                .await
+            }));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while entered.load(Ordering::SeqCst) < held_count {
+            assert!(Instant::now() < deadline, "timed out waiting for metric readers");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let mid = handle.render();
+        let active_during = parse_prom_value(&mid, "strmflow_sqlite_active_readers").unwrap_or(0.0);
+        assert!(
+            active_during >= held_count as f64,
+            "expected strmflow_sqlite_active_readers >= {}, got {}; scrape:\n{}",
+            held_count,
+            active_during,
+            mid
+        );
+
+        for tx in release_txs {
+            tx.send(()).unwrap();
+        }
+        for h in held_readers {
+            h.await.unwrap().unwrap();
+        }
+
+        // Run concurrent readers and writers to exercise wait histograms and WAL growth.
+        let mut load_handles = Vec::new();
+        for _ in 0..8 {
+            let db_c = db.clone();
+            load_handles.push(tokio::spawn(async move {
+                let _ = db_c.list_drives().await?;
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+        for i in 0..4 {
+            let db_c = db.clone();
+            load_handles.push(tokio::spawn(async move {
+                db_c.set_kv(&format!("prom_k_{}", i), "value_payload_for_wal")
+                    .await
+            }));
+        }
+        for h in load_handles {
+            h.await.unwrap().unwrap();
+        }
+
+        let wal_bytes = db.wal_size_bytes();
+        crate::metrics::refresh_scrape_gauges(Instant::now(), wal_bytes);
+
+        let after = handle.render();
+        let reader_count_after =
+            parse_prom_value(&after, "strmflow_sqlite_reader_wait_seconds_count")
+                .expect("strmflow_sqlite_reader_wait_seconds_count must be present");
+        let writer_count_after =
+            parse_prom_value(&after, "strmflow_sqlite_writer_wait_seconds_count")
+                .expect("strmflow_sqlite_writer_wait_seconds_count must be present");
+        let active_after = parse_prom_value(&after, "strmflow_sqlite_active_readers")
+            .expect("strmflow_sqlite_active_readers must be present");
+        let wal_metric = parse_prom_value(&after, "strmflow_sqlite_wal_size_bytes")
+            .expect("strmflow_sqlite_wal_size_bytes must be present");
+
+        assert!(
+            reader_count_after >= reader_count_before + (held_count + 8) as f64,
+            "reader wait histogram count should advance by at least {}, before={}, after={}",
+            held_count + 8,
+            reader_count_before,
+            reader_count_after
+        );
+        assert!(
+            writer_count_after >= writer_count_before + 4.0,
+            "writer wait histogram count should advance by at least 4, before={}, after={}",
+            writer_count_before,
+            writer_count_after
+        );
+        assert!(active_after >= 0.0);
+        assert_eq!(db.reader_available_permits(), READER_POOL_SIZE);
+        assert_eq!(db.writer_available_permits(), 1);
+        assert!(wal_bytes > 0, "WAL file should be non-empty after writes");
+        assert!(wal_metric >= 0.0);
     }
 }
