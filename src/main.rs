@@ -4,6 +4,7 @@ mod engine;
 mod filemanager;
 mod gdrive;
 mod integrations;
+mod logging;
 mod metadata;
 mod metrics;
 mod models;
@@ -17,6 +18,7 @@ use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
+use crate::logging::LogFormat;
 use crate::metrics::MetricsRuntimeOverrides;
 use crate::models::{DriveRecord, SyncTriggerMode};
 use anyhow::Result;
@@ -47,9 +49,13 @@ struct CliArgs {
     #[arg(long, env = "STRMFLOW_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
 
-    /// Log level (`debug`, `info`, `warn`, `error`)
-    #[arg(long, env = "STRMFLOW_LOG_LEVEL", default_value = "info")]
-    log_level: String,
+    /// Log level (`quiet`, `debug`, `info`, `warn`, `error`); overrides SQLite `LoggingConfig.log_level` when set
+    #[arg(long, env = "STRMFLOW_LOG_LEVEL")]
+    log_level: Option<String>,
+
+    /// Log output format (`text` or `json`)
+    #[arg(long, env = "STRMFLOW_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
+    log_format: LogFormat,
 
     /// Probe the local /readyz endpoint and exit 0 if healthy or 1 otherwise
     #[arg(long, default_value_t = false)]
@@ -138,11 +144,15 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&args.log_level)),
-        )
-        .init();
+    let rust_log_env = EnvFilter::try_from_default_env().ok();
+    let has_explicit_log_level = rust_log_env.is_some() || args.log_level.is_some();
+    let initial_filter = rust_log_env.unwrap_or_else(|| {
+        args.log_level
+            .as_deref()
+            .map(crate::logging::env_filter_from_log_level)
+            .unwrap_or_else(|| EnvFilter::new("info"))
+    });
+    let log_filter_reloader = crate::logging::init_tracing(args.log_format, initial_filter);
 
     let metrics_handle = crate::metrics::install_prometheus_recorder()?;
 
@@ -152,13 +162,20 @@ async fn main() -> Result<()> {
     let db = Database::open(&db_path)?;
     let cfg = db.load_config()?;
 
+    if !has_explicit_log_level {
+        let _ = log_filter_reloader(crate::logging::env_filter_from_log_level(
+            &cfg.logging.log_level,
+        ));
+    }
+
     let gdrive = GoogleDriveHub::new(&cfg.google.proxy_url, cfg.google.qps_limit)?;
     let dispatcher = IntegrationDispatcher::new_with_policy(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
-        .with_allowed_local_roots(args.allowed_local_roots.clone());
+        .with_allowed_local_roots(args.allowed_local_roots.clone())
+        .with_log_filter_reloader(log_filter_reloader);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -183,13 +200,13 @@ async fn main() -> Result<()> {
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
-        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
-        )),
+        workflow_webhook_semaphore: coord.workflow_semaphore(),
         shutdown_rx: shutdown_rx.clone(),
     };
 
-    let app = build_router(api_state).layer(CompressionLayer::new());
+    let app = build_router(api_state)
+        .layer(CompressionLayer::new())
+        .layer(crate::logging::build_http_trace_layer());
 
     let addr: SocketAddr = args.listen.parse()?;
     tracing::info!(
@@ -355,6 +372,7 @@ fn spawn_background_schedulers(
         let mut last_task_full: HashMap<String, Instant> = HashMap::new();
         let mut last_drive_fallback: HashMap<String, Instant> = HashMap::new();
         let mut fired_cron_minutes: HashMap<String, String> = HashMap::new();
+        let mut last_log_cleanup_minute: Option<String> = None;
         let in_flight = InFlightJobTracker::default();
         let mut scheduled_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
@@ -384,6 +402,36 @@ fn spawn_background_schedulers(
                 &shutdown_rx,
                 &mut scheduled_tasks,
             );
+
+            // Scheduled log retention cleanup based on LoggingConfig.cleanup_cron
+            let logging_cfg = coord.logging_config();
+            let now_local = chrono::Local::now();
+            if crate::logging::should_run_log_retention_cleanup(
+                &logging_cfg,
+                &now_local,
+                &mut last_log_cleanup_minute,
+            ) {
+                let coord_bg = coord.clone();
+                let log_dir = PathBuf::from(logging_cfg.log_dir);
+                let retention_days = logging_cfg.retention_days;
+                in_flight.spawn_if_idle_on(
+                    "log_retention_cleanup",
+                    &mut scheduled_tasks,
+                    async move {
+                        let removed = coord_bg.cleanup_expired_logs(log_dir, retention_days).await;
+                        if removed > 0 {
+                            coord_bg.emit_log(
+                                "INFO",
+                                "LogCleanup",
+                                format!(
+                                    "定时日志清理完成：已删除 {} 个超过 {} 天的历史日志文件",
+                                    removed, retention_days
+                                ),
+                            );
+                        }
+                    },
+                );
+            }
             let Ok(cfg) = coord.db.load_config() else {
                 continue;
             };

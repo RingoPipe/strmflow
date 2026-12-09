@@ -29,6 +29,7 @@ import {
   tableThCls,
   useConfirm,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 function generateRandomSecretHex(bytes = 16): string {
   const buf = new Uint8Array(bytes);
@@ -169,7 +170,7 @@ export function EmbyPluginPanel({
             <tbody>
               {config.emby_servers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={8} className="py-10 text-center text-xs text-ink-muted">
                     暂未添加 Emby / Jellyfin 服务器
                   </td>
                 </tr>
@@ -190,13 +191,13 @@ export function EmbyPluginPanel({
                     <td className={`${tableTdCls} font-medium`}>
                       {srv.name}
                       {idx === 0 && (
-                        <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500">
+                        <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
                           主服
                         </span>
                       )}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{srv.host}</td>
-                    <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                       {srv.public_host || '-'}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{srv.time_delay}s</td>
@@ -223,8 +224,8 @@ export function EmbyPluginPanel({
                                 'success',
                                 `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`
                               );
-                            } catch (e: any) {
-                              notify('error', e.message);
+                            } catch (e: unknown) {
+                              notify('error', getErrorMessage(e));
                             }
                           }}
                           className={btnGhostCls}
@@ -335,8 +336,8 @@ export function EmbyPluginPanel({
                     });
                     setForceLogs(res.results);
                     notify('success', '已下发刷新指令');
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   } finally {
                     setForcing(false);
                   }
@@ -441,8 +442,8 @@ export function EmbyPluginPanel({
                     const res = await api.testEmbyServer(editSrv.item);
                     setTestInfo(res);
                     notify('success', `连接成功: ${res.server_name} v${res.version}`);
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   }
                 }}
                 className={btnSecondaryCls}

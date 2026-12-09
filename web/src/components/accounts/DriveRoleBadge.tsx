@@ -43,7 +43,7 @@ export function driveRoleMeta(role?: AccountDriveRole): {
   if (!role) {
     return {
       label: '未检测',
-      cls: 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-500 dark:text-zinc-400',
+      cls: 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-ink-muted',
       title: '尚未检测该账号在目标网盘的权限，点击上方「检测网盘权限」即可识别',
     };
   }
@@ -134,7 +134,7 @@ export function formatDriveRoleBadge(role?: string): { label: string; cls: strin
     default:
       return {
         label: '未探测',
-        cls: 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400',
+        cls: 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400',
       };
   }
 }
@@ -182,7 +182,7 @@ export function DriveRoleBadge({
           可写入
         </span>
       ) : readOnlyLock ? (
-        <span className="text-[10px] text-slate-400">只读锁</span>
+        <span className="text-[10px] text-ink-muted">只读锁</span>
       ) : null}
     </div>
   );

@@ -26,6 +26,7 @@ import {
   scopeModeToOAuthPerms,
   type OAuthPermSelection,
 } from '../oauthScopeHelpers';
+import { getErrorMessage } from '../../../utils/error';
 
 export function AddAccountModal({
   config,
@@ -108,8 +109,8 @@ export function AddAccountModal({
       const res = await api.generateOAuthUrl(buildAddOAuthDraft());
       window.open(res.url, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -127,8 +128,8 @@ export function AddAccountModal({
       onClose();
       notify('success', `已绑定账号 ${acc.email || acc.name}`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -146,8 +147,8 @@ export function AddAccountModal({
       onClose();
       notify('success', `导入账号 ${res.accounts_added} 个，共享盘 ${res.drives_added} 个`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -169,8 +170,8 @@ export function AddAccountModal({
       onClose();
       notify('success', '账号已保存');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -323,9 +324,9 @@ export function AddAccountModal({
                 <div>
                   <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
                     GCP 自动建 SA 权限{' '}
-                    <code className="text-[11px] text-slate-500">(cloud-platform)</code>
+                    <code className="text-[11px] text-ink-muted">(cloud-platform)</code>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  <div className="text-[11px] text-ink-muted">
                     自动创建 GCP 项目、批量签发与清理 Service Account 私钥
                   </div>
                 </div>
@@ -343,9 +344,9 @@ export function AddAccountModal({
                 <div>
                   <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
                     域名组织群组管理{' '}
-                    <code className="text-[11px] text-slate-500">(Cloud Identity / Directory)</code>
+                    <code className="text-[11px] text-ink-muted">(Cloud Identity / Directory)</code>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  <div className="text-[11px] text-ink-muted">
                     仅 Cloud Identity / Workspace 域名管理员账号需要开启
                   </div>
                 </div>

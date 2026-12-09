@@ -21,7 +21,9 @@ impl EdgeState {
         on_error: WorkflowErrorPolicy,
         edge: &WorkflowEdge,
     ) -> Self {
-        if res.run.status == "failed" && on_error == WorkflowErrorPolicy::Stop {
+        if res.run.status == "cancelled"
+            || (res.run.status == "failed" && on_error == WorkflowErrorPolicy::Stop)
+        {
             return Self::Inactive;
         }
         if res.run.kind != "condition" {

@@ -34,6 +34,7 @@ import {
   permsToScopeMode,
   type DriveScopeChoice,
 } from '../oauthScopeHelpers';
+import { getErrorMessage } from '../../../utils/error';
 
 interface EditingAccountState {
   id: string;
@@ -184,8 +185,8 @@ export function EditAccountModal({
       onClose();
       notify('success', '账号凭证已更新');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -225,8 +226,8 @@ export function EditAccountModal({
       setEditingAcc((prev) => ({ ...prev, reauthUrl: res.url }));
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '生成重新授权链接失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '生成重新授权链接失败'));
     } finally {
       setBusy('');
     }
@@ -246,8 +247,8 @@ export function EditAccountModal({
       onClose();
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '回调换取令牌失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '回调换取令牌失败'));
     } finally {
       setBusy('');
     }
@@ -279,8 +280,8 @@ export function EditAccountModal({
         notify('info', `共享盘角色调整完成：成功 ${okCnt}/${totalCnt}，详见下方逐盘结果`);
       }
       await onRefreshAll();
-    } catch (e: any) {
-      notify('error', e.message || '调整共享盘角色失败');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e, '调整共享盘角色失败'));
     } finally {
       setBusy('');
     }
@@ -430,7 +431,7 @@ export function EditAccountModal({
                 <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
                   OAuth 授权权限范围
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="text-[11px] text-ink-muted">
                   开启或关闭任意权限后，点击「保存并生成授权链接」即可通过 Google 重新授权原位生效（保留当前账号 ID 与网盘/号池绑定）
                 </div>
               </div>
@@ -485,9 +486,9 @@ export function EditAccountModal({
               <div>
                 <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
                   GCP 自动建 SA 权限{' '}
-                  <code className="text-[11px] text-slate-500">(cloud-platform)</code>
+                  <code className="text-[11px] text-ink-muted">(cloud-platform)</code>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="text-[11px] text-ink-muted">
                   用于自动创建 GCP 项目、批量签发与清理 Service Account 私钥
                 </div>
               </div>
@@ -505,9 +506,9 @@ export function EditAccountModal({
               <div>
                 <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
                   域名组织群组管理{' '}
-                  <code className="text-[11px] text-slate-500">(Cloud Identity / Directory)</code>
+                  <code className="text-[11px] text-ink-muted">(Cloud Identity / Directory)</code>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="text-[11px] text-ink-muted">
                   仅 Cloud Identity / Workspace 域名管理员账号需要开启
                 </div>
               </div>
@@ -553,7 +554,7 @@ export function EditAccountModal({
                 <div className="truncate rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
                   {editingAcc.reauthUrl}
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="text-[11px] text-ink-muted">
                   打开后确认选中 <b>{editingAcc.email || editingAcc.name}</b> 并同意权限；网页回调成功后页面会自动刷新生效。
                 </div>
               </div>
@@ -569,7 +570,7 @@ export function EditAccountModal({
                     showAdvancedReauth: !editingAcc.showAdvancedReauth,
                   })
                 }
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
               >
                 {editingAcc.showAdvancedReauth ? (
                   <>
@@ -586,7 +587,7 @@ export function EditAccountModal({
               {editingAcc.showAdvancedReauth && (
                 <div className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    <span className="text-[11px] text-ink-muted">
                       回调 URI：
                     </span>
                     <input
@@ -654,7 +655,7 @@ export function EditAccountModal({
                 <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
                   云端共享盘角色管理（指定管理员在线调整）
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="text-[11px] text-ink-muted">
                   指定任意共享盘管理员账号，为当前账号（
                   {editingAcc.auth_type === 'service_account' ? 'SA' : 'OAuth'}
                   ）在线直加、修改或移除在各共享盘的云端角色
@@ -673,11 +674,11 @@ export function EditAccountModal({
                 >
                   全选
                 </button>
-                <span className="text-slate-300 dark:text-zinc-700">|</span>
+                <span className="text-ink-subtle">|</span>
                 <button
                   type="button"
                   onClick={() => setEditingAcc({ ...editingAcc, roleSelectedDriveIds: [] })}
-                  className="text-slate-500 hover:underline dark:text-zinc-400"
+                  className="text-ink-muted hover:underline dark:text-zinc-400"
                 >
                   清空
                 </button>

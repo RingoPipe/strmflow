@@ -25,6 +25,7 @@ import {
   tableThCls,
   textareaCls,
 } from './UiPrimitives';
+import { getErrorMessage } from '../utils/error';
 
 const VARS = [
   '{{ACTION}}',
@@ -65,8 +66,8 @@ export function NotifyPipelinesPanel({
     try {
       const res = await api.testMessageNotify(ch, draft);
       notify('success', res.message);
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setTesting('');
     }
@@ -513,7 +514,7 @@ export function NotifyPipelinesPanel({
             <tbody>
               {draft.outbound_webhooks.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={6} className="py-10 text-center text-xs text-ink-muted">
                     暂无下游 Webhook
                   </td>
                 </tr>
@@ -535,7 +536,7 @@ export function NotifyPipelinesPanel({
                     </td>
                     <td className={`${tableTdCls} font-medium`}>{wh.name}</td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{wh.url}</td>
-                    <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                       {wh.format}
                     </td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{wh.timeout_seconds}s</td>
@@ -789,8 +790,8 @@ export function NotifyPipelinesPanel({
                   try {
                     const res = await api.testOutboundWebhook(editWh.item, testPath, testAction);
                     notify('success', res.results.join(' | '));
-                  } catch (e: any) {
-                    notify('error', e.message);
+                  } catch (e: unknown) {
+                    notify('error', getErrorMessage(e));
                   }
                 }}
                 className={btnSecondaryCls}

@@ -1,4 +1,3 @@
-import React from 'react';
 import {
   File,
   FileCode2,
@@ -58,9 +57,9 @@ export function EntryIcon({ kind, isDir }: { kind: string; isDir: boolean }) {
     case 'image':
       return <ImageIcon className="h-4 w-4 text-pink-500 shrink-0" />;
     case 'text':
-      return <FileText className="h-4 w-4 text-slate-500 dark:text-zinc-400 shrink-0" />;
+      return <FileText className="h-4 w-4 text-ink-muted shrink-0" />;
     default:
-      return <File className="h-4 w-4 text-slate-400 dark:text-zinc-500 shrink-0" />;
+      return <File className="h-4 w-4 text-ink-muted shrink-0" />;
   }
 }
 

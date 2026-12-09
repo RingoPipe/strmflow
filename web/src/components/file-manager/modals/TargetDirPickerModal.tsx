@@ -8,6 +8,7 @@ import {
   btnSecondaryCls,
   selectCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
   action,
@@ -53,8 +54,8 @@ export function TargetDirPickerModal({
         folder_id: m.medium === 'gdrive' ? folderId || '' : '',
       });
       setListing(res);
-    } catch (e: any) {
-      setErr(e.message || '加载目标目录失败');
+    } catch (e: unknown) {
+      setErr(getErrorMessage(e, '加载目标目录失败'));
     } finally {
       setLoading(false);
     }
@@ -91,7 +92,7 @@ export function TargetDirPickerModal({
       onClose={() => !submitting && onClose()}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <div className="text-xs font-mono text-slate-500 truncate">
+          <div className="text-xs font-mono text-ink-muted truncate">
             目标：{listing?.current_path || '-'}
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -132,7 +133,7 @@ export function TargetDirPickerModal({
           <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">
             {listing.breadcrumbs.map((b, i) => (
               <React.Fragment key={`${b.id}-${i}`}>
-                {i > 0 && <ChevronRight className="h-3 w-3 text-slate-400" />}
+                {i > 0 && <ChevronRight className="h-3 w-3 text-ink-muted" />}
                 <button
                   type="button"
                   onClick={() => activeMedium && void loadDir(activeMedium, b.path, b.id)}
@@ -149,9 +150,9 @@ export function TargetDirPickerModal({
 
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
           {loading ? (
-            <div className="py-10 text-center text-xs text-slate-400">加载目录中...</div>
+            <div className="py-10 text-center text-xs text-ink-muted">加载目录中...</div>
           ) : dirs.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-400">当前目录下没有子文件夹，可直接放到这里</div>
+            <div className="py-10 text-center text-xs text-ink-muted">当前目录下没有子文件夹，可直接放到这里</div>
           ) : (
             dirs.map((d) => (
               <button
@@ -164,7 +165,7 @@ export function TargetDirPickerModal({
                   <Folder className="h-4 w-4 text-amber-500 shrink-0" />
                   <span className="truncate font-medium text-slate-800 dark:text-zinc-200">{d.name}</span>
                 </span>
-                <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <ChevronRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
               </button>
             ))
           )}

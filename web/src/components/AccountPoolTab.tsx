@@ -70,7 +70,7 @@ export function AccountPoolTab({
     <div className="space-y-4">
       <Toolbar
         left={
-          <span className="text-xs text-slate-500 dark:text-zinc-400">
+          <span className="text-xs text-ink-muted">
             已创建 <b>{pools.length}</b> 个号池分组 ·
             号池仅管理账号与调度策略，拉树并发按各网盘在「网盘与目录树」中自动探顶锁定或手动配置
           </span>
