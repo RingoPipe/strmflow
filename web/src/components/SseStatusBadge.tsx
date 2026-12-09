@@ -3,5 +3,11 @@ import { StatusDot } from './UiPrimitives';
 
 export function SseStatusBadge() {
   const sseConnected = useSseConnected();
-  return <StatusDot on={sseConnected} label={sseConnected ? 'SSE 实时流在线' : '连接中'} />;
+  return (
+    <StatusDot
+      on={sseConnected}
+      pulse={sseConnected}
+      label={sseConnected ? 'SSE 实时流在线' : '连接中'}
+    />
+  );
 }

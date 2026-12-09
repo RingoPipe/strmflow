@@ -296,7 +296,7 @@ export function TasksPanel({
       <Toolbar
         left={
           <>
-            <div className="inline-flex rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-slate-200/90 dark:border-zinc-800 surface-card p-0.5 text-xs shadow-card">
               {[
                 { k: 'all' as const, label: `全部 (${tasks.length})` },
                 {
@@ -312,10 +312,10 @@ export function TasksPanel({
                   key={s.k}
                   type="button"
                   onClick={() => setStatusFilter(s.k)}
-                  className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                  className={`rounded-md px-2.5 py-1 font-medium transition-all duration-150 active:scale-[0.98] tabular-nums ${
                     statusFilter === s.k
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900'
+                      ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100/75 dark:hover:bg-zinc-800/75'
                   }`}
                 >
                   {s.label}
@@ -422,7 +422,7 @@ export function TasksPanel({
                   return (
                     <tr
                       key={t.id}
-                      className="group/row hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
+                      className="group/row hover:bg-slate-50/90 dark:hover:bg-zinc-800/55 transition-colors duration-150"
                     >
                       <td className={tableTdCls}>
                         <Switch
@@ -928,6 +928,7 @@ export function TasksPanel({
             />
           </div>
 
+          <div key={editTab} className="animate-tab-enter">
           {editTab === 'dirs' && (
             <div className="space-y-1">
               <FormRow label="任务名称" required>
@@ -1843,6 +1844,7 @@ export function TasksPanel({
               )}
             </div>
           )}
+          </div>
         </Modal>
       )}
 
@@ -1960,21 +1962,21 @@ export function TasksPanel({
             <div className="fixed inset-0 z-[75]" onClick={() => setDryRunMenu(null)} />
             <div
               style={{ top: dryRunMenu.top, left: dryRunMenu.left }}
-              className="fixed z-[80] w-44 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 py-1.5 shadow-xl text-xs"
+              className="fixed z-[80] w-44 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated py-1.5 shadow-popover text-xs animate-popover-in"
             >
               {dryRunMenu.task.drive_id && (
                 <>
                   <button
                     type="button"
                     onClick={() => runTask(dryRunMenu.task, 'full_tree', true)}
-                    className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200"
+                    className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 transition-colors duration-150"
                   >
                     演练 · 树同步
                   </button>
                   <button
                     type="button"
                     onClick={() => runTask(dryRunMenu.task, 'incremental_api', true)}
-                    className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200"
+                    className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 transition-colors duration-150"
                   >
                     演练 · 增量变更
                   </button>
@@ -1984,7 +1986,7 @@ export function TasksPanel({
                 <button
                   type="button"
                   onClick={() => runTask(dryRunMenu.task, 'full_local', true)}
-                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200"
+                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 transition-colors duration-150"
                 >
                   演练 · 扫本地挂载
                 </button>
