@@ -1,0 +1,642 @@
+use super::SyncCoordinator;
+use crate::db::Database;
+use crate::gdrive::DriveChangeEntry;
+use crate::models::*;
+use crate::path_utils::join_rel_path;
+use crate::strm::*;
+use anyhow::{bail, Result};
+use chrono::Utc;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub(crate) fn is_pure_attribute_touch(
+    is_dir: bool,
+    old_path: Option<&str>,
+    new_path: Option<&str>,
+    old_md5: &str,
+    old_size: i64,
+    new_node: Option<&CloudNode>,
+) -> bool {
+    let (Some(op), Some(np)) = (old_path, new_path) else {
+        return false;
+    };
+    if op != np {
+        return false;
+    }
+    if is_dir {
+        return true;
+    }
+    if let Some(node) = new_node {
+        node.size == old_size
+            && (node.md5_checksum == old_md5
+                || (node.md5_checksum.is_empty() && old_md5.is_empty()))
+    } else {
+        false
+    }
+}
+
+pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig) -> bool {
+    let has_local_consumer = tasks.iter().any(|t| {
+        t.strm_mode == StrmMode::Local || t.meta_download_source == MetaDownloadSource::LocalMount
+    });
+    if has_local_consumer {
+        return true;
+    }
+    let has_rclone = cfg
+        .rclone_targets
+        .iter()
+        .any(|t| t.enabled && !t.host.trim().is_empty());
+    if !has_rclone {
+        return false;
+    }
+    let has_downstream_consumer = cfg
+        .outbound_webhooks
+        .iter()
+        .any(|w| w.enabled && !w.url.trim().is_empty())
+        || cfg
+            .emby_servers
+            .iter()
+            .any(|e| e.enabled && !e.host.trim().is_empty());
+    has_downstream_consumer
+}
+
+impl SyncCoordinator {
+    pub(super) async fn ensure_task_mount_healthy(
+        &self,
+        task: &SyncTask,
+        cfg: &AppConfig,
+    ) -> Result<()> {
+        if task.mount_check_group_id.trim().is_empty() {
+            return Ok(());
+        }
+        if let Some(rule) = cfg
+            .mount_checks
+            .iter()
+            .find(|r| r.id == task.mount_check_group_id && r.enabled)
+        {
+            let policy = crate::filemanager::MountSignFilePolicy::from_coordinator(self);
+            if let Err(e) = self
+                .dispatcher
+                .check_mount_rule_with_policy(rule, policy)
+                .await
+            {
+                let alert = format!(
+                    "任务 '{}' 关联的掉盘检测 '{}' 未通过，已中止执行：{}",
+                    task.name, rule.name, e
+                );
+                self.emit_log("ERROR", "MountGuard", &alert);
+                let _ = self
+                    .dispatcher
+                    .broadcast_notification(
+                        cfg,
+                        &self.gdrive.get_client(),
+                        "circuit_breaker",
+                        "StrmFlow 掉盘拦截告警",
+                        &alert,
+                    )
+                    .await;
+                bail!(alert);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resolve_mapping_strm_root(base_strm_dir: &Path, strm_sub_dir: &str) -> PathBuf {
+        let sub = strm_sub_dir.trim();
+        if sub.is_empty() {
+            return base_strm_dir.to_path_buf();
+        }
+        let sub_path = Path::new(sub);
+        if sub_path.is_absolute() || sub.contains(':') {
+            return sub_path.to_path_buf();
+        }
+        Self::join_rel(base_strm_dir, sub).unwrap_or_else(|e| {
+            tracing::warn!(
+                sub = %sub,
+                error = %e,
+                "Unsafe strm_sub_dir rejected; falling back to base_strm_dir"
+            );
+            base_strm_dir.to_path_buf()
+        })
+    }
+
+    pub fn resolve_mapping_mount_root(
+        task: &SyncTask,
+        drive_name: &str,
+        mapping: &TaskFolderMapping,
+    ) -> String {
+        if !mapping.local_mount_path.trim().is_empty() {
+            return mapping.local_mount_path.trim().to_string();
+        }
+        if task.folder_mappings.is_empty() || task.local_mount_root.trim().is_empty() {
+            return task.local_mount_root.trim().to_string();
+        }
+        let prefix = Self::normalize_monitor_prefix(drive_name, &mapping.cloud_path);
+        let drive_root = format!("/{}", drive_name);
+        let rel_under_drive = if prefix == drive_root {
+            ""
+        } else if let Some(rest) = prefix.strip_prefix(&format!("{}/", drive_root)) {
+            rest
+        } else {
+            prefix.trim_matches('/')
+        };
+        if rel_under_drive.is_empty() {
+            task.local_mount_root.trim().to_string()
+        } else {
+            let base = task.local_mount_root.trim().trim_end_matches(['/', '\\']);
+            if base.contains('\\') {
+                format!("{}\\{}", base, rel_under_drive.replace('/', "\\"))
+            } else {
+                format!("{}/{}", base, rel_under_drive)
+            }
+        }
+    }
+
+    pub fn normalize_monitor_prefix(drive_name: &str, raw_monitor_path: &str) -> String {
+        let clean = raw_monitor_path.trim().replace('\\', "/");
+        let trimmed = clean.trim_matches('/');
+        if trimmed.is_empty() {
+            return format!("/{}", drive_name);
+        }
+        if trimmed == drive_name || trimmed.starts_with(&format!("{}/", drive_name)) {
+            format!("/{}", trimmed)
+        } else {
+            format!("/{}/{}", drive_name, trimmed)
+        }
+    }
+
+    pub fn strip_monitor_scope(full_cloud_path: &str, monitor_prefix: &str) -> Option<String> {
+        let p = full_cloud_path.trim_end_matches('/');
+        let m = monitor_prefix.trim_end_matches('/');
+        if p == m {
+            return Some(String::new());
+        }
+        let with_slash = format!("{}/", m);
+        if p.starts_with(&with_slash) {
+            return Some(p[with_slash.len()..].to_string());
+        }
+        None
+    }
+
+    pub(super) async fn record_downstream_media_activities(
+        &self,
+        task: &SyncTask,
+        events: &[DownstreamChangeEvent],
+        total_meta_gc: usize,
+    ) {
+        let now_str = Utc::now().to_rfc3339();
+        let mut records = Vec::new();
+        let mut gc_assigned = false;
+        for ev in events {
+            if ev.media_kind != "strm" && !(ev.media_kind == "folder" && ev.action == "delete") {
+                continue;
+            }
+            let action = if ev.media_kind == "folder" && ev.action == "delete" {
+                "folder_deleted"
+            } else if ev.action == "delete" {
+                "deleted"
+            } else if ev.action == "wash_upgrade" {
+                "updated"
+            } else {
+                "added"
+            };
+            let rel_source = if !ev.cloud_rel_path.is_empty() {
+                ev.cloud_rel_path.as_str()
+            } else {
+                ev.local_path.as_str()
+            };
+            let (title, ep, fname) = parse_media_title_and_episode(rel_source);
+            let gc_for_row = if (action == "deleted" || action == "folder_deleted") && !gc_assigned
+            {
+                gc_assigned = true;
+                total_meta_gc
+            } else {
+                0
+            };
+            records.push(MediaActivityRecord {
+                id: 0,
+                created_at: now_str.clone(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                action: action.to_string(),
+                media_title: if title.is_empty() {
+                    fname.clone()
+                } else {
+                    title
+                },
+                episode_label: ep,
+                file_name: fname,
+                rel_path: rel_source.to_string(),
+                file_size: ev.file_size,
+                meta_gc_count: gc_for_row,
+                poster_url: None,
+                emby_web_url: None,
+            });
+            if records.len() >= 60 {
+                break;
+            }
+        }
+        let _ = self.db.append_media_activities(&records).await;
+    }
+
+    pub fn coalesce_raw_changes(raw_changes: Vec<DriveChangeEntry>) -> Vec<DriveChangeEntry> {
+        let mut last_idx_by_id: HashMap<String, usize> = HashMap::with_capacity(raw_changes.len());
+        for (idx, ch) in raw_changes.iter().enumerate() {
+            last_idx_by_id.insert(ch.file_id.clone(), idx);
+        }
+        raw_changes
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, ch)| {
+                if last_idx_by_id.get(&ch.file_id).copied() == Some(idx) {
+                    Some(ch)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Smart anti-wipeout circuit breaker evaluation.
+    /// - Uses net deletes (`planned_deletes - planned_creates`) so show renames / moves never false-trigger.
+    /// - Percentage guard requires both a meaningful library (`total_existing >= 100`) and a minimum floor (`>= 50` net deletes)
+    ///   so deleting 1~2 regular shows (12~48 eps) never interrupts daily usage.
+    /// - Still catches 100% library wipeouts even on smaller tasks (`total_existing >= 20 && net_deletes >= total_existing`).
+    pub fn should_trigger_circuit_breaker(
+        enabled: bool,
+        max_delete_count: usize,
+        max_delete_ratio: f64,
+        planned_deletes: usize,
+        planned_creates: usize,
+        total_existing_strms: usize,
+    ) -> Option<String> {
+        if !enabled || planned_deletes == 0 {
+            return None;
+        }
+        let net_deletes = planned_deletes.saturating_sub(planned_creates);
+        if net_deletes == 0 {
+            return None;
+        }
+        if total_existing_strms >= 20 && net_deletes >= total_existing_strms {
+            return Some(format!(
+                "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发防炸库熔断等待确认",
+                net_deletes, total_existing_strms
+            ));
+        }
+        if net_deletes > max_delete_count {
+            return Some(format!(
+                "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
+                net_deletes, max_delete_count
+            ));
+        }
+        let ratio_floor = 50usize.min(max_delete_count.max(1));
+        if total_existing_strms >= 100 && net_deletes >= ratio_floor {
+            let ratio = net_deletes as f64 / total_existing_strms as f64;
+            if ratio > max_delete_ratio {
+                return Some(format!(
+                    "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
+                    net_deletes,
+                    ratio * 100.0,
+                    max_delete_ratio * 100.0
+                ));
+            }
+        }
+        None
+    }
+
+    pub(super) fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
+        join_rel_path(base, rel)
+    }
+
+    pub(super) fn format_human_bytes(bytes: i64) -> String {
+        if bytes <= 0 {
+            return "0 B".to_string();
+        }
+        let units = ["B", "KB", "MB", "GB", "TB"];
+        let mut val = bytes as f64;
+        let mut idx = 0usize;
+        while val >= 1024.0 && idx < units.len() - 1 {
+            val /= 1024.0;
+            idx += 1;
+        }
+        if idx >= 2 {
+            format!("{:.2} {}", val, units[idx])
+        } else {
+            format!("{:.0} {}", val, units[idx])
+        }
+    }
+
+    pub(super) fn make_conflict_rename(
+        orig_name: &str,
+        existing_names: &HashSet<String>,
+    ) -> String {
+        let (stem, ext) = match orig_name.rfind('.') {
+            Some(pos) if pos > 0 => (&orig_name[..pos], &orig_name[pos..]),
+            _ => (orig_name, ""),
+        };
+        for n in 2..1000usize {
+            let cand = format!("{} (conflict-{}){}", stem, n, ext);
+            if !existing_names.contains(&cand) {
+                return cand;
+            }
+        }
+        format!(
+            "{} (conflict-{}){}",
+            stem,
+            &Uuid::new_v4().simple().to_string()[..6],
+            ext
+        )
+    }
+
+    pub(super) fn resolve_path_in_map(
+        nodes: &HashMap<String, CloudNode>,
+        start_id: &str,
+    ) -> (String, usize) {
+        let mut segs: Vec<String> = Vec::new();
+        let mut cur = start_id.to_string();
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..64 {
+            if cur.is_empty() || !seen.insert(cur.clone()) {
+                break;
+            }
+            if let Some(node) = nodes.get(&cur) {
+                if !node.name.is_empty() {
+                    segs.push(Database::sanitize_drive_segment(&node.name));
+                }
+                if node.parent_id.is_empty() || node.id == node.parent_id {
+                    break;
+                }
+                cur = node.parent_id.clone();
+            } else {
+                break;
+            }
+        }
+        segs.reverse();
+        let depth = segs.len();
+        let path = if segs.is_empty() {
+            format!("/_unresolved/{}", start_id)
+        } else {
+            format!("/{}", segs.join("/"))
+        };
+        (path, depth)
+    }
+
+    pub(super) fn resolve_path_cached(
+        nodes: &HashMap<String, CloudNode>,
+        cache: &mut HashMap<String, (String, usize)>,
+        start_id: &str,
+    ) -> (String, usize) {
+        if let Some(hit) = cache.get(start_id) {
+            return hit.clone();
+        }
+        let mut chain: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut cur = start_id;
+        let mut base: Option<(String, usize)> = None;
+        let mut hit_cycle_or_limit = false;
+        let mut reached_end = false;
+
+        for _ in 0..64 {
+            if cur.is_empty() {
+                reached_end = true;
+                break;
+            }
+            if !seen.insert(cur) {
+                hit_cycle_or_limit = true;
+                break;
+            }
+            if let Some(cached) = cache.get(cur) {
+                base = Some(cached.clone());
+                reached_end = true;
+                break;
+            }
+            if let Some(node) = nodes.get(cur) {
+                chain.push(cur);
+                if node.parent_id.is_empty() || node.id == node.parent_id {
+                    reached_end = true;
+                    break;
+                }
+                cur = node.parent_id.as_str();
+            } else {
+                reached_end = true;
+                break;
+            }
+        }
+
+        if !reached_end && !cur.is_empty() && nodes.contains_key(cur) {
+            hit_cycle_or_limit = true;
+        }
+
+        if hit_cycle_or_limit || base.as_ref().map_or(0, |b| b.1) + chain.len() > 64 {
+            return Self::resolve_path_in_map(nodes, start_id);
+        }
+
+        let (mut cur_path, mut cur_depth) = match base {
+            Some((p, d)) if d > 0 => (p, d),
+            _ => (String::new(), 0usize),
+        };
+
+        for &nid in chain.iter().rev() {
+            let node = &nodes[nid];
+            if !node.name.is_empty() {
+                let seg = Database::sanitize_drive_segment(&node.name);
+                if cur_depth == 0 {
+                    cur_path = format!("/{}", seg);
+                } else {
+                    cur_path = format!("{}/{}", cur_path, seg);
+                }
+                cur_depth += 1;
+            }
+            let entry = if cur_depth == 0 {
+                (format!("/_unresolved/{}", nid), 0)
+            } else {
+                (cur_path.clone(), cur_depth)
+            };
+            cache.insert(nid.to_string(), entry);
+        }
+
+        if let Some(hit) = cache.get(start_id) {
+            hit.clone()
+        } else {
+            let res = (format!("/_unresolved/{}", start_id), 0);
+            cache.insert(start_id.to_string(), res.clone());
+            res
+        }
+    }
+
+    pub(super) fn resolve_node_path_with_dir_cache(
+        nodes: &HashMap<String, CloudNode>,
+        dir_cache: &mut HashMap<String, (String, usize)>,
+        node: &CloudNode,
+    ) -> (String, usize) {
+        if node.is_dir {
+            return Self::resolve_path_cached(nodes, dir_cache, &node.id);
+        }
+        if node.parent_id.is_empty() || node.id == node.parent_id {
+            if node.name.is_empty() {
+                return (format!("/_unresolved/{}", node.id), 0);
+            }
+            return (
+                format!("/{}", Database::sanitize_drive_segment(&node.name)),
+                1,
+            );
+        }
+        let (ppath, pdepth) = Self::resolve_path_cached(nodes, dir_cache, &node.parent_id);
+        if pdepth >= 64 {
+            return Self::resolve_path_in_map(nodes, &node.id);
+        }
+        if node.name.is_empty() {
+            return if pdepth == 0 {
+                (format!("/_unresolved/{}", node.id), 0)
+            } else {
+                (ppath, pdepth)
+            };
+        }
+        let seg = Database::sanitize_drive_segment(&node.name);
+        if pdepth == 0 {
+            (format!("/{}", seg), 1)
+        } else {
+            (format!("{}/{}", ppath, seg), pdepth + 1)
+        }
+    }
+
+    pub(super) fn is_video_filename_for_dedupe(name: &str) -> bool {
+        let ext = file_ext_lower(name);
+        matches!(
+            ext.as_str(),
+            ".mkv"
+                | ".mp4"
+                | ".avi"
+                | ".ts"
+                | ".m2ts"
+                | ".iso"
+                | ".mov"
+                | ".wmv"
+                | ".flv"
+                | ".rmvb"
+                | ".webm"
+                | ".mpg"
+                | ".mpeg"
+                | ".m4v"
+                | ".bdmv"
+        )
+    }
+
+    pub(super) fn format_unix_ts_short(ts: i64) -> String {
+        if ts <= 0 {
+            return "未知时间".to_string();
+        }
+        chrono::DateTime::from_timestamp(ts, 0)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| ts.to_string())
+    }
+
+    /// Computes metadata download streams using the empirically calibrated Stream x Carrier model:
+    /// - Local mount copy (`use_local_mount`): Auto caps gently at 4 streams so Rclone VFS stays responsive.
+    /// - Drive API (`!use_local_mount`):
+    ///   - Effective cap = `cap_override` (clamped to hard cap 48 single / 320 pool) or `recommended_meta_download_stream_cap(N, P)`.
+    ///   - Auto (`configured == 0`): 1 account -> 16, 2..=10 -> min(N*6, 48), 11+ -> min(N*4, 96), bounded by effective cap.
+    ///   - Manual (`configured > 0`): clamped to `[1, effective_cap]`.
+    pub fn resolve_meta_download_streams(
+        configured: usize,
+        healthy_accounts: usize,
+        distinct_projects: usize,
+        cap_override: usize,
+        use_local_mount: bool,
+        pending_items: usize,
+    ) -> usize {
+        let base = if use_local_mount {
+            if configured > 0 {
+                configured.clamp(1, 16)
+            } else {
+                4
+            }
+        } else if configured > 0 {
+            let hard = crate::gdrive::hard_meta_download_stream_cap(healthy_accounts);
+            let cap = if cap_override > 0 {
+                cap_override.clamp(1, hard)
+            } else {
+                crate::gdrive::recommended_meta_download_stream_cap(
+                    healthy_accounts,
+                    distinct_projects,
+                )
+            };
+            configured.clamp(1, cap)
+        } else {
+            crate::gdrive::auto_meta_download_streams(
+                healthy_accounts,
+                distinct_projects,
+                cap_override,
+            )
+        };
+        base.max(1).min(pending_items.max(1))
+    }
+
+    /// Backwards-compatible wrapper assuming 1 project and recommended cap.
+    pub fn resolve_meta_download_concurrency(
+        configured: usize,
+        healthy_accounts: usize,
+        use_local_mount: bool,
+        pending_items: usize,
+    ) -> usize {
+        Self::resolve_meta_download_streams(
+            configured,
+            healthy_accounts,
+            1,
+            0,
+            use_local_mount,
+            pending_items,
+        )
+    }
+
+    /// Computes metadata upload streams (independent from download streams).
+    /// Single writable account: auto 4 (recommended cap 6, hard cap 8).
+    /// Multi-writable pool: auto 6-8 (recommended cap up to 12, hard cap 16).
+    pub fn resolve_meta_upload_streams(
+        configured: usize,
+        writable_accounts: usize,
+        cap_override: usize,
+        pending_items: usize,
+    ) -> usize {
+        let base = if configured == 0 {
+            crate::gdrive::auto_cloud_write_streams(writable_accounts, cap_override)
+        } else {
+            let hard = crate::gdrive::hard_cloud_write_stream_cap(writable_accounts);
+            let cap = if cap_override > 0 {
+                cap_override.clamp(1, hard)
+            } else {
+                crate::gdrive::recommended_cloud_write_stream_cap(writable_accounts)
+            };
+            configured.clamp(1, cap)
+        };
+        base.max(1).min(pending_items.max(1))
+    }
+
+    /// Backwards-compatible wrapper for upload streams using recommended cap.
+    pub fn resolve_meta_upload_concurrency(
+        configured: usize,
+        writable_accounts: usize,
+        pending_items: usize,
+    ) -> usize {
+        Self::resolve_meta_upload_streams(configured, writable_accounts, 0, pending_items)
+    }
+
+    /// Computes cloud write/mutation streams for dedupe & file-manager batch write operations.
+    pub fn resolve_cloud_write_streams(
+        configured: usize,
+        writable_accounts: usize,
+        allow_over_cap: bool,
+    ) -> usize {
+        let cap = if allow_over_cap {
+            crate::gdrive::hard_cloud_write_stream_cap(writable_accounts)
+        } else {
+            crate::gdrive::recommended_cloud_write_stream_cap(writable_accounts)
+        };
+        if configured == 0 {
+            crate::gdrive::auto_cloud_write_streams(writable_accounts, 0).min(cap)
+        } else {
+            configured.clamp(1, cap)
+        }
+    }
+}

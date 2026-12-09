@@ -1,0 +1,882 @@
+use super::incremental::PendingTaskDownstream;
+use super::pool::ResolvedReadPool;
+use super::SyncCoordinator;
+use crate::job_control::JobControl;
+use crate::metadata::*;
+use crate::metadata_transfer::{
+    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetadataTransferPipeline,
+};
+use crate::models::*;
+use crate::strm::*;
+use anyhow::{anyhow, bail, Result};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(super) struct PendingMetaDl {
+    pub(super) node: CloudNode,
+    pub(super) full_cp: String,
+    pub(super) rel_path: String,
+    pub(super) dst: PathBuf,
+    pub(super) local_mount_root: String,
+    pub(super) use_local_mount: bool,
+    pub(super) is_overwrite: bool,
+}
+
+pub(super) struct MetaDownloadBatchOutcome {
+    pub(super) was_cancelled: bool,
+    pub(super) downloaded: usize,
+    pub(super) events: Vec<Option<DownstreamChangeEvent>>,
+    pub(super) errors: Vec<String>,
+}
+
+impl SyncCoordinator {
+    pub async fn run_task_full_sync(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+    ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_with_policy(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            DuplicateStrmPolicy::Skip,
+        )
+        .await
+    }
+
+    pub async fn run_task_full_sync_with_policy(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+    ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_with_policy_and_control(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            None,
+        )
+        .await
+    }
+
+    pub async fn run_task_full_sync_with_policy_and_control(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<SyncExecutionStats> {
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
+        let task_meta = self
+            .db
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+        let drive_id = task_meta.drive_id.clone();
+
+        let friendly_action = if dry_run {
+            "全量演练 (Dry-Run)"
+        } else if mode == SyncTriggerMode::FullLocal {
+            "本地挂载扫描"
+        } else {
+            "全量目录树同步"
+        };
+        let initial_phase = if !drive_id.is_empty() {
+            "正在等待网盘操作队列释放..."
+        } else {
+            "正在准备扫描..."
+        };
+        let task_job = self.begin_job(
+            "task_sync",
+            &task_meta.id,
+            &task_meta.name,
+            friendly_action,
+            initial_phase,
+        );
+        let ctrl = task_job.control();
+        if let Some(p) = parent_ctrl {
+            p.link_child(&ctrl);
+        }
+        let job_ctx = (task_job.id().to_string(), ctrl);
+
+        self.run_task_full_sync_core(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            None,
+            false,
+            Some(job_ctx),
+        )
+        .await
+    }
+
+    /// Kept for compatibility with unit tests.
+    /// Acquires `drive_locks` only for SQLite/STRM mutations and dispatches downstream outside `drive_locks`.
+    #[cfg(test)]
+    pub(super) async fn run_task_full_sync_locked(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        mode_override: Option<&str>,
+        skip_empty_history: bool,
+    ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_core(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            None,
+        )
+        .await
+    }
+
+    /// Full task sync orchestrator.
+    /// Caller MUST NOT hold `drive_locks`.
+    /// Runs mount checks, two-phase lockless tree refreshes, `PreTreeSyncCatchup`, Rclone barriers,
+    /// and downstream Emby/webhook/broadcast dispatch OUTSIDE `drive_locks`, acquiring `drive_locks`
+    /// ONLY for `run_task_full_sync_body_locked`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_task_full_sync_core(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        mode_override: Option<&str>,
+        skip_empty_history: bool,
+        existing_job: Option<(String, Arc<JobControl>)>,
+    ) -> Result<SyncExecutionStats> {
+        let task = self
+            .db
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+
+        let cfg = self.db.load_config()?;
+        if !dry_run {
+            self.ensure_task_mount_healthy(&task, &cfg).await?;
+        }
+
+        let friendly_action = if dry_run {
+            "全量演练 (Dry-Run)"
+        } else if mode == SyncTriggerMode::FullLocal {
+            "本地挂载扫描"
+        } else if mode_override == Some("TreeRebuildReconcile") {
+            "建树并发对账"
+        } else {
+            "全量目录树同步"
+        };
+        let (_owned_task_job, task_job_id, task_ctrl) = if let Some((jid, ctrl)) = existing_job {
+            (None, jid, ctrl)
+        } else {
+            let g = self.begin_job(
+                "task_sync",
+                &task.id,
+                &task.name,
+                friendly_action,
+                "正在准备扫描...",
+            );
+            let jid = g.id().to_string();
+            let ctrl = g.control();
+            (Some(g), jid, ctrl)
+        };
+
+        let mut pre_sync_tree_notice: Option<String> = None;
+
+        if mode == SyncTriggerMode::FullTree
+            && refresh_cloud_tree_first
+            && !task.drive_id.is_empty()
+        {
+            self.update_job_progress(
+                &task_job_id,
+                "正在并发刷新全量目录树...".to_string(),
+                0,
+                None,
+            );
+            let outcome = self
+                .pull_drive_full_tree_two_phase(
+                    &task.drive_id,
+                    Some(&task_job_id),
+                    false,
+                    false,
+                    false,
+                )
+                .await?
+                .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+            if !dry_run && outcome.window_change_count > 0 && !outcome.rclone_hints.is_empty() {
+                let need_sync_rclone = task.strm_mode == StrmMode::Local
+                    || task.meta_download_source == MetaDownloadSource::LocalMount;
+                let rc_logs = self
+                    .dispatcher
+                    .notify_rclone(
+                        &cfg.rclone_shared_mappings,
+                        &cfg.rclone_targets,
+                        &outcome.rclone_hints,
+                        need_sync_rclone,
+                    )
+                    .await;
+                let did_rclone = !rc_logs.is_empty();
+                for msg in rc_logs {
+                    self.emit_log("INFO", "Rclone", msg);
+                }
+                if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
+                    tokio::time::sleep(Duration::from_secs(
+                        cfg.server.rclone_wait_seconds.min(120),
+                    ))
+                    .await;
+                }
+            }
+        } else if mode == SyncTriggerMode::FullTree
+            && !refresh_cloud_tree_first
+            && !task.drive_id.is_empty()
+            && mode_override != Some("TreeRebuildReconcile")
+        {
+            // Ensure local SQLite tree is fresh before reconciling!
+            if let Ok(Some(drv)) = self.db.get_drive(&task.drive_id).await {
+                if !dry_run {
+                    if drv.total_nodes == 0 || drv.start_page_token.trim().is_empty() {
+                        self.emit_log(
+                            "WARN",
+                            "TreeHealth",
+                            format!(
+                                "网盘 '{}' 缺少目录树或游标，树同步前自动执行全量拉取目录树...",
+                                drv.drive_name
+                            ),
+                        );
+                        self.update_job_progress(
+                            &task_job_id,
+                            "缺少本地目录树，正在并发拉取全量目录树...".to_string(),
+                            0,
+                            None,
+                        );
+                        let _ = self
+                            .pull_drive_full_tree_two_phase(
+                                &task.drive_id,
+                                Some(&task_job_id),
+                                false,
+                                false,
+                                false,
+                            )
+                            .await?
+                            .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+                    } else if let Err(e) = self
+                        .run_drive_incremental_sync_with_job(
+                            &task.drive_id,
+                            "PreTreeSyncCatchup",
+                            false,
+                            Some(&task_job_id),
+                            Some(&task_ctrl),
+                        )
+                        .await
+                    {
+                        let es = e.to_string();
+                        if es.contains("INCREMENTAL_BACKLOG_OVERFLOW") {
+                            self.emit_log(
+                                "WARN",
+                                "TreeHealth",
+                                format!(
+                                    "网盘 '{}' 待追平云端变更超过 20,000 条（{}），自动切换为多流并发重建目录树并推进游标...",
+                                    drv.drive_name, es
+                                ),
+                            );
+                            self.update_job_progress(
+                                &task_job_id,
+                                "待追平变更超 2 万条，切换为多流并发重建目录树...".to_string(),
+                                0,
+                                None,
+                            );
+                            let _ = self
+                                .pull_drive_full_tree_two_phase(
+                                    &task.drive_id,
+                                    Some(&task_job_id),
+                                    false,
+                                    false,
+                                    false,
+                                )
+                                .await?
+                                .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+                        } else if es.contains("HTTP 400")
+                            || es.contains("HTTP 410")
+                            || es.contains("pageToken")
+                        {
+                            self.emit_log(
+                                "WARN",
+                                "TreeHealth",
+                                format!(
+                                    "网盘 '{}' 增量游标已失效 ({})，自动触发全量拉取目录树自愈...",
+                                    drv.drive_name, es
+                                ),
+                            );
+                            self.update_job_progress(
+                                &task_job_id,
+                                "游标已失效，正在并发拉取全量目录树自愈...".to_string(),
+                                0,
+                                None,
+                            );
+                            let _ = self
+                                .pull_drive_full_tree_two_phase(
+                                    &task.drive_id,
+                                    Some(&task_job_id),
+                                    false,
+                                    false,
+                                    false,
+                                )
+                                .await?
+                                .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+                        } else {
+                            self.emit_log(
+                                "WARN",
+                                "TreeHealth",
+                                format!(
+                                    "网盘 '{}' 树同步前置增量追平失败，将继续基于当前本地目录树对账: {}",
+                                    drv.drive_name, es
+                                ),
+                            );
+                        }
+                    }
+                } else if !drv.start_page_token.trim().is_empty() {
+                    // Read-only staleness peek for Dry-Run without advancing cursor
+                    let watch_aid = drv.effective_watch_account_id().to_string();
+                    let primary_aid = drv.account_id.clone();
+                    let peek_acc = self
+                        .db
+                        .run_blocking(move |db| {
+                            Ok(db
+                                .get_account(&watch_aid)
+                                .ok()
+                                .flatten()
+                                .or_else(|| db.get_account(&primary_aid).ok().flatten()))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Some(acc) = peek_acc {
+                        match self
+                            .gdrive
+                            .fetch_incremental_changes_with_progress(
+                                &acc,
+                                &drv.drive_id,
+                                drv.is_team_drive,
+                                &drv.start_page_token,
+                                Some(3),
+                                |_, _| {},
+                            )
+                            .await
+                        {
+                            Ok((_, raw_pending)) if !raw_pending.is_empty() => {
+                                pre_sync_tree_notice = Some(format!(
+                                    "[目录树提示] 云端尚有 {} 条未追平变更；正式执行「树同步」前会自动先增量追平至最新",
+                                    raw_pending.len()
+                                ));
+                            }
+                            Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
+                                pre_sync_tree_notice = Some(
+                                    "[目录树提示] 云端尚有超过 3,000 条未追平变更；正式执行「树同步」前会自动切换为多流并发重建目录树以快速追平".to_string()
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        let (stats, pending_downstream) = self
+            .run_task_full_sync_body_inner(
+                task,
+                cfg,
+                mode,
+                dry_run,
+                duplicate_policy,
+                mode_override,
+                skip_empty_history,
+                Some((task_job_id, task_ctrl)),
+                pre_sync_tree_notice,
+                false,
+                None,
+            )
+            .await?;
+
+        if let Some(pd) = pending_downstream {
+            self.dispatch_pending_downstream(vec![pd]).await;
+        }
+
+        Ok(stats)
+    }
+
+    /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
+    /// Performs SQLite/local STRM/metadata reconciliation and returns any downstream notifications
+    /// to be dispatched AFTER `drive_locks` is dropped.
+    #[allow(clippy::too_many_arguments, dead_code)]
+    pub(super) async fn run_task_full_sync_body_locked(
+        &self,
+        task: SyncTask,
+        cfg: AppConfig,
+        mode: SyncTriggerMode,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        mode_override: Option<&str>,
+        skip_empty_history: bool,
+        existing_job: Option<(String, Arc<JobControl>)>,
+        pre_sync_tree_notice: Option<String>,
+    ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
+        self.run_task_full_sync_body_inner(
+            task,
+            cfg,
+            mode,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+            pre_sync_tree_notice,
+            true,
+            None,
+        )
+        .await
+    }
+
+    /// Shared bounded concurrent SA-pooled metadata download runner used by both
+    /// full sync and incremental sync (auto-adaptive streams, LocalMount limits,
+    /// dynamic 429 concurrency backoff, optional job progress and cancellation).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_concurrent_meta_downloads(
+        &self,
+        pending_meta_dls: Vec<PendingMetaDl>,
+        drive_id: &str,
+        read_pool: &ResolvedReadPool,
+        num_threads: usize,
+        meta_download_cap: usize,
+        job_id: Option<&str>,
+        task_ctrl: Option<&Arc<JobControl>>,
+    ) -> MetaDownloadBatchOutcome {
+        if pending_meta_dls.is_empty() {
+            return MetaDownloadBatchOutcome {
+                was_cancelled: false,
+                downloaded: 0,
+                events: Vec::new(),
+                errors: Vec::new(),
+            };
+        }
+
+        let unique_count = pending_meta_dls
+            .iter()
+            .map(|i| &i.dst)
+            .collect::<HashSet<_>>()
+            .len();
+        let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
+        let read_projects = crate::gdrive::count_distinct_projects(&read_pool.accounts);
+        let is_auto_conc = num_threads == 0;
+        let dl_conc = Self::resolve_meta_download_streams(
+            num_threads,
+            read_pool.accounts.len(),
+            read_projects,
+            meta_download_cap,
+            all_local_mount,
+            unique_count,
+        );
+        let mode_tag = if is_auto_conc { "自动" } else { "手动" };
+        let acct_n = read_pool.accounts.len();
+        if let Some(jid) = job_id {
+            self.update_job_progress(
+                jid,
+                format!(
+                    "正在拉取元数据 0/{}（{} {} 流 · 载体 {} 号）",
+                    unique_count, mode_tag, dl_conc, acct_n
+                ),
+                0,
+                Some(unique_count),
+            );
+        }
+
+        let items: Vec<MetaDownloadItem> = pending_meta_dls
+            .into_iter()
+            .map(|item| {
+                let dst_display = item.dst.to_string_lossy().to_string();
+                MetaDownloadItem {
+                    node: item.node,
+                    full_cp: item.full_cp,
+                    rel_path: item.rel_path,
+                    dst: item.dst,
+                    dst_display,
+                    local_mount_root: item.local_mount_root,
+                    use_local_mount: item.use_local_mount,
+                    is_overwrite: item.is_overwrite,
+                }
+            })
+            .collect();
+
+        let pipe_read_pool = MetaReadPool {
+            accounts: read_pool.accounts.clone(),
+            pool_key: read_pool.pool_key.clone(),
+            strategy: read_pool.strategy,
+            cooldown_base_secs: read_pool.cooldown_base_secs,
+        };
+        let coord_rl = self.clone();
+        let on_progress = job_id.map(|jid| {
+            let coord_p = self.clone();
+            let jid_owned = jid.to_string();
+            Arc::new(move |done: usize, total: usize, cur_c: usize| {
+                if done % 10 == 0 || done == total {
+                    coord_p.update_job_progress(
+                        &jid_owned,
+                        format!(
+                            "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
+                            done, total, mode_tag, cur_c, acct_n
+                        ),
+                        done,
+                        Some(total),
+                    );
+                }
+            }) as Arc<dyn Fn(usize, usize, usize) + Send + Sync>
+        });
+
+        let pipeline = MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+        let outcome = pipeline
+            .download_batch(
+                items,
+                &pipe_read_pool,
+                MetaDownloadOptions {
+                    drive_id: drive_id.to_string(),
+                    concurrency: dl_conc,
+                    control: task_ctrl.cloned(),
+                    stream_to_path: false,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+                        coord_rl.emit_log(
+                            "WARN",
+                            "SyncMeta",
+                            format!(
+                                "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                prev, next
+                            ),
+                        );
+                    })),
+                    on_progress,
+                },
+            )
+            .await;
+
+        MetaDownloadBatchOutcome {
+            was_cancelled: outcome.was_cancelled,
+            downloaded: outcome.downloaded,
+            events: outcome.events,
+            errors: outcome
+                .errors
+                .into_iter()
+                .map(|(rel, err)| format!("{}: {}", rel, err))
+                .collect(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn stage_or_upload_cloud_meta_item(
+        &self,
+        task: &SyncTask,
+        acc: &GoogleAccount,
+        node: &CloudNode,
+        full_cp: &str,
+        rel_path: &str,
+        strm_root: &Path,
+        upload_exts: &HashSet<String>,
+        dry_run: bool,
+        stats: &mut SyncExecutionStats,
+        pending_meta_dls: &mut Vec<PendingMetaDl>,
+        staged_meta_dsts: &mut HashSet<PathBuf>,
+        deferred_uploaded_nodes: &mut Vec<CloudNode>,
+    ) -> Option<usize> {
+        let dst = match Self::join_rel(strm_root, rel_path) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(
+                    rel = %rel_path,
+                    error = %e,
+                    "Skipping unsafe metadata path in incremental sync"
+                );
+                stats.errors.push(format!("{}: {}", rel_path, e));
+                return None;
+            }
+        };
+        let dst_probe = dst.clone();
+        let expected_md5 = node.md5_checksum.clone();
+        let expected_size = node.size;
+        let (local_exists, same_content, local_mtime) =
+            match tokio::task::spawn_blocking(move || {
+                let local_exists = dst_probe.exists();
+                let same_content = if local_exists {
+                    if !expected_md5.is_empty() {
+                        compute_file_md5(&dst_probe)
+                            .map(|m| m.eq_ignore_ascii_case(&expected_md5))
+                            .unwrap_or(false)
+                    } else {
+                        dst_probe.metadata().map(|m| m.len() as i64).unwrap_or(-1) == expected_size
+                    }
+                } else {
+                    false
+                };
+                let local_mtime = dst_probe
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                (local_exists, same_content, local_mtime)
+            })
+            .await
+            {
+                Ok(tuple) => tuple,
+                Err(e) => {
+                    stats.errors.push(format!("{}: {}", rel_path, e));
+                    return None;
+                }
+            };
+        let ext = file_ext_lower(&node.name);
+        let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+
+        let dec = evaluate_alive_metadata(
+            task,
+            true,
+            local_exists,
+            same_content,
+            node.modified_time,
+            local_mtime,
+            false,
+            can_upload,
+        );
+
+        match dec {
+            AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
+                if !staged_meta_dsts.insert(dst.clone()) {
+                    return None;
+                }
+                if dry_run {
+                    stats.meta_downloaded += 1;
+                    if stats.sample_actions.len() < 40 {
+                        stats.sample_actions.push(format!("[+元数据] {}", rel_path));
+                    }
+                    return None;
+                }
+                let use_local_mount = task.meta_download_source == MetaDownloadSource::LocalMount
+                    && !task.local_mount_root.trim().is_empty();
+                let idx = pending_meta_dls.len();
+                pending_meta_dls.push(PendingMetaDl {
+                    node: node.clone(),
+                    full_cp: full_cp.to_string(),
+                    rel_path: rel_path.to_string(),
+                    dst,
+                    local_mount_root: task.local_mount_root.clone(),
+                    use_local_mount,
+                    is_overwrite: dec == AliveMetaDecision::OverwriteLocalFromCloud,
+                });
+                Some(idx)
+            }
+            AliveMetaDecision::UploadOverwriteToCloud => {
+                if dry_run {
+                    stats.meta_uploaded += 1;
+                    return None;
+                }
+                if let Ok(bytes) = tokio::fs::read(&dst).await {
+                    match self
+                        .gdrive
+                        .upload_metadata_file(
+                            acc,
+                            &node.drive_id,
+                            &node.parent_id,
+                            Some(&node.id),
+                            &node.name,
+                            &bytes,
+                        )
+                        .await
+                    {
+                        Ok(up_node) => {
+                            let _ = self
+                                .db
+                                .record_self_upload(&up_node.id, &up_node.md5_checksum)
+                                .await;
+                            deferred_uploaded_nodes.push(up_node);
+                            stats.meta_uploaded += 1;
+                        }
+                        Err(e) => stats.errors.push(e.to_string()),
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
+        let t0 = Instant::now();
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)
+            .await?
+            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+        let task = self.db.get_task(&batch.task_id).await?;
+        let strm_root = task
+            .as_ref()
+            .map(|t| PathBuf::from(&t.strm_output_dir))
+            .unwrap_or_default();
+        let protect_subs = task
+            .as_ref()
+            .map(|t| t.protect_subtitles_on_delete)
+            .unwrap_or(false);
+        let meta_exts = task
+            .as_ref()
+            .map(|t| parse_ext_set(&t.meta_exts))
+            .unwrap_or_default();
+
+        let drive_id = task
+            .as_ref()
+            .map(|t| t.drive_id.clone())
+            .unwrap_or_default();
+        // Acquire `strm_dir_locks` for ALL effective task STRM roots (including absolute
+        // `folder_mappings[*].strm_sub_dir` overrides and overlapping parent/child subtrees) FIRST
+        // (strict ordering: `strm_dir_locks` -> `drive_locks`) and hold it across the ENTIRE
+        // `spawn_blocking` deletion loop so local deletions are serialized against concurrent full
+        // syncs and incremental syncs.
+        let task_strm_roots: Vec<PathBuf> = task
+            .as_ref()
+            .map(Self::collect_task_strm_roots)
+            .unwrap_or_default();
+        let _fs_guard = if !task_strm_roots.is_empty() {
+            Some(
+                self.lock_for_strm_dirs_cancellable(&task_strm_roots, None)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        // Briefly acquire and release `drive_locks` as a write-barrier so any in-flight locked SQLite
+        // commit on this drive finishes before local deletions begin, without holding `drive_locks` across disk I/O.
+        if !drive_id.is_empty() {
+            let lock = self.lock_for_drive(&drive_id);
+            let _drive_guard = lock.lock_owned().await;
+        }
+
+        // Re-verify the batch is still present after acquiring the drive lock so concurrent
+        // approvals cannot double-execute.
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)
+            .await?
+            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+
+        let mut stats = SyncExecutionStats {
+            task_id: batch.task_id.clone(),
+            task_name: batch.task_name.clone(),
+            mode: "delete_approved".into(),
+            ..Default::default()
+        };
+
+        let delete_folder_paths = batch.delete_folder_paths;
+        let delete_strm_paths = batch.delete_strm_paths;
+        let batch_id_owned = batch_id.to_string();
+        let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted) =
+            tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize)> {
+                let mut strm_deleted = 0usize;
+                let mut meta_deleted_or_gc = 0usize;
+                let mut folders_fast_deleted = 0usize;
+
+                for fp in &delete_folder_paths {
+                    let p = PathBuf::from(fp);
+                    if p.exists() && !strm_root.as_os_str().is_empty() {
+                        let r = smart_delete_local_folder_subtree(
+                            &strm_root,
+                            &p,
+                            &meta_exts,
+                            protect_subs,
+                            true,
+                            false,
+                        )?;
+                        strm_deleted += r.deleted_strm_count;
+                        meta_deleted_or_gc += r.deleted_meta_count;
+                        if r.used_direct_fastpath {
+                            folders_fast_deleted += 1;
+                        }
+                    }
+                }
+                let mut deleted_strms: Vec<PathBuf> = Vec::new();
+                for sp_s in &delete_strm_paths {
+                    let sp = PathBuf::from(sp_s);
+                    if sp.exists() {
+                        std::fs::remove_file(&sp).map_err(|e| {
+                            anyhow!(
+                                "删除挂起批准批次 '{}' 的 STRM 文件失败 ({}): {}",
+                                batch_id_owned,
+                                sp.display(),
+                                e
+                            )
+                        })?;
+                        strm_deleted += 1;
+                        deleted_strms.push(sp);
+                    }
+                }
+                if !strm_root.as_os_str().is_empty() && !deleted_strms.is_empty() {
+                    if let Ok(gc) = gc_after_strms_deleted_batch(
+                        &strm_root,
+                        &deleted_strms,
+                        protect_subs,
+                        true,
+                        false,
+                    ) {
+                        meta_deleted_or_gc += gc.len();
+                    }
+                }
+                Ok((strm_deleted, meta_deleted_or_gc, folders_fast_deleted))
+            })
+            .await
+            .map_err(|e| anyhow!("审批删除执行任务异常: {}", e))??;
+
+        stats.strm_deleted = strm_deleted;
+        stats.meta_deleted_or_gc = meta_deleted_or_gc;
+        stats.folders_fast_deleted = folders_fast_deleted;
+        // Only remove the pending approval row once all local deletions succeeded so failed
+        // deletes never silently drop the approval batch.
+        let _ = self.db.take_pending_approval(batch_id).await?;
+        stats.duration_ms = t0.elapsed().as_millis();
+        self.db.append_history(&stats).await?;
+        let outcome = if !stats.errors.is_empty() {
+            "error"
+        } else {
+            "success"
+        };
+        crate::metrics::record_sync_run(
+            "approval_execute",
+            outcome,
+            stats.duration_ms as f64 / 1000.0,
+        );
+        self.emit_log(
+            "SUCCESS",
+            "DeleteGuard",
+            format!(
+                "已放行任务 '{}' 的挂起删除批次（清理 {} 个 STRM）",
+                batch.task_name, stats.strm_deleted
+            ),
+        );
+        Ok(stats)
+    }
+}
