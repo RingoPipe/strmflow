@@ -1,4 +1,13 @@
-import React, { createContext, forwardRef, useContext, useId, useState } from 'react';
+import React, {
+  createContext,
+  forwardRef,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Check,
@@ -170,14 +179,166 @@ export function UnderlineTabs<T extends string>({
   );
 }
 
-export function Tooltip({ text }: { text: string }) {
+export function Tooltip({ text, label }: { text: string; label?: string }) {
+  const tooltipId = useId();
+  const [open, setOpen] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const openTooltip = () => {
+    clearCloseTimer();
+    setOpen(true);
+  };
+
+  const scheduleClose = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpen(false);
+    }, 120);
+  };
+
+  useEffect(() => {
+    return () => clearCloseTimer();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        clearCloseTimer();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open]);
+
+  const ariaLabel = label ? `${label}说明` : '查看说明';
+
   return (
-    <span className="group relative inline-flex items-center align-middle ml-1">
-      <HelpCircle className="h-3.5 w-3.5 text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-help transition-colors duration-150" />
-      <span className="pointer-events-none invisible opacity-0 -translate-x-1 group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 z-50 absolute left-5 top-1/2 -translate-y-1/2 w-64 rounded-lg bg-slate-900/95 dark:bg-zinc-800/95 border border-slate-700/80 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-popover leading-relaxed">
-        {text}
-      </span>
+    <span
+      className="relative inline-flex items-center align-middle ml-1"
+      onMouseEnter={openTooltip}
+      onMouseLeave={scheduleClose}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          clearCloseTimer();
+          setOpen(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        aria-describedby={open ? tooltipId : undefined}
+        onFocus={openTooltip}
+        onClick={() => {
+          clearCloseTimer();
+          setOpen((v) => !v);
+        }}
+        className="inline-flex items-center justify-center rounded-full text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors duration-150"
+      >
+        <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+      {open && (
+        <span
+          id={tooltipId}
+          role="tooltip"
+          onMouseEnter={openTooltip}
+          onMouseLeave={scheduleClose}
+          className="z-50 absolute left-full top-1/2 -translate-y-1/2 pl-1.5"
+        >
+          <span className="block w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-slate-900/95 dark:bg-zinc-800/95 border border-slate-700/80 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-normal text-slate-100 shadow-popover leading-relaxed">
+            {text}
+          </span>
+        </span>
+      )}
     </span>
+  );
+}
+
+export function PopoverMenu({
+  open,
+  onClose,
+  top,
+  left,
+  triggerRef,
+  triggerEl,
+  ariaLabel,
+  className = '',
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  top: number;
+  left: number;
+  triggerRef?: React.RefObject<HTMLElement | null>;
+  triggerEl?: HTMLElement | null;
+  ariaLabel?: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const closeAndRestoreFocus = () => {
+    const target = triggerRef?.current ?? triggerEl ?? null;
+    onClose();
+    if (target && target.isConnected) {
+      target.focus();
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const menuEl = menuRef.current;
+    if (menuEl) {
+      const firstFocusable = menuEl.querySelector<HTMLElement>(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      );
+      (firstFocusable ?? menuEl).focus();
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAndRestoreFocus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose, triggerRef, triggerEl]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <>
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-[75]"
+        onClick={closeAndRestoreFocus}
+      />
+      <div
+        ref={menuRef}
+        role="menu"
+        aria-label={ariaLabel}
+        tabIndex={-1}
+        style={{ top, left }}
+        className={`fixed z-[80] focus:outline-none ${className}`}
+      >
+        {children}
+      </div>
+    </>,
+    document.body
   );
 }
 
@@ -378,7 +539,7 @@ export function FormRow({
                   *
                 </span>
               )}
-              {tip && <Tooltip text={tip} />}
+              {tip && <Tooltip text={tip} label={label} />}
             </div>
             <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
               {children}
@@ -397,19 +558,21 @@ export function FormRow({
   return (
     <FormFieldContext.Provider value={ctxValue}>
       <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
-        <label
-          id={labelId}
-          htmlFor={controlId}
-          className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center"
-        >
-          <span>{label}</span>
-          {required && (
-            <span className="text-red-500 ml-0.5" aria-hidden="true">
-              *
-            </span>
-          )}
-          {tip && <Tooltip text={tip} />}
-        </label>
+        <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
+          <label
+            id={labelId}
+            htmlFor={controlId}
+            className="inline-flex items-center"
+          >
+            <span>{label}</span>
+            {required && (
+              <span className="text-red-500 ml-0.5" aria-hidden="true">
+                *
+              </span>
+            )}
+          </label>
+          {tip && <Tooltip text={tip} label={label} />}
+        </div>
         <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
           {children}
           {extra && (

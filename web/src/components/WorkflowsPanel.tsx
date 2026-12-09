@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -36,6 +35,7 @@ import {
   isTriggerNode,
 } from './WorkflowCanvas';
 import {
+  PopoverMenu,
   Switch,
   btnDangerCls,
   btnGhostCls,
@@ -218,6 +218,7 @@ export function WorkflowsPanel({
   const [newConnPort, setNewConnPort] = useState<'out' | 'true' | 'false'>('out');
   const [newConnTarget, setNewConnTarget] = useState<string>('');
   const [addNodeAnchor, setAddNodeAnchor] = useState<{ top: number; left: number } | null>(null);
+  const addNodeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [rightMode, setRightMode] = useState<'inspector' | 'runs'>('inspector');
 
@@ -620,10 +621,12 @@ export function WorkflowsPanel({
             workflows.map((w) => {
               const active = w.id === activeId;
               return (
-                <div
+                <button
                   key={w.id}
+                  type="button"
+                  aria-pressed={active}
                   onClick={() => selectWorkflow(w)}
-                  className={`rounded-lg border px-2.5 py-2 cursor-pointer transition-colors ${
+                  className={`w-full text-left rounded-lg border px-2.5 py-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 ${
                     active
                       ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
                       : 'border-transparent hover:bg-slate-50 dark:hover:bg-zinc-800/70'
@@ -643,7 +646,7 @@ export function WorkflowsPanel({
                     <span>{w.nodes.length} 节点 · {w.edges.length} 连线</span>
                     <span className="truncate max-w-[110px]">{w.last_status || '未运行'}</span>
                   </div>
-                </div>
+                </button>
               );
             })
           )}
@@ -703,7 +706,10 @@ export function WorkflowsPanel({
             <div className="flex flex-wrap items-center gap-1.5">
               {/* Add Node Popover (Portal fixed z-80 to prevent overflow clipping) */}
               <button
+                ref={addNodeBtnRef}
                 type="button"
+                aria-haspopup="menu"
+                aria-expanded={Boolean(addNodeAnchor)}
                 onClick={(e) => {
                   if (addNodeAnchor) {
                     setAddNodeAnchor(null);
@@ -717,53 +723,49 @@ export function WorkflowsPanel({
                 }}
                 className={btnSecondaryCls}
               >
-                <Plus className="h-3.5 w-3.5" /> 添加节点
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加节点
               </button>
-              {addNodeAnchor &&
-                createPortal(
-                  <>
-                    <div
-                      className="fixed inset-0 z-[75]"
-                      onClick={() => setAddNodeAnchor(null)}
-                    />
-                    <div
-                      style={{ top: addNodeAnchor.top, left: addNodeAnchor.left }}
-                      className="fixed z-[80] w-80 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5 shadow-2xl space-y-2.5"
-                    >
-                      {(['trigger', 'control', 'core', 'ext'] as const).map((cat) => {
-                        const items = WORKFLOW_NODE_CATALOG.filter((m) => m.category === cat);
-                        return (
-                          <div key={cat}>
-                            <div className="px-1.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              {items[0]?.categoryLabel}
-                            </div>
-                            <div className="grid grid-cols-2 gap-1">
-                              {items.map((m) => {
-                                const Icon = m.icon;
-                                return (
-                                  <button
-                                    key={m.kind}
-                                    type="button"
-                                    onClick={() => addNodeToDraft(m.kind)}
-                                    className="flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-zinc-800 px-2 py-1.5 text-left text-xs hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30"
-                                  >
-                                    <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${m.badgeCls}`}>
-                                      <Icon className="h-3 w-3" />
-                                    </span>
-                                    <span className="truncate text-[11px] font-medium text-slate-800 dark:text-zinc-200">
-                                      {m.label}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
+              <PopoverMenu
+                open={Boolean(addNodeAnchor)}
+                onClose={() => setAddNodeAnchor(null)}
+                top={addNodeAnchor?.top ?? 0}
+                left={addNodeAnchor?.left ?? 0}
+                triggerRef={addNodeBtnRef}
+                ariaLabel="添加工作流节点"
+                className="w-80 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5 shadow-2xl space-y-2.5"
+              >
+                {(['trigger', 'control', 'core', 'ext'] as const).map((cat) => {
+                  const items = WORKFLOW_NODE_CATALOG.filter((m) => m.category === cat);
+                  return (
+                    <div key={cat}>
+                      <div className="px-1.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        {items[0]?.categoryLabel}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {items.map((m) => {
+                          const Icon = m.icon;
+                          return (
+                            <button
+                              key={m.kind}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => addNodeToDraft(m.kind)}
+                              className="flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-zinc-800 px-2 py-1.5 text-left text-xs hover:border-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+                            >
+                              <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${m.badgeCls}`}>
+                                <Icon className="h-3 w-3" aria-hidden="true" />
+                              </span>
+                              <span className="truncate text-[11px] font-medium text-slate-800 dark:text-zinc-200">
+                                {m.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </>,
-                  document.body
-                )}
+                  );
+                })}
+              </PopoverMenu>
 
               <button
                 type="button"
@@ -945,10 +947,11 @@ export function WorkflowsPanel({
                             逐节点执行明细
                           </div>
                           {activeRun.node_runs.map((nr, i) => (
-                            <div
+                            <button
                               key={`${nr.node_id}-${i}`}
+                              type="button"
                               onClick={() => setSelectedNodeId(nr.node_id)}
-                              className="rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 p-2 cursor-pointer hover:border-blue-400"
+                              className="w-full text-left rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 p-2 cursor-pointer hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-medium text-slate-800 dark:text-zinc-100">
@@ -969,7 +972,7 @@ export function WorkflowsPanel({
                               <div className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400 break-all">
                                 {nr.summary}
                               </div>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       )}

@@ -406,20 +406,23 @@ export function TasksListTable({
                           <button
                             type="button"
                             disabled={isTaskBusy}
+                            aria-haspopup="menu"
+                            aria-expanded={dryRunMenu?.task.id === t.id}
                             onClick={(e) => {
                               if (dryRunMenu?.task.id === t.id) {
                                 onToggleDryRunMenu(null);
                                 return;
                               }
-                              const rect = e.currentTarget.getBoundingClientRect();
+                              const triggerEl = e.currentTarget;
+                              const rect = triggerEl.getBoundingClientRect();
                               const menuW = 164;
                               const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
                               const top = Math.min(window.innerHeight - 130, rect.bottom + 4);
-                              onToggleDryRunMenu({ task: t, top, left });
+                              onToggleDryRunMenu({ task: t, top, left, triggerEl });
                             }}
                             className={btnGhostCls}
                           >
-                            演练 <ChevronDown className="h-3 w-3" />
+                            演练 <ChevronDown className="h-3 w-3" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
