@@ -783,9 +783,16 @@ function ExecutionRecordsView({
                             </td>
 
                             <td className={`${tableTdCls} whitespace-nowrap`}>
-                              <div className="font-semibold text-slate-900 dark:text-zinc-100">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDetail({ ts, st });
+                                }}
+                                className="font-semibold text-left text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                              >
                                 {st.task_name}
-                              </div>
+                              </button>
                               <div className="mt-1">{modeBadge(st.mode, st.dry_run)}</div>
                             </td>
 
@@ -867,6 +874,7 @@ function ExecutionRecordsView({
                             <td className={stickyActionTdCls}>
                               <button
                                 type="button"
+                                aria-label={`查看 ${st.task_name} (${t.main}) 执行明细`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setDetail({ ts, st });
