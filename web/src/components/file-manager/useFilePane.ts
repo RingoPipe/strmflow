@@ -1,0 +1,580 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../types';
+import { api } from '../../api';
+import { useDragDropController } from './useDragDropController';
+import { useFilePaneActions } from './useFilePaneActions';
+import type {
+  ContextMenuState,
+  FilePaneProps,
+  SortKey,
+} from './fileManagerTypes';
+
+export function useFilePane(props: FilePaneProps) {
+  const {
+    paneId,
+    paneLabel,
+    isActivePane,
+    onActivatePane,
+    media,
+    tasks,
+    initialMediumId,
+    compact,
+    peerLocation,
+    dragPayload,
+    onDragPayloadChange,
+    reloadSignal,
+    onLocationChange,
+    onAnyPaneShouldReload,
+    onMediaChanged,
+    notify,
+  } = props;
+
+  const [selectedMediumId, setSelectedMediumId] = useState(initialMediumId);
+  const activeMedium = useMemo(
+    () => media.find((m) => m.id === selectedMediumId) || media[0] || null,
+    [media, selectedMediumId]
+  );
+
+  useEffect(() => {
+    if (!selectedMediumId && media.length > 0) {
+      setSelectedMediumId(initialMediumId || media[0].id);
+    } else if (selectedMediumId && media.length > 0 && !media.some((m) => m.id === selectedMediumId)) {
+      setSelectedMediumId(media[0].id);
+    }
+  }, [media, selectedMediumId, initialMediumId]);
+
+  const [listing, setListing] = useState<FmListResp | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [liveMode, setLiveMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const anchorIdxRef = useRef<number | null>(null);
+
+  const [searchMode, setSearchMode] = useState<'local' | 'global'>('local');
+  const [searchInput, setSearchInput] = useState('');
+  const [kindFilter, setKindFilter] = useState('all');
+  const [globalResults, setGlobalResults] = useState<{
+    query: string;
+    truncated: boolean;
+    entries: FmEntry[];
+  } | null>(null);
+  const [searchingGlobal, setSearchingGlobal] = useState(false);
+
+  const [sortKey, setSortKey] = useState<SortKey>('name');
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState('');
+
+  // Context menu & Drag-over visuals
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Modals state
+  const [showMkdir, setShowMkdir] = useState(false);
+  const [mkdirName, setMkdirName] = useState('');
+  const [mkdirBusy, setMkdirBusy] = useState(false);
+
+  const [renameTarget, setRenameTarget] = useState<FmEntry | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
+
+  const [previewTarget, setPreviewTarget] = useState<FmEntry | null>(null);
+  const [showBatchRename, setShowBatchRename] = useState(false);
+  const [transferAction, setTransferAction] = useState<'copy' | 'move' | null>(null);
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [showCompareStrm, setShowCompareStrm] = useState(false);
+  const [showLocalOrganize, setShowLocalOrganize] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
+
+  const anyModalOpen = Boolean(
+    showMkdir ||
+      renameTarget ||
+      previewTarget ||
+      showBatchRename ||
+      transferAction ||
+      showSyncModal ||
+      showCompareStrm ||
+      showLocalOrganize
+  );
+
+  // Clear drop highlight whenever drag finishes globally
+
+
+  // Dismiss context menu on outside click / scroll / escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && ctxMenuRef.current.contains(e.target as Node)) return;
+      setCtxMenu(null);
+    };
+    const onScroll = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const loadDirectory = useCallback(
+    async (
+      m: FmStorageMedium,
+      opts?: { path?: string; folderId?: string; live?: boolean }
+    ) => {
+      setLoading(true);
+      setError('');
+      setGlobalResults(null);
+      setSelectedIds(new Set());
+      anchorIdxRef.current = null;
+      try {
+        const useLive = m.medium === 'gdrive' ? Boolean(opts?.live ?? liveMode) : false;
+        const resp = await api.fmList({
+          medium: m.medium,
+          drive_id: m.drive_id,
+          path: m.medium === 'local' ? opts?.path ?? m.root_path : '',
+          folder_id: m.medium === 'gdrive' ? opts?.folderId ?? '' : '',
+          live: useLive,
+        });
+        setListing(resp);
+        setPathDraft(resp.current_path);
+        onLocationChange({
+          mediumId: m.id,
+          medium: m.medium,
+          driveId: m.drive_id,
+          path: resp.current_path,
+          folderId: resp.current_id,
+          readOnly: resp.read_only,
+        });
+      } catch (e: any) {
+        setError(e.message || '加载目录失败');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [liveMode, onLocationChange]
+  );
+
+  // Reload when active medium switches
+  useEffect(() => {
+    if (activeMedium) {
+      setLiveMode(false);
+      setSearchInput('');
+      setSearchMode('local');
+      setGlobalResults(null);
+      void loadDirectory(activeMedium, {
+        path: activeMedium.medium === 'local' ? activeMedium.root_path : '',
+        folderId: '',
+        live: false,
+      });
+    }
+  }, [activeMedium?.id]);
+
+  // Reload when signaled by peer/self transfer
+  useEffect(() => {
+    if (reloadSignal > 0 && activeMedium && listing) {
+      void loadDirectory(activeMedium, {
+        path: listing.current_path,
+        folderId: listing.current_id,
+        live: false,
+      });
+    }
+  }, [reloadSignal]);
+
+  const refreshCurrent = useCallback(
+    async (forceLive = false) => {
+      if (!activeMedium) return;
+      await loadDirectory(activeMedium, {
+        path: listing?.current_path || activeMedium.root_path,
+        folderId: listing?.current_id || '',
+        live: forceLive || liveMode,
+      });
+      if (forceLive) {
+        notify('info', '已通过 Google Drive API 实时同步当前目录');
+      }
+    },
+    [activeMedium, listing, liveMode, loadDirectory, notify]
+  );
+
+  const handleGlobalSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!activeMedium) return;
+    const q = searchInput.trim();
+    if (!q) {
+      setGlobalResults(null);
+      return;
+    }
+    setSearchingGlobal(true);
+    setSelectedIds(new Set());
+    anchorIdxRef.current = null;
+    try {
+      const res = await api.fmSearch({
+        medium: activeMedium.medium,
+        drive_id: activeMedium.drive_id,
+        root_path: listing?.current_path || activeMedium.root_path,
+        q,
+        kind: kindFilter,
+        limit: 200,
+      });
+      setGlobalResults({
+        query: res.query,
+        truncated: res.truncated,
+        entries: res.entries,
+      });
+    } catch (err: any) {
+      notify('error', err.message || '全局搜索失败');
+    } finally {
+      setSearchingGlobal(false);
+    }
+  };
+
+  const displayedEntries = useMemo(() => {
+    const raw = globalResults ? globalResults.entries : listing?.entries || [];
+    const q = !globalResults && searchMode === 'local' ? searchInput.trim().toLowerCase() : '';
+    const filtered = raw.filter((it) => {
+      if (kindFilter !== 'all' && it.media_kind !== kindFilter) return false;
+      if (q && !it.name.toLowerCase().includes(q) && !it.path.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    return [...filtered].sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let cmp = 0;
+      if (sortKey === 'name') {
+        cmp = a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+      } else if (sortKey === 'size') {
+        cmp = a.size - b.size;
+      } else {
+        cmp = a.modified_time - b.modified_time;
+      }
+      return sortAsc ? cmp : -cmp;
+    });
+  }, [globalResults, listing, searchMode, searchInput, kindFilter, sortKey, sortAsc]);
+
+  const selectedItems = useMemo(
+    () => displayedEntries.filter((e) => selectedIds.has(e.id)),
+    [displayedEntries, selectedIds]
+  );
+
+  const readOnly = Boolean(listing?.read_only || activeMedium?.read_only);
+  const isGdrive = activeMedium?.medium === 'gdrive';
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) setSortAsc(!sortAsc);
+    else {
+      setSortKey(key);
+      setSortAsc(key === 'name');
+    }
+  };
+
+  const toggleSelectAll = useCallback(() => {
+    if (selectedIds.size === displayedEntries.length && displayedEntries.length > 0) {
+      setSelectedIds(new Set());
+      anchorIdxRef.current = null;
+    } else {
+      setSelectedIds(new Set(displayedEntries.map((e) => e.id)));
+      anchorIdxRef.current = displayedEntries.length > 0 ? 0 : null;
+    }
+  }, [displayedEntries, selectedIds.size]);
+
+  // Windows Explorer style row selection (Click / Ctrl+Click / Shift+Click)
+  const handleRowSelect = (
+    idx: number,
+    entry: FmEntry,
+    ev: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+    fromCheckbox = false
+  ) => {
+    onActivatePane();
+    const isCtrl = ev.ctrlKey || ev.metaKey;
+    const isShift = ev.shiftKey;
+
+    if (isShift && anchorIdxRef.current !== null && displayedEntries.length > 0) {
+      const start = Math.min(anchorIdxRef.current, idx);
+      const end = Math.max(anchorIdxRef.current, idx);
+      const rangeIds = displayedEntries.slice(start, end + 1).map((e) => e.id);
+      if (isCtrl || fromCheckbox) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          rangeIds.forEach((id) => next.add(id));
+          return next;
+        });
+      } else {
+        setSelectedIds(new Set(rangeIds));
+      }
+      return;
+    }
+
+    if (isCtrl || fromCheckbox) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(entry.id)) next.delete(entry.id);
+        else next.add(entry.id);
+        return next;
+      });
+      anchorIdxRef.current = idx;
+      return;
+    }
+
+    // Plain left-click on row: select single item & update anchor
+    setSelectedIds(new Set([entry.id]));
+    anchorIdxRef.current = idx;
+  };
+
+  const handleOpenEntry = useCallback(
+    (entry: FmEntry) => {
+      if (!activeMedium) return;
+      if (entry.is_dir) {
+        void loadDirectory(activeMedium, {
+          path: entry.path,
+          folderId: entry.id,
+        });
+      } else {
+        setPreviewTarget(entry);
+      }
+    },
+    [activeMedium, loadDirectory]
+  );
+
+  const handleGoParent = () => {
+    if (!activeMedium || !listing || listing.breadcrumbs.length <= 1) return;
+    const parent = listing.breadcrumbs[listing.breadcrumbs.length - 2];
+    void loadDirectory(activeMedium, {
+      path: parent.path,
+      folderId: parent.id,
+    });
+  };
+
+  const {
+    handleMkdir,
+    handleSingleRename,
+    handleDelete,
+    executeTransfer,
+    handleTransferSelectedTo,
+    handleNotifyRefresh,
+    handleRemoveCustomRoot,
+    handleCopyPath,
+  } = useFilePaneActions({
+    activeMedium,
+    listing,
+    readOnly,
+    selectedItems,
+    mkdirName,
+    setMkdirName,
+    setMkdirBusy,
+    setShowMkdir,
+    renameTarget,
+    renameDraft,
+    setRenameTarget,
+    setRenameBusy,
+    setBusyAction,
+    setSelectedIds,
+    refreshCurrent,
+    onAnyPaneShouldReload,
+    onMediaChanged,
+    notify,
+  });
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    if (!isActivePane || anyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedIds(new Set(displayedEntries.map((x) => x.id)));
+        anchorIdxRef.current = displayedEntries.length > 0 ? 0 : null;
+      } else if (e.key === 'F2' && !readOnly && selectedItems.length === 1) {
+        e.preventDefault();
+        setRenameTarget(selectedItems[0]);
+        setRenameDraft(selectedItems[0].name);
+      } else if (e.key === 'Delete' && !readOnly && selectedItems.length > 0 && !busyAction) {
+        e.preventDefault();
+        void handleDelete(selectedItems);
+      } else if (e.key === 'Escape') {
+        if (ctxMenu) setCtxMenu(null);
+        else if (selectedIds.size > 0) {
+          setSelectedIds(new Set());
+          anchorIdxRef.current = null;
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isActivePane,
+    anyModalOpen,
+    displayedEntries,
+    readOnly,
+    selectedItems,
+    selectedIds.size,
+    busyAction,
+    ctxMenu,
+    handleDelete,
+  ]);
+
+  // Context menu openers
+  const openRowContextMenu = (e: React.MouseEvent, idx: number, entry: FmEntry) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onActivatePane();
+    if (!selectedIds.has(entry.id)) {
+      setSelectedIds(new Set([entry.id]));
+      anchorIdxRef.current = idx;
+    }
+    const estW = 216;
+    const estH = 340;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
+    setCtxMenu({ x, y, kind: 'item', targetEntry: entry });
+  };
+
+  const openBlankContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    onActivatePane();
+    const estW = 200;
+    const estH = 210;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - estW - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - estH - 8));
+    setCtxMenu({ x, y, kind: 'blank' });
+  };
+
+  const dnd = useDragDropController({
+    paneId,
+    onActivatePane,
+    notify,
+    activeMedium,
+    listing,
+    readOnly,
+    busyAction,
+    selectedIds,
+    setSelectedIds,
+    anchorIdxRef,
+    selectedItems,
+    dragPayload,
+    onDragPayloadChange,
+    executeTransfer,
+  });
+
+  const localMedia = media.filter((m) => m.group === 'local');
+  const mountMedia = media.filter((m) => m.group === 'mount');
+  const gdriveMedia = media.filter((m) => m.group === 'gdrive');
+
+  const canTransferToPeer = Boolean(
+    peerLocation &&
+      !peerLocation.readOnly &&
+      selectedItems.length > 0 &&
+      !(
+        peerLocation.medium === activeMedium?.medium &&
+        peerLocation.driveId === activeMedium?.drive_id &&
+        peerLocation.path === listing?.current_path
+      )
+  );
+
+  // Determine default output dir for SyncCloudModal if peer pane is local
+  const suggestedLocalOutputDir =
+    peerLocation && peerLocation.medium === 'local' ? peerLocation.path : undefined;
+
+  return {
+    paneId,
+    paneLabel,
+    isActivePane,
+    onActivatePane,
+    media,
+    tasks,
+    compact,
+    peerLocation,
+    dragPayload,
+    onAnyPaneShouldReload,
+    onMediaChanged,
+    notify,
+    selectedMediumId,
+    setSelectedMediumId,
+    activeMedium,
+    listing,
+    loading,
+    error,
+    liveMode,
+    setLiveMode,
+    selectedIds,
+    setSelectedIds,
+    anchorIdxRef,
+    searchMode,
+    setSearchMode,
+    searchInput,
+    setSearchInput,
+    kindFilter,
+    setKindFilter,
+    globalResults,
+    setGlobalResults,
+    searchingGlobal,
+    sortKey,
+    sortAsc,
+    editingPath,
+    setEditingPath,
+    pathDraft,
+    setPathDraft,
+    ctxMenu,
+    setCtxMenu,
+    ctxMenuRef,
+    showMkdir,
+    setShowMkdir,
+    mkdirName,
+    setMkdirName,
+    mkdirBusy,
+    renameTarget,
+    setRenameTarget,
+    renameDraft,
+    setRenameDraft,
+    renameBusy,
+    previewTarget,
+    setPreviewTarget,
+    showBatchRename,
+    setShowBatchRename,
+    transferAction,
+    setTransferAction,
+    showSyncModal,
+    setShowSyncModal,
+    showCompareStrm,
+    setShowCompareStrm,
+    showLocalOrganize,
+    setShowLocalOrganize,
+    busyAction,
+    loadDirectory,
+    refreshCurrent,
+    handleGlobalSearch,
+    displayedEntries,
+    selectedItems,
+    readOnly,
+    isGdrive,
+    toggleSort,
+    toggleSelectAll,
+    handleRowSelect,
+    handleOpenEntry,
+    handleGoParent,
+    handleMkdir,
+    handleSingleRename,
+    handleDelete,
+    handleTransferSelectedTo,
+    handleNotifyRefresh,
+    handleRemoveCustomRoot,
+    handleCopyPath,
+    openRowContextMenu,
+    openBlankContextMenu,
+    localMedia,
+    mountMedia,
+    gdriveMedia,
+    canTransferToPeer,
+    suggestedLocalOutputDir,
+    ...dnd,
+  };
+}
+
+export type FilePaneController = ReturnType<typeof useFilePane>;

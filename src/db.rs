@@ -66,6 +66,7 @@ pub struct Database {
     readers: Arc<ReaderPool>,
     config_cache: Arc<RwLock<std::result::Result<AppConfig, String>>>,
     data_dir: Option<PathBuf>,
+    fts5_trigram_enabled: bool,
 }
 
 impl Database {
@@ -79,12 +80,13 @@ impl Database {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
+             PRAGMA recursive_triggers = ON;
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -32000;
              PRAGMA busy_timeout = 5000;",
         )?;
 
-        Self::migrate_on_conn(&writer)?;
+        let fts5_trigram_enabled = Self::migrate_on_conn(&writer)?;
 
         let initial_config = Self::load_or_init_config_on_conn(&writer)?;
 
@@ -119,6 +121,7 @@ impl Database {
             readers: Arc::new(ReaderPool::new(reader_conns)),
             config_cache: Arc::new(RwLock::new(Ok(initial_config))),
             data_dir,
+            fts5_trigram_enabled,
         })
     }
 
@@ -169,7 +172,7 @@ impl Database {
         }
     }
 
-    fn migrate_on_conn(conn: &Connection) -> Result<()> {
+    fn migrate_on_conn(conn: &Connection) -> Result<bool> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS app_kv (
                 key TEXT PRIMARY KEY,
@@ -221,6 +224,8 @@ impl Database {
                 ON gd_nodes(drive_id, parent_id, name);
             CREATE INDEX IF NOT EXISTS idx_nodes_parent
                 ON gd_nodes(parent_id);
+            CREATE INDEX IF NOT EXISTS idx_nodes_drive_trashed_dir_name
+                ON gd_nodes(drive_id, trashed, is_dir DESC, name ASC);
 
             CREATE TABLE IF NOT EXISTS sync_tasks (
                 id TEXT PRIMARY KEY,
@@ -371,7 +376,79 @@ impl Database {
                 }
             }
         }
-        Ok(())
+        let fts5_trigram_enabled = Self::init_gd_nodes_fts5(conn);
+        Ok(fts5_trigram_enabled)
+    }
+
+    fn init_gd_nodes_fts5(conn: &Connection) -> bool {
+        let fts_existed: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gd_nodes_fts')",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            != 0;
+
+        let setup_res = conn.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS gd_nodes_fts USING fts5(
+                name,
+                content='gd_nodes',
+                content_rowid='rowid',
+                tokenize='trigram'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ai AFTER INSERT ON gd_nodes BEGIN
+                INSERT INTO gd_nodes_fts(rowid, name) VALUES (new.rowid, new.name);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ad AFTER DELETE ON gd_nodes BEGIN
+                INSERT INTO gd_nodes_fts(gd_nodes_fts, rowid, name) VALUES('delete', old.rowid, old.name);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_au AFTER UPDATE OF name ON gd_nodes
+            WHEN old.name != new.name BEGIN
+                INSERT INTO gd_nodes_fts(gd_nodes_fts, rowid, name) VALUES('delete', old.rowid, old.name);
+                INSERT INTO gd_nodes_fts(rowid, name) VALUES (new.rowid, new.name);
+            END;",
+        );
+
+        if let Err(err) = setup_res {
+            tracing::warn!(
+                "SQLite FTS5 trigram index unavailable; falling back to covering-index LIKE search: {}",
+                err
+            );
+            return false;
+        }
+
+        // Backfill once if gd_nodes already has rows and the FTS5 index is empty.
+        let has_nodes: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM gd_nodes LIMIT 1)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            != 0;
+        let fts_has_docs: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts_docsize LIMIT 1)",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            != 0;
+
+        if has_nodes && (!fts_existed || !fts_has_docs) {
+            if let Err(err) =
+                conn.execute("INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')", [])
+            {
+                tracing::warn!(
+                    "Failed to backfill gd_nodes_fts trigram index; falling back to LIKE search: {}",
+                    err
+                );
+                return false;
+            }
+        }
+        true
     }
 
     pub fn load_config(&self) -> Result<AppConfig> {
@@ -796,6 +873,30 @@ impl Database {
         Ok(())
     }
 
+    /// Updates only the Google Drive Push watch channel columns for a drive without touching
+    /// sync cursors (`start_page_token`), `total_nodes`, sync timestamps, or concurrency fields.
+    pub fn update_drive_watch_channel(
+        &self,
+        drive_id: &str,
+        watch_channel_id: &str,
+        watch_resource_id: &str,
+        watch_expiration: Option<i64>,
+    ) -> Result<()> {
+        let conn = self.writer.lock();
+        conn.execute(
+            "UPDATE gd_drives
+             SET watch_channel_id = ?2, watch_resource_id = ?3, watch_expiration = ?4
+             WHERE drive_id = ?1",
+            params![
+                drive_id,
+                watch_channel_id,
+                watch_resource_id,
+                watch_expiration
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_drive(&self, drive_id: &str) -> Result<()> {
         let conn = self.writer.lock();
         let tx = conn.unchecked_transaction()?;
@@ -895,10 +996,27 @@ impl Database {
         .map_err(Into::into)
     }
 
-    /// Maps literal half-width `/` inside a single Google Drive folder/file name to full-width `／`
-    /// (U+FF0F), matching Rclone's standard filesystem encoding so Linux/Rclone paths and tree paths align 1:1.
+    /// Sanitizes a single Google Drive folder/file name segment for safe local filesystem paths:
+    /// - Maps literal half-width `/` to full-width `／` (U+FF0F), matching Rclone's standard encoding
+    /// - Maps literal `\` to full-width `＼` (U+FF3C) to neutralize backslash path separators
+    /// - Strips NUL bytes and control characters
+    /// - Neutralizes reserved/empty segments (`.`, `..`, empty) so no segment can traverse parents
     pub fn sanitize_drive_segment(name: &str) -> String {
-        name.replace('/', "\u{FF0F}")
+        let mut out = String::with_capacity(name.len());
+        for ch in name.chars() {
+            match ch {
+                '/' => out.push('\u{FF0F}'),
+                '\\' => out.push('\u{FF3C}'),
+                c if c == '\0' || c.is_control() => {}
+                c => out.push(c),
+            }
+        }
+        match out.as_str() {
+            "" => "_".to_string(),
+            "." => "\u{FF0E}".to_string(),
+            ".." => "\u{FF0E}\u{FF0E}".to_string(),
+            _ => out,
+        }
     }
 
     pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
@@ -928,6 +1046,121 @@ impl Database {
             cur = node.parent_id;
         }
         Ok(None)
+    }
+
+    fn resolve_ancestor_path_cached<F>(
+        start_id: &str,
+        cache: &mut HashMap<String, Option<String>>,
+        fetch_node: &mut F,
+    ) -> Result<Option<String>>
+    where
+        F: FnMut(&str) -> Result<Option<(String, String, String, String, bool)>>,
+    {
+        if start_id.is_empty() {
+            return Ok(None);
+        }
+        if let Some(cached) = cache.get(start_id) {
+            return Ok(cached.clone());
+        }
+
+        let mut chain: Vec<(String, String)> = Vec::new();
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut cur = start_id.to_string();
+
+        let base_path: Option<String> = loop {
+            if let Some(cached) = cache.get(&cur) {
+                break cached.clone();
+            }
+            if !visited.insert(cur.clone()) {
+                break None;
+            }
+            let Some((id, drive_id, parent_id, name, trashed)) = fetch_node(&cur)? else {
+                cache.insert(cur, None);
+                break None;
+            };
+            if trashed {
+                cache.insert(id, None);
+                break None;
+            }
+            let seg = Self::sanitize_drive_segment(&name);
+            if parent_id.is_empty() || id == drive_id {
+                let root_path = format!("/{}", seg);
+                cache.insert(id, Some(root_path.clone()));
+                break Some(root_path);
+            }
+            chain.push((id, seg));
+            cur = parent_id;
+        };
+
+        match base_path {
+            Some(mut acc) => {
+                for (nid, seg) in chain.into_iter().rev() {
+                    acc = format!("{}/{}", acc, seg);
+                    cache.insert(nid, Some(acc.clone()));
+                }
+                Ok(Some(acc))
+            }
+            None => {
+                for (nid, _) in chain {
+                    cache.insert(nid, None);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn resolve_matched_node_path_cached<F>(
+        n: &CloudNode,
+        cache: &mut HashMap<String, Option<String>>,
+        fetch_node: &mut F,
+    ) -> Result<String>
+    where
+        F: FnMut(&str) -> Result<Option<(String, String, String, String, bool)>>,
+    {
+        if n.trashed {
+            return Ok(format!("/{}", n.name));
+        }
+        let seg = Self::sanitize_drive_segment(&n.name);
+        let resolved = if n.parent_id.is_empty() || n.id == n.drive_id {
+            Some(format!("/{}", seg))
+        } else if n.parent_id == n.id {
+            None
+        } else {
+            Self::resolve_ancestor_path_cached(&n.parent_id, cache, fetch_node)?
+                .map(|parent_path| format!("{}/{}", parent_path, seg))
+        };
+        cache.insert(n.id.clone(), resolved.clone());
+        Ok(resolved.unwrap_or_else(|| format!("/{}", n.name)))
+    }
+
+    fn resolve_nodes_paths_on_conn(conn: &Connection, nodes: &[CloudNode]) -> Result<Vec<String>> {
+        let mut cache: HashMap<String, Option<String>> = HashMap::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
+        )?;
+        let mut fetch_node = |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
+            stmt.query_row(params![id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                ))
+            })
+            .optional()
+            .map_err(Into::into)
+        };
+
+        let mut paths = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            paths.push(Self::resolve_matched_node_path_cached(
+                n,
+                &mut cache,
+                &mut fetch_node,
+            )?);
+        }
+        Ok(paths)
     }
 
     pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
@@ -1275,26 +1508,24 @@ impl Database {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
-                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path) AS (
+                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
                 SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed,
-                       REPLACE(g.name, '/', '／')
+                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
                 FROM gd_nodes g
                 WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
                 UNION ALL
                 SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
-                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed,
-                       s.rel_path || '/' || REPLACE(c.name, '/', '／')
+                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
                 FROM gd_nodes c
                 JOIN sub s ON c.parent_id = s.id
                 WHERE c.trashed = 0
             )
             SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path
+                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
             FROM sub",
         )?;
         let rows = stmt.query_map(params![drive_id, root_folder_id], |r| {
-            let node = CloudNode {
+            Ok(CloudNode {
                 id: r.get(0)?,
                 drive_id: r.get(1)?,
                 parent_id: r.get(2)?,
@@ -1307,13 +1538,34 @@ impl Database {
                 shortcut_target_id: r.get(9)?,
                 shortcut_target_mime: r.get(10)?,
                 trashed: r.get::<_, i64>(11)? != 0,
-            };
-            let rel: String = r.get(12)?;
-            Ok((node, rel))
+            })
         })?;
-        let mut out = Vec::new();
+        let mut by_parent: std::collections::HashMap<String, Vec<CloudNode>> =
+            std::collections::HashMap::new();
         for r in rows {
-            out.push(r?);
+            let node = r?;
+            by_parent.entry(node.parent_id.clone()).or_default().push(node);
+        }
+        let mut out = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut visited_dirs: HashSet<String> = HashSet::new();
+        visited_dirs.insert(root_folder_id.to_string());
+        queue.push_back((root_folder_id.to_string(), String::new()));
+        while let Some((dir_id, prefix)) = queue.pop_front() {
+            if let Some(children) = by_parent.remove(&dir_id) {
+                for child in children {
+                    let seg = Self::sanitize_drive_segment(&child.name);
+                    let rel = if prefix.is_empty() {
+                        seg
+                    } else {
+                        format!("{}/{}", prefix, seg)
+                    };
+                    if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                        queue.push_back((child.id.clone(), rel.clone()));
+                    }
+                    out.push((child, rel));
+                }
+            }
         }
         Ok(out)
     }
@@ -1459,6 +1711,27 @@ impl Database {
         Ok(())
     }
 
+    fn escape_fts5_trigram_query(kw: &str) -> String {
+        format!("\"{}\"", kw.replace('"', "\"\""))
+    }
+
+    fn map_cloud_node_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudNode> {
+        Ok(CloudNode {
+            id: r.get(0)?,
+            drive_id: r.get(1)?,
+            parent_id: r.get(2)?,
+            name: r.get(3)?,
+            mime_type: r.get(4)?,
+            is_dir: r.get::<_, i64>(5)? != 0,
+            size: r.get(6)?,
+            md5_checksum: r.get(7)?,
+            modified_time: r.get(8)?,
+            shortcut_target_id: r.get(9)?,
+            shortcut_target_mime: r.get(10)?,
+            trashed: r.get::<_, i64>(11)? != 0,
+        })
+    }
+
     /// Fast indexed search across `gd_nodes` inside a drive.
     /// `kind_filter`: "all" | "dir" | "video" | "subtitle" | "meta" | "image"
     pub fn search_drive_nodes(
@@ -1472,40 +1745,80 @@ impl Database {
         if kw.is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = format!("%{}%", kw.replace('%', "\\%").replace('_', "\\_"));
-        let cap = limit.clamp(1, 500) as i64;
+        let pattern = format!(
+            "%{}%",
+            kw.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let cap_usize = limit.clamp(1, 500);
+        let cap = cap_usize as i64;
+        let dir_only = kind_filter == "dir";
+        let fetch_cap = if kind_filter == "all" || kind_filter.is_empty() || dir_only {
+            cap
+        } else {
+            (cap * 4).min(2000)
+        };
+        let use_fts5 =
+            self.fts5_trigram_enabled && kw.chars().count() >= 3 && !kw.contains('\0');
+
         let conn = self.read_conn();
-        let nodes: Vec<CloudNode> = {
-            let mut stmt = conn.prepare(
+        let nodes: Vec<CloudNode> = if use_fts5 {
+            let fts_query = Self::escape_fts5_trigram_query(kw);
+            let sql = if dir_only {
+                "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                 FROM gd_nodes_fts f
+                 CROSS JOIN gd_nodes g ON g.rowid = f.rowid
+                 WHERE f.name MATCH ?1
+                   AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0 AND g.is_dir = 1
+                   AND g.name LIKE ?3 ESCAPE '\\'
+                 ORDER BY g.is_dir DESC, g.name ASC
+                 LIMIT ?4"
+            } else {
+                "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                 FROM gd_nodes_fts f
+                 CROSS JOIN gd_nodes g ON g.rowid = f.rowid
+                 WHERE f.name MATCH ?1
+                   AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
+                   AND g.name LIKE ?3 ESCAPE '\\'
+                 ORDER BY g.is_dir DESC, g.name ASC
+                 LIMIT ?4"
+            };
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(
+                params![fts_query, drive_id, pattern, fetch_cap],
+                Self::map_cloud_node_row,
+            )?;
+            let mut v = Vec::new();
+            for r in rows {
+                v.push(r?);
+            }
+            v
+        } else {
+            let sql = if dir_only {
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE drive_id = ?1 AND id != ?1 AND trashed = 0 AND is_dir = 1
+                   AND name LIKE ?2 ESCAPE '\\'
+                 ORDER BY is_dir DESC, name ASC
+                 LIMIT ?3"
+            } else {
                 "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                         md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
                  FROM gd_nodes
                  WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
                    AND name LIKE ?2 ESCAPE '\\'
                  ORDER BY is_dir DESC, name ASC
-                 LIMIT ?3",
-            )?;
-            let fetch_cap = if kind_filter == "all" || kind_filter.is_empty() {
-                cap
-            } else {
-                (cap * 4).min(2000)
+                 LIMIT ?3"
             };
-            let rows = stmt.query_map(params![drive_id, pattern, fetch_cap], |r| {
-                Ok(CloudNode {
-                    id: r.get(0)?,
-                    drive_id: r.get(1)?,
-                    parent_id: r.get(2)?,
-                    name: r.get(3)?,
-                    mime_type: r.get(4)?,
-                    is_dir: r.get::<_, i64>(5)? != 0,
-                    size: r.get(6)?,
-                    md5_checksum: r.get(7)?,
-                    modified_time: r.get(8)?,
-                    shortcut_target_id: r.get(9)?,
-                    shortcut_target_mime: r.get(10)?,
-                    trashed: r.get::<_, i64>(11)? != 0,
-                })
-            })?;
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(
+                params![drive_id, pattern, fetch_cap],
+                Self::map_cloud_node_row,
+            )?;
             let mut v = Vec::new();
             for r in rows {
                 v.push(r?);
@@ -1518,7 +1831,7 @@ impl Database {
         let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
         let meta_exts = [".nfo", ".xml", ".json", ".txt"];
 
-        let mut out = Vec::new();
+        let mut matched: Vec<CloudNode> = Vec::new();
         for n in nodes {
             let lower = n.name.to_lowercase();
             let keep = match kind_filter {
@@ -1532,14 +1845,14 @@ impl Database {
             if !keep {
                 continue;
             }
-            let full_path = Self::resolve_node_path_on_conn(&conn, &n.id)?
-                .unwrap_or_else(|| format!("/{}", n.name));
-            out.push((n, full_path));
-            if out.len() >= limit.clamp(1, 500) {
+            matched.push(n);
+            if matched.len() >= cap_usize {
                 break;
             }
         }
-        Ok(out)
+
+        let paths = Self::resolve_nodes_paths_on_conn(&conn, &matched)?;
+        Ok(matched.into_iter().zip(paths).collect())
     }
 
     pub fn inspect_duplicate_siblings_summary(
@@ -2284,6 +2597,129 @@ mod tests {
     }
 
     #[test]
+    fn test_sanitize_drive_segment_neutralizes_separators_traversal_and_controls() {
+        // Rclone `/` compatibility preserved
+        assert_eq!(
+            Database::sanitize_drive_segment("A/B.mkv"),
+            "A\u{FF0F}B.mkv"
+        );
+        // Backslash neutralized
+        assert_eq!(
+            Database::sanitize_drive_segment(r"..\canary.mkv"),
+            "..\u{FF3C}canary.mkv"
+        );
+        assert_eq!(
+            Database::sanitize_drive_segment("../canary.mkv"),
+            "..\u{FF0F}canary.mkv"
+        );
+        // Reserved traversal segments neutralized
+        assert_eq!(Database::sanitize_drive_segment(".."), "\u{FF0E}\u{FF0E}");
+        assert_eq!(Database::sanitize_drive_segment("."), "\u{FF0E}");
+        // NUL and control characters stripped
+        assert_eq!(
+            Database::sanitize_drive_segment("ep\0\n\r\t01.mkv"),
+            "ep01.mkv"
+        );
+        assert_eq!(Database::sanitize_drive_segment("\0\n"), "_");
+        assert_eq!(Database::sanitize_drive_segment(""), "_");
+    }
+
+    #[test]
+    fn test_list_subtree_files_with_rel_path_sanitizes_traversal_segments() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("subtree_sanitize.db")).unwrap();
+        let drive = sample_drive("drv_sec", "SecDrive");
+        db.upsert_drive(&drive).unwrap();
+
+        let nodes = vec![
+            CloudNode {
+                id: "node-bs".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "drv_sec".into(),
+                name: r"..\canary_escape_bs.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir-dd".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "drv_sec".into(),
+                name: "..".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "node-dd".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "dir-dd".into(),
+                name: "canary_escape_dd.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir-dot".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "drv_sec".into(),
+                name: ".".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "node-dot".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "dir-dot".into(),
+                name: "dot_child.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        let sub = db
+            .list_subtree_files_with_rel_path("drv_sec", "drv_sec")
+            .unwrap();
+        let find_rel = |id: &str| {
+            sub.iter()
+                .find(|(n, _)| n.id == id)
+                .map(|(_, rel)| rel.clone())
+                .unwrap()
+        };
+        assert_eq!(find_rel("node-bs"), "..\u{FF3C}canary_escape_bs.mkv");
+        assert_eq!(find_rel("node-dd"), "\u{FF0E}\u{FF0E}/canary_escape_dd.mkv");
+        assert_eq!(find_rel("node-dot"), "\u{FF0E}/dot_child.mkv");
+    }
+
+    #[test]
     fn test_corrupt_config_json_propagates_error_instead_of_default() {
         let tmp = TempDir::new().unwrap();
         let db_path = tmp.path().join("corrupt_cfg.db");
@@ -2297,5 +2733,614 @@ mod tests {
         // Reopening a DB with corrupt config JSON must also return an error instead of resetting defaults.
         drop(db);
         assert!(Database::open(&db_path).is_err());
+    }
+
+    fn reference_baseline_search(
+        db: &Database,
+        drive_id: &str,
+        keyword: &str,
+        kind_filter: &str,
+        limit: usize,
+    ) -> Result<Vec<(CloudNode, String)>> {
+        let kw = keyword.trim();
+        if kw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!(
+            "%{}%",
+            kw.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let cap = limit.clamp(1, 500) as i64;
+        let conn = db.read_conn();
+        let nodes: Vec<CloudNode> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE drive_id = ?1 AND id != ?1 AND trashed = 0
+                   AND name LIKE ?2 ESCAPE '\\'
+                 ORDER BY is_dir DESC, name ASC
+                 LIMIT ?3",
+            )?;
+            let fetch_cap = if kind_filter == "all" || kind_filter.is_empty() {
+                cap
+            } else {
+                (cap * 4).min(2000)
+            };
+            let rows = stmt.query_map(
+                params![drive_id, pattern, fetch_cap],
+                Database::map_cloud_node_row,
+            )?;
+            let mut v = Vec::new();
+            for r in rows {
+                v.push(r?);
+            }
+            v
+        };
+
+        let video_exts = [".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm"];
+        let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
+        let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
+        let meta_exts = [".nfo", ".xml", ".json", ".txt"];
+
+        let mut out = Vec::new();
+        for n in nodes {
+            let lower = n.name.to_lowercase();
+            let keep = match kind_filter {
+                "dir" => n.is_dir,
+                "video" => !n.is_dir && video_exts.iter().any(|e| lower.ends_with(e)),
+                "subtitle" => !n.is_dir && sub_exts.iter().any(|e| lower.ends_with(e)),
+                "image" => !n.is_dir && img_exts.iter().any(|e| lower.ends_with(e)),
+                "meta" => !n.is_dir && meta_exts.iter().any(|e| lower.ends_with(e)),
+                _ => true,
+            };
+            if !keep {
+                continue;
+            }
+            let full_path = Database::resolve_node_path_on_conn(&conn, &n.id)?
+                .unwrap_or_else(|| format!("/{}", n.name));
+            out.push((n, full_path));
+            if out.len() >= limit.clamp(1, 500) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn assert_fts5_integrity(db: &Database) {
+        let conn = db.writer.lock();
+        conn.execute(
+            "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('integrity-check')",
+            [],
+        )
+        .expect("FTS5 integrity-check must succeed");
+    }
+
+    #[test]
+    fn test_search_drive_nodes_parity_across_queries_and_filters() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("search_parity.db")).unwrap();
+        assert!(db.fts5_trigram_enabled, "bundled SQLite should support FTS5 trigram");
+
+        let drive = sample_drive("drv1", "MediaDrive");
+        let other_drive = sample_drive("drv2", "OtherDrive");
+        db.upsert_drive(&drive).unwrap();
+        db.upsert_drive(&other_drive).unwrap();
+
+        let mut trashed_dir = sample_node("d_trashed", "drv1", "drv1", "TrashedSeason", true);
+        trashed_dir.trashed = true;
+        let mut trashed_file = sample_node("f_trashed", "drv1", "d_shows", "Episode_Trashed.mkv", false);
+        trashed_file.trashed = true;
+
+        let nodes = vec![
+            sample_node("d_shows", "drv1", "drv1", "Shows", true),
+            sample_node("d_ep_dir", "drv1", "d_shows", "Episode Specials", true),
+            sample_node("d_slash", "drv1", "d_shows", "AC/DC Live", true),
+            sample_node("d_cjk", "drv1", "drv1", "流浪地球合集", true),
+            trashed_dir,
+            // Under trashed ancestor (node itself is not trashed -> fallback /{name})
+            sample_node("f_under_trashed", "drv1", "d_trashed", "Episode_OrphanTrashed.mkv", false),
+            // Under missing ancestor -> fallback /{name}
+            sample_node("f_missing_parent", "drv1", "nonexistent_dir", "Episode_MissingParent.mkv", false),
+            // Cycle: cyc_a <-> cyc_b -> fallback /{name}
+            sample_node("cyc_a", "drv1", "cyc_b", "CycleDirA", true),
+            sample_node("cyc_b", "drv1", "cyc_a", "CycleDirB", true),
+            sample_node("f_in_cycle", "drv1", "cyc_a", "Episode_Cycle.mkv", false),
+            // Regular files covering all kinds, CJK, wildcards, special FTS5 chars, slash in name
+            sample_node("f_ep1", "drv1", "d_ep_dir", "Episode 01 - Pilot.mkv", false),
+            sample_node("f_ep2", "drv1", "d_ep_dir", "episode 02 - sequel.MP4", false),
+            sample_node("f_ep_sub", "drv1", "d_ep_dir", "Episode 01.zh.srt", false),
+            sample_node("f_ep_img", "drv1", "d_ep_dir", "Episode 01-thumb.jpg", false),
+            sample_node("f_ep_nfo", "drv1", "d_ep_dir", "Episode 01.nfo", false),
+            sample_node("f_slash_file", "drv1", "d_slash", "Part 1/2 Episode.mkv", false),
+            sample_node("f_cjk_vid", "drv1", "d_cjk", "流浪地球2.2023.mkv", false),
+            sample_node("f_cjk_sub", "drv1", "d_cjk", "流浪地球2.中文字幕.ass", false),
+            sample_node("f_wild_pct", "drv1", "d_shows", "100% Pure Episode.mkv", false),
+            sample_node("f_wild_und", "drv1", "d_shows", "foo_bar_baz.mkv", false),
+            sample_node("f_wild_both", "drv1", "d_shows", "100%_test_file.txt", false),
+            sample_node("f_wild_bs", "drv1", "d_shows", r"path\with\slash.txt", false),
+            sample_node("f_quote", "drv1", "d_shows", "Director\"Cut\" (2024) [S01-E02].mkv", false),
+            sample_node("f_star", "drv1", "d_shows", "Star*Wars Re:Zero.mp4", false),
+            sample_node("f_short_a", "drv1", "d_shows", "A.mkv", false),
+            sample_node("f_short_ab", "drv1", "d_shows", "AB.srt", false),
+            trashed_file,
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+        db.replace_drive_tree(
+            &other_drive,
+            &[sample_node("other_ep", "drv2", "drv2", "Episode 99 Other.mkv", false)],
+        )
+        .unwrap();
+
+        let queries = [
+            "e",             // 1-char ASCII
+            "A",             // 1-char ASCII
+            "Ep",            // 2-char ASCII
+            "AB",            // 2-char ASCII
+            "Episode",       // 3+ char ASCII
+            "episode",       // case-insensitive ASCII
+            "流",            // 1-char CJK (3 UTF-8 bytes!)
+            "流浪",          // 2-char CJK (6 UTF-8 bytes!)
+            "流浪地",        // 3-char CJK
+            "中文字幕",      // 4-char CJK
+            "%",             // 1-char wildcard
+            "_",             // 1-char wildcard
+            "100%",          // 3+ char with %
+            "foo_bar",       // 3+ char with _
+            "100%_test",     // 3+ char with % and _
+            r"a\b",          // backslash non-match
+            r"with\slash",   // 3+ char with literal backslash
+            "Director\"Cut", // FTS5 double quote
+            "S01-E02",       // FTS5 hyphen
+            "(2024)",        // FTS5 parens
+            "Star*Wars",     // FTS5 asterisk
+            "Re:Zero",       // FTS5 colon
+            "AC/DC",         // literal slash in folder name
+            "Cycle",         // cycle fallback
+            "MediaDrive",    // drive root name must be excluded (id != drive_id)
+        ];
+        let kinds = ["all", "", "dir", "video", "subtitle", "image", "meta"];
+        let limits = [2usize, 5, 50];
+
+        for &q in &queries {
+            for &kind in &kinds {
+                for &lim in &limits {
+                    let expected = reference_baseline_search(&db, "drv1", q, kind, lim).unwrap();
+                    let actual = db.search_drive_nodes("drv1", q, kind, lim).unwrap();
+                    let exp_pairs: Vec<(&str, &str)> =
+                        expected.iter().map(|(n, p)| (n.id.as_str(), p.as_str())).collect();
+                    let act_pairs: Vec<(&str, &str)> =
+                        actual.iter().map(|(n, p)| (n.id.as_str(), p.as_str())).collect();
+                    assert_eq!(
+                        act_pairs, exp_pairs,
+                        "mismatch for query={:?}, kind={:?}, limit={}",
+                        q, kind, lim
+                    );
+                }
+            }
+        }
+
+        // Verify specific edge-case path expectations directly.
+        let slash_res = db.search_drive_nodes("drv1", "Part 1/2", "all", 10).unwrap();
+        assert_eq!(slash_res.len(), 1);
+        assert_eq!(
+            slash_res[0].1,
+            "/MediaDrive/Shows/AC\u{FF0F}DC Live/Part 1\u{FF0F}2 Episode.mkv"
+        );
+
+        let orphan_res = db
+            .search_drive_nodes("drv1", "OrphanTrashed", "all", 10)
+            .unwrap();
+        assert_eq!(orphan_res.len(), 1);
+        assert_eq!(orphan_res[0].1, "/Episode_OrphanTrashed.mkv");
+
+        let cycle_res = db
+            .search_drive_nodes("drv1", "Episode_Cycle", "all", 10)
+            .unwrap();
+        assert_eq!(cycle_res.len(), 1);
+        assert_eq!(cycle_res[0].1, "/Episode_Cycle.mkv");
+
+        // Verify truncation behavior (limit + 1 pattern used by filemanager::search_files).
+        let trunc_check = db.search_drive_nodes("drv1", "Episode", "all", 4).unwrap();
+        assert_eq!(trunc_check.len(), 4);
+        assert_fts5_integrity(&db);
+    }
+
+    #[test]
+    fn test_fts5_triggers_consistency_across_mutations_and_backfill() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("fts5_triggers.db");
+
+        // 1. Simulate pre-existing DB without gd_nodes_fts to test one-time backfill on open.
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE gd_nodes (
+                    id TEXT PRIMARY KEY,
+                    drive_id TEXT NOT NULL,
+                    parent_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    is_dir INTEGER NOT NULL,
+                    size INTEGER NOT NULL DEFAULT 0,
+                    md5_checksum TEXT NOT NULL DEFAULT '',
+                    modified_time INTEGER NOT NULL DEFAULT 0,
+                    shortcut_target_id TEXT NOT NULL DEFAULT '',
+                    shortcut_target_mime TEXT NOT NULL DEFAULT '',
+                    trashed INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO gd_nodes VALUES
+                    ('drv1', 'drv1', '', 'LegacyDrive', 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0),
+                    ('legacy1', 'drv1', 'drv1', 'LegacyEpisode01.mkv', 'video/x-matroska', 0, 1024, '', 0, '', '', 0);",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+        assert!(db.fts5_trigram_enabled);
+        let backfilled = db.search_drive_nodes("drv1", "LegacyEpisode", "all", 10).unwrap();
+        assert_eq!(backfilled.len(), 1);
+        assert_eq!(backfilled[0].0.id, "legacy1");
+        assert_fts5_integrity(&db);
+
+        // Reopen DB to verify backfill is idempotent and doesn't corrupt FTS5.
+        drop(db);
+        let db = Database::open(&db_path).unwrap();
+        let drive = sample_drive("drv1", "LegacyDrive");
+        db.upsert_drive(&drive).unwrap();
+        assert_fts5_integrity(&db);
+
+        // 2. replace_drive_tree
+        db.replace_drive_tree(
+            &drive,
+            &[
+                sample_node("dir_a", "drv1", "drv1", "SeasonOne", true),
+                sample_node("f1", "drv1", "dir_a", "AlphaEpisode.mkv", false),
+                sample_node("f2", "drv1", "dir_a", "BetaEpisode.mkv", false),
+            ],
+        )
+        .unwrap();
+        assert!(db.search_drive_nodes("drv1", "LegacyEpisode", "all", 10).unwrap().is_empty());
+        assert_eq!(db.search_drive_nodes("drv1", "AlphaEpisode", "all", 10).unwrap().len(), 1);
+        assert_fts5_integrity(&db);
+
+        // 3. upsert_node (insert new + replace existing with renamed title)
+        db.upsert_node(&sample_node("f3", "drv1", "dir_a", "GammaEpisode.mkv", false))
+            .unwrap();
+        assert_eq!(db.search_drive_nodes("drv1", "GammaEpisode", "all", 10).unwrap().len(), 1);
+        assert_fts5_integrity(&db);
+
+        db.upsert_node(&sample_node("f3", "drv1", "dir_a", "DeltaEpisode.mkv", false))
+            .unwrap();
+        assert!(db.search_drive_nodes("drv1", "GammaEpisode", "all", 10).unwrap().is_empty());
+        assert_eq!(db.search_drive_nodes("drv1", "DeltaEpisode", "all", 10).unwrap().len(), 1);
+        assert_fts5_integrity(&db);
+
+        // 4. update_node_name
+        db.update_node_name("f1", "RenamedAlpha.mkv").unwrap();
+        assert!(db.search_drive_nodes("drv1", "AlphaEpisode", "all", 10).unwrap().is_empty());
+        assert_eq!(db.search_drive_nodes("drv1", "RenamedAlpha", "all", 10).unwrap().len(), 1);
+        assert_fts5_integrity(&db);
+
+        // 5. delete_single_node
+        db.delete_single_node("f2").unwrap();
+        assert!(db.search_drive_nodes("drv1", "BetaEpisode", "all", 10).unwrap().is_empty());
+        assert_fts5_integrity(&db);
+
+        // 6. delete_node_subtree
+        db.upsert_node(&sample_node("dir_sub", "drv1", "drv1", "SubFolder", true))
+            .unwrap();
+        db.upsert_node(&sample_node("f_sub", "drv1", "dir_sub", "SubtreeEpisode.mkv", false))
+            .unwrap();
+        assert_eq!(db.search_drive_nodes("drv1", "SubtreeEpisode", "all", 10).unwrap().len(), 1);
+        db.delete_node_subtree("dir_sub").unwrap();
+        assert!(db.search_drive_nodes("drv1", "SubtreeEpisode", "all", 10).unwrap().is_empty());
+        assert_fts5_integrity(&db);
+
+        // 7. commit_incremental_batch (upserts + subtree delete + single delete in one tx)
+        db.upsert_node(&sample_node("dir_del", "drv1", "drv1", "DropMe", true))
+            .unwrap();
+        db.upsert_node(&sample_node("f_del_sub", "drv1", "dir_del", "BatchDropSub.mkv", false))
+            .unwrap();
+        db.commit_incremental_batch(
+            "drv1",
+            &[
+                sample_node("f_inc_new", "drv1", "dir_a", "IncrementalEpisode.mkv", false),
+                sample_node("f3", "drv1", "dir_a", "EpsilonEpisode.mkv", false),
+            ],
+            &["dir_del".to_string()],
+            &["f1".to_string()],
+            Some("tok2"),
+        )
+        .unwrap();
+        assert_eq!(
+            db.search_drive_nodes("drv1", "IncrementalEpisode", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.search_drive_nodes("drv1", "EpsilonEpisode", "all", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(db.search_drive_nodes("drv1", "DeltaEpisode", "all", 10).unwrap().is_empty());
+        assert!(db.search_drive_nodes("drv1", "RenamedAlpha", "all", 10).unwrap().is_empty());
+        assert!(db.search_drive_nodes("drv1", "BatchDropSub", "all", 10).unwrap().is_empty());
+        assert_fts5_integrity(&db);
+    }
+
+    #[test]
+    fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("ancestor_cache.db")).unwrap();
+        let drive = sample_drive("drv1", "MediaRoot");
+        db.upsert_drive(&drive).unwrap();
+
+        let mut nodes = vec![
+            sample_node("d_lib", "drv1", "drv1", "Library", true),
+            sample_node("d_show", "drv1", "d_lib", "MyShow", true),
+            sample_node("d_s1", "drv1", "d_show", "Season 1", true),
+            sample_node("d_s2", "drv1", "d_show", "Season 2", true),
+        ];
+        for i in 0..20 {
+            nodes.push(sample_node(
+                &format!("s1_ep_{:02}", i),
+                "drv1",
+                "d_s1",
+                &format!("Episode {:02}.mkv", i),
+                false,
+            ));
+        }
+        for i in 0..10 {
+            nodes.push(sample_node(
+                &format!("s2_ep_{:02}", i),
+                "drv1",
+                "d_s2",
+                &format!("Episode {:02}.mkv", i + 20),
+                false,
+            ));
+        }
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Verify each shared ancestor is queried at most once across 30 matched siblings.
+        let matched: Vec<CloudNode> = nodes
+            .iter()
+            .filter(|n| !n.is_dir)
+            .cloned()
+            .collect();
+        let mut fetch_counts: HashMap<String, usize> = HashMap::new();
+        {
+            let conn = db.read_conn();
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
+                )
+                .unwrap();
+            let mut cache: HashMap<String, Option<String>> = HashMap::new();
+            let mut fetch_node = |id: &str| -> Result<Option<(String, String, String, String, bool)>> {
+                *fetch_counts.entry(id.to_string()).or_insert(0) += 1;
+                stmt.query_row(params![id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                })
+                .optional()
+                .map_err(Into::into)
+            };
+
+            let mut resolved = Vec::new();
+            for n in &matched {
+                resolved.push(
+                    Database::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
+                        .unwrap(),
+                );
+            }
+            assert_eq!(resolved.len(), 30);
+            assert_eq!(resolved[0], "/MediaRoot/Library/MyShow/Season 1/Episode 00.mkv");
+            assert_eq!(resolved[20], "/MediaRoot/Library/MyShow/Season 2/Episode 20.mkv");
+        }
+
+        // Every shared ancestor directory must be fetched at most once.
+        for ancestor_id in ["d_s1", "d_s2", "d_show", "d_lib", "drv1"] {
+            assert_eq!(
+                fetch_counts.get(ancestor_id).copied().unwrap_or(0),
+                1,
+                "ancestor {} should be fetched exactly once",
+                ancestor_id
+            );
+        }
+        // Matched leaf files themselves must not be re-fetched from SQLite at all.
+        assert_eq!(fetch_counts.len(), 5);
+
+        // Verify search_drive_nodes holds at most ONE reader connection from the pool:
+        // hold READER_POOL_SIZE - 1 connections so only 1 remains; nested acquire would deadlock.
+        let _held_readers: Vec<_> = (0..(READER_POOL_SIZE - 1))
+            .map(|_| db.read_conn())
+            .collect();
+        let results = db.search_drive_nodes("drv1", "Episode", "all", 50).unwrap();
+        assert_eq!(results.len(), 30);
+        assert_eq!(
+            results[0].1,
+            "/MediaRoot/Library/MyShow/Season 1/Episode 00.mkv"
+        );
+    }
+
+    #[test]
+    fn test_search_drive_nodes_50k_benchmark() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("bench_50k.db")).unwrap();
+        let drive = sample_drive("bench_drive", "BenchDrive");
+        db.upsert_drive(&drive).unwrap();
+
+        // Build a 50,000-node tree: 50 shows x 5 seasons = 250 season folders, ~199 files per season.
+        let mut nodes = Vec::with_capacity(50_000);
+        let mut idx = 0usize;
+        for s in 0..50 {
+            let show_id = format!("show_{:03}", s);
+            nodes.push(sample_node(
+                &show_id,
+                "bench_drive",
+                "bench_drive",
+                &format!("Series {:03}", s),
+                true,
+            ));
+            idx += 1;
+            for sea in 0..5 {
+                let sea_id = format!("show_{:03}_s{:02}", s, sea);
+                nodes.push(sample_node(
+                    &sea_id,
+                    "bench_drive",
+                    &show_id,
+                    &format!("Season {:02}", sea + 1),
+                    true,
+                ));
+                idx += 1;
+                for f in 0..199 {
+                    if idx >= 50_000 {
+                        break;
+                    }
+                    // ~1% (~500 files) match "Episode", rest are non-matching media/meta files.
+                    let name = if f % 100 == 0 || (s < 10 && f == 50) {
+                        format!("Show{:03}.S{:02}.Episode.{:03}.1080p.mkv", s, sea + 1, f)
+                    } else {
+                        format!("Clip_{:03}_{:02}_{:03}.mkv", s, sea + 1, f)
+                    };
+                    nodes.push(sample_node(
+                        &format!("f_{:05}", idx),
+                        "bench_drive",
+                        &sea_id,
+                        &name,
+                        false,
+                    ));
+                    idx += 1;
+                }
+            }
+        }
+        assert!(nodes.len() >= 49_500);
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Warmup + parity check
+        let baseline_res =
+            reference_baseline_search(&db, "bench_drive", "Episode", "all", 201).unwrap();
+        let optimized_res = db
+            .search_drive_nodes("bench_drive", "Episode", "all", 201)
+            .unwrap();
+        assert_eq!(optimized_res.len(), 201);
+        let base_pairs: Vec<(&str, &str)> = baseline_res
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        let opt_pairs: Vec<(&str, &str)> = optimized_res
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(opt_pairs, base_pairs);
+
+        let rounds = 11usize;
+        let mut baseline_us = Vec::with_capacity(rounds);
+        let mut optimized_us = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let t0 = std::time::Instant::now();
+            let r = reference_baseline_search(&db, "bench_drive", "Episode", "all", 201).unwrap();
+            assert_eq!(r.len(), 201);
+            baseline_us.push(t0.elapsed().as_micros());
+
+            let t1 = std::time::Instant::now();
+            let r2 = db
+                .search_drive_nodes("bench_drive", "Episode", "all", 201)
+                .unwrap();
+            assert_eq!(r2.len(), 201);
+            optimized_us.push(t1.elapsed().as_micros());
+        }
+        baseline_us.sort_unstable();
+        optimized_us.sort_unstable();
+        let base_med_ms = baseline_us[rounds / 2] as f64 / 1000.0;
+        let opt_med_ms = optimized_us[rounds / 2] as f64 / 1000.0;
+        eprintln!(
+            "[50k search bench] baseline LIKE+uncached median = {:.2} ms | FTS5+cached median = {:.2} ms ({:.1}x faster)",
+            base_med_ms,
+            opt_med_ms,
+            base_med_ms / opt_med_ms.max(0.001)
+        );
+        assert!(
+            optimized_us[rounds / 2] < baseline_us[rounds / 2],
+            "FTS5 + cached batch path resolution ({:.2} ms) should beat baseline ({:.2} ms)",
+            opt_med_ms,
+            base_med_ms
+        );
+    }
+
+    #[test]
+    fn test_update_drive_watch_channel_preserves_sync_cursors_and_metadata() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("partial_watch.db")).unwrap();
+
+        let full_ts = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let inc_ts = DateTime::parse_from_rfc3339("2026-06-01T10:15:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let cal_ts = DateTime::parse_from_rfc3339("2026-06-01T09:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut drive = sample_drive("drv_watch", "WatchDrive");
+        drive.start_page_token = "tok_old".to_string();
+        drive.watch_channel_id = "ch_old".to_string();
+        drive.watch_resource_id = "res_old".to_string();
+        drive.watch_expiration = Some(1_700_000_000_000);
+        drive.total_nodes = 10;
+        db.upsert_drive(&drive).unwrap();
+
+        // Simulate a concurrent sync advancing start_page_token, total_nodes, timestamps, and concurrency fields.
+        let mut synced_drive = drive.clone();
+        synced_drive.start_page_token = "tok_newer_999".to_string();
+        synced_drive.total_nodes = 42_500;
+        synced_drive.last_full_sync_at = Some(full_ts);
+        synced_drive.last_inc_sync_at = Some(inc_ts);
+        synced_drive.pull_concurrency_mode = "manual".to_string();
+        synced_drive.pull_concurrency = 16;
+        synced_drive.pull_stream_cap = 32;
+        synced_drive.pull_calibrated_at = Some(cal_ts);
+        db.upsert_drive(&synced_drive).unwrap();
+
+        // Partial watch renewal update must only touch the 3 watch columns.
+        db.update_drive_watch_channel("drv_watch", "ch_new", "res_new", Some(1_800_000_000_000))
+            .unwrap();
+
+        let after_renew = db.get_drive("drv_watch").unwrap().unwrap();
+        assert_eq!(after_renew.watch_channel_id, "ch_new");
+        assert_eq!(after_renew.watch_resource_id, "res_new");
+        assert_eq!(after_renew.watch_expiration, Some(1_800_000_000_000));
+        assert_eq!(after_renew.start_page_token, "tok_newer_999");
+        assert_eq!(after_renew.total_nodes, 42_500);
+        assert_eq!(after_renew.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_renew.last_inc_sync_at, Some(inc_ts));
+        assert_eq!(after_renew.pull_concurrency_mode, "manual");
+        assert_eq!(after_renew.pull_concurrency, 16);
+        assert_eq!(after_renew.pull_stream_cap, 32);
+        assert_eq!(after_renew.pull_calibrated_at, Some(cal_ts));
+
+        // Clearing watch columns via partial update must also preserve sync state.
+        db.update_drive_watch_channel("drv_watch", "", "", None)
+            .unwrap();
+
+        let after_stop = db.get_drive("drv_watch").unwrap().unwrap();
+        assert!(after_stop.watch_channel_id.is_empty());
+        assert!(after_stop.watch_resource_id.is_empty());
+        assert_eq!(after_stop.watch_expiration, None);
+        assert_eq!(after_stop.start_page_token, "tok_newer_999");
+        assert_eq!(after_stop.total_nodes, 42_500);
+        assert_eq!(after_stop.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_stop.last_inc_sync_at, Some(inc_ts));
     }
 }
