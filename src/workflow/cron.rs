@@ -173,6 +173,7 @@ pub fn tick_cron_workflows(
         return;
     };
 
+    let sem = coord.workflow_semaphore();
     for wf in workflows.into_iter().filter(|w| w.enabled) {
         let due_nodes = collect_due_cron_nodes(&wf, &now_local, &minute_key, fired_minutes);
         if due_nodes.is_empty() {
@@ -180,7 +181,11 @@ pub fn tick_cron_workflows(
         }
         let c = coord.clone();
         let mk = minute_key.clone();
+        let sem = std::sync::Arc::clone(&sem);
         tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
             let _ = execute_workflow(
                 &c,
                 &wf,

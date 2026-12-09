@@ -1,4 +1,5 @@
-use super::{dispatch_internal_event, execute_workflow};
+use super::executor::execute_workflow_with_node_concurrency;
+use super::{dispatch_internal_event, execute_workflow, tick_cron_workflows};
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
@@ -6,11 +7,13 @@ use crate::integrations::IntegrationDispatcher;
 use crate::models::{WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode};
 use chrono::Utc;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 fn mk_node(id: &str, kind: &str, label: &str, config: serde_json::Value) -> WorkflowNode {
@@ -295,5 +298,679 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, "success");
 
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+fn make_test_coord(prefix: &str) -> (std::path::PathBuf, Database, SyncCoordinator) {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_{}_{}",
+        prefix,
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new_with_policy(false, &[]).unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+    (tmp_dir, db, coord)
+}
+
+async fn wait_for_workflow_job_id(coord: &SyncCoordinator, wf_id: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(job) = coord
+                .list_active_jobs()
+                .into_iter()
+                .find(|j| j.kind == "workflow" && j.target_id == wf_id)
+            {
+                assert!(job.can_pause, "workflow job must allow pause");
+                assert!(job.can_cancel, "workflow job must allow cancel");
+                return job.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("workflow job did not appear in active_jobs")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
+    let (tmp_dir, db, coord) = make_test_coord("cancel_delay");
+
+    let wf = WorkflowDefinition {
+        id: "wf_cancel_delay".into(),
+        name: "LongDelayCancel".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("wait", "delay", "HourDelay", json!({"seconds": 3600})),
+            mk_node("after", "delay", "AfterDelay", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "wait"),
+            mk_edge("e2", "wait", "out", "after"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).unwrap();
+
+    let coord_run = coord.clone();
+    let wf_run = wf.clone();
+    let handle = tokio::spawn(async move {
+        execute_workflow(&coord_run, &wf_run, "Manual", vec!["trig".into()], json!({})).await
+    });
+
+    let job_id = wait_for_workflow_job_id(&coord, &wf.id).await;
+    // Give the delay node a moment to start sleeping
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let t_cancel = Instant::now();
+    coord.cancel_job(&job_id).unwrap();
+
+    let rec = tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("cancelled workflow must terminate within 1 second")
+        .unwrap()
+        .unwrap();
+    assert!(t_cancel.elapsed() < Duration::from_secs(1));
+    assert_eq!(rec.status, "cancelled");
+
+    let wait_run = rec.node_runs.iter().find(|r| r.node_id == "wait").unwrap();
+    assert_eq!(wait_run.status, "cancelled");
+    let after_run = rec.node_runs.iter().find(|r| r.node_id == "after").unwrap();
+    assert_eq!(after_run.status, "skipped");
+
+    let persisted = db.list_workflow_runs(&wf.id, 10).unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].status, "cancelled");
+
+    // running_workflows lock must be released
+    assert!(
+        coord.try_mark_workflow_running(&wf.id),
+        "running_workflows lock must be released after cancellation"
+    );
+    coord.unmark_workflow_running(&wf.id);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_workflow_pause_resume_and_cancel_while_paused() {
+    let (tmp_dir, db, coord) = make_test_coord("pause_resume");
+
+    let step1_entered = Arc::new(Notify::new());
+    let step1_release = Arc::new(Notify::new());
+    let step2_hits = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let s1_enter = Arc::clone(&step1_entered);
+    let s1_rel = Arc::clone(&step1_release);
+    let s2_hits = Arc::clone(&step2_hits);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let s1_enter = Arc::clone(&s1_enter);
+            let s1_rel = Arc::clone(&s1_rel);
+            let s2_hits = Arc::clone(&s2_hits);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /step1") {
+                    s1_enter.notify_one();
+                    s1_rel.notified().await;
+                } else if req.starts_with("GET /step2") {
+                    s2_hits.fetch_add(1, Ordering::SeqCst);
+                }
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            });
+        }
+    });
+
+    let wf = WorkflowDefinition {
+        id: "wf_pause_resume".into(),
+        name: "PauseResumeWf".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node(
+                "step1",
+                "http_request",
+                "Step 1",
+                json!({"url": format!("http://127.0.0.1:{}/step1", addr.port()), "method": "GET"}),
+            ),
+            mk_node(
+                "step2",
+                "http_request",
+                "Step 2",
+                json!({"url": format!("http://127.0.0.1:{}/step2", addr.port()), "method": "GET"}),
+            ),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "step1"),
+            mk_edge("e2", "step1", "out", "step2"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).unwrap();
+
+    // 1. Pause holds newly ready step2 until resume_job is called
+    let c1 = coord.clone();
+    let w1 = wf.clone();
+    let h1 = tokio::spawn(async move {
+        execute_workflow(&c1, &w1, "Manual", vec!["trig".into()], json!({})).await
+    });
+
+    step1_entered.notified().await;
+    let job_id_1 = wait_for_workflow_job_id(&coord, &wf.id).await;
+    coord.pause_job(&job_id_1).unwrap();
+    step1_release.notify_one();
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        step2_hits.load(Ordering::SeqCst),
+        0,
+        "newly ready step2 must remain held while workflow is paused"
+    );
+
+    coord.resume_job(&job_id_1).unwrap();
+    let rec1 = tokio::time::timeout(Duration::from_secs(2), h1)
+        .await
+        .expect("resumed workflow must complete")
+        .unwrap()
+        .unwrap();
+    assert_eq!(rec1.status, "success");
+    assert_eq!(step2_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Cancel cleanly wakes a paused workflow
+    step2_hits.store(0, Ordering::SeqCst);
+    let c2 = coord.clone();
+    let w2 = wf.clone();
+    let h2 = tokio::spawn(async move {
+        execute_workflow(&c2, &w2, "Manual", vec!["trig".into()], json!({})).await
+    });
+
+    step1_entered.notified().await;
+    let job_id_2 = wait_for_workflow_job_id(&coord, &wf.id).await;
+    coord.pause_job(&job_id_2).unwrap();
+    step1_release.notify_one();
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(step2_hits.load(Ordering::SeqCst), 0);
+
+    coord.cancel_job(&job_id_2).unwrap();
+    let rec2 = tokio::time::timeout(Duration::from_secs(1), h2)
+        .await
+        .expect("cancel_job must wake paused workflow cleanly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(rec2.status, "cancelled");
+    assert_eq!(step2_hits.load(Ordering::SeqCst), 0);
+    let step2_run = rec2.node_runs.iter().find(|r| r.node_id == "step2").unwrap();
+    assert_eq!(step2_run.status, "skipped");
+    assert!(coord.try_mark_workflow_running(&wf.id));
+    coord.unmark_workflow_running(&wf.id);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_event_driven_parallel_branches_and_merge_barrier() {
+    let (tmp_dir, db, coord) = make_test_coord("parallel_dag");
+
+    let hit_times: Arc<Mutex<HashMap<String, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let times_srv = Arc::clone(&hit_times);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let times_srv = Arc::clone(&times_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                times_srv.lock().unwrap().insert(path, Instant::now());
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            });
+        }
+    });
+
+    let wf = WorkflowDefinition {
+        id: "wf_parallel_dag".into(),
+        name: "ParallelEventDriven".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            mk_node("fast_a", "delay", "Fast A", json!({"seconds": 0.05})),
+            mk_node(
+                "after_a",
+                "http_request",
+                "After A",
+                json!({"url": format!("http://127.0.0.1:{}/after_a", addr.port()), "method": "GET"}),
+            ),
+            mk_node("slow_b", "delay", "Slow B", json!({"seconds": 2})),
+            mk_node(
+                "after_b",
+                "http_request",
+                "After B",
+                json!({"url": format!("http://127.0.0.1:{}/after_b", addr.port()), "method": "GET"}),
+            ),
+            mk_node("mrg", "merge", "Merge", json!({})),
+            mk_node(
+                "after_mrg",
+                "http_request",
+                "After Merge",
+                json!({"url": format!("http://127.0.0.1:{}/after_merge", addr.port()), "method": "GET"}),
+            ),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "fast_a"),
+            mk_edge("e2", "fast_a", "out", "after_a"),
+            mk_edge("e3", "trig", "out", "slow_b"),
+            mk_edge("e4", "slow_b", "out", "after_b"),
+            mk_edge("e5", "after_a", "out", "mrg"),
+            mk_edge("e6", "after_b", "out", "mrg"),
+            mk_edge("e7", "mrg", "out", "after_mrg"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).unwrap();
+
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec.status, "success");
+
+    let times = hit_times.lock().unwrap();
+    let t_a = times.get("/after_a").copied().expect("after_a must run");
+    let t_b = times.get("/after_b").copied().expect("after_b must run");
+    let t_m = times
+        .get("/after_merge")
+        .copied()
+        .expect("after_merge must run");
+
+    assert!(
+        t_b > t_a && t_b.duration_since(t_a) >= Duration::from_millis(1200),
+        "branch A downstream must start long before 2s branch B finishes (delta={:?})",
+        t_b.saturating_duration_since(t_a)
+    );
+    assert!(
+        t_m >= t_b && t_m >= t_a,
+        "merge node must wait until both branch A and branch B complete"
+    );
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_per_node_timeout_respects_error_policy() {
+    let (tmp_dir, db, coord) = make_test_coord("node_timeout");
+
+    // 1. Stop policy skips downstream after timeout
+    let mut slow_stop = mk_node(
+        "slow",
+        "delay",
+        "Slow Node",
+        json!({"seconds": 10, "timeout_secs": 0.1}),
+    );
+    slow_stop.on_error = WorkflowErrorPolicy::Stop;
+    let wf_stop = WorkflowDefinition {
+        id: "wf_timeout_stop".into(),
+        name: "TimeoutStop".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            slow_stop,
+            mk_node("next", "delay", "Downstream", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "slow"),
+            mk_edge("e2", "slow", "out", "next"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_stop).unwrap();
+
+    let t0 = Instant::now();
+    let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(1));
+    let slow_run = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "slow")
+        .unwrap();
+    assert_eq!(slow_run.status, "failed");
+    assert!(slow_run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("timeout"));
+    let next_run = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "next")
+        .unwrap();
+    assert_eq!(next_run.status, "skipped");
+
+    // 2. Continue policy allows downstream to run after timeout
+    let mut slow_cont = mk_node(
+        "slow",
+        "delay",
+        "Slow Node",
+        json!({"seconds": 10, "timeout_secs": 0.1}),
+    );
+    slow_cont.on_error = WorkflowErrorPolicy::Continue;
+    let wf_cont = WorkflowDefinition {
+        id: "wf_timeout_cont".into(),
+        name: "TimeoutContinue".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            slow_cont,
+            mk_node("next", "delay", "Downstream", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "slow"),
+            mk_edge("e2", "slow", "out", "next"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_cont).unwrap();
+
+    let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_cont.status, "partial");
+    assert_eq!(
+        rec_cont
+            .node_runs
+            .iter()
+            .find(|r| r.node_id == "slow")
+            .unwrap()
+            .status,
+        "failed"
+    );
+    assert_eq!(
+        rec_cont
+            .node_runs
+            .iter()
+            .find(|r| r.node_id == "next")
+            .unwrap()
+            .status,
+        "success"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+async fn spawn_concurrency_tracking_server(
+    hold: Duration,
+) -> (
+    std::net::SocketAddr,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let total_hits = Arc::new(AtomicUsize::new(0));
+
+    let a_srv = Arc::clone(&active);
+    let m_srv = Arc::clone(&max_active);
+    let t_srv = Arc::clone(&total_hits);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let a = Arc::clone(&a_srv);
+            let m = Arc::clone(&m_srv);
+            let t = Arc::clone(&t_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let cur = a.fetch_add(1, Ordering::SeqCst) + 1;
+                m.fetch_max(cur, Ordering::SeqCst);
+                t.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(hold).await;
+                a.fetch_sub(1, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            });
+        }
+    });
+    (addr, active, max_active, total_hits, handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_per_workflow_node_semaphore_caps_concurrency() {
+    let (tmp_dir, db, coord) = make_test_coord("node_sem");
+    let (addr, _active, max_active, total_hits, server) =
+        spawn_concurrency_tracking_server(Duration::from_millis(80)).await;
+
+    let mut nodes = vec![mk_node("trig", "trigger_manual", "Manual", json!({}))];
+    let mut edges = Vec::new();
+    for i in 0..6 {
+        let nid = format!("req_{}", i);
+        nodes.push(mk_node(
+            &nid,
+            "http_request",
+            &nid,
+            json!({"url": format!("http://127.0.0.1:{}/n/{}", addr.port(), i), "method": "GET"}),
+        ));
+        edges.push(mk_edge(&format!("e_in_{}", i), "trig", "out", &nid));
+        edges.push(mk_edge(&format!("e_out_{}", i), &nid, "out", "mrg"));
+    }
+    nodes.push(mk_node("mrg", "merge", "Merge", json!({})));
+
+    let wf = WorkflowDefinition {
+        id: "wf_node_sem".into(),
+        name: "NodeSemaphoreCap".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes,
+        edges,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).unwrap();
+
+    let rec = execute_workflow_with_node_concurrency(
+        &coord,
+        &wf,
+        "Manual",
+        vec!["trig".into()],
+        json!({}),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec.status, "success");
+    assert_eq!(total_hits.load(Ordering::SeqCst), 6);
+    assert!(
+        max_active.load(Ordering::SeqCst) <= 2,
+        "in-flight nodes exceeded per-workflow cap: {}",
+        max_active.load(Ordering::SeqCst)
+    );
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_coordinator_workflow_semaphore_caps_event_and_cron_fanout() {
+    let (tmp_dir, db, base_coord) = make_test_coord("coord_sem");
+    let coord = base_coord.with_workflow_concurrency(2);
+    let (addr, _active, max_active, total_hits, server) =
+        spawn_concurrency_tracking_server(Duration::from_millis(100)).await;
+
+    // 1. Burst via dispatch_internal_event across 5 matching workflows
+    for i in 0..5 {
+        let wf = WorkflowDefinition {
+            id: format!("wf_ev_cap_{}", i),
+            name: format!("EvCap{}", i),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![
+                mk_node(
+                    "ev",
+                    "trigger_event",
+                    "Event",
+                    json!({"event_type": "sync_completed"}),
+                ),
+                mk_node(
+                    "req",
+                    "http_request",
+                    "Req",
+                    json!({"url": format!("http://127.0.0.1:{}/ev/{}", addr.port(), i), "method": "GET"}),
+                ),
+            ],
+            edges: vec![mk_edge("e1", "ev", "out", "req")],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_workflow(&wf).unwrap();
+    }
+
+    dispatch_internal_event(coord.clone(), "sync_completed", None, None, json!({}));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let done = (0..5)
+                .filter(|i| {
+                    db.list_workflow_runs(&format!("wf_ev_cap_{}", i), 5)
+                        .map(|r| !r.is_empty())
+                        .unwrap_or(false)
+                })
+                .count();
+            if done == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("all 5 event workflows must complete");
+
+    assert_eq!(total_hits.load(Ordering::SeqCst), 5);
+    assert!(
+        max_active.load(Ordering::SeqCst) <= 2,
+        "event fan-out exceeded coordinator workflow cap: {}",
+        max_active.load(Ordering::SeqCst)
+    );
+
+    // 2. Burst via tick_cron_workflows across 5 matching workflows
+    max_active.store(0, Ordering::SeqCst);
+    total_hits.store(0, Ordering::SeqCst);
+    for i in 0..5 {
+        let wf = WorkflowDefinition {
+            id: format!("wf_cron_cap_{}", i),
+            name: format!("CronCap{}", i),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![
+                mk_node("cr", "trigger_cron", "Cron", json!({"cron": "* * * * *"})),
+                mk_node(
+                    "req",
+                    "http_request",
+                    "Req",
+                    json!({"url": format!("http://127.0.0.1:{}/cron/{}", addr.port(), i), "method": "GET"}),
+                ),
+            ],
+            edges: vec![mk_edge("e1", "cr", "out", "req")],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        db.upsert_workflow(&wf).unwrap();
+    }
+
+    let mut fired_minutes = HashMap::new();
+    tick_cron_workflows(&coord, &mut fired_minutes);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let done = (0..5)
+                .filter(|i| {
+                    db.list_workflow_runs(&format!("wf_cron_cap_{}", i), 5)
+                        .map(|r| !r.is_empty())
+                        .unwrap_or(false)
+                })
+                .count();
+            if done == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("all 5 cron workflows must complete");
+
+    assert_eq!(total_hits.load(Ordering::SeqCst), 5);
+    assert!(
+        max_active.load(Ordering::SeqCst) <= 2,
+        "cron fan-out exceeded coordinator workflow cap: {}",
+        max_active.load(Ordering::SeqCst)
+    );
+
+    server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

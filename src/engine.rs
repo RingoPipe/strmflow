@@ -313,6 +313,8 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
     flush_and_drop_log_writer(&mut state);
 }
 
+pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -329,6 +331,7 @@ pub struct SyncCoordinator {
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    workflow_semaphore: Arc<Semaphore>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
 
@@ -657,6 +660,7 @@ impl SyncCoordinator {
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             allowed_local_roots: Vec::new(),
         }
     }
@@ -664,6 +668,16 @@ impl SyncCoordinator {
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_local_roots = roots;
         self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_workflow_concurrency(mut self, max_concurrent: usize) -> Self {
+        self.workflow_semaphore = Arc::new(Semaphore::new(max_concurrent.max(1)));
+        self
+    }
+
+    pub fn workflow_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.workflow_semaphore)
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {
@@ -683,8 +697,11 @@ impl SyncCoordinator {
         phase: &str,
     ) -> ActiveJobGuard {
         let id = Uuid::new_v4().to_string();
-        let can_pause = matches!(kind, "tree_pull" | "sa_provision");
-        let can_cancel = matches!(kind, "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision");
+        let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
+        let can_cancel = matches!(
+            kind,
+            "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision" | "workflow"
+        );
         let job = ActiveJob {
             id: id.clone(),
             kind: kind.to_string(),

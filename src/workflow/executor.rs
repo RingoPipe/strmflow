@@ -8,11 +8,15 @@ use crate::models::{
 };
 use anyhow::{bail, Result};
 use chrono::Utc;
-use futures::future::join_all;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use uuid::Uuid;
+
+pub(crate) const DEFAULT_WORKFLOW_NODE_CONCURRENCY: usize = 8;
 
 struct WfRunGuard<'a> {
     coord: &'a SyncCoordinator,
@@ -28,6 +32,7 @@ impl<'a> Drop for WfRunGuard<'a> {
 struct ExecState {
     edge_states: HashMap<String, EdgeState>,
     done_nodes: HashSet<String>,
+    scheduled_nodes: HashSet<String>,
     results_by_node: HashMap<String, NodeExecResult>,
     ordered_runs: Vec<WorkflowNodeRun>,
     completed_reachable: usize,
@@ -46,58 +51,67 @@ impl ExecState {
         Self {
             edge_states: graph.initial_edge_states(wf),
             done_nodes,
+            scheduled_nodes: HashSet::new(),
             results_by_node: HashMap::new(),
             ordered_runs,
             completed_reachable: 0,
         }
     }
 
-    fn collect_next_wave(
-        &self,
+    fn collect_ready_and_skipped(
+        &mut self,
         wf: &WorkflowDefinition,
         graph: &WorkflowGraph,
         trigger_payload: &Value,
-    ) -> (Vec<(WorkflowNode, UpstreamContext)>, Vec<WorkflowNode>) {
-        let mut ready_wave = Vec::new();
-        let mut newly_skipped = Vec::new();
-        for n in &wf.nodes {
-            if self.done_nodes.contains(&n.id) {
-                continue;
+    ) -> Vec<(WorkflowNode, UpstreamContext)> {
+        let mut newly_ready = Vec::new();
+        loop {
+            let mut newly_skipped = Vec::new();
+            for n in &wf.nodes {
+                if self.done_nodes.contains(&n.id) || self.scheduled_nodes.contains(&n.id) {
+                    continue;
+                }
+                if graph.entry_set.contains(&n.id) {
+                    self.scheduled_nodes.insert(n.id.clone());
+                    newly_ready.push((
+                        n.clone(),
+                        UpstreamContext {
+                            ok: true,
+                            trigger_payload: trigger_payload.clone(),
+                            ..Default::default()
+                        },
+                    ));
+                    continue;
+                }
+                let inc = graph.incoming.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+                if inc
+                    .iter()
+                    .any(|e| self.edge_states.get(&e.id).copied() == Some(EdgeState::Pending))
+                {
+                    continue;
+                }
+                let active_parents: Vec<&WorkflowEdge> = inc
+                    .iter()
+                    .filter(|e| self.edge_states.get(&e.id).copied() == Some(EdgeState::Active))
+                    .collect();
+                if active_parents.is_empty() {
+                    newly_skipped.push(n.clone());
+                } else {
+                    let ctx = UpstreamContext::aggregate(
+                        &active_parents,
+                        &self.results_by_node,
+                        trigger_payload,
+                    );
+                    self.scheduled_nodes.insert(n.id.clone());
+                    newly_ready.push((n.clone(), ctx));
+                }
             }
-            if graph.entry_set.contains(&n.id) {
-                ready_wave.push((
-                    n.clone(),
-                    UpstreamContext {
-                        ok: true,
-                        trigger_payload: trigger_payload.clone(),
-                        ..Default::default()
-                    },
-                ));
-                continue;
+            if newly_skipped.is_empty() {
+                break;
             }
-            let inc = graph.incoming.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
-            if inc
-                .iter()
-                .any(|e| self.edge_states.get(&e.id).copied() == Some(EdgeState::Pending))
-            {
-                continue;
-            }
-            let active_parents: Vec<&WorkflowEdge> = inc
-                .iter()
-                .filter(|e| self.edge_states.get(&e.id).copied() == Some(EdgeState::Active))
-                .collect();
-            if active_parents.is_empty() {
-                newly_skipped.push(n.clone());
-            } else {
-                let ctx = UpstreamContext::aggregate(
-                    &active_parents,
-                    &self.results_by_node,
-                    trigger_payload,
-                );
-                ready_wave.push((n.clone(), ctx));
-            }
+            self.apply_skipped(&newly_skipped, &graph.outgoing);
         }
-        (ready_wave, newly_skipped)
+        newly_ready
     }
 
     fn apply_skipped(
@@ -118,23 +132,31 @@ impl ExecState {
         }
     }
 
-    fn apply_wave_results(
+    fn apply_node_result(
         &mut self,
-        wave_results: Vec<(NodeExecResult, WorkflowErrorPolicy)>,
+        res: NodeExecResult,
+        on_error: WorkflowErrorPolicy,
         outgoing: &HashMap<String, Vec<WorkflowEdge>>,
     ) {
-        for (res, on_error) in wave_results {
-            let nid = res.run.node_id.clone();
-            self.done_nodes.insert(nid.clone());
-            self.completed_reachable += 1;
-            if let Some(outs) = outgoing.get(&nid) {
-                for e in outs {
-                    let st = EdgeState::for_outgoing(&res, on_error, e);
-                    self.edge_states.insert(e.id.clone(), st);
-                }
+        let nid = res.run.node_id.clone();
+        self.done_nodes.insert(nid.clone());
+        self.completed_reachable += 1;
+        if let Some(outs) = outgoing.get(&nid) {
+            for e in outs {
+                let st = EdgeState::for_outgoing(&res, on_error, e);
+                self.edge_states.insert(e.id.clone(), st);
             }
-            self.ordered_runs.push(res.run.clone());
-            self.results_by_node.insert(nid, res);
+        }
+        self.ordered_runs.push(res.run.clone());
+        self.results_by_node.insert(nid, res);
+    }
+
+    fn mark_remaining_cancelled_skipped(&mut self, wf: &WorkflowDefinition) {
+        for n in &wf.nodes {
+            if self.done_nodes.insert(n.id.clone()) {
+                self.completed_reachable += 1;
+                self.ordered_runs.push(skipped_node_run(n, "工作流已取消"));
+            }
         }
     }
 }
@@ -162,12 +184,19 @@ fn finalize_run_record(
     started_at: chrono::DateTime<Utc>,
     duration_ms: u128,
     ordered_runs: Vec<WorkflowNodeRun>,
+    was_cancelled: bool,
 ) -> WorkflowRunRecord {
     let failed_cnt = ordered_runs.iter().filter(|r| r.status == "failed").count();
     let success_cnt = ordered_runs.iter().filter(|r| r.status == "success").count();
     let skipped_cnt = ordered_runs.iter().filter(|r| r.status == "skipped").count();
+    let cancelled_cnt = ordered_runs
+        .iter()
+        .filter(|r| r.status == "cancelled")
+        .count();
 
-    let status = if failed_cnt == 0 {
+    let status = if was_cancelled || cancelled_cnt > 0 {
+        "cancelled"
+    } else if failed_cnt == 0 {
         "success"
     } else if success_cnt > 0 {
         "partial"
@@ -176,10 +205,17 @@ fn finalize_run_record(
     }
     .to_string();
     crate::metrics::record_workflow_run(&status, duration_ms as f64 / 1000.0);
-    let summary = format!(
-        "成功 {} / 失败 {} / 跳过 {}（{}ms）",
-        success_cnt, failed_cnt, skipped_cnt, duration_ms
-    );
+    let summary = if status == "cancelled" {
+        format!(
+            "已取消（成功 {} / 失败 {} / 取消 {} / 跳过 {}，{}ms）",
+            success_cnt, failed_cnt, cancelled_cnt, skipped_cnt, duration_ms
+        )
+    } else {
+        format!(
+            "成功 {} / 失败 {} / 跳过 {}（{}ms）",
+            success_cnt, failed_cnt, skipped_cnt, duration_ms
+        )
+    };
     let record = WorkflowRunRecord {
         id: Uuid::new_v4().to_string(),
         workflow_id: wf.id.clone(),
@@ -198,7 +234,7 @@ fn finalize_run_record(
         let _ = coord.db.upsert_workflow(&saved_wf);
     }
     coord.emit_log(
-        if failed_cnt == 0 { "SUCCESS" } else { "WARN" },
+        if status == "success" { "SUCCESS" } else { "WARN" },
         "Workflow",
         format!("工作流 '{}' 执行结束：{}", wf.name, summary),
     );
@@ -211,6 +247,25 @@ pub async fn execute_workflow(
     trigger_source: &str,
     entry_node_ids: Vec<String>,
     trigger_payload: Value,
+) -> Result<WorkflowRunRecord> {
+    execute_workflow_with_node_concurrency(
+        coord,
+        wf,
+        trigger_source,
+        entry_node_ids,
+        trigger_payload,
+        DEFAULT_WORKFLOW_NODE_CONCURRENCY,
+    )
+    .await
+}
+
+pub(crate) async fn execute_workflow_with_node_concurrency(
+    coord: &SyncCoordinator,
+    wf: &WorkflowDefinition,
+    trigger_source: &str,
+    entry_node_ids: Vec<String>,
+    trigger_payload: Value,
+    max_node_concurrency: usize,
 ) -> Result<WorkflowRunRecord> {
     validate_workflow_dag(wf)?;
     if !coord.try_mark_workflow_running(&wf.id) {
@@ -228,6 +283,7 @@ pub async fn execute_workflow(
         &format!("触发来源：{}", trigger_source),
     );
     let job_id = job_guard.id().to_string();
+    let ctrl = job_guard.control();
     coord.emit_log(
         "INFO",
         "Workflow",
@@ -240,30 +296,133 @@ pub async fn execute_workflow(
     let total_reachable = graph.reachable.len();
     let mut state = ExecState::new(wf, &graph);
 
+    let node_sem = Arc::new(Semaphore::new(max_node_concurrency.max(1)));
+    let mut ready_queue: VecDeque<(WorkflowNode, UpstreamContext)> = VecDeque::new();
+    let mut join_set: JoinSet<(String, NodeExecResult, WorkflowErrorPolicy)> = JoinSet::new();
+    let mut active_labels: HashMap<String, String> = HashMap::new();
+
     loop {
-        let (ready_wave, newly_skipped) = state.collect_next_wave(wf, &graph, &trigger_payload);
-        state.apply_skipped(&newly_skipped, &graph.outgoing);
-        if ready_wave.is_empty() {
-            if newly_skipped.is_empty() {
+        if ctrl.is_cancelled() {
+            break;
+        }
+
+        for item in state.collect_ready_and_skipped(wf, &graph, &trigger_payload) {
+            ready_queue.push_back(item);
+        }
+
+        if ctrl.is_paused() {
+            coord.update_job_progress(
+                &job_id,
+                "工作流已暂停",
+                state.completed_reachable,
+                Some(total_reachable),
+            );
+            if join_set.is_empty() {
+                if ctrl.wait_if_paused_or_cancelled().await {
+                    break;
+                }
+                continue;
+            }
+            tokio::select! {
+                biased;
+                cancelled = ctrl.wait_if_paused_or_cancelled() => {
+                    if cancelled {
+                        break;
+                    }
+                }
+                Some(join_res) = join_set.join_next() => {
+                    if let Ok((nid, res, policy)) = join_res {
+                        active_labels.remove(&nid);
+                        state.apply_node_result(res, policy, &graph.outgoing);
+                    }
+                }
+            }
+            continue;
+        }
+
+        let mut spawned_any = false;
+        while !ready_queue.is_empty() {
+            if ctrl.is_cancelled() || ctrl.is_paused() {
+                break;
+            }
+            let Ok(permit) = Arc::clone(&node_sem).try_acquire_owned() else {
+                break;
+            };
+            let (node, ctx) = ready_queue.pop_front().unwrap();
+            let nid = node.id.clone();
+            let nlabel = node.label.clone();
+            let policy = node.on_error;
+            let (c, wn, ts, node_ctrl) = (
+                coord.clone(),
+                wf.name.clone(),
+                trigger_source.to_string(),
+                Arc::clone(&ctrl),
+            );
+            active_labels.insert(nid.clone(), nlabel);
+            join_set.spawn(async move {
+                let res = execute_single_node(c, wn, ts, node, ctx, node_ctrl).await;
+                drop(permit);
+                (nid, res, policy)
+            });
+            spawned_any = true;
+        }
+
+        if spawned_any && !active_labels.is_empty() {
+            let labels: Vec<&str> = active_labels.values().map(String::as_str).collect();
+            coord.update_job_progress(
+                &job_id,
+                format!("正在执行：{}", labels.join(" / ")),
+                state.completed_reachable,
+                Some(total_reachable),
+            );
+        }
+
+        if ctrl.is_cancelled() {
+            break;
+        }
+        if ctrl.is_paused() {
+            continue;
+        }
+
+        if join_set.is_empty() {
+            if ready_queue.is_empty() {
                 break;
             }
             continue;
         }
-        let wave_labels: Vec<String> = ready_wave.iter().map(|(n, _)| n.label.clone()).collect();
-        coord.update_job_progress(
-            &job_id,
-            format!("正在执行：{}", wave_labels.join(" / ")),
-            state.completed_reachable,
-            Some(total_reachable),
-        );
-        let futs = ready_wave.into_iter().map(|(node, ctx)| {
-            let (c, wn, ts) = (coord.clone(), wf.name.clone(), trigger_source.to_string());
-            async move {
-                let policy = node.on_error;
-                (execute_single_node(c, wn, ts, node, ctx).await, policy)
+
+        tokio::select! {
+            biased;
+            _ = ctrl.cancelled() => {
+                break;
             }
-        });
-        state.apply_wave_results(join_all(futs).await, &graph.outgoing);
+            Some(join_res) = join_set.join_next() => {
+                if let Ok((nid, res, policy)) = join_res {
+                    active_labels.remove(&nid);
+                    state.apply_node_result(res, policy, &graph.outgoing);
+                    if !active_labels.is_empty() {
+                        let labels: Vec<&str> = active_labels.values().map(String::as_str).collect();
+                        coord.update_job_progress(
+                            &job_id,
+                            format!("正在执行：{}", labels.join(" / ")),
+                            state.completed_reachable,
+                            Some(total_reachable),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let was_cancelled = ctrl.is_cancelled();
+    if was_cancelled {
+        while let Some(join_res) = join_set.join_next().await {
+            if let Ok((nid, res, policy)) = join_res {
+                active_labels.remove(&nid);
+                state.apply_node_result(res, policy, &graph.outgoing);
+            }
+        }
+        state.mark_remaining_cancelled_skipped(wf);
     }
 
     Ok(finalize_run_record(
@@ -273,6 +432,7 @@ pub async fn execute_workflow(
         started_at,
         t0.elapsed().as_millis(),
         state.ordered_runs,
+        was_cancelled,
     ))
 }
 
@@ -317,6 +477,7 @@ pub fn dispatch_internal_event(
         let Ok(workflows) = coord.db.list_workflows() else {
             return;
         };
+        let sem = coord.workflow_semaphore();
         for wf in workflows.into_iter().filter(|w| w.enabled) {
             let matching_nodes: Vec<String> = wf
                 .nodes
@@ -327,8 +488,16 @@ pub fn dispatch_internal_event(
             if matching_nodes.is_empty() {
                 continue;
             }
-            let (c, trigger_label, pl) = (coord.clone(), format!("Event:{}", et), payload.clone());
+            let (c, trigger_label, pl, sem) = (
+                coord.clone(),
+                format!("Event:{}", et),
+                payload.clone(),
+                Arc::clone(&sem),
+            );
             tokio::spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
                 let _ = execute_workflow(&c, &wf, &trigger_label, matching_nodes, pl).await;
             });
         }
