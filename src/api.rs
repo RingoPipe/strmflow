@@ -698,8 +698,9 @@ fn escape_html(input: &str) -> String {
     escaped
 }
 
-fn oauth_callback_html_response(body: impl Into<String>) -> Response {
+fn oauth_callback_html_response(status: StatusCode, body: impl Into<String>) -> Response {
     (
+        status,
         [
             (header::CONTENT_SECURITY_POLICY, OAUTH_CALLBACK_CSP),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -740,13 +741,17 @@ async fn handle_oauth_callback(
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Response {
     if !q.error.is_empty() {
-        return oauth_callback_html_response(format!(
-            "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
-            escape_html(&q.error)
-        ));
+        return oauth_callback_html_response(
+            StatusCode::OK,
+            format!(
+                "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
+                escape_html(&q.error)
+            ),
+        );
     }
     if q.code.is_empty() {
         return oauth_callback_html_response(
+            StatusCode::OK,
             "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>",
         );
     }
@@ -759,13 +764,17 @@ async fn handle_oauth_callback(
 
     let is_reauth = !draft.target_account_id.trim().is_empty();
     match finish_oauth_exchange(&st, &draft, &q.code).await {
-        Ok(acc) => {
-            oauth_callback_html_response(render_oauth_success_html(is_reauth, &acc.name, &acc.email))
-        }
-        Err(e) => oauth_callback_html_response(format!(
-            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
-            escape_html(&e.to_string())
-        )),
+        Ok(acc) => oauth_callback_html_response(
+            StatusCode::OK,
+            render_oauth_success_html(is_reauth, &acc.name, &acc.email),
+        ),
+        Err(e) => oauth_callback_html_response(
+            StatusCode::OK,
+            format!(
+                "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
+                escape_html(&e.to_string())
+            ),
+        ),
     }
 }
 
@@ -5613,6 +5622,27 @@ mod tests {
         assert!(html.contains("Alice &lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
         assert!(html.contains("alice&amp;bob@example.com&#x27;&lt;&gt;"));
         assert!(!html.contains(r#"<img src=x onerror="alert(1)">"#));
+    }
+
+    #[test]
+    fn test_oauth_callback_html_response_preserves_status_and_security_headers() {
+        let resp = oauth_callback_html_response(
+            StatusCode::BAD_REQUEST,
+            "<html><body>bad request</body></html>",
+        );
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(OAUTH_CALLBACK_CSP)
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
     }
 
     #[tokio::test]
