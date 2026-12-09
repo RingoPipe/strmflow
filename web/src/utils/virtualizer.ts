@@ -21,8 +21,11 @@ export function observeVirtualElementRect<
     const rect = element.getBoundingClientRect();
     const width = rect.width || element.clientWidth;
     const height = rect.height || element.clientHeight;
-    if (width > 0 || height > 0) {
-      cb({ width, height });
+    if (height > 0) {
+      cb({
+        width: width > 0 ? width : DEFAULT_VIRTUAL_INITIAL_RECT.width,
+        height,
+      });
     }
   };
 

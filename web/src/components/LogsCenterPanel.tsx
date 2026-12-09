@@ -32,6 +32,7 @@ import {
 } from '../utils/virtualizer';
 import {
   clearSseLogs,
+  getSseLogArrivalCount,
   useSseLogArrivalCount,
   useSseLogs,
   type DisplayLogEvent,
@@ -183,6 +184,19 @@ function LiveLogsView({
   const [pausedAtCount, setPausedAtCount] = useState(arrivalCount);
   const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (
+        programmaticScrollRafRef.current !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(programmaticScrollRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!paused) setFrozen(logs);
@@ -220,20 +234,40 @@ function LiveLogsView({
   const scrollToBottom = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    programmaticScrollRef.current = true;
+    if (
+      programmaticScrollRafRef.current !== null &&
+      typeof cancelAnimationFrame === 'function'
+    ) {
+      cancelAnimationFrame(programmaticScrollRafRef.current);
+      programmaticScrollRafRef.current = null;
+    }
     if (filteredLogs.length > 0) {
       rowVirtualizer.scrollToIndex(filteredLogs.length - 1, { align: 'end' });
     }
     el.scrollTop = el.scrollHeight;
+    if (typeof requestAnimationFrame === 'function') {
+      programmaticScrollRafRef.current = requestAnimationFrame(() => {
+        programmaticScrollRafRef.current = null;
+        const currentEl = scrollContainerRef.current;
+        if (currentEl) {
+          currentEl.scrollTop = currentEl.scrollHeight;
+        }
+        programmaticScrollRef.current = false;
+      });
+    } else {
+      programmaticScrollRef.current = false;
+    }
   }, [filteredLogs.length, rowVirtualizer]);
 
   useEffect(() => {
     if (!newestFirst && autoScrollLock && !paused && filteredLogs.length > 0) {
       scrollToBottom();
     }
-  }, [newestFirst, autoScrollLock, paused, filteredLogs.length, scrollToBottom]);
+  }, [newestFirst, autoScrollLock, paused, filteredLogs, scrollToBottom]);
 
   const handleScroll = useCallback(() => {
-    if (newestFirst || !autoScrollLock) return;
+    if (newestFirst || !autoScrollLock || programmaticScrollRef.current) return;
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -325,7 +359,7 @@ function LiveLogsView({
       await api.clearMemLogs();
       clearSseLogs();
       setFrozen([]);
-      setPausedAtCount(arrivalCount);
+      setPausedAtCount(getSseLogArrivalCount());
       notify('success', '已清空运行日志缓冲');
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '清空运行日志失败'));
@@ -479,7 +513,7 @@ function LiveLogsView({
                   }}
                   className="flex items-start gap-2.5 px-1.5 py-0.5 rounded leading-relaxed text-slate-200 hover:bg-slate-800/40"
                 >
-                  <span className="shrink-0 text-slate-500 tabular-nums select-none">
+                  <span className="shrink-0 text-slate-400 tabular-nums select-none">
                     {l.formattedTime}
                   </span>
                   <span

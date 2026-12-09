@@ -159,6 +159,10 @@ function getLogsSnapshot(): DisplayLogEvent[] {
   return logsSnapshot;
 }
 
+export function getSseLogArrivalCount(): number {
+  return arrivalCountSnapshot;
+}
+
 function getArrivalCountSnapshot(): number {
   return arrivalCountSnapshot;
 }

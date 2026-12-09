@@ -197,11 +197,19 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     const lockBtn = screen.getByRole('button', { name: /锁定滚动/ });
     expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // Simulate user scrolling away from bottom -> auto-scroll lock disengages
+    // Scroll event fired during programmatic scroll / dynamic reflow does NOT disengage lock
     const logRegion = screen.getByRole('log', { name: '实时运行日志' });
     Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 2000 });
     Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
     Object.defineProperty(logRegion, 'scrollTop', { configurable: true, writable: true, value: 100 });
+    fireEvent.scroll(logRegion);
+    expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // After programmatic scroll rAF settles, user scrolling away from bottom disengages lock
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    });
+    logRegion.scrollTop = 100;
     fireEvent.scroll(logRegion);
     expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
 
@@ -309,5 +317,61 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
       expect(notify).toHaveBeenCalledWith('success', '已清空运行日志缓冲');
     });
     expect(screen.getByText('暂无日志')).toBeInTheDocument();
+  });
+
+  it('keeps auto-scrolling at the 500-entry ring buffer cap and renders WCAG AA text-slate-400 timestamps', async () => {
+    const user = userEvent.setup();
+    syncSseConnection(true);
+    const es = MockEventSource.instances[MockEventSource.instances.length - 1];
+
+    const initialLogs = Array.from({ length: 500 }, (_, i) => ({
+      id: i + 1,
+      timestamp: `2026-01-01T12:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(
+        i % 60
+      ).padStart(2, '0')}Z`,
+      level: 'INFO',
+      scope: 'sync',
+      message: `ring-buffer-entry-${i + 1}`,
+    }));
+    seedSseLogs(initialLogs);
+
+    render(
+      <ConfirmProvider>
+        <LogsCenterPanel mode="logs" notify={vi.fn()} />
+      </ConfirmProvider>
+    );
+
+    const logRegion = screen.getByRole('log', { name: '实时运行日志' });
+    const firstRow = logRegion.querySelector('[data-index]');
+    expect(firstRow).not.toBeNull();
+    const timestampSpan = firstRow?.querySelector('span');
+    expect(timestampSpan).toHaveClass('text-slate-400');
+    expect(timestampSpan).not.toHaveClass('text-slate-500');
+
+    // Switch to chronological order -> enables auto-scroll lock
+    await user.click(screen.getByRole('button', { name: /最新在前/ }));
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    });
+
+    Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 13000 });
+    Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
+    Object.defineProperty(logRegion, 'scrollTop', { configurable: true, writable: true, value: 0 });
+
+    // Emit 501st event: ring buffer stays at 500 entries, auto-scroll must still pin to bottom
+    act(() => {
+      es.emitMessage({
+        id: 501,
+        timestamp: '2026-01-01T12:10:01Z',
+        level: 'INFO',
+        scope: 'sync',
+        message: 'ring-buffer-entry-501',
+      });
+    });
+
+    await waitFor(() => {
+      expect(logRegion.scrollTop).toBe(13000);
+    });
+    expect(screen.getByText('500 条')).toBeInTheDocument();
   });
 });
