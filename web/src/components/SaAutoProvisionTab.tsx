@@ -27,6 +27,8 @@ import type {
 } from '../types';
 import { api } from '../api';
 import {
+  FieldInput,
+  FieldSelect,
   FormRow,
   Panel,
   Switch,
@@ -781,7 +783,7 @@ export function SaAutoProvisionTab({
             >
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-2">
-                  <select
+                  <FieldSelect
                     value={gcpAccountId}
                     onChange={(e) => {
                       setGcpAccountId(e.target.value);
@@ -804,7 +806,7 @@ export function SaAutoProvisionTab({
                         </option>
                       );
                     })}
-                  </select>
+                  </FieldSelect>
                   <button
                     type="button"
                     disabled={!gcpAccountId || loadingProjects}
@@ -852,7 +854,7 @@ export function SaAutoProvisionTab({
               </div>
             </FormRow>
 
-            <FormRow label="目标 GCP 项目" required>
+            <FormRow label="目标 GCP 项目" required group>
               <div className="space-y-2">
                 <div className="flex items-center gap-4">
                   <Switch
@@ -946,7 +948,7 @@ export function SaAutoProvisionTab({
                       {n} 个
                     </button>
                   ))}
-                  <input
+                  <FieldInput
                     type="number"
                     min={1}
                     max={100}
@@ -984,7 +986,7 @@ export function SaAutoProvisionTab({
               </div>
             </FormRow>
 
-            <FormRow label="前缀与归属号池">
+            <FormRow label="前缀与归属号池" group>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                 <input
                   value={saPrefix}
@@ -1032,7 +1034,7 @@ export function SaAutoProvisionTab({
           <div className="space-y-3">
             <FormRow label="选择已有 SA 号池" required>
               <div className="flex flex-wrap gap-2">
-                <select
+                <FieldSelect
                   value={existingPoolId}
                   onChange={(e) => {
                     setExistingPoolId(e.target.value);
@@ -1046,7 +1048,7 @@ export function SaAutoProvisionTab({
                       {p.name} ({p.account_ids.length} 个成员)
                     </option>
                   ))}
-                </select>
+                </FieldSelect>
                 <button
                   type="button"
                   disabled={!existingPoolId || loadingPoolEmails}
@@ -1134,7 +1136,7 @@ export function SaAutoProvisionTab({
                 required
                 tip="具备 Cloud Identity / Workspace 群组管理权限的 OAuth 账号"
               >
-                <select
+                <FieldSelect
                   value={orgGroupAccountId}
                   onChange={(e) => setOrgGroupAccountId(e.target.value)}
                   className={selectCls}
@@ -1148,12 +1150,13 @@ export function SaAutoProvisionTab({
                       </option>
                     );
                   })}
-                </select>
+                </FieldSelect>
               </FormRow>
               <FormRow
                 label="目标组织群组邮箱"
                 required
                 tip="如 sa-pool@your-domain.com，需在后台允许外部成员"
+                group
               >
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   <input
@@ -1195,7 +1198,7 @@ export function SaAutoProvisionTab({
                 >
                   <div className="space-y-2">
                     <div className="flex flex-wrap gap-2">
-                      <input
+                      <FieldInput
                         value={groupEmail}
                         onChange={(e) => setGroupEmail(e.target.value)}
                         placeholder="填已有或新建的 xxx@googlegroups.com（留空也能生成复制清单）"
@@ -1287,7 +1290,7 @@ export function SaAutoProvisionTab({
                 }
               >
                 <div className="flex flex-wrap gap-2">
-                  <select
+                  <FieldSelect
                     value={driveAdminAccountId}
                     onChange={(e) => {
                       setDriveAdminAccountId(e.target.value);
@@ -1308,7 +1311,7 @@ export function SaAutoProvisionTab({
                         </option>
                       );
                     })}
-                  </select>
+                  </FieldSelect>
                   {driveAdminAccountId && (
                     <button
                       type="button"
@@ -1332,7 +1335,7 @@ export function SaAutoProvisionTab({
                   <FormRow
                     label="授予共享盘角色"
                     tip="仅拉树与拉取元数据选「查看者」最安全；需要用 SA 并发云端去重或上传元数据时选「内容管理员」"
-                  >
+                   group>
                     <div className="flex flex-wrap gap-2">
                       {(
                         [
@@ -1357,7 +1360,7 @@ export function SaAutoProvisionTab({
                     </div>
                   </FormRow>
 
-                  <FormRow label="目标共享盘">
+                  <FormRow label="目标共享盘" group>
                     {teamDrives.length === 0 ? (
                       <div className="text-xs text-slate-500">
                         暂无已添加的共享盘，请先在「账号列表」扫描并添加共享盘。

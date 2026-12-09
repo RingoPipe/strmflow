@@ -196,6 +196,8 @@ export interface AppConfig {
     debounce_seconds: number;
     rclone_wait_seconds: number;
     fallback_poll_minutes: number;
+    block_private_outbound?: boolean;
+    outbound_allowlist?: string[];
   };
   google: {
     proxy_url: string;

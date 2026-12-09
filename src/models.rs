@@ -335,6 +335,10 @@ pub struct ServerConfig {
     pub rclone_wait_seconds: u64,
     #[serde(default = "default_fallback_poll")]
     pub fallback_poll_minutes: u64,
+    #[serde(default)]
+    pub block_private_outbound: bool,
+    #[serde(default)]
+    pub outbound_allowlist: Vec<String>,
 }
 
 fn default_debounce() -> u64 {
@@ -360,6 +364,8 @@ impl Default for ServerConfig {
             debounce_seconds: 5,
             rclone_wait_seconds: 5,
             fallback_poll_minutes: 15,
+            block_private_outbound: false,
+            outbound_allowlist: Vec::new(),
         }
     }
 }
