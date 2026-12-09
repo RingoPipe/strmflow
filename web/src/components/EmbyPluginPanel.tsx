@@ -27,6 +27,12 @@ import {
   tableThCls,
 } from './UiPrimitives';
 
+function generateRandomSecretHex(bytes = 16): string {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function EmbyPluginPanel({
   config,
   tasks,
@@ -357,7 +363,7 @@ export function EmbyPluginPanel({
                   onClick={() =>
                     setWebhookCfg({
                       ...webhookCfg,
-                      callback_secret: crypto.randomUUID().replace(/-/g, ''),
+                      callback_secret: generateRandomSecretHex(16),
                     })
                   }
                   className={btnSecondaryCls}

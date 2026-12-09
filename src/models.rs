@@ -636,6 +636,9 @@ fn default_rclone_endpoint() -> String {
 fn default_timeout_60() -> u64 {
     60
 }
+fn is_false(v: &bool) -> bool {
+    !*v
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RcloneTarget {
@@ -649,6 +652,8 @@ pub struct RcloneTarget {
     pub username: String,
     #[serde(default)]
     pub password: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_password: bool,
     #[serde(default = "default_timeout_60")]
     pub timeout_seconds: u64,
     #[serde(default = "default_true")]
@@ -737,6 +742,8 @@ pub struct OutboundWebhookConfig {
     pub timeout_seconds: u64,
     #[serde(default)]
     pub secret: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_secret: bool,
     pub format: WebhookFormat,
     #[serde(default = "default_true")]
     pub notify_unmatched: bool,

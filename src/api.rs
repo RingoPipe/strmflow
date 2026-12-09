@@ -588,12 +588,14 @@ fn redact_config(mut cfg: AppConfig) -> AppConfig {
     }
     for rc in &mut cfg.rclone_targets {
         rc.password.clear();
+        rc.clear_password = false;
     }
     for al in &mut cfg.alist_targets {
         al.token.clear();
     }
     for wh in &mut cfg.outbound_webhooks {
         wh.secret.clear();
+        wh.clear_secret = false;
         redact_sensitive_headers(&mut wh.headers);
     }
     cfg
@@ -702,11 +704,14 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
         }
     }
     for rc in &mut incoming.rclone_targets {
-        if rc.password.trim().is_empty() {
+        if rc.clear_password {
+            rc.password.clear();
+        } else if rc.password.trim().is_empty() {
             if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == rc.id) {
                 rc.password = prev.password.clone();
             }
         }
+        rc.clear_password = false;
     }
     for al in &mut incoming.alist_targets {
         if al.token.trim().is_empty() {
@@ -716,12 +721,16 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
         }
     }
     for wh in &mut incoming.outbound_webhooks {
+        if wh.clear_secret {
+            wh.secret.clear();
+        }
         if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == wh.id) {
-            if wh.secret.trim().is_empty() {
+            if !wh.clear_secret && wh.secret.trim().is_empty() {
                 wh.secret = prev.secret.clone();
             }
             merge_preserved_headers(&mut wh.headers, &prev.headers);
         }
+        wh.clear_secret = false;
     }
     incoming
 }
@@ -3900,7 +3909,9 @@ async fn test_rclone_target(
     State(st): State<ApiState>,
     Json(mut target): Json<RcloneTarget>,
 ) -> ApiResult<serde_json::Value> {
-    if target.password.trim().is_empty() {
+    if target.clear_password {
+        target.password.clear();
+    } else if target.password.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == target.id) {
                 target.password = prev.password.clone();
@@ -4072,9 +4083,12 @@ async fn test_outbound_webhook(
     Json(req): Json<TestOutboundWebhookReq>,
 ) -> ApiResult<serde_json::Value> {
     let mut hook = req.hook;
+    if hook.clear_secret {
+        hook.secret.clear();
+    }
     if let Ok(existing) = st.coord.db.load_config() {
         if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == hook.id) {
-            if hook.secret.trim().is_empty() {
+            if !hook.clear_secret && hook.secret.trim().is_empty() {
                 hook.secret = prev.secret.clone();
             }
             merge_preserved_headers(&mut hook.headers, &prev.headers);
@@ -5802,6 +5816,7 @@ mod tests {
             endpoint: "/vfs/refresh".into(),
             username: "rcuser".into(),
             password: "INERT_RCLONE_PASS_MARKER".into(),
+            clear_password: false,
             timeout_seconds: 60,
             wait_sync: true,
             mappings: vec![],
@@ -5827,6 +5842,7 @@ mod tests {
             url: "http://127.0.0.1:9000/hook".into(),
             timeout_seconds: 60,
             secret: "INERT_WH_SECRET_MARKER".into(),
+            clear_secret: false,
             format: WebhookFormat::NativeJson,
             notify_unmatched: true,
             expand_folder_delete: false,
@@ -5934,19 +5950,32 @@ mod tests {
             "INERT_WH_HDR_TOKEN_MARKER"
         );
 
-        // 3. Explicit clearing of proxy_url and removing a sensitive header are respected
+        // 3. Explicit clearing of proxy_url, optional secrets, and removing a sensitive header are respected
         let mut cleared = red;
         cleared.google.proxy_url.clear();
         cleared.custom_notify.headers.remove("X-Api-Key");
         cleared.emby_servers[0].api_key = "ROTATED_EMBY_KEY".into();
+        cleared.rclone_targets[0].clear_password = true;
+        cleared.outbound_webhooks[0].clear_secret = true;
         let merged_cleared = merge_preserved_config_secrets(cleared, &cfg);
         assert!(merged_cleared.google.proxy_url.is_empty());
         assert!(!merged_cleared.custom_notify.headers.contains_key("X-Api-Key"));
         assert_eq!(merged_cleared.emby_servers[0].api_key, "ROTATED_EMBY_KEY");
+        assert!(merged_cleared.rclone_targets[0].password.is_empty());
+        assert!(!merged_cleared.rclone_targets[0].clear_password);
+        assert!(merged_cleared.outbound_webhooks[0].secret.is_empty());
+        assert!(!merged_cleared.outbound_webhooks[0].clear_secret);
         // Unrelated secrets remain preserved
         assert_eq!(
             merged_cleared.telegram.bot_token,
             "INERT_TG_BOT_TOKEN_MARKER"
+        );
+        assert_eq!(
+            merged_cleared.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            "INERT_WH_HDR_TOKEN_MARKER"
         );
 
         // 4. Proxy URL without credentials remains unchanged on redact
