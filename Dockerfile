@@ -55,6 +55,8 @@ ENV TZ=Asia/Shanghai \
     STRMFLOW_LISTEN=0.0.0.0:8686 \
     STRMFLOW_DATA_DIR=/app/data \
     STRMFLOW_LOG_LEVEL=info
+# Optional Prometheus /metrics runtime overrides (unset by default so persisted ServerConfig takes effect):
+# STRMFLOW_METRICS_ENABLED, STRMFLOW_METRICS_LOOPBACK_ONLY, STRMFLOW_METRICS_TOKEN
 
 WORKDIR /app
 COPY --from=rust-builder /build/strmflow /usr/local/bin/strmflow
