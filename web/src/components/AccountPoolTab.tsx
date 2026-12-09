@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  ArrowRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -19,6 +22,7 @@ import {
   ShieldCheck,
   ShieldOff,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -36,6 +40,7 @@ import type {
 } from '../types';
 import { api } from '../api';
 import { InvalidAccountAuditModal } from './AccountMaintenanceModals';
+import { CleanupStageList, CleanupStepRows } from './CleanupStageList';
 import { CopySaEmailsBox } from './SaAutoProvisionTab';
 import {
   FormRow,
@@ -1156,12 +1161,14 @@ export function AccountPoolTab({
                     </div>
                     <div className="text-[11px]">
                       {writableUnlocked > 0 ? (
-                        <span className="text-emerald-700 dark:text-emerald-300 font-medium">
-                          ✓ {writableUnlocked} 个可写账号就绪（支持拉树 / 拉元数据 / 云端去重与回传）
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-medium">
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                          <span>{writableUnlocked} 个可写账号就绪（支持拉树 / 拉元数据 / 云端去重与回传）</span>
                         </span>
                       ) : cloudWritableLocked > 0 ? (
-                        <span className="text-amber-700 dark:text-amber-300 font-medium">
-                          ⚠ 有 {cloudWritableLocked} 个云端内容管理员，但均开启了本地只读锁（关闭只读锁即可写入/去重）
+                        <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-medium">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>有 {cloudWritableLocked} 个云端内容管理员，但均开启了本地只读锁（关闭只读锁即可写入/去重）</span>
                         </span>
                       ) : roleViewer > 0 && roleUnknown === 0 ? (
                         <span className="text-indigo-700 dark:text-indigo-300">
@@ -1366,7 +1373,7 @@ export function AccountPoolTab({
             </FormRow>
             <FormRow
               label="429 冷却基准（秒）"
-              tip="任一账号遇到 Google 429 限流时的首次冷却时长，后续连续触发按指数退避自动拉长；并发数不在此配置，而由各网盘的拉树任务自动探顶锁定或手动设定"
+              tip="触发 429 限流后的首次冷却秒数，连续触发将指数退避拉长"
             >
               <input
                 type="number"
@@ -1697,8 +1704,13 @@ export function AccountPoolTab({
                       />
                     )}
                     {authRunReport.steps.map((s, idx) => (
-                      <div key={idx} className="text-[11px] text-slate-600 dark:text-zinc-400">
-                        {s.ok ? '✓' : '✗'} {s.message}
+                      <div key={idx} className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400">
+                        {s.ok ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                        )}
+                        <span>{s.message}</span>
                       </div>
                     ))}
                   </div>
@@ -1706,280 +1718,262 @@ export function AccountPoolTab({
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-                  全官方 REST API 清理（无网页人机验证），按「共享盘 → 域名群组 → GCP 云端 SA → 本地记录」由外向内执行。必须先点击「步骤 1 · Dry-Run 预览」核对精确清单后再确认执行，绝不误删个人管理员或 GCP 项目本身。
+                <div className="text-xs text-slate-500 dark:text-zinc-400">
+                  按共享盘、域名群组、GCP 云端 SA、本地记录顺序清理；需先执行 Dry-Run 预览核对清单，不删个人管理员或 GCP 项目。
                 </div>
 
-                {/* Stage 1: Shared Drive Permission Revoke */}
-                <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 space-y-2.5">
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
-                      <input
-                        type="checkbox"
-                        checked={cleanRevokeDrive}
-                        onChange={(e) => {
-                          setCleanRevokeDrive(e.target.checked);
-                          setCleanupReport(null);
-                        }}
-                      />
-                      阶段 1 · 收回共享盘权限（支持直加 SA、域名群组与免费 @googlegroups.com）
-                    </span>
-                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                      Drive API · 免人机
-                    </span>
-                  </label>
-
-                  {cleanRevokeDrive && (
-                    <div className="space-y-2.5 pt-1 pl-5">
-                      <FormRow label="共享盘管理员 (角色 B)" required>
-                        <select
-                          value={authDriveAdminId}
-                          onChange={(e) => {
-                            setAuthDriveAdminId(e.target.value);
-                            setCleanupReport(null);
-                          }}
-                          className={selectCls}
-                        >
-                          <option value="">-- 请选择共享盘管理员 OAuth 账号 --</option>
-                          {oauthAccounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name} ({a.email})
-                            </option>
-                          ))}
-                        </select>
-                      </FormRow>
-                      <FormRow label="目标共享盘">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                          {teamDrives.map((d) => {
-                            const checked = authDriveIds.includes(d.drive_id);
-                            return (
-                              <label
-                                key={d.drive_id}
-                                className="flex items-center gap-2 rounded border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs cursor-pointer"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => {
-                                    setCleanupReport(null);
-                                    setAuthDriveIds((prev) =>
-                                      prev.includes(d.drive_id)
-                                        ? prev.filter((x) => x !== d.drive_id)
-                                        : [...prev, d.drive_id]
-                                    );
-                                  }}
-                                />
-                                <span className="truncate">{d.drive_name}</span>
-                              </label>
-                            );
-                          })}
+                <CleanupStageList
+                  stages={[
+                    {
+                      id: 'stage-1',
+                      title: '阶段 1 · 收回共享盘权限（直加 SA、域名群组与免费群组）',
+                      badge: 'Drive API · 免人机',
+                      checked: cleanRevokeDrive,
+                      onToggle: (checked) => {
+                        setCleanRevokeDrive(checked);
+                        setCleanupReport(null);
+                      },
+                      children: cleanRevokeDrive ? (
+                        <div className="space-y-2.5">
+                          <FormRow label="共享盘管理员 (角色 B)" required>
+                            <select
+                              value={authDriveAdminId}
+                              onChange={(e) => {
+                                setAuthDriveAdminId(e.target.value);
+                                setCleanupReport(null);
+                              }}
+                              className={selectCls}
+                            >
+                              <option value="">-- 请选择共享盘管理员 OAuth 账号 --</option>
+                              {oauthAccounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name} ({a.email})
+                                </option>
+                              ))}
+                            </select>
+                          </FormRow>
+                          <FormRow label="目标共享盘">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {teamDrives.map((d) => {
+                                const checked = authDriveIds.includes(d.drive_id);
+                                return (
+                                  <label
+                                    key={d.drive_id}
+                                    className="flex items-center gap-2 rounded border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs cursor-pointer"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {
+                                        setCleanupReport(null);
+                                        setAuthDriveIds((prev) =>
+                                          prev.includes(d.drive_id)
+                                            ? prev.filter((x) => x !== d.drive_id)
+                                            : [...prev, d.drive_id]
+                                        );
+                                      }}
+                                    />
+                                    <span className="truncate">{d.drive_name}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </FormRow>
                         </div>
-                      </FormRow>
-                    </div>
-                  )}
-                </div>
-
-                {/* Shared Group Email Selector (for Stage 1 & Stage 2) */}
-                <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 space-y-2.5">
-                  <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
-                    阶段 2 · 群组清理（可选填关联群组邮箱）
-                  </div>
-                  <div className="space-y-2.5 pl-1">
-                    <FormRow
-                      label="域名群组管理员 (角色 C)"
-                      tip="读取域名群组列表或清理域名群组时必填；免费群组可不选"
-                    >
-                      <div className="flex gap-2">
-                        <select
-                          value={authOrgAccId}
-                          onChange={(e) => {
-                            setAuthOrgAccId(e.target.value);
-                            setOrgGroups([]);
-                            setCleanupReport(null);
-                          }}
-                          className={selectCls}
-                        >
-                          <option value="">-- 可选：域名群组管理员账号（角色 C）--</option>
-                          {oauthAccounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name} ({a.email})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={loadingOrgGroups || !authOrgAccId}
-                          onClick={() => void handleLoadOrgGroups(authOrgAccId)}
-                          className={`${btnSecondaryCls} shrink-0`}
-                        >
-                          {loadingOrgGroups ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          )}
-                          读取群组
-                        </button>
-                      </div>
-                    </FormRow>
-
-                    <FormRow
-                      label="群组邮箱 (选填)"
-                      tip="阶段 1 会一并从共享盘踢出该群组；若是自有域名群组，下方可勾选移出成员或删除群组"
-                    >
-                      <div className="space-y-1.5">
-                        <input
-                          value={authGroupEmail}
-                          onChange={(e) => {
-                            setAuthGroupEmail(e.target.value);
-                            setCleanupReport(null);
-                          }}
-                          placeholder="sa-pool@your-domain.com 或 xxx@googlegroups.com"
-                          className={`${inputCls} font-mono text-xs`}
-                        />
-                        {orgGroups.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {orgGroups.map((g) => (
-                              <button
-                                key={g.email}
-                                type="button"
-                                onClick={() => {
-                                  setAuthGroupEmail(g.email);
+                      ) : undefined,
+                    },
+                    {
+                      id: 'stage-2',
+                      title: '阶段 2 · 群组清理（可选填关联群组邮箱）',
+                      children: (
+                        <div className="space-y-2.5">
+                          <FormRow
+                            label="域名群组管理员 (角色 C)"
+                            tip="读取域名群组列表或清理域名群组时必填；免费群组可不选"
+                          >
+                            <div className="flex gap-2">
+                              <select
+                                value={authOrgAccId}
+                                onChange={(e) => {
+                                  setAuthOrgAccId(e.target.value);
+                                  setOrgGroups([]);
                                   setCleanupReport(null);
                                 }}
-                                className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
-                                  authGroupEmail.trim().toLowerCase() === g.email.toLowerCase()
-                                    ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                                    : 'border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-indigo-400'
-                                }`}
+                                className={selectCls}
                               >
-                                {g.email}
-                                {g.direct_members_count != null
-                                  ? ` (${g.direct_members_count}人)`
-                                  : ''}
+                                <option value="">-- 可选：域名群组管理员账号（角色 C）--</option>
+                                {oauthAccounts.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.name} ({a.email})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={loadingOrgGroups || !authOrgAccId}
+                                onClick={() => void handleLoadOrgGroups(authOrgAccId)}
+                                className={`${btnSecondaryCls} shrink-0`}
+                              >
+                                {loadingOrgGroups ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                )}
+                                读取群组
                               </button>
-                            ))}
+                            </div>
+                          </FormRow>
+
+                          <FormRow
+                            label="群组邮箱 (选填)"
+                            tip="阶段 1 会一并从共享盘踢出该群组；若是自有域名群组，下方可勾选移出成员或删除群组"
+                          >
+                            <div className="space-y-1.5">
+                              <input
+                                value={authGroupEmail}
+                                onChange={(e) => {
+                                  setAuthGroupEmail(e.target.value);
+                                  setCleanupReport(null);
+                                }}
+                                placeholder="sa-pool@your-domain.com 或 xxx@googlegroups.com"
+                                className={`${inputCls} font-mono text-xs`}
+                              />
+                              {orgGroups.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {orgGroups.map((g) => (
+                                    <button
+                                      key={g.email}
+                                      type="button"
+                                      onClick={() => {
+                                        setAuthGroupEmail(g.email);
+                                        setCleanupReport(null);
+                                      }}
+                                      className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
+                                        authGroupEmail.trim().toLowerCase() === g.email.toLowerCase()
+                                          ? 'border-blue-500 bg-slate-100 text-blue-700 dark:bg-zinc-800 dark:text-blue-300'
+                                          : 'border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-slate-300'
+                                      }`}
+                                    >
+                                      {g.email}
+                                      {g.direct_members_count != null
+                                        ? ` (${g.direct_members_count}人)`
+                                        : ''}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </FormRow>
+
+                          {isFreeGroupEmailInput ? (
+                            <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                免费 <code>@googlegroups.com</code> 群组可通过阶段 1 从共享盘移出；如需删除群成员请前往网页端。
+                              </span>
+                              <a
+                                href={freeGroupManageUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+                              >
+                                打开免费群成员页 <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-4 pt-1 text-xs">
+                              <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
+                                <input
+                                  type="checkbox"
+                                  checked={cleanRemoveOrgMembers}
+                                  onChange={(e) => {
+                                    setCleanRemoveOrgMembers(e.target.checked);
+                                    setCleanupReport(null);
+                                  }}
+                                />
+                                从该域名群组移出本号池 SA 成员（保留群组本身与人类群主）
+                              </label>
+                              <label className="inline-flex items-center gap-2 cursor-pointer text-red-700 dark:text-red-400">
+                                <input
+                                  type="checkbox"
+                                  checked={cleanDeleteOrgGroup}
+                                  onChange={(e) => {
+                                    setCleanDeleteOrgGroup(e.target.checked);
+                                    setCleanupReport(null);
+                                  }}
+                                />
+                                同时永久删除该域名群组本身
+                              </label>
+                            </div>
+                          )}
+                        </div>
+                      ),
+                    },
+                    {
+                      id: 'stage-3',
+                      title: '阶段 3 · 删除 GCP 云端 Service Account（保留 GCP 项目本身）',
+                      badge: 'IAM API · 仅删用户自建 SA',
+                      checked: cleanDeleteGcpSas,
+                      onToggle: (checked) => {
+                        setCleanDeleteGcpSas(checked);
+                        setCleanupReport(null);
+                      },
+                      children: cleanDeleteGcpSas ? (
+                        <div className="space-y-2">
+                          <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            云端 SA 删除后本地私钥立即失效，建议同时勾选阶段 4 清理本地记录。
                           </div>
-                        )}
-                      </div>
-                    </FormRow>
-
-                    {isFreeGroupEmailInput ? (
-                      <div className="rounded-md border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 px-3 py-2 text-xs text-sky-800 dark:text-sky-300 flex flex-wrap items-center justify-between gap-2">
-                        <span>
-                          检测到免费 <code>@googlegroups.com</code> 群组：Google 无官方成员删除 API，但<b>阶段 1 可免人机一键将其从共享盘移出</b>，群内全部 SA 会立即失效。
-                        </span>
-                        <a
-                          href={freeGroupManageUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded border border-sky-300 dark:border-sky-700 bg-white dark:bg-zinc-900 px-2 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/70"
-                        >
-                          打开免费群成员页 <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-4 pt-1 pl-1 text-xs">
-                        <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
-                          <input
-                            type="checkbox"
-                            checked={cleanRemoveOrgMembers}
-                            onChange={(e) => {
-                              setCleanRemoveOrgMembers(e.target.checked);
-                              setCleanupReport(null);
-                            }}
-                          />
-                          从该域名群组移出本号池 SA 成员（保留群组本身与人类群主）
-                        </label>
-                        <label className="inline-flex items-center gap-2 cursor-pointer text-red-700 dark:text-red-400">
-                          <input
-                            type="checkbox"
-                            checked={cleanDeleteOrgGroup}
-                            onChange={(e) => {
-                              setCleanDeleteOrgGroup(e.target.checked);
-                              setCleanupReport(null);
-                            }}
-                          />
-                          同时永久删除该域名群组本身
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Stage 3: GCP Cloud SA Deletion */}
-                <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 space-y-2.5">
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
-                      <input
-                        type="checkbox"
-                        checked={cleanDeleteGcpSas}
-                        onChange={(e) => {
-                          setCleanDeleteGcpSas(e.target.checked);
-                          setCleanupReport(null);
-                        }}
-                      />
-                      阶段 3 · 删除 GCP 云端 Service Account（保留 GCP 项目本身，不损耗项目额度）
-                    </span>
-                    <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                      IAM API · 仅删用户自建 SA
-                    </span>
-                  </label>
-                  {cleanDeleteGcpSas && (
-                    <div className="pt-1 pl-5 space-y-2">
-                      <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                        提示：GCP 云端 SA 删除后，本地保存的私钥立即永久失效，建议同时勾选下方「阶段 4」一并清理本地 SA 记录和号池。
-                      </div>
-                      <FormRow label="GCP 建号账号 (角色 A)" required>
-                        <select
-                          value={authGcpAccId}
-                          onChange={(e) => {
-                            setAuthGcpAccId(e.target.value);
-                            setCleanupReport(null);
-                          }}
-                          className={selectCls}
-                        >
-                          <option value="">-- 请选择带 cloud-platform 权限的账号 --</option>
-                          {oauthAccounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name} ({a.email})
-                            </option>
-                          ))}
-                        </select>
-                      </FormRow>
-                    </div>
-                  )}
-                </div>
-
-                {/* Stage 4: Local StrmFlow Record Cleanup */}
-                <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 space-y-2">
-                  <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
-                    阶段 4 · StrmFlow 本地记录清理（可选）
-                  </div>
-                  <div className="flex flex-wrap gap-4 pl-1 text-xs">
-                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={cleanDeleteLocalSas}
-                        onChange={(e) => {
-                          setCleanDeleteLocalSas(e.target.checked);
-                          setCleanupReport(null);
-                        }}
-                      />
-                      删除 StrmFlow 本地 SA 记录（自动跳过被其他号池或网盘主账号引用的 SA）
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={cleanDeletePool}
-                        onChange={(e) => {
-                          setCleanDeletePool(e.target.checked);
-                          setCleanupReport(null);
-                        }}
-                      />
-                      同步删除本号池分组（关联网盘自动解绑，不影响网盘本身）
-                    </label>
-                  </div>
-                </div>
+                          <FormRow label="GCP 建号账号 (角色 A)" required>
+                            <select
+                              value={authGcpAccId}
+                              onChange={(e) => {
+                                setAuthGcpAccId(e.target.value);
+                                setCleanupReport(null);
+                              }}
+                              className={selectCls}
+                            >
+                              <option value="">-- 请选择带 cloud-platform 权限的账号 --</option>
+                              {oauthAccounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name} ({a.email})
+                                </option>
+                              ))}
+                            </select>
+                          </FormRow>
+                        </div>
+                      ) : undefined,
+                    },
+                    {
+                      id: 'stage-4',
+                      title: '阶段 4 · StrmFlow 本地记录清理（可选）',
+                      children: (
+                        <div className="flex flex-wrap gap-4 text-xs">
+                          <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
+                            <input
+                              type="checkbox"
+                              checked={cleanDeleteLocalSas}
+                              onChange={(e) => {
+                                setCleanDeleteLocalSas(e.target.checked);
+                                setCleanupReport(null);
+                              }}
+                            />
+                            删除 StrmFlow 本地 SA 记录（自动跳过被其他号池或网盘主账号引用的 SA）
+                          </label>
+                          <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
+                            <input
+                              type="checkbox"
+                              checked={cleanDeletePool}
+                              onChange={(e) => {
+                                setCleanDeletePool(e.target.checked);
+                                setCleanupReport(null);
+                              }}
+                            />
+                            同步删除本号池分组（关联网盘自动解绑，不影响网盘本身）
+                          </label>
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
@@ -2048,9 +2042,9 @@ export function AccountPoolTab({
                 </div>
 
                 {authBusy && cleanupRunMode && (
-                  <div className="rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/80 dark:bg-blue-950/35 p-3.5 space-y-2">
+                  <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-2">
                     <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-blue-800 dark:text-blue-200">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
                         <Loader2 className="h-4 w-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
                         <span>
                           {cleanupRunMode === 'execute'
@@ -2058,11 +2052,11 @@ export function AccountPoolTab({
                             : '正在扫描云端与本地待清理清单（只读 Dry-Run）…'}
                         </span>
                       </div>
-                      <span className="font-mono text-xs font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                      <span className="font-mono text-xs font-semibold text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                         已耗时 {cleanupElapsedSec}s
                       </span>
                     </div>
-                    <div className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                       {cleanupLiveJob?.phase
                         ? `当前进度：${cleanupLiveJob.phase}`
                         : cleanupRunMode === 'execute'
@@ -2071,7 +2065,7 @@ export function AccountPoolTab({
                     </div>
                     {cleanupLiveJob && typeof cleanupLiveJob.total === 'number' && cleanupLiveJob.total > 0 ? (
                       <div className="space-y-1">
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-blue-200/80 dark:bg-blue-900/70">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
                           <div
                             className="h-full rounded-full bg-blue-600 dark:bg-blue-400 transition-all duration-300"
                             style={{
@@ -2079,13 +2073,13 @@ export function AccountPoolTab({
                             }}
                           />
                         </div>
-                        <div className="flex justify-between font-mono text-[10px] text-blue-700/80 dark:text-blue-300/80">
+                        <div className="flex justify-between font-mono text-[10px] text-slate-500 dark:text-zinc-400">
                           <span>已完成 {cleanupLiveJob.processed} / {cleanupLiveJob.total}</span>
                           <span>{Math.min(100, Math.round((cleanupLiveJob.processed / cleanupLiveJob.total) * 100))}%</span>
                         </div>
                       </div>
                     ) : (
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200/70 dark:bg-blue-900/60">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
                         <div className="h-full w-1/3 rounded-full bg-blue-500 animate-pulse" />
                       </div>
                     )}
@@ -2143,34 +2137,42 @@ export function AccountPoolTab({
                         <span className={summaryBadgeCls}>
                           共享盘收回 {cleanupReport.dry_run ? cleanupReport.drive_matched : `${cleanupReport.drive_revoked}/${cleanupReport.drive_matched}`}
                         </span>
-                        <span className={summaryBadgeCls}>
-                          群组移出 {cleanupReport.dry_run ? cleanupReport.org_group_members_matched : `${cleanupReport.org_group_members_removed}/${cleanupReport.org_group_members_matched}`}
-                          {cleanupReport.org_group_will_delete
-                            ? cleanupReport.dry_run
-                              ? ' + 删群'
-                              : cleanupReport.org_group_deleted
-                                ? ' + 已删群 ✓'
-                                : ' + 删群失败'
-                            : ''}
+                        <span className={`${summaryBadgeCls} inline-flex items-center gap-1`}>
+                          <span>
+                            群组移出 {cleanupReport.dry_run ? cleanupReport.org_group_members_matched : `${cleanupReport.org_group_members_removed}/${cleanupReport.org_group_members_matched}`}
+                          </span>
+                          {cleanupReport.org_group_will_delete &&
+                            (cleanupReport.dry_run ? (
+                              <span>+ 删群</span>
+                            ) : cleanupReport.org_group_deleted ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                + 已删群 <Check className="h-3.5 w-3.5 shrink-0" />
+                              </span>
+                            ) : (
+                              <span>+ 删群失败</span>
+                            ))}
                         </span>
                         <span className={summaryBadgeCls}>
                           GCP SA {cleanupReport.dry_run ? cleanupReport.gcp_sas_matched : `${cleanupReport.gcp_sas_deleted}/${cleanupReport.gcp_sas_matched}`}
                         </span>
-                        <span className={summaryBadgeCls}>
-                          本地 SA {cleanupReport.dry_run ? cleanupReport.local_sas_matched : `${cleanupReport.local_sas_deleted}/${cleanupReport.local_sas_matched}`}
-                          {cleanupReport.pool_will_delete
-                            ? cleanupReport.dry_run
-                              ? ' + 删池'
-                              : cleanupReport.pool_deleted
-                                ? ' + 已删池 ✓'
-                                : ''
-                            : ''}
+                        <span className={`${summaryBadgeCls} inline-flex items-center gap-1`}>
+                          <span>
+                            本地 SA {cleanupReport.dry_run ? cleanupReport.local_sas_matched : `${cleanupReport.local_sas_deleted}/${cleanupReport.local_sas_matched}`}
+                          </span>
+                          {cleanupReport.pool_will_delete &&
+                            (cleanupReport.dry_run ? (
+                              <span>+ 删池</span>
+                            ) : cleanupReport.pool_deleted ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                + 已删池 <Check className="h-3.5 w-3.5 shrink-0" />
+                              </span>
+                            ) : null)}
                         </span>
                       </div>
 
                       {isDone && cleanupReport.gcp_sas_deleted > 0 && cleanupReport.local_sas_deleted === 0 && !cleanupReport.pool_deleted && (
-                        <div className="rounded-md border border-amber-300/80 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
-                          提示：GCP 云端 SA 已全部删除，但本次未勾选「阶段 4 · 删除本地 SA 记录 / 删除号池」，因此页面列表里仍留有失效的本地记录。可直接勾选上方阶段 4 再执行清理，或点击号池卡片上的删除按钮（勾选“同步删除池内本地 SA”）一键清空。
+                        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400 leading-relaxed">
+                          云端 SA 已删除，本地记录尚未清理；可勾选上方阶段 4 继续清理，或在号池删除弹窗中同步清理本地 SA。
                         </div>
                       )}
 
@@ -2200,7 +2202,10 @@ export function AccountPoolTab({
                                   <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{it.email}</td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {it.revoked ? (
-                                      <span className={okPillCls}>✓ {it.role} · 已收回</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>{it.role} · 已收回</span>
+                                      </span>
                                     ) : it.error ? (
                                       <span className={errPillCls}>{it.error}</span>
                                     ) : (
@@ -2235,7 +2240,10 @@ export function AccountPoolTab({
                                   </td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {m.removed ? (
-                                      <span className={okPillCls}>✓ 已移出</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>已移出</span>
+                                      </span>
                                     ) : m.error ? (
                                       <span className={errPillCls}>{m.error}</span>
                                     ) : (
@@ -2270,7 +2278,10 @@ export function AccountPoolTab({
                                   </td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {g.deleted ? (
-                                      <span className={okPillCls}>✓ 已删除</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>已删除</span>
+                                      </span>
                                     ) : !g.exists_in_gcp ? (
                                       <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-slate-500">
                                         云端已不存在
@@ -2307,7 +2318,10 @@ export function AccountPoolTab({
                                   </td>
                                   <td className={`${cleanupTdCls} whitespace-nowrap`}>
                                     {ls.deleted ? (
-                                      <span className={okPillCls}>✓ 已删除</span>
+                                      <span className={okPillCls}>
+                                        <Check className="h-3.5 w-3.5 shrink-0" />
+                                        <span>已删除</span>
+                                      </span>
                                     ) : ls.will_delete ? (
                                       <span className={waitPillCls}>待删除</span>
                                     ) : ls.used_as_drive_primary ? (
@@ -2327,27 +2341,7 @@ export function AccountPoolTab({
                         </div>
                       )}
 
-                      <div className="space-y-0.5 pt-1">
-                        {cleanupReport.steps.map((s, idx) => (
-                          <div
-                            key={idx}
-                            className={`text-[11px] ${
-                              allCleanOk
-                                ? 'text-emerald-800/90 dark:text-emerald-300/90'
-                                : 'text-slate-600 dark:text-zinc-400'
-                            }`}
-                          >
-                            {s.ok ? '✓' : '✗'} {s.message}
-                          </div>
-                        ))}
-                      </div>
-                      {cleanupReport.errors.length > 0 && (
-                        <div className="rounded border border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 p-2 space-y-1 text-[11px] text-red-700 dark:text-red-300">
-                          {cleanupReport.errors.map((err, i) => (
-                            <div key={i}>• {err}</div>
-                          ))}
-                        </div>
-                      )}
+                      <CleanupStepRows steps={cleanupReport.steps} errors={cleanupReport.errors} />
                     </div>
                   );
                 })()}
@@ -2410,7 +2404,7 @@ export function AccountPoolTab({
                   </div>
                 </div>
               </label>
-              <label className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/40 dark:bg-amber-950/20 p-2.5 cursor-pointer">
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 cursor-pointer">
                 <input
                   type="radio"
                   name="deletePoolScope"
@@ -2419,17 +2413,17 @@ export function AccountPoolTab({
                   className="mt-0.5"
                 />
                 <div>
-                  <div className="font-medium text-amber-900 dark:text-amber-200">
+                  <div className="font-medium text-slate-800 dark:text-zinc-100">
                     删除号池 + 同步删除池内本地 SA 记录（仅删本地，不动云端）
                   </div>
-                  <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                     仅删除本池独享的 Service Account 本地记录（绝不删个人 OAuth 账号或被其他号池/网盘引用的账号）。
                   </div>
                 </div>
               </label>
             </div>
-            <div className="rounded-lg border border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/30 p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-indigo-800 dark:text-indigo-300">
+            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600 dark:text-zinc-400">
                 需要连同共享盘权限、域名群组或 GCP 云端 SA 一起彻底清理？
               </span>
               <button
@@ -2439,9 +2433,10 @@ export function AccountPoolTab({
                   setDeletingPool(null);
                   handleOpenAuthModal(target, 'cleanup');
                 }}
-                className="rounded border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50"
+                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
               >
-                打开全链路清理 →
+                <span>打开全链路清理</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
               </button>
             </div>
           </div>
@@ -2573,7 +2568,7 @@ export function ServiceAccountImportTab({
         <FormRow
           label="SA JSON 内容"
           required
-          tip="支持单个 SA JSON 对象、JSON 数组 [ {...}, {...} ] 或多段拼接 JSON，导入前会自动校验 PKCS#8 私钥格式"
+          tip="支持单个对象、JSON 数组或多段拼接，导入前自动校验私钥格式"
         >
           <textarea
             rows={7}

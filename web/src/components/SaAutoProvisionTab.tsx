@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   ExternalLink,
   Layers,
@@ -10,8 +12,8 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -28,6 +30,7 @@ import {
   FormRow,
   Panel,
   Switch,
+  Toolbar,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
@@ -100,6 +103,7 @@ export function GcpApiEnableCard({
   errorText = '',
   clientId = '',
   highlightOrgGroup = false,
+  defaultExpanded = false,
   onRetry,
   retrying = false,
   onDismiss,
@@ -108,10 +112,19 @@ export function GcpApiEnableCard({
   errorText?: string;
   clientId?: string;
   highlightOrgGroup?: boolean;
+  defaultExpanded?: boolean;
   onRetry?: () => void;
   retrying?: boolean;
   onDismiss?: () => void;
 }) {
+  const [expanded, setExpanded] = useState(mode === 'error' || defaultExpanded);
+
+  useEffect(() => {
+    if (mode === 'error') {
+      setExpanded(true);
+    }
+  }, [mode, errorText]);
+
   const projectNum = extractGcpProjectFromClientOrError(errorText, clientId);
   const failedApi = extractDisabledApiFromError(errorText);
   const buildUrl = (apiId: string) =>
@@ -121,34 +134,32 @@ export function GcpApiEnableCard({
 
   return (
     <div
-      className={`rounded-lg border px-3.5 py-3 text-xs space-y-2.5 ${
+      className={`rounded-lg border px-3.5 py-2.5 text-xs ${
         mode === 'error'
-          ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/85 dark:bg-amber-950/35 text-amber-900 dark:text-amber-100'
-          : 'border-blue-200 dark:border-blue-800/70 bg-blue-50/60 dark:bg-blue-950/25 text-slate-700 dark:text-zinc-200'
+          ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/75 dark:bg-amber-950/30 text-amber-900 dark:text-amber-100'
+          : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200'
       }`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex items-start gap-2">
-          <AlertTriangle
-            className={`h-4 w-4 shrink-0 mt-0.5 ${
-              mode === 'error'
-                ? 'text-amber-600 dark:text-amber-400'
-                : 'text-blue-600 dark:text-blue-400'
-            }`}
-          />
-          <div className="space-y-0.5">
-            <div className="font-semibold">
-              {mode === 'error'
-                ? `OAuth 客户端所属 GCP 项目${projectNum ? `（${projectNum}）` : ''}尚未启用所需 API 开关`
-                : `提示：OAuth 客户端所属 GCP 项目${projectNum ? `（${projectNum}）` : ''}需先开启以下 API 开关`}
-            </div>
-            <div className="text-[11px] opacity-85 leading-relaxed">
-              {mode === 'error'
-                ? '网页 OAuth 权限已正常获取，但 Google 要求先在客户端宿主项目控制台手动点开下列 API（只需开这一次，无需重新 OAuth 授权，开启后等约 1 分钟再点重试）：'
-                : '网页 OAuth 授权只授予账号访问权限，无法自动替宿主项目开启服务开关；请先为下方 API 逐个点一次「启用 / ENABLE」（只需开这一次，之后自动新建的子项目会由程序自动开启）：'}
-            </div>
-          </div>
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+          )}
+          {mode === 'error' && (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          )}
+          <span className="truncate">
+            {mode === 'error'
+              ? `宿主 GCP 项目${projectNum ? `（${projectNum}）` : ''}尚未启用所需 API`
+              : `宿主 GCP 项目 API 检查${projectNum ? `（${projectNum}）` : ''}`}
+          </span>
+        </button>
         {onDismiss && (
           <button
             type="button"
@@ -160,65 +171,72 @@ export function GcpApiEnableCard({
         )}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-        {GCP_REQUIRED_APIS.map((item) => {
-          const isFailed = failedApi === item.id;
-          const isOrgHighlight = Boolean(item.optionalForOrg && highlightOrgGroup);
-          return (
-            <a
-              key={item.id}
-              href={buildUrl(item.id)}
-              target="_blank"
-              rel="noreferrer"
-              className={`group flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
-                isFailed
-                  ? 'border-red-300 dark:border-red-700 bg-red-50/90 dark:bg-red-950/50 hover:bg-red-100/80 dark:hover:bg-red-950/70'
-                  : isOrgHighlight
-                    ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100/80'
-                    : 'border-slate-200/90 dark:border-zinc-700/80 bg-white/90 dark:bg-zinc-900/80 hover:border-blue-400 dark:hover:border-blue-600'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 font-medium text-[11px] text-slate-800 dark:text-zinc-100">
-                  <span className="truncate">{item.label}</span>
-                  {isFailed && (
-                    <span className="shrink-0 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                      本次缺失
-                    </span>
-                  )}
-                  {!isFailed && item.optionalForOrg && (
-                    <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
-                      {highlightOrgGroup ? '群组必开' : '群组可选'}
-                    </span>
-                  )}
-                </div>
-                <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
-                  {item.desc}
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-blue-600 dark:text-blue-400 group-hover:underline">
-                去启用 <ExternalLink className="h-3 w-3" />
-              </span>
-            </a>
-          );
-        })}
-      </div>
+      {expanded && (
+        <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5">
+          <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-relaxed">
+            {mode === 'error'
+              ? '请先在客户端宿主项目控制台开启下列 API（无需重新 OAuth 授权，开启后约 1 分钟可重试）：'
+              : '首次使用前需在宿主 GCP 项目手动启用以下 API，后续自动新建的子项目会自动开启：'}
+          </div>
 
-      {onRetry && (
-        <div className="flex items-center justify-end gap-2 pt-0.5">
-          <button
-            type="button"
-            disabled={retrying}
-            onClick={onRetry}
-            className={btnPrimaryCls}
-          >
-            {retrying ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            我已开启，重新读取 GCP 项目
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {GCP_REQUIRED_APIS.map((item) => {
+              const isFailed = failedApi === item.id;
+              return (
+                <a
+                  key={item.id}
+                  href={buildUrl(item.id)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`group flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
+                    isFailed
+                      ? 'border-red-300 dark:border-red-700 bg-red-50/90 dark:bg-red-950/50 hover:bg-red-100/80 dark:hover:bg-red-950/70'
+                      : 'border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/50 dark:bg-zinc-900/80 hover:border-blue-400 dark:hover:border-blue-600'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-medium text-[11px] text-slate-800 dark:text-zinc-100">
+                      <span className="truncate">{item.label}</span>
+                      {isFailed && (
+                        <span className="shrink-0 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          本次缺失
+                        </span>
+                      )}
+                      {!isFailed && item.optionalForOrg && (
+                        <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
+                          {highlightOrgGroup ? '群组必开' : '群组可选'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                      {item.desc}
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-blue-600 dark:text-blue-400 group-hover:underline">
+                    去启用 <ExternalLink className="h-3 w-3" />
+                  </span>
+                </a>
+              );
+            })}
+          </div>
+
+          {onRetry && (
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={retrying}
+                onClick={onRetry}
+                className={btnPrimaryCls}
+              >
+                {retrying ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                我已开启，重新读取 GCP 项目
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -301,16 +319,16 @@ export function CopySaEmailsBox({
       </div>
 
       {groupEmail && (
-        <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/25 px-3 py-2 text-xs text-indigo-800 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-xs text-slate-700 dark:text-zinc-200 flex flex-wrap items-center justify-between gap-2">
           <span>
             目标群组邮箱：<span className="font-mono font-semibold">{groupEmail}</span>
           </span>
           <button
             type="button"
             onClick={() => void copyText('group', groupEmail, '群组邮箱')}
-            className="inline-flex items-center gap-1 rounded border border-indigo-300/80 dark:border-indigo-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
           >
-            {copiedKey === 'group' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copiedKey === 'group' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
             复制群组邮箱
           </button>
         </div>
@@ -669,41 +687,60 @@ export function SaAutoProvisionTab({
 
   return (
     <div className="space-y-4">
-      {/* Architecture Tip Banner */}
-      <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/25 px-4 py-3 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <div className="font-semibold text-indigo-800 dark:text-indigo-200 flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5" />
-            双账号解耦 · 100% 官方 REST API（零网页爬虫、零验证码、内置温和节流）
-          </div>
-          <div className="text-[11px] text-slate-600 dark:text-zinc-400">
-            「GCP 建号账号（A）」与「共享盘管理员（B）」「域名群组管理员（C）」完全解耦；群组模式下可不填管理员账号，把“加群组到共享盘”留给自己手动操作。
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onOpenAddOAuth('gcp_sa_builder')}
-            className={btnSecondaryCls}
-          >
-            + 授权 GCP 建号账号
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenAddOAuth('org_group_admin')}
-            className={btnSecondaryCls}
-          >
-            + 授权域名群组管理员
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenAddOAuth('readwrite')}
-            className={btnSecondaryCls}
-          >
-            + 授权共享盘管理员
-          </button>
-        </div>
-      </div>
+      <Toolbar
+        left={
+          <span className="text-xs text-slate-500 dark:text-zinc-400">
+            通过官方 REST API 自动签发 SA 并归入号池
+          </span>
+        }
+        right={
+          <>
+            <button
+              type="button"
+              onClick={() => onOpenAddOAuth('gcp_sa_builder')}
+              className={btnSecondaryCls}
+            >
+              + 授权 GCP 建号账号
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAddOAuth('org_group_admin')}
+              className={btnSecondaryCls}
+            >
+              + 授权域名群组管理员
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAddOAuth('readwrite')}
+              className={btnSecondaryCls}
+            >
+              + 授权共享盘管理员
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowHostApiLinks((v) => !v)}
+              className="inline-flex items-center gap-1 h-9 rounded-md px-2.5 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <span>API 检查</span>
+              {showHostApiLinks ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </>
+        }
+      />
+
+      {showHostApiLinks && !gcpApiError && (
+        <GcpApiEnableCard
+          mode="proactive"
+          defaultExpanded
+          clientId={selectedGcpAccount?.client_id || ''}
+          highlightOrgGroup={authMode === 'org_group'}
+          onDismiss={() => setShowHostApiLinks(false)}
+        />
+      )}
 
       {/* Step 1: SA Source */}
       <Panel
@@ -740,7 +777,7 @@ export function SaAutoProvisionTab({
             <FormRow
               label="GCP 建号账号 (A)"
               required
-              tip="用哪一个 Gmail/Google 账号名下的 GCP 项目批量创建 SA（需使用含 cloud-platform 权限的 OAuth 授权）"
+              tip="用于创建 SA 的 GCP OAuth 账号（需含 cloud-platform 权限）"
             >
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-2">
@@ -783,13 +820,13 @@ export function SaAutoProvisionTab({
                   </button>
                 </div>
                 {(!gcpAccountId || !selectedGcpHasScope) && (
-                  <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                  <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500" />
                       <span>
                         {gcpCapableAccounts.length === 0
-                          ? '当前库里尚未授权带 GCP 建号权限 (cloud-platform) 的 OAuth 账号；现有的普通 Drive 账号无法调用 Google Cloud 创建 SA。'
-                          : '当前选中的账号未检测到 [GCP建号] 权限（可能是旧版仅 Drive 令牌），直接建号可能会返回 403 Scope 不足。'}
+                          ? '尚未授权带 GCP 建号权限 (cloud-platform) 的 OAuth 账号。'
+                          : '当前账号未检测到 [GCP建号] 权限，直接建号可能返回 403 Scope 不足。'}
                       </span>
                     </div>
                     <button
@@ -811,28 +848,6 @@ export function SaAutoProvisionTab({
                     onRetry={() => void handleLoadProjects()}
                     onDismiss={() => setGcpApiError('')}
                   />
-                )}
-                {!gcpApiError && selectedGcpAccount && selectedGcpHasScope && (
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowHostApiLinks((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      {showHostApiLinks
-                        ? '收起宿主 GCP 项目必开 API 快捷链接'
-                        : '首次使用？查看 OAuth 客户端所属 GCP 项目必开 API 一键启用链接'}
-                    </button>
-                    {showHostApiLinks && (
-                      <GcpApiEnableCard
-                        mode="proactive"
-                        clientId={selectedGcpAccount.client_id || ''}
-                        highlightOrgGroup={authMode === 'org_group'}
-                        onDismiss={() => setShowHostApiLinks(false)}
-                      />
-                    )}
-                  </div>
                 )}
               </div>
             </FormRow>
@@ -913,7 +928,7 @@ export function SaAutoProvisionTab({
             <FormRow
               label="签发数量与风控水位"
               required
-              tip="Google GCP 单项目硬上限 100 个 SA；个人免费号推荐单项目 20～30 个最稳妥，超过 50 个建议分第二个项目"
+              tip="单项目硬上限 100 个 SA，推荐 20～30 个，超 50 个建议分项目"
             >
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -961,8 +976,9 @@ export function SaAutoProvisionTab({
                     </div>
                   </div>
                 ) : (
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                    ✓ 安全水位：该项目签发后预计 {projectedProjectSas} 个 SA（位于 20～30 推荐甜蜜点内）。
+                  <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span>安全水位：该项目签发后预计 {projectedProjectSas} 个 SA（位于 20～30 推荐甜蜜点内）。</span>
                   </div>
                 )}
               </div>
@@ -1001,7 +1017,7 @@ export function SaAutoProvisionTab({
 
             <FormRow
               label="本地只读安全锁"
-              tip="开启后即使云端授予内容管理员，StrmFlow 本地仍拒绝写入/删除，防止误操作；需要云端去重或回传元数据时可随时关闭"
+              tip="开启后本地拒绝写入与删除，需去重或回传元数据时可随时关闭"
             >
               <div className="pt-1">
                 <Switch
@@ -1060,71 +1076,53 @@ export function SaAutoProvisionTab({
       </Panel>
 
       {/* Step 2: 3 Authorization Modes */}
-      <Panel title="步骤 2 · 选择共享盘授权模式（三模式全支持 · 群组可跳过管理员手动加盘）">
+      <Panel title="步骤 2 · 共享盘授权方式">
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="flex flex-wrap items-center gap-4" role="radiogroup" aria-label="共享盘授权方式">
             {(
               [
                 {
                   key: 'org_group',
-                  title: '模式 1 · 域名组织群组',
-                  badge: '最稳全自动',
-                  badgeCls:
-                    'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
-                  desc: '自域名 Cloud Identity Free / Workspace，API 全自动拉 SA 入群（仅占共享盘 1 个名额）。可不填盘管理员，手动加群入盘。',
+                  title: '域名组织群组',
+                  hint: 'API 自动拉入自域名群组',
                 },
                 {
                   key: 'free_group',
-                  title: '模式 2 · 免费 Google 群组',
-                  badge: '零域名省名额',
-                  badgeCls:
-                    'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800',
-                  desc: '无需域名！生成 10 个一批一键复制粘进 @googlegroups.com；共享盘管理员选填，不填则由你手动把群组加进网盘。',
+                  title: '免费 Google 群组',
+                  hint: '生成 10 个一批复制清单',
                 },
                 {
                   key: 'direct_sa',
-                  title: '模式 3 · 管理员直加 SA',
-                  badge: '零群组全自动',
-                  badgeCls:
-                    'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800',
-                  desc: '无需建群、无需域名，用共享盘管理员 API 逐个直加 SA（内置 600 成员水位保护与一键按池收回）。',
+                  title: '管理员直加共享盘',
+                  hint: '由管理员直加 SA 至共享盘',
                 },
                 {
                   key: 'generate_only',
-                  title: '仅建 SA 入池',
-                  badge: '分步操作',
-                  badgeCls:
-                    'bg-slate-100 text-slate-600 border-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
-                  desc: '只批量创建 SA 私钥并自动建池/并池，暂不操作任何群组或共享盘权限，随时可在「号池与调度」补授权。',
+                  title: '仅建号不授权',
+                  hint: '仅签发 SA 并入号池',
                 },
               ] as const
             ).map((m) => {
               const active = authMode === m.key;
               return (
-                <button
+                <label
                   key={m.key}
-                  type="button"
-                  onClick={() => setAuthMode(m.key)}
-                  className={`text-left rounded-xl border p-3 transition-all space-y-1.5 ${
+                  title={m.hint}
+                  className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs cursor-pointer transition-colors ${
                     active
-                      ? 'border-indigo-500 ring-1 ring-indigo-500/40 bg-indigo-50/40 dark:bg-indigo-950/30'
-                      : 'border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 hover:border-slate-300 dark:hover:border-zinc-700'
+                      ? 'border-blue-500 bg-white dark:bg-zinc-900 text-blue-600 dark:text-blue-400 font-medium'
+                      : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
-                      {m.title}
-                    </span>
-                    <span
-                      className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${m.badgeCls}`}
-                    >
-                      {m.badge}
-                    </span>
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
-                    {m.desc}
-                  </p>
-                </button>
+                  <input
+                    type="radio"
+                    name="sa_auth_mode"
+                    checked={active}
+                    onChange={() => setAuthMode(m.key)}
+                    className="h-3.5 w-3.5 text-blue-600 border-slate-300 dark:border-zinc-600 focus:ring-blue-500"
+                  />
+                  <span>{m.title}</span>
+                </label>
               );
             })}
           </div>
@@ -1134,7 +1132,7 @@ export function SaAutoProvisionTab({
               <FormRow
                 label="域名群组管理员 (C)"
                 required
-                tip="拥有 Cloud Identity Free / Workspace 群组管理权限的 OAuth 账号（需选择「域名组织群组管理」授权范围）"
+                tip="具备 Cloud Identity / Workspace 群组管理权限的 OAuth 账号"
               >
                 <select
                   value={orgGroupAccountId}
@@ -1155,7 +1153,7 @@ export function SaAutoProvisionTab({
               <FormRow
                 label="目标组织群组邮箱"
                 required
-                tip="例如 sa-pool@your-domain.com；请确保管理后台「Google 网上论坛」已开启允许外部成员"
+                tip="如 sa-pool@your-domain.com，需在后台允许外部成员"
               >
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                   <input
@@ -1193,7 +1191,7 @@ export function SaAutoProvisionTab({
               <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-slate-50/40 dark:bg-zinc-900/40">
                 <FormRow
                   label="已有 / 新建免费群邮箱 (选填)"
-                  tip="Google 不提供个人免费群列举 API：可直接填已有 xxx@googlegroups.com 邮箱；或点「从共享盘反查」扫描已加进共享盘的免费群，或点「查看我的免费群」去官方列表找群名"
+                  tip="可直接填 @googlegroups.com，或点右侧按钮反查/查看免费群"
                 >
                   <div className="space-y-2">
                     <div className="flex flex-wrap gap-2">
@@ -1284,8 +1282,8 @@ export function SaAutoProvisionTab({
                 required={authMode === 'direct_sa'}
                 tip={
                   authMode === 'direct_sa'
-                    ? '必须具有目标共享盘的「管理员 (Manager)」权限，且 OAuth 授权为读写范围'
-                    : '留空则跳过自动加群到共享盘，由你手动把群组邮箱添加到共享盘；若选择管理员账号，StrmFlow 会自动将群组授权到勾选的共享盘'
+                    ? '需具备目标共享盘管理员权限及读写 OAuth 授权'
+                    : '留空则跳过自动加盘，选管理员后将自动授权勾选的共享盘'
                 }
               >
                 <div className="flex flex-wrap gap-2">
@@ -1391,7 +1389,7 @@ export function SaAutoProvisionTab({
                                   </span>
                                   {chk && (
                                     <span
-                                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                                      className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded ${
                                         chk.error || !chk.can_manage_members
                                           ? 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300'
                                           : chk.total_members > 550
@@ -1399,11 +1397,20 @@ export function SaAutoProvisionTab({
                                           : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                                       }`}
                                     >
-                                      {chk.error
-                                        ? '检测失败'
-                                        : chk.can_manage_members
-                                        ? `管理员✓ · ${chk.total_members}/600`
-                                        : '非管理员✗'}
+                                      {chk.error ? (
+                                        '检测失败'
+                                      ) : chk.can_manage_members ? (
+                                        <>
+                                          <span>管理员</span>
+                                          <Check className="h-3.5 w-3.5 shrink-0" />
+                                          <span>· {chk.total_members}/600</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span>非管理员</span>
+                                          <X className="h-3.5 w-3.5 shrink-0" />
+                                        </>
+                                      )}
                                     </span>
                                   )}
                                 </div>
