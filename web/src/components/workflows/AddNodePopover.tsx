@@ -144,7 +144,7 @@ export function AddNodePopover({
             : btnSecondaryCls
         }
       >
-        <Plus className="h-3.5 w-3.5" /> 添加节点
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加节点
       </button>
 
       {open && (
@@ -203,7 +203,7 @@ export function AddNodePopover({
                         <span
                           className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${m.badgeCls}`}
                         >
-                          <Icon className="h-3 w-3" />
+                          <Icon className="h-3 w-3" aria-hidden="true" />
                         </span>
                         <span className="truncate text-[11px] font-medium text-slate-800 dark:text-zinc-200">
                           {m.label}

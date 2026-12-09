@@ -10,6 +10,7 @@ use super::mapping::{apply_combined_mappings, parent_dir_str};
 use super::IntegrationDispatcher;
 
 pub const MAX_RCLONE_REFRESH_DIRS: usize = 40;
+pub const MAX_CONCURRENT_RCLONE_TARGETS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RcloneRefreshHint {
@@ -141,73 +142,111 @@ pub(super) async fn notify_rclone(
     hints: &[RcloneRefreshHint],
     force_sync_wait: bool,
 ) -> Vec<String> {
-    let mut logs = Vec::new();
     if hints.is_empty() {
-        return logs;
+        return Vec::new();
     }
-    for target in targets
+    let target_jobs: Vec<(RcloneTarget, Vec<(String, bool)>)> = targets
         .iter()
         .filter(|t| t.enabled && !t.host.trim().is_empty())
-    {
-        let planned = plan_rclone_refreshes(shared_regex, target, hints);
-        if planned.is_empty() {
-            continue;
-        }
-        let sync_mode = force_sync_wait || target.wait_sync;
-        let ep = if target.endpoint.trim().is_empty() {
-            "/vfs/refresh"
-        } else {
-            target.endpoint.trim()
-        };
-        let base_ep = join_url(&target.host, ep);
-        let url = if sync_mode || base_ep.contains("_async=") {
-            base_ep
-        } else if base_ep.contains('?') {
-            format!("{}&_async=true", base_ep)
-        } else {
-            format!("{}?_async=true", base_ep)
-        };
-        if let Err(e) = dispatcher.validate_outbound_url(&url) {
-            logs.push(format!("Rclone [{}] URL 校验失败: {}", target.name, e));
-            continue;
-        }
+        .filter_map(|target| {
+            let planned = plan_rclone_refreshes(shared_regex, target, hints);
+            (!planned.is_empty()).then(|| (target.clone(), planned))
+        })
+        .collect();
+    if target_jobs.is_empty() {
+        return Vec::new();
+    }
 
-        let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 180);
-        let client = dispatcher.lan_client.clone();
-        let t_name = target.name.clone();
-        let t_user = target.username.clone();
-        let t_pass = target.password.clone();
-        let target_logs: Vec<String> = stream::iter(planned)
-            .map(|(dir, recursive)| {
-                let client = client.clone();
-                let url = url.clone();
-                let t_name = t_name.clone();
-                let t_user = t_user.clone();
-                let t_pass = t_pass.clone();
-                async move {
-                    let mut req = client.post(&url).timeout(timeout).json(&json!({
-                        "dir": dir,
-                        "recursive": if recursive { "true" } else { "false" }
-                    }));
-                    if !t_user.is_empty() {
-                        req = req.basic_auth(&t_user, Some(&t_pass));
-                    }
-                    match req.send().await {
-                        Ok(r) if r.status().is_success() => format!(
-                            "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
-                            t_name, dir, recursive, sync_mode
-                        ),
-                        Ok(r) => format!("Rclone [{}] HTTP {} dir='{}'", t_name, r.status(), dir),
-                        Err(e) => format!("Rclone [{}] 请求异常: {}", t_name, e),
-                    }
+    let mut per_target_logs: Vec<(usize, Vec<String>)> =
+        stream::iter(target_jobs.into_iter().enumerate())
+            .map(|(target_idx, (target, planned))| async move {
+                let sync_mode = force_sync_wait || target.wait_sync;
+                let ep = if target.endpoint.trim().is_empty() {
+                    "/vfs/refresh"
+                } else {
+                    target.endpoint.trim()
+                };
+                let base_ep = join_url(&target.host, ep);
+                let url = if sync_mode || base_ep.contains("_async=") {
+                    base_ep
+                } else if base_ep.contains('?') {
+                    format!("{}&_async=true", base_ep)
+                } else {
+                    format!("{}?_async=true", base_ep)
+                };
+                if let Err(e) = dispatcher.validate_outbound_url(&url) {
+                    return (
+                        target_idx,
+                        vec![format!("Rclone [{}] URL 校验失败: {}", target.name, e)],
+                    );
                 }
+
+                let timeout = clamp_timeout_secs(target.timeout_seconds, 5, 180);
+                let client = dispatcher.lan_client.clone();
+                let t_name = target.name.clone();
+                let t_user = target.username.clone();
+                let t_pass = target.password.clone();
+                let target_logs: Vec<String> = stream::iter(planned)
+                    .map(|(dir, recursive)| {
+                        let client = client.clone();
+                        let url = url.clone();
+                        let t_name = t_name.clone();
+                        let t_user = t_user.clone();
+                        let t_pass = t_pass.clone();
+                        async move {
+                            let mut req = client.post(&url).timeout(timeout).json(&json!({
+                                "dir": dir,
+                                "recursive": if recursive { "true" } else { "false" }
+                            }));
+                            if !t_user.is_empty() {
+                                req = req.basic_auth(&t_user, Some(&t_pass));
+                            }
+                            match req.send().await {
+                                Ok(r) if r.status().is_success() => format!(
+                                    "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
+                                    t_name, dir, recursive, sync_mode
+                                ),
+                                Ok(r) => {
+                                    format!("Rclone [{}] HTTP {} dir='{}'", t_name, r.status(), dir)
+                                }
+                                Err(e) => format!("Rclone [{}] 请求异常: {}", t_name, e),
+                            }
+                        }
+                    })
+                    .buffer_unordered(4)
+                    .collect()
+                    .await;
+                (target_idx, target_logs)
             })
-            .buffer_unordered(4)
+            .buffer_unordered(MAX_CONCURRENT_RCLONE_TARGETS)
             .collect()
             .await;
-        logs.extend(target_logs);
+
+    per_target_logs.sort_by_key(|(idx, _)| *idx);
+    per_target_logs
+        .into_iter()
+        .flat_map(|(_, target_logs)| target_logs)
+        .collect()
+}
+
+pub(super) async fn full_refresh_rclone_targets(
+    dispatcher: &IntegrationDispatcher,
+    targets: &[RcloneTarget],
+) -> Vec<String> {
+    let active: Vec<RcloneTarget> = targets.iter().filter(|r| r.enabled).cloned().collect();
+    if active.is_empty() {
+        return Vec::new();
     }
-    logs
+    stream::iter(active)
+        .map(|rc| async move {
+            match test_or_full_refresh_rclone(dispatcher, &rc, true).await {
+                Ok(m) => m,
+                Err(e) => format!("Rclone [{}] 失败: {}", rc.name, e),
+            }
+        })
+        .buffered(MAX_CONCURRENT_RCLONE_TARGETS)
+        .collect()
+        .await
 }
 
 pub(super) async fn test_or_full_refresh_rclone(

@@ -11,6 +11,7 @@ export function FilePaneView(props: FilePaneProps) {
   return (
     <div
       onMouseDown={ctrl.onActivatePane}
+      onFocus={ctrl.onActivatePane}
       className={`relative flex flex-col rounded-xl border surface-card overflow-hidden min-w-0 transition-all duration-200 ${
         ctrl.dropHighlight?.targetKey === '__pane__'
           ? ctrl.dropHighlight.forbidden

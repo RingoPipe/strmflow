@@ -57,7 +57,7 @@ export function WorkflowRunsPanel({
               key={`${nr.node_id}-${i}`}
               type="button"
               onClick={() => onSelectNode(nr.node_id)}
-              className="w-full text-left rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 p-2 hover:border-blue-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              className="w-full text-left rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 p-2 hover:border-blue-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-800 dark:text-zinc-100">{nr.label}</span>

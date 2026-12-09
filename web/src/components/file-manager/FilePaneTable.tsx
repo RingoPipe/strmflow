@@ -293,6 +293,8 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 return (
                   <tr
                     key={entry.id}
+                    tabIndex={0}
+                    aria-selected={checked}
                     draggable={!busyAction}
                     onClick={(e) => handleRowSelect(idx, entry, e, false)}
                     onDoubleClick={() => handleOpenEntry(entry)}
@@ -304,6 +306,15 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                         const trigger =
                           e.target instanceof HTMLElement ? e.target : e.currentTarget;
                         openRowContextMenuFromElement(trigger, idx, entry);
+                        return;
+                      }
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleOpenEntry(entry);
+                      } else if (e.key === ' ') {
+                        e.preventDefault();
+                        handleRowSelect(idx, entry, e, true);
                       }
                     }}
                     onDragStart={(e) => handleRowDragStart(e, idx, entry)}
@@ -323,7 +334,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                         handleDropOnTarget(e, entry.path, entry.id);
                       }
                     }}
-                    className={`group/row cursor-pointer transition-colors ${
+                    className={`group/row cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/60 ${
                       isDropFolder
                         ? 'bg-blue-100/80 dark:bg-blue-900/50 outline outline-2 -outline-offset-2 outline-blue-500'
                         : checked
@@ -335,30 +346,46 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                       className="px-3 py-2 align-middle"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleRowSelect(idx, entry, e, true);
+                        if (e.target === e.currentTarget) {
+                          handleRowSelect(idx, entry, e, true);
+                        }
                       }}
+                      onDoubleClick={(e) => e.stopPropagation()}
                     >
                       <input
                         type="checkbox"
                         aria-label={`选择 ${entry.name}`}
                         checked={checked}
-                        onChange={() => {}}
-                        className="rounded border-slate-300 text-blue-600 pointer-events-none"
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const nativeEv = e.nativeEvent as MouseEvent | KeyboardEvent;
+                          handleRowSelect(
+                            idx,
+                            entry,
+                            {
+                              ctrlKey: false,
+                              metaKey: false,
+                              shiftKey: Boolean('shiftKey' in nativeEv && nativeEv.shiftKey),
+                            },
+                            true
+                          );
+                        }}
+                        className="rounded border-slate-300 text-blue-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
                       />
                     </td>
                     <td className="px-2 py-2 align-middle min-w-0 overflow-hidden">
                       <div className="flex items-start gap-2 text-left min-w-0 w-full">
-                        <span className="mt-0.5 shrink-0">
+                        <span className="mt-0.5 shrink-0" aria-hidden="true">
                           <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
                         </span>
                         <span className="min-w-0 flex-1 overflow-hidden">
                           <span
-                            className={`block truncate font-medium ${
+                            className={`block truncate font-medium transition-colors ${
                               checked
                                 ? 'text-blue-700 dark:text-blue-300'
                                 : 'text-slate-800 dark:text-zinc-200 group-hover/row:text-blue-600 dark:group-hover/row:text-blue-400'
                             }`}
-                            title={`${entry.name}（双击${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
+                            title={`${entry.name}（双击或聚焦行按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
                           >
                             {entry.name}
                           </span>
@@ -399,12 +426,13 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                           type="button"
                           onClick={() => handleOpenEntry(entry)}
                           title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
-                          className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                          aria-label={entry.is_dir ? `进入文件夹 ${entry.name}` : `预览或编辑 ${entry.name}`}
+                          className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
                         >
                           {entry.is_dir ? (
-                            <FolderOpen className="h-3.5 w-3.5" />
+                            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                           ) : (
-                            <Eye className="h-3.5 w-3.5" />
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
                         </button>
                         {!readOnly && (
@@ -416,17 +444,19 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                                 setRenameDraft(entry.name);
                               }}
                               title="重命名 (F2)"
-                              className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                              aria-label={`重命名 ${entry.name}`}
+                              className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
                             >
-                              <Edit3 className="h-3.5 w-3.5" />
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleDelete([entry])}
                               title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
-                              className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                              aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
+                              className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                           </>
                         )}
