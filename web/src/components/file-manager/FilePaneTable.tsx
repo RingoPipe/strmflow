@@ -103,6 +103,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
               <th className="w-9 px-3 py-2.5">
                 <input
                   type="checkbox"
+                  aria-label="全选当前目录"
                   checked={displayedEntries.length > 0 && selectedIds.size === displayedEntries.length}
                   onChange={toggleSelectAll}
                   className="rounded border-slate-300 text-blue-600"
@@ -233,6 +234,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                     >
                       <input
                         type="checkbox"
+                        aria-label={`选择 ${entry.name}`}
                         checked={checked}
                         onChange={() => {}}
                         className="rounded border-slate-300 text-blue-600 pointer-events-none"

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertCircle,
@@ -151,6 +151,8 @@ export function App() {
   const [loginUser, setLoginUser] = useState('admin');
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
+  const loginUserId = useId();
+  const loginPassId = useId();
 
   const handleUnauthorized = useCallback(() => {
     setAuthRequired(true);
@@ -410,20 +412,40 @@ export function App() {
               {loginErr}
             </div>
           )}
-          <div className="space-y-2.5">
-            <input
-              value={loginUser}
-              onChange={(e) => setLoginUser(e.target.value)}
-              placeholder="用户名"
-              className={inputCls}
-            />
-            <input
-              type="password"
-              value={loginPass}
-              onChange={(e) => setLoginPass(e.target.value)}
-              placeholder="密码"
-              className={inputCls}
-            />
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor={loginUserId}
+                className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1"
+              >
+                用户名
+              </label>
+              <input
+                id={loginUserId}
+                value={loginUser}
+                onChange={(e) => setLoginUser(e.target.value)}
+                placeholder="用户名"
+                autoComplete="username"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={loginPassId}
+                className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1"
+              >
+                密码
+              </label>
+              <input
+                id={loginPassId}
+                type="password"
+                value={loginPass}
+                onChange={(e) => setLoginPass(e.target.value)}
+                placeholder="密码"
+                autoComplete="current-password"
+                className={inputCls}
+              />
+            </div>
           </div>
           <button type="submit" className={`${btnPrimaryCls} w-full`}>
             登录

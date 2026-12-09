@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, forwardRef, useContext, useId, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Check,
@@ -8,6 +8,7 @@ import {
   HelpCircle,
   Play,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -180,12 +181,163 @@ export function Tooltip({ text }: { text: string }) {
   );
 }
 
+export interface FormFieldContextValue {
+  controlId: string;
+  labelId: string;
+  hintId?: string;
+  required?: boolean;
+  group?: boolean;
+}
+
+export const FormFieldContext = createContext<FormFieldContextValue | null>(null);
+
+export function useFormField(): FormFieldContextValue | null {
+  return useContext(FormFieldContext);
+}
+
+export const FieldInput = forwardRef<
+  HTMLInputElement,
+  React.InputHTMLAttributes<HTMLInputElement>
+>(function FieldInput({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+  return (
+    <input
+      ref={ref}
+      id={resolvedId}
+      aria-describedby={resolvedDescribedBy}
+      aria-required={resolvedRequired}
+      className={className ?? inputCls}
+      {...rest}
+    />
+  );
+});
+
+export const FieldSelect = forwardRef<
+  HTMLSelectElement,
+  React.SelectHTMLAttributes<HTMLSelectElement>
+>(function FieldSelect({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+  return (
+    <select
+      ref={ref}
+      id={resolvedId}
+      aria-describedby={resolvedDescribedBy}
+      aria-required={resolvedRequired}
+      className={className ?? selectCls}
+      {...rest}
+    />
+  );
+});
+
+export const FieldTextarea = forwardRef<
+  HTMLTextAreaElement,
+  React.TextareaHTMLAttributes<HTMLTextAreaElement>
+>(function FieldTextarea({ id, className, 'aria-describedby': ariaDescribedBy, 'aria-required': ariaRequired, ...rest }, ref) {
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
+  const resolvedDescribedBy = ariaDescribedBy ?? field?.hintId;
+  const resolvedRequired =
+    ariaRequired ?? (field && !field.group && field.required ? true : undefined);
+  return (
+    <textarea
+      ref={ref}
+      id={resolvedId}
+      aria-describedby={resolvedDescribedBy}
+      aria-required={resolvedRequired}
+      className={className ?? textareaCls}
+      {...rest}
+    />
+  );
+});
+
+export interface FilterSelectProps
+  extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'aria-label'> {
+  label: string;
+}
+
+export function FilterSelect({
+  label,
+  className = selectInlineCls,
+  children,
+  ...rest
+}: FilterSelectProps) {
+  return (
+    <select aria-label={label} className={className} {...rest}>
+      {children}
+    </select>
+  );
+}
+
+export interface SearchFieldProps {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+  placeholder?: string;
+  className?: string;
+  inputClassName?: string;
+  clearLabel?: string;
+  onClear?: () => void;
+}
+
+export function SearchField({
+  value,
+  onChange,
+  label,
+  placeholder,
+  className = 'w-56',
+  inputClassName,
+  clearLabel = '清空搜索',
+  onClear,
+}: SearchFieldProps) {
+  return (
+    <div className={`relative ${className}`}>
+      <Search
+        aria-hidden="true"
+        className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+      />
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        className={inputClassName ?? `${inputCls} pl-8 ${value ? 'pr-7' : ''}`}
+      />
+      {value && (
+        <button
+          type="button"
+          aria-label={clearLabel}
+          title={clearLabel}
+          onClick={() => {
+            if (onClear) {
+              onClear();
+            } else {
+              onChange('');
+            }
+          }}
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function FormRow({
   label,
   required,
   tip,
   extra,
   fullWidth = false,
+  group = false,
   children,
 }: {
   label: string;
@@ -193,22 +345,81 @@ export function FormRow({
   tip?: string;
   extra?: React.ReactNode;
   fullWidth?: boolean;
+  group?: boolean;
   children: React.ReactNode;
 }) {
+  const baseId = useId();
+  const controlId = `${baseId}-control`;
+  const labelId = `${baseId}-label`;
+  const hintId = extra ? `${baseId}-hint` : undefined;
+  const ctxValue: FormFieldContextValue = {
+    controlId,
+    labelId,
+    hintId,
+    required,
+    group,
+  };
+
+  if (group) {
+    return (
+      <FormFieldContext.Provider value={ctxValue}>
+        <fieldset
+          aria-describedby={hintId}
+          className="min-w-0 border-0 p-0 m-0"
+        >
+          <legend id={labelId} className="sr-only">
+            {label}
+          </legend>
+          <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
+            <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
+              <span aria-hidden="true">{label}</span>
+              {required && (
+                <span className="text-red-500 ml-0.5" aria-hidden="true">
+                  *
+                </span>
+              )}
+              {tip && <Tooltip text={tip} />}
+            </div>
+            <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
+              {children}
+              {extra && (
+                <div id={hintId} className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                  {extra}
+                </div>
+              )}
+            </div>
+          </div>
+        </fieldset>
+      </FormFieldContext.Provider>
+    );
+  }
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
-      <label className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
-        <span>{label}</span>
-        {required && <span className="text-red-500 ml-0.5">*</span>}
-        {tip && <Tooltip text={tip} />}
-      </label>
-      <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
-        {children}
-        {extra && (
-          <div className="mt-1 text-xs text-slate-500 dark:text-zinc-400">{extra}</div>
-        )}
+    <FormFieldContext.Provider value={ctxValue}>
+      <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1.5 sm:gap-4 items-start py-2">
+        <label
+          id={labelId}
+          htmlFor={controlId}
+          className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center"
+        >
+          <span>{label}</span>
+          {required && (
+            <span className="text-red-500 ml-0.5" aria-hidden="true">
+              *
+            </span>
+          )}
+          {tip && <Tooltip text={tip} />}
+        </label>
+        <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
+          {children}
+          {extra && (
+            <div id={hintId} className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+              {extra}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </FormFieldContext.Provider>
   );
 }
 
@@ -276,26 +487,38 @@ export function SecretInput({
   value,
   onChange,
   placeholder,
+  id,
+  ariaLabel,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
+  id?: string;
+  ariaLabel?: string;
 }) {
   const [visible, setVisible] = useState(false);
   const [copied, setCopied] = useState(false);
+  const field = useFormField();
+  const resolvedId = id ?? (field && !field.group ? field.controlId : undefined);
   return (
     <div className="relative flex items-center">
       <input
+        id={resolvedId}
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
+        aria-label={ariaLabel}
+        aria-describedby={field?.hintId}
+        aria-required={field && !field.group && field.required ? true : undefined}
         className={`${inputCls} pr-20 font-mono text-xs`}
       />
       <div className="absolute right-1 flex items-center gap-0.5">
         <button
           type="button"
           title={visible ? '隐藏' : '显示'}
+          aria-label={visible ? '隐藏' : '显示'}
+          aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
           className="rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
         >
@@ -305,6 +528,7 @@ export function SecretInput({
           <button
             type="button"
             title="复制"
+            aria-label="复制"
             onClick={() => {
               navigator.clipboard.writeText(value);
               setCopied(true);
@@ -323,6 +547,7 @@ export function SecretInput({
           <button
             type="button"
             title="清空"
+            aria-label="清空"
             onClick={() => onChange('')}
             className="rounded p-1 text-slate-400 hover:text-red-500"
           >
@@ -338,17 +563,35 @@ export function Switch({
   checked,
   onChange,
   label,
+  ariaLabel,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
+  ariaLabel?: string;
 }) {
+  const field = useFormField();
+  const localLabelId = useId();
+  const bindRowControl = Boolean(field && !field.group && !ariaLabel);
+  const labelledBy = ariaLabel
+    ? undefined
+    : bindRowControl && label
+    ? `${field!.labelId} ${localLabelId}`
+    : label
+    ? localLabelId
+    : bindRowControl
+    ? field!.labelId
+    : undefined;
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button
         type="button"
         role="switch"
+        id={bindRowControl ? field!.controlId : undefined}
         aria-checked={checked}
+        aria-label={ariaLabel}
+        aria-labelledby={labelledBy}
+        aria-describedby={bindRowControl ? field!.hintId : undefined}
         onClick={() => onChange(!checked)}
         className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 ${
           checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'
@@ -360,7 +603,11 @@ export function Switch({
           }`}
         />
       </button>
-      {label && <span className="text-[13px] text-slate-700 dark:text-zinc-300">{label}</span>}
+      {label && (
+        <span id={localLabelId} className="text-[13px] text-slate-700 dark:text-zinc-300">
+          {label}
+        </span>
+      )}
     </label>
   );
 }
@@ -456,9 +703,10 @@ export function PathRulesEditor({
               onChange(next);
             }}
             placeholder={fromPlaceholder}
+            aria-label={`${fromPlaceholder} ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-slate-400 font-mono">→</span>
+          <span className="text-xs text-slate-400 font-mono" aria-hidden="true">→</span>
           <input
             value={r.to_prefix}
             onChange={(e) => {
@@ -467,10 +715,13 @@ export function PathRulesEditor({
               onChange(next);
             }}
             placeholder={toPlaceholder}
+            aria-label={`${toPlaceholder} ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <button
             type="button"
+            aria-label={`删除第 ${idx + 1} 条前缀映射`}
+            title="删除前缀映射"
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
             className={btnDangerCls}
           >
@@ -532,9 +783,10 @@ export function RegexRulesEditor({
               onChange(next);
             }}
             placeholder="正则表达式 (如 ^/pilipili2/(.*)$)"
+            aria-label={`正则表达式 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-slate-400 font-mono">⇒</span>
+          <span className="text-xs text-slate-400 font-mono" aria-hidden="true">⇒</span>
           <input
             value={r.replacement}
             onChange={(e) => {
@@ -543,10 +795,13 @@ export function RegexRulesEditor({
               onChange(next);
             }}
             placeholder="替换值 (如 /gd2/$1)"
+            aria-label={`替换值 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <button
             type="button"
+            aria-label={`删除第 ${idx + 1} 条正则规则`}
+            title="删除正则规则"
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
             className={btnDangerCls}
           >
@@ -570,6 +825,7 @@ export function RegexRulesEditor({
               value={samplePath}
               onChange={(e) => setSamplePath(e.target.value)}
               placeholder="输入测试路径..."
+              aria-label="测试路径"
               className={`${inputCls} font-mono text-xs flex-1`}
             />
             <button type="button" onClick={runPreview} className={btnSecondaryCls}>
@@ -630,16 +886,20 @@ export function HeadersEditor({
             value={k}
             onChange={(e) => updateKey(k, e.target.value, v)}
             placeholder="Header 名称"
+            aria-label={`Header 名称 ${i + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <input
             value={v}
             onChange={(e) => onChange({ ...headers, [k]: e.target.value })}
             placeholder="Header 值"
+            aria-label={`Header 值 ${i + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
           <button
             type="button"
+            aria-label={`删除第 ${i + 1} 条请求头`}
+            title="删除请求头"
             onClick={() => {
               const next = { ...headers };
               delete next[k];
