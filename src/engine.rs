@@ -12,10 +12,10 @@ use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use parking_lot::{Mutex, RwLock};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
@@ -26,6 +26,7 @@ pub struct JobControl {
     paused: AtomicBool,
     notify: tokio::sync::Notify,
     timing: Mutex<(u64, Option<Instant>)>,
+    children: Mutex<Vec<Weak<JobControl>>>,
 }
 
 impl JobControl {
@@ -35,6 +36,20 @@ impl JobControl {
             paused: AtomicBool::new(false),
             notify: tokio::sync::Notify::new(),
             timing: Mutex::new((0, Some(Instant::now()))),
+            children: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Registers a child `JobControl` so that cancelling `self` immediately cancels `child`.
+    /// If `self` is already cancelled, `child` is cancelled immediately with no TOCTOU gap.
+    pub fn link_child(&self, child: &Arc<JobControl>) {
+        {
+            let mut guard = self.children.lock();
+            guard.retain(|w| w.strong_count() > 0);
+            guard.push(Arc::downgrade(child));
+        }
+        if self.is_cancelled() {
+            child.cancel();
         }
     }
 
@@ -65,9 +80,19 @@ impl JobControl {
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        let was_cancelled = self.cancelled.swap(true, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
         self.notify.notify_waiters();
+        if !was_cancelled {
+            let children: Vec<Arc<JobControl>> = {
+                let mut guard = self.children.lock();
+                guard.retain(|w| w.strong_count() > 0);
+                guard.iter().filter_map(|w| w.upgrade()).collect()
+            };
+            for child in children {
+                child.cancel();
+            }
+        }
     }
 
     pub fn elapsed_seconds(&self) -> u64 {
@@ -219,6 +244,8 @@ impl AdaptiveSlotLimiter {
     }
 }
 
+pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -236,6 +263,7 @@ pub struct SyncCoordinator {
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
@@ -260,6 +288,7 @@ impl ActiveJobGuard {
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
+        self.control.cancel();
         {
             let mut state = self.state.lock();
             state.jobs.retain(|j| j.id != self.id);
@@ -267,6 +296,24 @@ impl Drop for ActiveJobGuard {
         }
         self.drain_notify.notify_waiters();
         crate::metrics::dec_active_job(&self.kind);
+    }
+}
+
+async fn lock_mutex_cancellable<'a>(
+    mutex: &'a tokio::sync::Mutex<()>,
+    ctrl: Option<&JobControl>,
+) -> Result<tokio::sync::MutexGuard<'a, ()>> {
+    if let Some(c) = ctrl {
+        if c.is_cancelled() {
+            bail!("任务已取消");
+        }
+        tokio::select! {
+            biased;
+            _ = c.cancelled() => bail!("任务已取消"),
+            guard = mutex.lock() => Ok(guard),
+        }
+    } else {
+        Ok(mutex.lock().await)
     }
 }
 
@@ -593,6 +640,7 @@ impl SyncCoordinator {
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             allowed_local_roots: Vec::new(),
         }
@@ -601,6 +649,16 @@ impl SyncCoordinator {
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.allowed_local_roots = roots;
         self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_workflow_concurrency(mut self, max_concurrent: usize) -> Self {
+        self.workflow_semaphore = Arc::new(Semaphore::new(max_concurrent.max(1)));
+        self
+    }
+
+    pub fn workflow_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.workflow_semaphore)
     }
 
     pub fn with_log_filter_reloader(self, reloader: LogFilterReloader) -> Self {
@@ -661,8 +719,11 @@ impl SyncCoordinator {
         phase: &str,
     ) -> ActiveJobGuard {
         let id = Uuid::new_v4().to_string();
-        let can_pause = matches!(kind, "tree_pull" | "sa_provision");
-        let can_cancel = matches!(kind, "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision");
+        let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
+        let can_cancel = matches!(
+            kind,
+            "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision" | "workflow"
+        );
         let job = ActiveJob {
             id: id.clone(),
             kind: kind.to_string(),
@@ -978,7 +1039,7 @@ impl SyncCoordinator {
     /// without blocking `drive_locks` for real-time webhooks or incremental syncs.
     /// Lock ordering invariant: ALWAYS acquire `drive_maintenance_locks` BEFORE `drive_locks`,
     /// and NEVER nest `drive_maintenance_locks` with `drive_incremental_locks`.
-    fn maintenance_lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn maintenance_lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.drive_maintenance_locks.lock();
         map.entry(drive_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -1169,7 +1230,7 @@ impl SyncCoordinator {
             let _guard = job_guard;
             let jid = _guard.id().to_string();
             if let Err(e) = coord
-                .pull_drive_full_tree_with_job(&did, Some(&jid), continue_calibrate)
+                .pull_drive_full_tree_with_job(&did, Some(&jid), continue_calibrate, None)
                 .await
             {
                 coord.emit_log("ERROR", "TreeSync", format!("拉取目录树失败 ({}): {}", did, e));
@@ -1178,8 +1239,18 @@ impl SyncCoordinator {
         Ok(true)
     }
 
+    #[allow(dead_code)]
     pub async fn pull_drive_full_tree(&self, drive_id: &str) -> Result<DriveRecord> {
-        self.pull_drive_full_tree_with_job(drive_id, None, false).await
+        self.pull_drive_full_tree_with_control(drive_id, None).await
+    }
+
+    pub async fn pull_drive_full_tree_with_control(
+        &self,
+        drive_id: &str,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<DriveRecord> {
+        self.pull_drive_full_tree_with_job(drive_id, None, false, parent_ctrl)
+            .await
     }
 
     async fn pull_drive_full_tree_with_job(
@@ -1187,9 +1258,10 @@ impl SyncCoordinator {
         drive_id: &str,
         existing_job_id: Option<&str>,
         continue_calibrate: bool,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<DriveRecord> {
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
-        let _maint_guard = maint_lock.lock().await;
+        let _maint_guard = lock_mutex_cancellable(&maint_lock, parent_ctrl).await?;
 
         let drive = self
             .db
@@ -1198,17 +1270,21 @@ impl SyncCoordinator {
         let had_prior_token = !drive.start_page_token.trim().is_empty();
 
         let Some(outcome) = self
-            .pull_drive_full_tree_two_phase(
+            .pull_drive_full_tree_two_phase_with_control(
                 drive_id,
                 existing_job_id,
                 continue_calibrate,
                 had_prior_token,
                 true,
+                parent_ctrl,
             )
             .await?
         else {
             return Ok(drive);
         };
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
 
         let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
         let mut reconcile_all_ok = true;
@@ -1373,15 +1449,20 @@ impl SyncCoordinator {
         acc: &GoogleAccount,
         existing_job_id: Option<&str>,
         continue_calibrate: bool,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<Option<(String, Vec<CloudNode>, String, Option<ActiveJobGuard>)>> {
         let owned_job_guard = if existing_job_id.is_none() {
-            Some(self.begin_job(
+            let g = self.begin_job(
                 "tree_pull",
                 &drive.drive_id,
                 &drive.drive_name,
                 "全量拉取目录树",
                 "正在从 Google Drive 拉取节点列表...",
-            ))
+            );
+            if let Some(p) = parent_ctrl {
+                p.link_child(&g.control());
+            }
+            Some(g)
         } else {
             None
         };
@@ -1392,6 +1473,9 @@ impl SyncCoordinator {
         let ctrl = self
             .get_job_control(&job_id)
             .unwrap_or_else(|| Arc::new(JobControl::new()));
+        if let Some(p) = parent_ctrl {
+            p.link_child(&ctrl);
+        }
 
         let prev_total = if drive.total_nodes > 0 {
             Some(drive.total_nodes as usize)
@@ -1802,10 +1886,43 @@ impl SyncCoordinator {
         defer_window_token: bool,
         maintenance_lock_held: bool,
     ) -> Result<Option<TreeRebuildOutcome>> {
+        self.pull_drive_full_tree_two_phase_with_control(
+            drive_id,
+            existing_job_id,
+            continue_calibrate,
+            defer_window_token,
+            maintenance_lock_held,
+            None,
+        )
+        .await
+    }
+
+    async fn pull_drive_full_tree_two_phase_with_control(
+        &self,
+        drive_id: &str,
+        existing_job_id: Option<&str>,
+        continue_calibrate: bool,
+        defer_window_token: bool,
+        maintenance_lock_held: bool,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<Option<TreeRebuildOutcome>> {
         let _maint_guard = if maintenance_lock_held {
             None
         } else {
-            Some(self.maintenance_lock_for_drive(drive_id).lock_owned().await)
+            let maint_lock = self.maintenance_lock_for_drive(drive_id);
+            if let Some(p) = parent_ctrl {
+                if p.is_cancelled() {
+                    bail!("任务已取消");
+                }
+                let g = tokio::select! {
+                    biased;
+                    _ = p.cancelled() => bail!("任务已取消"),
+                    guard = maint_lock.lock_owned() => guard,
+                };
+                Some(g)
+            } else {
+                Some(maint_lock.lock_owned().await)
+            }
         };
 
         let drive = self
@@ -1820,7 +1937,13 @@ impl SyncCoordinator {
         // Phase 1: Pull Google Drive listing pages WITHOUT holding `drive_locks`.
         let t0 = Instant::now();
         let Some((token_before, nodes, job_id, _owned_guard)) = self
-            .fetch_drive_tree_pages_controlled(&drive, &acc, existing_job_id, continue_calibrate)
+            .fetch_drive_tree_pages_controlled(
+                &drive,
+                &acc,
+                existing_job_id,
+                continue_calibrate,
+                parent_ctrl,
+            )
             .await?
         else {
             return Ok(None);
@@ -2310,7 +2433,18 @@ impl SyncCoordinator {
         trigger_source: &str,
         dry_run: bool,
     ) -> Result<Vec<SyncExecutionStats>> {
-        self.run_drive_incremental_sync_with_job(drive_id, trigger_source, dry_run, None)
+        self.run_drive_incremental_sync_with_control(drive_id, trigger_source, dry_run, None)
+            .await
+    }
+
+    pub async fn run_drive_incremental_sync_with_control(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        dry_run: bool,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<Vec<SyncExecutionStats>> {
+        self.run_drive_incremental_sync_with_job(drive_id, trigger_source, dry_run, None, parent_ctrl)
             .await
     }
 
@@ -2324,7 +2458,11 @@ impl SyncCoordinator {
         trigger_source: &str,
         dry_run: bool,
         existing_job_id: Option<&str>,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<Vec<SyncExecutionStats>> {
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         let initial_drive = self
             .db
             .get_drive(drive_id)?
@@ -2374,13 +2512,17 @@ impl SyncCoordinator {
                 "ManualIncremental" | "WorkflowIncremental" | "TaskIncremental"
             );
         let inc_job = if show_inc_job {
-            Some(self.begin_job(
+            let g = self.begin_job(
                 "drive_inc",
                 &initial_drive.drive_id,
                 &initial_drive.drive_name,
                 if dry_run { "增量演练" } else { "增量同步" },
                 "正在拉取云端增量变更...",
-            ))
+            );
+            if let Some(p) = parent_ctrl {
+                p.link_child(&g.control());
+            }
+            Some(g)
         } else {
             None
         };
@@ -2395,12 +2537,12 @@ impl SyncCoordinator {
         // across an Rclone barrier wait never causes a thundering herd of duplicate `[T0 -> T1]`
         // fetches/refreshes, while still keeping `drive_locks` free for other drive operations.
         let inc_lock = self.incremental_lock_for_drive(drive_id);
-        let mut inc_guard = Some(inc_lock.lock().await);
+        let mut inc_guard = Some(lock_mutex_cancellable(&inc_lock, parent_ctrl).await?);
         let lock = self.lock_for_drive(drive_id);
 
         const MAX_CAS_ATTEMPTS: usize = 3;
         for _attempt in 0..MAX_CAS_ATTEMPTS {
-            let mut drive_guard = Some(lock.lock().await);
+            let mut drive_guard = Some(lock_mutex_cancellable(&lock, parent_ctrl).await?);
 
             let drive = self
                 .db
@@ -2482,17 +2624,21 @@ impl SyncCoordinator {
                     drop(drive_guard.take());
                     drop(inc_guard.take());
                     let _ = self
-                        .pull_drive_full_tree_two_phase(
+                        .pull_drive_full_tree_two_phase_with_control(
                             drive_id,
                             inc_job_id.as_deref(),
                             false,
                             false,
                             false,
+                            parent_ctrl,
                         )
                         .await?
                         .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
                     let mut reconciled = Vec::new();
                     for t in &tasks {
+                        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                            bail!("任务已取消");
+                        }
                         if let Some(ref jid) = inc_job_id {
                             self.update_job_progress(
                                 jid,
@@ -2501,6 +2647,9 @@ impl SyncCoordinator {
                                 None,
                             );
                         }
+                        let task_existing_job = inc_job_id
+                            .as_ref()
+                            .and_then(|jid| self.get_job_control(jid).map(|c| (jid.clone(), c)));
                         match Box::pin(self.run_task_full_sync_core(
                             &t.id,
                             SyncTriggerMode::FullTree,
@@ -2509,7 +2658,7 @@ impl SyncCoordinator {
                             DuplicateStrmPolicy::Skip,
                             Some("TreeRebuildReconcile"),
                             true,
-                            None,
+                            task_existing_job,
                         ))
                         .await
                         {
@@ -3647,6 +3796,7 @@ impl SyncCoordinator {
                 });
             }
 
+            let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
             for (sp, o_rel, m_strm_root, cloud_fp) in &pending_strm_deletes {
                 if covered_folders.iter().any(|cf| sp.starts_with(cf)) {
                     continue;
@@ -3666,16 +3816,22 @@ impl SyncCoordinator {
                         file_size: 0,
                     });
                     if task.enable_paired_orphan_gc {
-                        if let Ok(gc_paths) = gc_after_strm_deleted(
-                            m_strm_root,
-                            sp,
-                            task.protect_subtitles_on_delete,
-                            task.clean_empty_folders,
-                            dry_run,
-                        ) {
-                            stats.meta_deleted_or_gc += gc_paths.len();
-                        }
+                        gc_batches_by_root
+                            .entry(m_strm_root.clone())
+                            .or_default()
+                            .push(sp.clone());
                     }
+                }
+            }
+            for (m_strm_root, batch_paths) in gc_batches_by_root {
+                if let Ok(gc_paths) = gc_after_strms_deleted_batch(
+                    &m_strm_root,
+                    &batch_paths,
+                    task.protect_subtitles_on_delete,
+                    task.clean_empty_folders,
+                    dry_run,
+                ) {
+                    stats.meta_deleted_or_gc += gc_paths.len();
                 }
             }
         }
@@ -3871,6 +4027,29 @@ impl SyncCoordinator {
         dry_run: bool,
         duplicate_policy: DuplicateStrmPolicy,
     ) -> Result<SyncExecutionStats> {
+        self.run_task_full_sync_with_policy_and_control(
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            None,
+        )
+        .await
+    }
+
+    pub async fn run_task_full_sync_with_policy_and_control(
+        &self,
+        task_id: &str,
+        mode: SyncTriggerMode,
+        refresh_cloud_tree_first: bool,
+        dry_run: bool,
+        duplicate_policy: DuplicateStrmPolicy,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<SyncExecutionStats> {
+        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         let task_meta = self
             .db
             .get_task(task_id)?
@@ -3896,7 +4075,11 @@ impl SyncCoordinator {
             friendly_action,
             initial_phase,
         );
-        let job_ctx = (task_job.id().to_string(), task_job.control());
+        let ctrl = task_job.control();
+        if let Some(p) = parent_ctrl {
+            p.link_child(&ctrl);
+        }
+        let job_ctx = (task_job.id().to_string(), ctrl);
 
         self.run_task_full_sync_core(
             task_id,
@@ -4072,6 +4255,7 @@ impl SyncCoordinator {
                             "PreTreeSyncCatchup",
                             false,
                             Some(&task_job_id),
+                            Some(&task_ctrl),
                         )
                         .await
                     {
@@ -4178,7 +4362,7 @@ impl SyncCoordinator {
 
         let (stats, pending_downstream) = if !task.drive_id.is_empty() {
             let lock = self.lock_for_drive(&task.drive_id);
-            let _guard = lock.lock().await;
+            let _guard = lock_mutex_cancellable(&lock, Some(&task_ctrl)).await?;
             self.run_task_full_sync_body_locked(
                 task,
                 cfg,
@@ -5182,6 +5366,7 @@ impl SyncCoordinator {
                 body: batch.reason.clone(),
             });
         } else {
+            let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
             for (sp, m_strm_root) in &stale_strms {
                 if !dry_run {
                     let _ = std::fs::remove_file(sp);
@@ -5201,15 +5386,21 @@ impl SyncCoordinator {
                     file_size: 0,
                 });
                 if task.enable_paired_orphan_gc {
-                    if let Ok(gc_list) = gc_after_strm_deleted(
-                        m_strm_root,
-                        sp,
-                        task.protect_subtitles_on_delete,
-                        task.clean_empty_folders,
-                        dry_run,
-                    ) {
-                        stats.meta_deleted_or_gc += gc_list.len();
-                    }
+                    gc_batches_by_root
+                        .entry(m_strm_root.clone())
+                        .or_default()
+                        .push(sp.clone());
+                }
+            }
+            for (m_strm_root, batch_paths) in gc_batches_by_root {
+                if let Ok(gc_list) = gc_after_strms_deleted_batch(
+                    &m_strm_root,
+                    &batch_paths,
+                    task.protect_subtitles_on_delete,
+                    task.clean_empty_folders,
+                    dry_run,
+                ) {
+                    stats.meta_deleted_or_gc += gc_list.len();
                 }
             }
         }
@@ -5942,18 +6133,20 @@ impl SyncCoordinator {
                 }
             }
         }
+        let mut deleted_strms: Vec<PathBuf> = Vec::new();
         for sp_s in &batch.delete_strm_paths {
             let sp = PathBuf::from(sp_s);
             if sp.exists() {
                 let _ = std::fs::remove_file(&sp);
                 stats.strm_deleted += 1;
-                if !strm_root.as_os_str().is_empty() {
-                    if let Ok(gc) =
-                        gc_after_strm_deleted(&strm_root, &sp, protect_subs, true, false)
-                    {
-                        stats.meta_deleted_or_gc += gc.len();
-                    }
-                }
+                deleted_strms.push(sp);
+            }
+        }
+        if !strm_root.as_os_str().is_empty() && !deleted_strms.is_empty() {
+            if let Ok(gc) =
+                gc_after_strms_deleted_batch(&strm_root, &deleted_strms, protect_subs, true, false)
+            {
+                stats.meta_deleted_or_gc += gc.len();
             }
         }
         drop(drive_guard);
@@ -6201,6 +6394,125 @@ impl SyncCoordinator {
         (path, depth)
     }
 
+    fn resolve_path_cached(
+        nodes: &HashMap<String, CloudNode>,
+        cache: &mut HashMap<String, (String, usize)>,
+        start_id: &str,
+    ) -> (String, usize) {
+        if let Some(hit) = cache.get(start_id) {
+            return hit.clone();
+        }
+        let mut chain: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut cur = start_id;
+        let mut base: Option<(String, usize)> = None;
+        let mut hit_cycle_or_limit = false;
+        let mut reached_end = false;
+
+        for _ in 0..64 {
+            if cur.is_empty() {
+                reached_end = true;
+                break;
+            }
+            if !seen.insert(cur) {
+                hit_cycle_or_limit = true;
+                break;
+            }
+            if let Some(cached) = cache.get(cur) {
+                base = Some(cached.clone());
+                reached_end = true;
+                break;
+            }
+            if let Some(node) = nodes.get(cur) {
+                chain.push(cur);
+                if node.parent_id.is_empty() || node.id == node.parent_id {
+                    reached_end = true;
+                    break;
+                }
+                cur = node.parent_id.as_str();
+            } else {
+                reached_end = true;
+                break;
+            }
+        }
+
+        if !reached_end && !cur.is_empty() && nodes.contains_key(cur) {
+            hit_cycle_or_limit = true;
+        }
+
+        if hit_cycle_or_limit || base.as_ref().map_or(0, |b| b.1) + chain.len() > 64 {
+            return Self::resolve_path_in_map(nodes, start_id);
+        }
+
+        let (mut cur_path, mut cur_depth) = match base {
+            Some((p, d)) if d > 0 => (p, d),
+            _ => (String::new(), 0usize),
+        };
+
+        for &nid in chain.iter().rev() {
+            let node = &nodes[nid];
+            if !node.name.is_empty() {
+                let seg = Database::sanitize_drive_segment(&node.name);
+                if cur_depth == 0 {
+                    cur_path = format!("/{}", seg);
+                } else {
+                    cur_path = format!("{}/{}", cur_path, seg);
+                }
+                cur_depth += 1;
+            }
+            let entry = if cur_depth == 0 {
+                (format!("/_unresolved/{}", nid), 0)
+            } else {
+                (cur_path.clone(), cur_depth)
+            };
+            cache.insert(nid.to_string(), entry);
+        }
+
+        if let Some(hit) = cache.get(start_id) {
+            hit.clone()
+        } else {
+            let res = (format!("/_unresolved/{}", start_id), 0);
+            cache.insert(start_id.to_string(), res.clone());
+            res
+        }
+    }
+
+    fn resolve_node_path_with_dir_cache(
+        nodes: &HashMap<String, CloudNode>,
+        dir_cache: &mut HashMap<String, (String, usize)>,
+        node: &CloudNode,
+    ) -> (String, usize) {
+        if node.is_dir {
+            return Self::resolve_path_cached(nodes, dir_cache, &node.id);
+        }
+        if node.parent_id.is_empty() || node.id == node.parent_id {
+            if node.name.is_empty() {
+                return (format!("/_unresolved/{}", node.id), 0);
+            }
+            return (
+                format!("/{}", Database::sanitize_drive_segment(&node.name)),
+                1,
+            );
+        }
+        let (ppath, pdepth) = Self::resolve_path_cached(nodes, dir_cache, &node.parent_id);
+        if pdepth >= 64 {
+            return Self::resolve_path_in_map(nodes, &node.id);
+        }
+        if node.name.is_empty() {
+            return if pdepth == 0 {
+                (format!("/_unresolved/{}", node.id), 0)
+            } else {
+                (ppath, pdepth)
+            };
+        }
+        let seg = Database::sanitize_drive_segment(&node.name);
+        if pdepth == 0 {
+            (format!("/{}", seg), 1)
+        } else {
+            (format!("{}/{}", ppath, seg), pdepth + 1)
+        }
+    }
+
     fn is_video_filename_for_dedupe(name: &str) -> bool {
         let ext = file_ext_lower(name);
         matches!(
@@ -6303,7 +6615,7 @@ impl SyncCoordinator {
             let jid = _guard.id().to_string();
             let ctrl = _guard.control();
             if let Err(e) = coord
-                .reconcile_drive_duplicates_with_job(&did, &opts, Some((jid, ctrl)))
+                .reconcile_drive_duplicates_with_job(&did, &opts, Some((jid, ctrl)), None)
                 .await
             {
                 coord.emit_log(
@@ -6321,7 +6633,17 @@ impl SyncCoordinator {
         drive_id: &str,
         opts: &DriveDedupeOptions,
     ) -> Result<DriveDedupeReport> {
-        self.reconcile_drive_duplicates_with_job(drive_id, opts, None)
+        self.reconcile_drive_duplicates_with_control(drive_id, opts, None)
+            .await
+    }
+
+    pub async fn reconcile_drive_duplicates_with_control(
+        &self,
+        drive_id: &str,
+        opts: &DriveDedupeOptions,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<DriveDedupeReport> {
+        self.reconcile_drive_duplicates_with_job(drive_id, opts, None, parent_ctrl)
             .await
     }
 
@@ -6330,9 +6652,10 @@ impl SyncCoordinator {
         drive_id: &str,
         opts: &DriveDedupeOptions,
         existing_job: Option<(String, Arc<JobControl>)>,
+        parent_ctrl: Option<&JobControl>,
     ) -> Result<DriveDedupeReport> {
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
-        let _maint_guard = maint_lock.lock().await;
+        let _maint_guard = lock_mutex_cancellable(&maint_lock, parent_ctrl).await?;
 
         let drive = self
             .db
@@ -6373,6 +6696,9 @@ impl SyncCoordinator {
 
         let (_owned_dedupe_job, dedupe_job_id, dedupe_ctrl) = if let Some((jid, ctrl)) = existing_job
         {
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
             (None, Some(jid), Some(ctrl))
         } else if !opts.dry_run {
             let init_phase = format!(
@@ -6389,7 +6715,14 @@ impl SyncCoordinator {
             );
             let jid = g.id().to_string();
             let ctrl = g.control();
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
             (Some(g), Some(jid), Some(ctrl))
+        } else if let Some(p) = parent_ctrl {
+            let ctrl = Arc::new(JobControl::new());
+            p.link_child(&ctrl);
+            (None, None, Some(ctrl))
         } else {
             (None, None, None)
         };
@@ -6398,7 +6731,7 @@ impl SyncCoordinator {
         // then immediately drop `drive_locks` before running cloud dedupe mutations.
         let nodes_vec = {
             let lock = self.lock_for_drive(drive_id);
-            let _guard = lock.lock().await;
+            let _guard = lock_mutex_cancellable(&lock, dedupe_ctrl.as_deref()).await?;
             self.db.list_all_drive_nodes(drive_id)?
         };
         let (mut report, rclone_hints) = self
@@ -6533,6 +6866,7 @@ impl SyncCoordinator {
                             "DedupeCatchup",
                             false,
                             dedupe_job_id.as_deref(),
+                            dedupe_ctrl.as_deref(),
                         )
                         .await
                     {
@@ -6602,6 +6936,19 @@ impl SyncCoordinator {
             .map(|n| (n.id.clone(), n))
             .collect();
 
+        // Ephemeral in-memory adjacency index (parent_id -> child IDs) and cached directory paths
+        let mut children_by_parent: HashMap<String, HashSet<String>> = HashMap::new();
+        for n in nodes_map.values() {
+            if n.id == drive.drive_id {
+                continue;
+            }
+            children_by_parent
+                .entry(n.parent_id.clone())
+                .or_default()
+                .insert(n.id.clone());
+        }
+        let mut path_cache: HashMap<String, (String, usize)> = HashMap::new();
+
         let drive_root_path = format!("/{}", drive.drive_name.trim_matches('/'));
         let scope_prefix = if opts.path_prefix.trim().is_empty() || opts.path_prefix.trim() == "/" {
             drive_root_path.clone()
@@ -6641,7 +6988,49 @@ impl SyncCoordinator {
         // Step 1: Top-Down Iterative Recursive Duplicate Directory Merge
         // ------------------------------------------------------------------
         if opts.merge_duplicate_dirs {
-            for _pass in 0..20_000usize {
+            let mut dir_groups: HashMap<(String, String), HashSet<String>> = HashMap::new();
+            for n in nodes_map.values() {
+                if n.id == drive.drive_id || !n.is_dir || failed_dirs.contains(&n.id) {
+                    continue;
+                }
+                dir_groups
+                    .entry((n.parent_id.clone(), n.name.clone()))
+                    .or_default()
+                    .insert(n.id.clone());
+            }
+
+            // Depth-ordered worklist keyed by (pdepth, ppath, name, pid)
+            let mut worklist: BTreeSet<(usize, String, String, String)> = BTreeSet::new();
+            for ((pid, name), ids) in &dir_groups {
+                if ids.len() <= 1 {
+                    continue;
+                }
+                let (ppath, pdepth) = Self::resolve_path_cached(&nodes_map, &mut path_cache, pid);
+                let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
+                if !in_scope(&group_path) {
+                    continue;
+                }
+                worklist.insert((pdepth, ppath, name.clone(), pid.clone()));
+            }
+
+            let mut passes = 0usize;
+            while passes < 20_000 {
+                let Some((_depth, ppath, name, pid)) = worklist.pop_first() else {
+                    break;
+                };
+                let mut ids: Vec<String> = match dir_groups.get(&(pid.clone(), name.clone())) {
+                    Some(set) if set.len() > 1 => set
+                        .iter()
+                        .filter(|id| !failed_dirs.contains(*id) && nodes_map.contains_key(*id))
+                        .cloned()
+                        .collect(),
+                    _ => continue,
+                };
+                if ids.len() <= 1 {
+                    continue;
+                }
+                passes += 1;
+
                 if is_cancelled() {
                     break;
                 }
@@ -6650,48 +7039,11 @@ impl SyncCoordinator {
                         break;
                     }
                 }
-                let mut dir_groups: HashMap<(String, String), Vec<String>> = HashMap::new();
-                let mut child_counts: HashMap<String, usize> = HashMap::new();
-                for n in nodes_map.values() {
-                    if n.id == drive.drive_id {
-                        continue;
-                    }
-                    *child_counts.entry(n.parent_id.clone()).or_insert(0) += 1;
-                    if n.is_dir && !failed_dirs.contains(&n.id) {
-                        dir_groups
-                            .entry((n.parent_id.clone(), n.name.clone()))
-                            .or_default()
-                            .push(n.id.clone());
-                    }
-                }
 
-                // Find all duplicate directory groups in scope, pick the shallowest one first
-                let mut candidates: Vec<(usize, String, String, String, Vec<String>)> = Vec::new();
-                for ((pid, name), ids) in dir_groups {
-                    if ids.len() <= 1 {
-                        continue;
-                    }
-                    let (ppath, pdepth) = Self::resolve_path_in_map(&nodes_map, &pid);
-                    let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
-                    if !in_scope(&group_path) {
-                        continue;
-                    }
-                    candidates.push((pdepth, ppath, name, pid, ids));
-                }
-                if candidates.is_empty() {
-                    break;
-                }
-                candidates.sort_by(|a, b| {
-                    a.0.cmp(&b.0)
-                        .then_with(|| a.1.cmp(&b.1))
-                        .then_with(|| a.2.cmp(&b.2))
-                });
-
-                let (_depth, ppath, name, _pid, mut ids) = candidates.remove(0);
                 let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
                 ids.sort_by(|a, b| {
-                    let ca = child_counts.get(a).copied().unwrap_or(0);
-                    let cb = child_counts.get(b).copied().unwrap_or(0);
+                    let ca = children_by_parent.get(a).map_or(0, HashSet::len);
+                    let cb = children_by_parent.get(b).map_or(0, HashSet::len);
                     let ma = nodes_map.get(a).map(|n| n.modified_time).unwrap_or(0);
                     let mb = nodes_map.get(b).map(|n| n.modified_time).unwrap_or(0);
                     cb.cmp(&ca).then_with(|| mb.cmp(&ma)).then_with(|| a.cmp(b))
@@ -6702,11 +7054,14 @@ impl SyncCoordinator {
                 let mut merged_any_secondary = false;
 
                 for sec_id in secondary_ids {
-                    let sec_children: Vec<CloudNode> = nodes_map
-                        .values()
-                        .filter(|n| n.parent_id == sec_id)
-                        .cloned()
-                        .collect();
+                    let sec_children: Vec<CloudNode> = children_by_parent
+                        .get(&sec_id)
+                        .map(|cids| {
+                            cids.iter()
+                                .filter_map(|cid| nodes_map.get(cid).cloned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
 
                     let mut all_moved_ok = true;
                     if opts.dry_run {
@@ -6714,6 +7069,42 @@ impl SyncCoordinator {
                             let child_path = format!("{}/{}", group_path, child.name);
                             if let Some(entry) = nodes_map.get_mut(&child.id) {
                                 entry.parent_id = primary_id.clone();
+                            }
+                            if let Some(sec_set) = children_by_parent.get_mut(&sec_id) {
+                                sec_set.remove(&child.id);
+                            }
+                            children_by_parent
+                                .entry(primary_id.clone())
+                                .or_default()
+                                .insert(child.id.clone());
+                            if child.is_dir && !failed_dirs.contains(&child.id) {
+                                let old_key = (sec_id.clone(), child.name.clone());
+                                if let Some(old_group) = dir_groups.get_mut(&old_key) {
+                                    old_group.remove(&child.id);
+                                    if old_group.is_empty() {
+                                        dir_groups.remove(&old_key);
+                                    }
+                                }
+                                let new_key = (primary_id.clone(), child.name.clone());
+                                let new_group = dir_groups.entry(new_key).or_default();
+                                new_group.insert(child.id.clone());
+                                if new_group.len() > 1 {
+                                    let (prim_path, prim_depth) = Self::resolve_path_cached(
+                                        &nodes_map,
+                                        &mut path_cache,
+                                        &primary_id,
+                                    );
+                                    let sub_group_path =
+                                        format!("{}/{}", prim_path.trim_end_matches('/'), child.name);
+                                    if in_scope(&sub_group_path) {
+                                        worklist.insert((
+                                            prim_depth,
+                                            prim_path,
+                                            child.name.clone(),
+                                            primary_id.clone(),
+                                        ));
+                                    }
+                                }
                             }
                             report.children_moved += 1;
                             push_action(
@@ -6743,9 +7134,11 @@ impl SyncCoordinator {
                             let s_id = sec_id.clone();
                             let p_id = primary_id.clone();
                             let gp = group_path.clone();
+                            let child_is_dir = child.is_dir;
+                            let child_name = child.name.clone();
                             handles.push(tokio::spawn(async move {
                                 let _permit = permit;
-                                let child_path = format!("{}/{}", gp, child.name);
+                                let child_path = format!("{}/{}", gp, child_name);
                                 let res = hub
                                     .move_file_parent_pooled(
                                         &w_accts,
@@ -6758,15 +7151,55 @@ impl SyncCoordinator {
                                         &p_id,
                                     )
                                     .await;
-                                (child.id, child_path, res)
+                                (child.id, child_name, child_is_dir, child_path, res)
                             }));
                         }
                         for h in handles {
-                            if let Ok((cid, child_path, res)) = h.await {
+                            if let Ok((cid, child_name, child_is_dir, child_path, res)) = h.await {
                                 match res {
                                     Ok(()) => {
                                         if let Some(entry) = nodes_map.get_mut(&cid) {
                                             entry.parent_id = primary_id.clone();
+                                        }
+                                        if let Some(sec_set) = children_by_parent.get_mut(&sec_id) {
+                                            sec_set.remove(&cid);
+                                        }
+                                        children_by_parent
+                                            .entry(primary_id.clone())
+                                            .or_default()
+                                            .insert(cid.clone());
+                                        if child_is_dir && !failed_dirs.contains(&cid) {
+                                            let old_key = (sec_id.clone(), child_name.clone());
+                                            if let Some(old_group) = dir_groups.get_mut(&old_key) {
+                                                old_group.remove(&cid);
+                                                if old_group.is_empty() {
+                                                    dir_groups.remove(&old_key);
+                                                }
+                                            }
+                                            let new_key = (primary_id.clone(), child_name.clone());
+                                            let new_group = dir_groups.entry(new_key).or_default();
+                                            new_group.insert(cid.clone());
+                                            if new_group.len() > 1 {
+                                                let (prim_path, prim_depth) =
+                                                    Self::resolve_path_cached(
+                                                        &nodes_map,
+                                                        &mut path_cache,
+                                                        &primary_id,
+                                                    );
+                                                let sub_group_path = format!(
+                                                    "{}/{}",
+                                                    prim_path.trim_end_matches('/'),
+                                                    child_name
+                                                );
+                                                if in_scope(&sub_group_path) {
+                                                    worklist.insert((
+                                                        prim_depth,
+                                                        prim_path,
+                                                        child_name,
+                                                        primary_id.clone(),
+                                                    ));
+                                                }
+                                            }
                                         }
                                         report.children_moved += 1;
                                         push_action(
@@ -6790,7 +7223,10 @@ impl SyncCoordinator {
                     }
 
                     if !all_moved_ok {
-                        failed_dirs.insert(sec_id);
+                        failed_dirs.insert(sec_id.clone());
+                        if let Some(g) = dir_groups.get_mut(&(pid.clone(), name.clone())) {
+                            g.remove(&sec_id);
+                        }
                         continue;
                     }
 
@@ -6811,6 +7247,9 @@ impl SyncCoordinator {
                         {
                             Ok(true) => {
                                 failed_dirs.insert(sec_id.clone());
+                                if let Some(g) = dir_groups.get_mut(&(pid.clone(), name.clone())) {
+                                    g.remove(&sec_id);
+                                }
                                 report.errors.push(format!(
                                     "跳过回收重复目录 '{}' ({})：云端实查仍有未同步子项，请先增量同步后再重试",
                                     group_path, sec_id
@@ -6820,6 +7259,9 @@ impl SyncCoordinator {
                             Ok(false) => {}
                             Err(e) => {
                                 failed_dirs.insert(sec_id.clone());
+                                if let Some(g) = dir_groups.get_mut(&(pid.clone(), name.clone())) {
+                                    g.remove(&sec_id);
+                                }
                                 report.errors.push(format!(
                                     "校验重复目录 '{}' ({}) 云端内容失败: {}",
                                     group_path, sec_id, e
@@ -6841,6 +7283,9 @@ impl SyncCoordinator {
                             .await
                         {
                             failed_dirs.insert(sec_id.clone());
+                            if let Some(g) = dir_groups.get_mut(&(pid.clone(), name.clone())) {
+                                g.remove(&sec_id);
+                            }
                             report.errors.push(format!(
                                 "回收已搬空的重复目录 '{}' ({}) 失败: {}",
                                 group_path, sec_id, e
@@ -6850,6 +7295,14 @@ impl SyncCoordinator {
                     }
 
                     nodes_map.remove(&sec_id);
+                    path_cache.remove(&sec_id);
+                    children_by_parent.remove(&sec_id);
+                    if let Some(parent_children) = children_by_parent.get_mut(&pid) {
+                        parent_children.remove(&sec_id);
+                    }
+                    if let Some(g) = dir_groups.get_mut(&(pid.clone(), name.clone())) {
+                        g.remove(&sec_id);
+                    }
                     report.duplicate_dirs_trashed += 1;
                     merged_any_secondary = true;
                     push_action(
@@ -6927,7 +7380,7 @@ impl SyncCoordinator {
             if list.len() <= 1 {
                 continue;
             }
-            let (ppath, _) = Self::resolve_path_in_map(&nodes_map, &pid);
+            let (ppath, _) = Self::resolve_path_cached(&nodes_map, &mut path_cache, &pid);
             let fpath = format!("{}/{}", ppath.trim_end_matches('/'), name);
             if !in_scope(&fpath) {
                 continue;
@@ -7139,11 +7592,16 @@ impl SyncCoordinator {
                         let existing_sibling_names = sibling_names_cache
                             .entry(pid.clone())
                             .or_insert_with(|| {
-                                nodes_map
-                                    .values()
-                                    .filter(|n| n.parent_id == pid)
-                                    .map(|n| n.name.clone())
-                                    .collect()
+                                children_by_parent
+                                    .get(&pid)
+                                    .map(|cids| {
+                                        cids.iter()
+                                            .filter_map(|cid| {
+                                                nodes_map.get(cid).map(|n| n.name.clone())
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default()
                             });
                         for dup in &normal_files[1..] {
                             let new_name =
@@ -7200,7 +7658,8 @@ impl SyncCoordinator {
                 {
                     continue;
                 }
-                let (fpath, _) = Self::resolve_path_in_map(&nodes_map, &n.id);
+                let (fpath, _) =
+                    Self::resolve_node_path_with_dir_cache(&nodes_map, &mut path_cache, n);
                 if !in_scope(&fpath) {
                     continue;
                 }
@@ -7239,7 +7698,14 @@ impl SyncCoordinator {
                             counter,
                             ..
                         } => {
-                            nodes_map.remove(&node_id);
+                            if let Some(removed_node) = nodes_map.remove(&node_id) {
+                                if let Some(siblings) =
+                                    children_by_parent.get_mut(&removed_node.parent_id)
+                                {
+                                    siblings.remove(&node_id);
+                                }
+                            }
+                            path_cache.remove(&node_id);
                             match counter {
                                 FileOpCounter::ZeroByte => report.zero_byte_files_trashed += 1,
                                 FileOpCounter::Identical => report.identical_files_trashed += 1,
@@ -7262,6 +7728,7 @@ impl SyncCoordinator {
                             if let Some(entry) = nodes_map.get_mut(&node_id) {
                                 entry.name = new_name;
                             }
+                            path_cache.remove(&node_id);
                             report.mismatch_files_renamed += 1;
                             rclone_hints.push(RcloneRefreshHint {
                                 path: ppath,
@@ -7375,7 +7842,14 @@ impl SyncCoordinator {
                                 counter,
                             } => match res {
                                 Ok(()) => {
-                                    nodes_map.remove(&node_id);
+                                    if let Some(removed_node) = nodes_map.remove(&node_id) {
+                                        if let Some(siblings) =
+                                            children_by_parent.get_mut(&removed_node.parent_id)
+                                        {
+                                            siblings.remove(&node_id);
+                                        }
+                                    }
+                                    path_cache.remove(&node_id);
                                     match counter {
                                         FileOpCounter::ZeroByte => {
                                             report.zero_byte_files_trashed += 1;
@@ -7412,6 +7886,7 @@ impl SyncCoordinator {
                                     if let Some(entry) = nodes_map.get_mut(&node_id) {
                                         entry.name = new_name;
                                     }
+                                    path_cache.remove(&node_id);
                                     report.mismatch_files_renamed += 1;
                                     rclone_hints.push(RcloneRefreshHint {
                                         path: ppath,
@@ -7443,47 +7918,66 @@ impl SyncCoordinator {
         // Step 4: Bottom-Up Empty Directory Cleanup (live cloud check via read pool, trash via write pool)
         // ------------------------------------------------------------------
         if opts.clean_empty_dirs {
+            // Seed bottom-up depth queue from zero-child directories strictly under scope
+            let mut empty_by_depth: BTreeMap<usize, BTreeSet<(String, String)>> = BTreeMap::new();
+            for n in nodes_map.values() {
+                if !n.is_dir
+                    || n.id == drive.drive_id
+                    || failed_dirs.contains(&n.id)
+                    || children_by_parent.get(&n.id).map_or(0, HashSet::len) > 0
+                {
+                    continue;
+                }
+                let (dpath, depth) = Self::resolve_path_cached(&nodes_map, &mut path_cache, &n.id);
+                if !strictly_under_scope(&dpath) {
+                    continue;
+                }
+                empty_by_depth
+                    .entry(depth)
+                    .or_default()
+                    .insert((dpath, n.id.clone()));
+            }
+
             for _pass in 0..20_000usize {
                 if is_cancelled() {
                     break;
                 }
-                let mut has_child: HashSet<String> = HashSet::new();
-                for n in nodes_map.values() {
-                    if n.id != drive.drive_id {
-                        has_child.insert(n.parent_id.clone());
-                    }
-                }
-
-                let mut empty_candidates: Vec<(usize, String, String, String)> = Vec::new();
-                for n in nodes_map.values() {
-                    if !n.is_dir
-                        || n.id == drive.drive_id
-                        || failed_dirs.contains(&n.id)
-                        || has_child.contains(&n.id)
-                    {
-                        continue;
-                    }
-                    let (dpath, depth) = Self::resolve_path_in_map(&nodes_map, &n.id);
-                    if !strictly_under_scope(&dpath) {
-                        continue;
-                    }
-                    let (ppath, _) = Self::resolve_path_in_map(&nodes_map, &n.parent_id);
-                    empty_candidates.push((depth, dpath, ppath, n.id.clone()));
-                }
-                if empty_candidates.is_empty() {
+                let Some((_max_depth, layer_set)) = empty_by_depth.pop_last() else {
                     break;
-                }
-                empty_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-                let max_depth = empty_candidates[0].0;
-                let layer: Vec<(usize, String, String, String)> = empty_candidates
-                    .into_iter()
-                    .take_while(|x| x.0 == max_depth)
-                    .collect();
+                };
+                let layer: Vec<(String, String)> = layer_set.into_iter().collect();
 
                 let mut progressed = false;
                 if opts.dry_run {
-                    for (_depth, dpath, _ppath, did) in layer {
-                        nodes_map.remove(&did);
+                    for (dpath, did) in layer {
+                        if let Some(removed_node) = nodes_map.remove(&did) {
+                            path_cache.remove(&did);
+                            children_by_parent.remove(&did);
+                            let pid = removed_node.parent_id;
+                            if let Some(parent_children) = children_by_parent.get_mut(&pid) {
+                                parent_children.remove(&did);
+                            }
+                            if children_by_parent.get(&pid).map_or(0, HashSet::len) == 0 {
+                                if let Some(parent_node) = nodes_map.get(&pid) {
+                                    if parent_node.is_dir
+                                        && parent_node.id != drive.drive_id
+                                        && !failed_dirs.contains(&parent_node.id)
+                                    {
+                                        let (ppath, pdepth) = Self::resolve_path_cached(
+                                            &nodes_map,
+                                            &mut path_cache,
+                                            &pid,
+                                        );
+                                        if strictly_under_scope(&ppath) {
+                                            empty_by_depth
+                                                .entry(pdepth)
+                                                .or_default()
+                                                .insert((ppath, pid));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         report.empty_dirs_trashed += 1;
                         progressed = true;
                         rclone_hints.push(RcloneRefreshHint {
@@ -7502,7 +7996,7 @@ impl SyncCoordinator {
                 } else {
                     let sem = Arc::new(Semaphore::new(eff_conc.min(layer.len())));
                     let mut handles = Vec::with_capacity(layer.len());
-                    for (_depth, dpath, _ppath, did) in layer {
+                    for (dpath, did) in layer {
                         let permit = sem.clone().acquire_owned().await?;
                         if let Some(ctrl) = control {
                             if ctrl.wait_if_paused_or_cancelled().await {
@@ -7554,7 +8048,37 @@ impl SyncCoordinator {
                         if let Ok((did, dpath, res)) = h.await {
                             match res {
                                 Ok(()) => {
-                                    nodes_map.remove(&did);
+                                    if let Some(removed_node) = nodes_map.remove(&did) {
+                                        path_cache.remove(&did);
+                                        children_by_parent.remove(&did);
+                                        let pid = removed_node.parent_id;
+                                        if let Some(parent_children) =
+                                            children_by_parent.get_mut(&pid)
+                                        {
+                                            parent_children.remove(&did);
+                                        }
+                                        if children_by_parent.get(&pid).map_or(0, HashSet::len) == 0
+                                        {
+                                            if let Some(parent_node) = nodes_map.get(&pid) {
+                                                if parent_node.is_dir
+                                                    && parent_node.id != drive.drive_id
+                                                    && !failed_dirs.contains(&parent_node.id)
+                                                {
+                                                    let (ppath, pdepth) = Self::resolve_path_cached(
+                                                        &nodes_map,
+                                                        &mut path_cache,
+                                                        &pid,
+                                                    );
+                                                    if strictly_under_scope(&ppath) {
+                                                        empty_by_depth
+                                                            .entry(pdepth)
+                                                            .or_default()
+                                                            .insert((ppath, pid));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     report.empty_dirs_trashed += 1;
                                     progressed = true;
                                     rclone_hints.push(RcloneRefreshHint {
@@ -7603,7 +8127,8 @@ impl SyncCoordinator {
             if n.id == drive.drive_id {
                 continue;
             }
-            let (npath, _) = Self::resolve_path_in_map(&nodes_map, &n.id);
+            let (npath, _) =
+                Self::resolve_node_path_with_dir_cache(&nodes_map, &mut path_cache, n);
             if !in_scope(&npath) {
                 continue;
             }
@@ -8287,6 +8812,520 @@ mod tests {
         assert_eq!(rep_skip.mismatch_files_trashed, 0);
         assert_eq!(rep_skip.mismatch_groups_skipped, 1);
         assert_eq!(rep_skip.remaining_duplicate_groups, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_dedupe_order_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let drive = DriveRecord {
+            drive_id: "drv_ord".into(),
+            account_id: "acc".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "OrderDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let mk_dir = |id: &str, pid: &str, name: &str, mt: i64| CloudNode {
+            id: id.into(),
+            drive_id: "drv_ord".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: mt,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let mk_file = |id: &str, pid: &str, name: &str| CloudNode {
+            id: id.into(),
+            drive_id: "drv_ord".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: "abc".into(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        let nodes = vec![
+            mk_dir("drv_ord", "", "OrderDrive", 0),
+            // Tie-break 1: child_count wins (g1_b has 2 children vs g1_a has 1 child even though g1_a is newer)
+            mk_dir("g1_a", "drv_ord", "GroupCount", 100),
+            mk_dir("g1_b", "drv_ord", "GroupCount", 50),
+            mk_file("f1", "g1_a", "a.mkv"),
+            mk_file("f2", "g1_b", "b1.mkv"),
+            mk_file("f3", "g1_b", "b2.mkv"),
+            // Tie-break 2: equal child_count (1 each) -> newer modified_time wins (g2_new)
+            mk_dir("g2_old", "drv_ord", "GroupMtime", 10),
+            mk_dir("g2_new", "drv_ord", "GroupMtime", 99),
+            mk_file("f4", "g2_old", "x.mkv"),
+            mk_file("f5", "g2_new", "y.mkv"),
+            // Tie-break 3: equal child_count (1 each) & modified_time (50) -> smaller id wins (g3_a)
+            mk_dir("g3_b", "drv_ord", "GroupId", 50),
+            mk_dir("g3_a", "drv_ord", "GroupId", 50),
+            mk_file("f6", "g3_b", "p.mkv"),
+            mk_file("f7", "g3_a", "q.mkv"),
+            // Bottom-up empty dir layer ordering: depth desc, path asc
+            mk_dir("eb", "drv_ord", "EmptyB", 10),
+            mk_dir("ea", "drv_ord", "EmptyA", 10),
+            mk_dir("eb_sub", "eb", "SubZ", 10),
+            mk_dir("ea_sub", "ea", "SubA", 10),
+        ];
+
+        let opts = DriveDedupeOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let (rep, _hints) = coord
+            .execute_dedupe_on_nodes(
+                &drive,
+                Arc::new(Vec::new()),
+                String::new(),
+                PoolScheduleStrategy::RoundRobin,
+                0,
+                Arc::new(Vec::new()),
+                String::new(),
+                PoolScheduleStrategy::RoundRobin,
+                0,
+                1,
+                nodes,
+                &opts,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let merged_primaries: Vec<(&str, &str)> = rep
+            .actions
+            .iter()
+            .filter(|a| a.kind == "merge_dir")
+            .map(|a| (a.path.as_str(), a.node_id.as_str()))
+            .collect();
+        assert_eq!(
+            merged_primaries,
+            vec![
+                ("/OrderDrive/GroupCount", "g1_b"),
+                ("/OrderDrive/GroupId", "g3_a"),
+                ("/OrderDrive/GroupMtime", "g2_new"),
+            ]
+        );
+
+        let empty_order: Vec<&str> = rep
+            .actions
+            .iter()
+            .filter(|a| a.kind == "trash_empty_dir")
+            .map(|a| a.path.as_str())
+            .collect();
+        assert_eq!(
+            empty_order,
+            vec![
+                "/OrderDrive/EmptyA/SubA",
+                "/OrderDrive/EmptyB/SubZ",
+                "/OrderDrive/EmptyA",
+                "/OrderDrive/EmptyB",
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_resolve_path_cached_matches_resolve_path_in_map_on_cycles_and_deep_chains() {
+        let mk_node = |id: &str, pid: &str, name: &str, is_dir: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv_path".into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        // 1. Cycle parity: A <-> B, C -> A, and files under A and B
+        let mut cycle_nodes: HashMap<String, CloudNode> = HashMap::new();
+        for n in [
+            mk_node("A", "B", "A", true),
+            mk_node("B", "A", "B", true),
+            mk_node("C", "A", "C", true),
+            mk_node("F_A", "A", "ep1.mkv", false),
+            mk_node("F_B", "B", "ep2.mkv", false),
+        ] {
+            cycle_nodes.insert(n.id.clone(), n);
+        }
+        let mut cycle_cache: HashMap<String, (String, usize)> = HashMap::new();
+        for id in ["A", "B", "C", "A", "B"] {
+            let cached =
+                SyncCoordinator::resolve_path_cached(&cycle_nodes, &mut cycle_cache, id);
+            let direct = SyncCoordinator::resolve_path_in_map(&cycle_nodes, id);
+            assert_eq!(cached, direct, "cycle mismatch for node {}", id);
+        }
+        assert!(
+            cycle_cache.is_empty(),
+            "cycle fallback must not poison path_cache: {:?}",
+            cycle_cache
+        );
+        for fid in ["F_A", "F_B"] {
+            let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+                &cycle_nodes,
+                &mut cycle_cache,
+                &cycle_nodes[fid],
+            );
+            let direct = SyncCoordinator::resolve_path_in_map(&cycle_nodes, fid);
+            assert_eq!(cached, direct, "cycle file mismatch for node {}", fid);
+        }
+
+        // 2. 66-deep acyclic chain: n0 (root) -> n1 -> ... -> n65, plus files at depth 64/66
+        let mut deep_nodes: HashMap<String, CloudNode> = HashMap::new();
+        for i in 0..66 {
+            let id = format!("n{}", i);
+            let pid = if i == 0 {
+                String::new()
+            } else {
+                format!("n{}", i - 1)
+            };
+            deep_nodes.insert(id.clone(), mk_node(&id, &pid, &id, true));
+        }
+        let f63 = mk_node("f63", "n63", "deep64.mkv", false);
+        let f65 = mk_node("f65", "n65", "deep66.mkv", false);
+        deep_nodes.insert(f63.id.clone(), f63.clone());
+        deep_nodes.insert(f65.id.clone(), f65.clone());
+
+        // 2a. Cold cache, deepest-first (must not poison n2..n63 with truncated paths)
+        let mut cold_cache: HashMap<String, (String, usize)> = HashMap::new();
+        for id in ["n65", "n64", "n2", "n1", "n0", "n63"] {
+            let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut cold_cache, id);
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, id);
+            assert_eq!(cached, direct, "cold deep-chain mismatch for {}", id);
+        }
+        assert_eq!(
+            cold_cache.get("n2"),
+            Some(&("/n0/n1/n2".to_string(), 3)),
+            "n2 must retain full root-anchored path"
+        );
+        assert!(!cold_cache.contains_key("n64"));
+        assert!(!cold_cache.contains_key("n65"));
+        for i in 0..66 {
+            let id = format!("n{}", i);
+            let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut cold_cache, &id);
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &id);
+            assert_eq!(cached, direct, "cold full sweep mismatch for {}", id);
+        }
+        for file_node in [&f63, &f65] {
+            let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+                &deep_nodes,
+                &mut cold_cache,
+                file_node,
+            );
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &file_node.id);
+            assert_eq!(
+                cached, direct,
+                "depth-64+ file mismatch for {}",
+                file_node.id
+            );
+            assert_eq!(cached.1, 64);
+        }
+
+        // 2b. Warm cache, shallow-first (base.1 + chain.len() > 64 fallback path)
+        let mut warm_cache: HashMap<String, (String, usize)> = HashMap::new();
+        for i in 0..66 {
+            let id = format!("n{}", i);
+            let cached = SyncCoordinator::resolve_path_cached(&deep_nodes, &mut warm_cache, &id);
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &id);
+            assert_eq!(cached, direct, "warm shallow-first mismatch for {}", id);
+        }
+        for file_node in [&f63, &f65] {
+            let cached = SyncCoordinator::resolve_node_path_with_dir_cache(
+                &deep_nodes,
+                &mut warm_cache,
+                file_node,
+            );
+            let direct = SyncCoordinator::resolve_path_in_map(&deep_nodes, &file_node.id);
+            assert_eq!(
+                cached, direct,
+                "warm depth-64+ file mismatch for {}",
+                file_node.id
+            );
+            assert_eq!(cached.1, 64);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "strmflow_dedupe_bench_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let drive = DriveRecord {
+            drive_id: "drv_bench".into(),
+            account_id: "acc".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "BenchDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+
+        let build_synthetic_tree = |dup_groups: usize, total_target_nodes: usize| -> Vec<CloudNode> {
+            let mut nodes = Vec::with_capacity(total_target_nodes + 16);
+            nodes.push(CloudNode {
+                id: "drv_bench".into(),
+                drive_id: "drv_bench".into(),
+                parent_id: String::new(),
+                name: "BenchDrive".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 0,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            });
+
+            // Duplicate directory groups (each has 2 duplicate show dirs + nested duplicate Season 1)
+            for g in 0..dup_groups {
+                let show_a = format!("show_{}_a", g);
+                let show_b = format!("show_{}_b", g);
+                let s1_a = format!("s1_{}_a", g);
+                let s1_b = format!("s1_{}_b", g);
+                for (id, pid, name, mt) in [
+                    (&show_a, "drv_bench", format!("Show_{:04}", g), 10i64),
+                    (&show_b, "drv_bench", format!("Show_{:04}", g), 20i64),
+                    (&s1_a, show_a.as_str(), "Season 1".to_string(), 10i64),
+                    (&s1_b, show_b.as_str(), "Season 1".to_string(), 20i64),
+                ] {
+                    nodes.push(CloudNode {
+                        id: id.clone(),
+                        drive_id: "drv_bench".into(),
+                        parent_id: pid.into(),
+                        name,
+                        mime_type: "application/vnd.google-apps.folder".into(),
+                        is_dir: true,
+                        size: 0,
+                        md5_checksum: String::new(),
+                        modified_time: mt,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                        trashed: false,
+                    });
+                }
+                // One unique file in each Season 1
+                nodes.push(CloudNode {
+                    id: format!("f_{}_a", g),
+                    drive_id: "drv_bench".into(),
+                    parent_id: s1_a,
+                    name: "E01.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 1024,
+                    md5_checksum: "m1".into(),
+                    modified_time: 10,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+                nodes.push(CloudNode {
+                    id: format!("f_{}_b", g),
+                    drive_id: "drv_bench".into(),
+                    parent_id: s1_b,
+                    name: "E02.mkv".into(),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 1024,
+                    md5_checksum: "m2".into(),
+                    modified_time: 20,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+            }
+
+            // Nested empty folder chains (depth 3 each)
+            let empty_chains = dup_groups / 2;
+            for e in 0..empty_chains {
+                let d1 = format!("emp1_{}", e);
+                let d2 = format!("emp2_{}", e);
+                let d3 = format!("emp3_{}", e);
+                for (id, pid, name) in [
+                    (&d1, "drv_bench", format!("EmptyRoot_{:04}", e)),
+                    (&d2, d1.as_str(), "EmptyMid".to_string()),
+                    (&d3, d2.as_str(), "EmptyLeaf".to_string()),
+                ] {
+                    nodes.push(CloudNode {
+                        id: id.clone(),
+                        drive_id: "drv_bench".into(),
+                        parent_id: pid.into(),
+                        name,
+                        mime_type: "application/vnd.google-apps.folder".into(),
+                        is_dir: true,
+                        size: 0,
+                        md5_checksum: String::new(),
+                        modified_time: 10,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                        trashed: false,
+                    });
+                }
+            }
+
+            // Fill remaining nodes with regular media files across healthy folders
+            let mut idx = 0usize;
+            while nodes.len() < total_target_nodes {
+                let bucket = format!("lib_dir_{}", idx / 50);
+                if idx.is_multiple_of(50) {
+                    nodes.push(CloudNode {
+                        id: bucket.clone(),
+                        drive_id: "drv_bench".into(),
+                        parent_id: "drv_bench".into(),
+                        name: format!("Library_{:05}", idx / 50),
+                        mime_type: "application/vnd.google-apps.folder".into(),
+                        is_dir: true,
+                        size: 0,
+                        md5_checksum: String::new(),
+                        modified_time: 10,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                        trashed: false,
+                    });
+                }
+                nodes.push(CloudNode {
+                    id: format!("media_{}", idx),
+                    drive_id: "drv_bench".into(),
+                    parent_id: bucket,
+                    name: format!("Episode_{:05}.mkv", idx),
+                    mime_type: "video/x-matroska".into(),
+                    is_dir: false,
+                    size: 4096,
+                    md5_checksum: "ok".into(),
+                    modified_time: 10,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                });
+                idx += 1;
+            }
+            nodes
+        };
+
+        let opts = DriveDedupeOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+
+        // 10k nodes with 100 duplicate show groups (= 200 merged groups including cascaded Season 1)
+        let nodes_10k = build_synthetic_tree(100, 10_000);
+        let (rep_10k, _) = coord
+            .execute_dedupe_on_nodes(
+                &drive,
+                Arc::new(Vec::new()),
+                String::new(),
+                PoolScheduleStrategy::RoundRobin,
+                0,
+                Arc::new(Vec::new()),
+                String::new(),
+                PoolScheduleStrategy::RoundRobin,
+                0,
+                1,
+                nodes_10k,
+                &opts,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_10k.dirs_merged, 200);
+        assert_eq!(rep_10k.empty_dirs_trashed, 150);
+        assert_eq!(rep_10k.remaining_duplicate_groups, 0);
+
+        // 50k nodes with 500 duplicate show groups (= 1,000 merged groups including cascaded Season 1)
+        let nodes_50k = build_synthetic_tree(500, 50_000);
+        let (rep_50k, _) = coord
+            .execute_dedupe_on_nodes(
+                &drive,
+                Arc::new(Vec::new()),
+                String::new(),
+                PoolScheduleStrategy::RoundRobin,
+                0,
+                Arc::new(Vec::new()),
+                String::new(),
+                PoolScheduleStrategy::RoundRobin,
+                0,
+                1,
+                nodes_50k,
+                &opts,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep_50k.dirs_merged, 1000);
+        assert_eq!(rep_50k.duplicate_dirs_trashed, 1000);
+        assert_eq!(rep_50k.empty_dirs_trashed, 750);
+        assert_eq!(rep_50k.remaining_duplicate_groups, 0);
+        // Linear indexed implementation finishes 50k nodes + 1,000 merged groups in well under 5s even in debug mode
+        assert!(
+            rep_50k.duration_ms < 5_000,
+            "50k-node dedupe dry-run took too long: {} ms (10k took {} ms)",
+            rep_50k.duration_ms,
+            rep_10k.duration_ms
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

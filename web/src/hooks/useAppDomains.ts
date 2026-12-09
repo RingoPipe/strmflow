@@ -83,7 +83,7 @@ export function useAppDomains(onUnauthorized: () => void) {
     try {
       const cfg = await api.getConfig();
       setConfig(cfg);
-    } catch (e: any) {
+    } catch (e: unknown) {
       handleDomainError(e);
     }
   }, [handleDomainError]);
@@ -95,7 +95,7 @@ export function useAppDomains(onUnauthorized: () => void) {
       setPools(poolRes.pools || []);
       setAccountHealth(poolRes.health || []);
       setAccountDriveRoles(poolRes.drive_roles || []);
-    } catch (e: any) {
+    } catch (e: unknown) {
       handleDomainError(e);
     }
   }, [handleDomainError]);
@@ -104,7 +104,7 @@ export function useAppDomains(onUnauthorized: () => void) {
     try {
       const drvs = await api.listDrives();
       setDrives(drvs);
-    } catch (e: any) {
+    } catch (e: unknown) {
       handleDomainError(e);
     }
   }, [handleDomainError]);
@@ -113,7 +113,7 @@ export function useAppDomains(onUnauthorized: () => void) {
     try {
       const tsks = await api.listTasks();
       setTasks(tsks);
-    } catch (e: any) {
+    } catch (e: unknown) {
       handleDomainError(e);
     }
   }, [handleDomainError]);
@@ -122,7 +122,7 @@ export function useAppDomains(onUnauthorized: () => void) {
     try {
       const apps = await api.listApprovals();
       setApprovals(apps);
-    } catch (e: any) {
+    } catch (e: unknown) {
       handleDomainError(e);
     }
   }, [handleDomainError]);

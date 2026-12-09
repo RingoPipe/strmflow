@@ -15,6 +15,7 @@ import { AddCustomRootModal } from './FileManagerModals';
 import { Skeleton, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
+import { getErrorMessage } from '../utils/error';
 
 export function FileManagerPanel({
   tasks,
@@ -47,9 +48,9 @@ export function FileManagerPanel({
       const list = await api.fmListMedia({ signal: ctrl.signal });
       if (mediaAbortRef.current !== ctrl) return;
       setMedia(list);
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (isAbortError(e)) return;
-      notify('error', e.message || '加载存储介质失败');
+      notify('error', getErrorMessage(e, '加载存储介质失败'));
     } finally {
       if (mediaAbortRef.current === ctrl) {
         setLoadingMedia(false);
