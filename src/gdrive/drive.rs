@@ -161,7 +161,7 @@ impl GoogleDriveHub {
         if is_team_drive && drive_id != "root" {
             q.push(("driveId", drive_id.to_string()));
         }
-        let start_token_url = self.api_url("/drive/v3/changes/startPageToken");
+        let start_token_url = self.drive_v3_url("/changes/startPageToken");
         let val = self.get_json_with_retry(acc, &start_token_url, &q).await?;
         val.get("startPageToken")
             .and_then(|v| v.as_str())
@@ -317,7 +317,7 @@ impl GoogleDriveHub {
                 q.push(("restrictToMyDrive", "true".to_string()));
             }
 
-            let changes_url = self.api_url("/drive/v3/changes");
+            let changes_url = self.drive_v3_url("/changes");
             let val = self.get_json_with_retry(acc, &changes_url, &q).await?;
             pages += 1;
             if let Some(arr) = val.get("changes").and_then(|v| v.as_array()) {

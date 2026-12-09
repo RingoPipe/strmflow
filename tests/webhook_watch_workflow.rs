@@ -50,6 +50,9 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
         workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::BLOCKING_FS_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 

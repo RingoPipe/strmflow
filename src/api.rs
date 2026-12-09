@@ -53,6 +53,7 @@ pub const SYNC_ALL_INCREMENTAL_CONCURRENCY: usize = 8;
 #[allow(dead_code)]
 pub const WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY: usize =
     crate::engine::DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY;
+pub const BLOCKING_FS_CONCURRENCY: usize = 8;
 const SESSION_COOKIE_NAME: &str = "strmflow_session";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_ACTIVE_SESSIONS: usize = 128;
@@ -383,8 +384,7 @@ pub struct PendingOAuthState {
 
 impl PendingOAuthState {
     fn is_expired(&self, now: chrono::DateTime<Utc>) -> bool {
-        now.signed_duration_since(self.created_at)
-            >= chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)
+        now.signed_duration_since(self.created_at) >= chrono::Duration::seconds(OAUTH_STATE_TTL_SECS)
     }
 }
 
@@ -397,7 +397,11 @@ fn prune_oauth_states(
     while states.len() > max_entries {
         let Some(oldest_key) = states
             .iter()
-            .min_by(|(k1, v1), (k2, v2)| v1.created_at.cmp(&v2.created_at).then_with(|| k1.cmp(k2)))
+            .min_by(|(k1, v1), (k2, v2)| {
+                v1.created_at
+                    .cmp(&v2.created_at)
+                    .then_with(|| k1.cmp(k2))
+            })
             .map(|(k, _)| k.clone())
         else {
             break;
@@ -442,6 +446,7 @@ pub struct ApiState {
     pub import_root: PathBuf,
     pub sync_all_semaphore: Arc<tokio::sync::Semaphore>,
     pub workflow_webhook_semaphore: Arc<tokio::sync::Semaphore>,
+    pub blocking_fs_semaphore: Arc<tokio::sync::Semaphore>,
     pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -488,14 +493,8 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route("/accounts", get(list_accounts).post(upsert_account))
         .route("/accounts/:id", delete(delete_account))
         .route("/accounts/:id/discover-drives", post(discover_drives))
-        .route(
-            "/accounts/:id/reset-health",
-            post(reset_single_account_health),
-        )
-        .route(
-            "/accounts/:id/drive-roles",
-            post(update_account_drive_roles),
-        )
+        .route("/accounts/:id/reset-health", post(reset_single_account_health))
+        .route("/accounts/:id/drive-roles", post(update_account_drive_roles))
         // Account Pools & API Scheduler
         .route("/pools", get(list_pools).post(upsert_pool))
         .route("/pools/:id", put(upsert_pool_by_id).delete(delete_pool))
@@ -546,10 +545,7 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route("/approvals/:id/approve", post(approve_batch))
         .route("/approvals/:id", delete(reject_batch))
         .route("/workflows", get(list_workflows).post(create_workflow))
-        .route(
-            "/workflows/:id",
-            put(update_workflow).delete(delete_workflow),
-        )
+        .route("/workflows/:id", put(update_workflow).delete(delete_workflow))
         .route("/workflows/:id/rotate-token", post(rotate_workflow_token))
         .route("/workflows/:id/run", post(run_workflow_manual))
         .route("/workflows/:id/runs", get(list_workflow_runs_api))
@@ -560,14 +556,8 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route("/emby/force-refresh", post(emby_force_refresh))
         // Notification Pipelines & Mount Probes & Quick Actions
         .route("/test/rclone", post(test_rclone_target))
-        .route(
-            "/actions/rclone-full-refresh",
-            post(action_rclone_full_refresh),
-        )
-        .route(
-            "/actions/sync-all-incremental",
-            post(action_sync_all_incremental),
-        )
+        .route("/actions/rclone-full-refresh", post(action_rclone_full_refresh))
+        .route("/actions/sync-all-incremental", post(action_sync_all_incremental))
         .route("/test/alist", post(test_alist_target))
         .route("/test/mount-check", post(test_mount_rule))
         .route("/test/notify", post(test_message_notify))
@@ -957,7 +947,11 @@ fn validate_csrf_same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
     false
 }
 
-fn verify_session_cookie(st: &ApiState, headers: &HeaderMap, auth_cfg: &AuthConfig) -> bool {
+fn verify_session_cookie(
+    st: &ApiState,
+    headers: &HeaderMap,
+    auth_cfg: &AuthConfig,
+) -> bool {
     let Some(token) = extract_session_cookie(headers) else {
         return false;
     };
@@ -1031,7 +1025,10 @@ struct LoginReq {
     password: String,
 }
 
-async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
+async fn auth_status(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(|err| {
         tracing::error!("Failed to load configuration in auth_status: {}", err);
         err_resp(
@@ -1039,9 +1036,28 @@ async fn auth_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value>
             "Authentication configuration unavailable",
         )
     })?;
-    Ok(Json(
-        json!({ "auth_enabled": cfg.auth.enabled, "username": cfg.auth.username }),
-    ))
+    let include_username = if !cfg.auth.enabled {
+        true
+    } else if cfg.auth.api_token.is_empty() {
+        false
+    } else {
+        let expected_token = cfg.auth.api_token.as_bytes();
+        let header_ok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|t| constant_time_eq(t.as_bytes(), expected_token))
+            .unwrap_or(false);
+        header_ok || verify_session_cookie(&st, &headers, &cfg.auth)
+    };
+    if include_username {
+        Ok(Json(json!({
+            "auth_enabled": cfg.auth.enabled,
+            "username": cfg.auth.username
+        })))
+    } else {
+        Ok(Json(json!({ "auth_enabled": cfg.auth.enabled })))
+    }
 }
 
 async fn auth_login(
@@ -1143,7 +1159,11 @@ async fn auth_login(
     }
 }
 
-async fn auth_logout(State(st): State<ApiState>, headers: HeaderMap, uri: Uri) -> Response {
+async fn auth_logout(
+    State(st): State<ApiState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     if let Some(token) = extract_session_cookie(&headers) {
         if !validate_csrf_same_origin(&headers, &uri) {
             return err_resp(StatusCode::FORBIDDEN, "CSRF validation failed").into_response();
@@ -1452,13 +1472,57 @@ fn merge_preserved_proxy_url(incoming: &str, existing: &str) -> String {
     incoming.to_string()
 }
 
+const DEFAULT_WECHAT_PROXY_URL: &str = "https://qyapi.weixin.qq.com";
+
+fn normalized_http_origin(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed
+        .port()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    Some((scheme.to_string(), host.to_ascii_lowercase(), port))
+}
+
+fn target_origin_matches(incoming: &str, existing: &str) -> bool {
+    match (
+        normalized_http_origin(incoming),
+        normalized_http_origin(existing),
+    ) {
+        (Some(inc), Some(ext)) => inc == ext,
+        _ => false,
+    }
+}
+
+fn effective_wechat_proxy_url(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_WECHAT_PROXY_URL
+    } else {
+        trimmed
+    }
+}
+
+fn wechat_origin_matches(incoming_proxy_url: &str, existing_proxy_url: &str) -> bool {
+    target_origin_matches(
+        effective_wechat_proxy_url(incoming_proxy_url),
+        effective_wechat_proxy_url(existing_proxy_url),
+    )
+}
+
 fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
     for node in &mut wf.nodes {
-        if let Some(headers) = node
-            .config
-            .get_mut("headers")
-            .and_then(|v| v.as_object_mut())
-        {
+        if let Some(headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut()) {
             for (k, v) in headers.iter_mut() {
                 if is_sensitive_header_name(k) {
                     *v = serde_json::Value::String(String::new());
@@ -1466,17 +1530,6 @@ fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
             }
         }
     }
-}
-
-fn normalized_url_origin(raw: &str) -> Option<(String, String, u16)> {
-    let parsed = url::Url::parse(raw.trim()).ok()?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "http" | "https") {
-        return None;
-    }
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    let port = parsed.port_or_known_default()?;
-    Some((scheme, host, port))
 }
 
 fn workflow_node_same_origin(
@@ -1489,13 +1542,7 @@ fn workflow_node_same_origin(
     let Some(prev_url) = existing_cfg.get("url").and_then(|v| v.as_str()) else {
         return false;
     };
-    match (
-        normalized_url_origin(inc_url),
-        normalized_url_origin(prev_url),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    target_origin_matches(inc_url, prev_url)
 }
 
 fn merge_preserved_workflow_node_headers(
@@ -1512,17 +1559,16 @@ fn merge_preserved_workflow_node_headers(
         let Some(prev_headers) = prev.config.get("headers").and_then(|v| v.as_object()) else {
             continue;
         };
-        let Some(inc_headers) = node
-            .config
-            .get_mut("headers")
-            .and_then(|v| v.as_object_mut())
+        let Some(inc_headers) = node.config.get_mut("headers").and_then(|v| v.as_object_mut())
         else {
             continue;
         };
         for (k, v) in inc_headers.iter_mut() {
             if is_sensitive_header_name(k) && v.as_str().is_some_and(|s| s.trim().is_empty()) {
-                if let Some(prev_val) =
-                    prev_headers.get(k).and_then(|ev| ev.as_str()).or_else(|| {
+                if let Some(prev_val) = prev_headers
+                    .get(k)
+                    .and_then(|ev| ev.as_str())
+                    .or_else(|| {
                         prev_headers
                             .iter()
                             .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
@@ -1649,6 +1695,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     if incoming.server.gd_webhook_secret.trim().is_empty() {
         incoming.server.gd_webhook_secret = existing.server.gd_webhook_secret.clone();
     }
+    if incoming.server.gd_webhook_secret.trim().is_empty() {
+        incoming.server.gd_webhook_secret = Uuid::new_v4().simple().to_string();
+    }
     incoming.google.proxy_url =
         merge_preserved_proxy_url(&incoming.google.proxy_url, &existing.google.proxy_url);
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
@@ -1663,21 +1712,27 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     if incoming.telegram.bot_token.trim().is_empty() {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
-    if incoming.wechat.appsecret.trim().is_empty() {
-        incoming.wechat.appsecret = existing.wechat.appsecret.clone();
+    if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {
+        if incoming.wechat.appsecret.trim().is_empty() {
+            incoming.wechat.appsecret = existing.wechat.appsecret.clone();
+        }
+        if incoming.wechat.bot_webhook_key.trim().is_empty() {
+            incoming.wechat.bot_webhook_key = existing.wechat.bot_webhook_key.clone();
+        }
     }
-    if incoming.wechat.bot_webhook_key.trim().is_empty() {
-        incoming.wechat.bot_webhook_key = existing.wechat.bot_webhook_key.clone();
+    if target_origin_matches(&incoming.custom_notify.url, &existing.custom_notify.url) {
+        merge_preserved_headers(
+            &mut incoming.custom_notify.headers,
+            &existing.custom_notify.headers,
+        );
     }
-    merge_preserved_headers(
-        &mut incoming.custom_notify.headers,
-        &existing.custom_notify.headers,
-    );
 
     for srv in &mut incoming.emby_servers {
         if srv.api_key.trim().is_empty() {
             if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
-                srv.api_key = prev.api_key.clone();
+                if target_origin_matches(&srv.host, &prev.host) {
+                    srv.api_key = prev.api_key.clone();
+                }
             }
         }
     }
@@ -1686,7 +1741,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
             rc.password.clear();
         } else if rc.password.trim().is_empty() {
             if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == rc.id) {
-                rc.password = prev.password.clone();
+                if target_origin_matches(&rc.host, &prev.host) {
+                    rc.password = prev.password.clone();
+                }
             }
         }
         rc.clear_password = false;
@@ -1694,7 +1751,9 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
     for al in &mut incoming.alist_targets {
         if al.token.trim().is_empty() {
             if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == al.id) {
-                al.token = prev.token.clone();
+                if target_origin_matches(&al.host, &prev.host) {
+                    al.token = prev.token.clone();
+                }
             }
         }
     }
@@ -1703,10 +1762,12 @@ fn merge_preserved_config_secrets(mut incoming: AppConfig, existing: &AppConfig)
             wh.secret.clear();
         }
         if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == wh.id) {
-            if !wh.clear_secret && wh.secret.trim().is_empty() {
-                wh.secret = prev.secret.clone();
+            if target_origin_matches(&wh.url, &prev.url) {
+                if !wh.clear_secret && wh.secret.trim().is_empty() {
+                    wh.secret = prev.secret.clone();
+                }
+                merge_preserved_headers(&mut wh.headers, &prev.headers);
             }
-            merge_preserved_headers(&mut wh.headers, &prev.headers);
         }
         wh.clear_secret = false;
     }
@@ -1732,11 +1793,7 @@ fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
             ));
         }
     }
-    if parsed
-        .host_str()
-        .map(|h| h.trim().is_empty())
-        .unwrap_or(true)
-    {
+    if parsed.host_str().map(|h| h.trim().is_empty()).unwrap_or(true) {
         return Err(format!("{} must include a valid host", field));
     }
     Ok(())
@@ -1974,7 +2031,8 @@ async fn put_config(
                 .map_err(fm_err)?;
         } else {
             let p = std::path::Path::new(new_default_strm);
-            if filemanager::is_protected_system_path(p) || filemanager::is_in_data_dir(&st.coord, p)
+            if filemanager::is_protected_system_path(p)
+                || filemanager::is_in_data_dir(&st.coord, p)
             {
                 return Err(err_resp(
                     StatusCode::FORBIDDEN,
@@ -2473,11 +2531,7 @@ async fn import_rclone_conf(
             if let Ok(email) = st.coord.gdrive.fetch_account_email(&acc).await {
                 acc.email = email;
             }
-            st.coord
-                .db
-                .upsert_account(&acc)
-                .await
-                .map_err(internal_err)?;
+            st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
             reuse_by_refresh.insert(rt.to_string(), acc.id.clone());
             accounts_added += 1;
             acc.id
@@ -2585,10 +2639,7 @@ async fn upsert_account(
                 ));
             };
             (
-                existing
-                    .as_ref()
-                    .map(|e| e.client_id.clone())
-                    .unwrap_or_default(),
+                existing.as_ref().map(|e| e.client_id.clone()).unwrap_or_default(),
                 String::new(),
                 String::new(),
                 pk,
@@ -2637,10 +2688,7 @@ async fn upsert_account(
             })
             .unwrap_or_else(|| Uuid::new_v4().to_string()),
         name: req.name.trim().to_string(),
-        email: existing
-            .as_ref()
-            .map(|e| e.email.clone())
-            .unwrap_or_default(),
+        email: existing.as_ref().map(|e| e.email.clone()).unwrap_or_default(),
         auth_type,
         client_id,
         client_secret,
@@ -2666,19 +2714,11 @@ async fn upsert_account(
             acc.email = email;
         }
     }
-    st.coord
-        .db
-        .upsert_account(&acc)
-        .await
-        .map_err(internal_err)?;
+    st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "Account",
-        format!(
-            "已保存 Google 凭证 '{}' ({})",
-            acc.name,
-            mask_email(&acc.email)
-        ),
+        format!("已保存 Google 凭证 '{}' ({})", acc.name, mask_email(&acc.email)),
     );
     Ok(Json(redact_account(acc)))
 }
@@ -2702,8 +2742,8 @@ async fn import_service_accounts(
     State(st): State<ApiState>,
     Json(req): Json<ImportSaReq>,
 ) -> ApiResult<serde_json::Value> {
-    let parsed =
-        GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text).map_err(internal_err)?;
+    let parsed = GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text)
+        .map_err(internal_err)?;
     for item in &parsed {
         crate::models::validate_google_token_uri(&item.token_uri)
             .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
@@ -2735,7 +2775,9 @@ async fn import_service_accounts(
             id: existing
                 .map(|e| e.id.clone())
                 .unwrap_or_else(|| format!("sa-{}", Uuid::new_v4().simple())),
-            name: existing.map(|e| e.name.clone()).unwrap_or(default_label),
+            name: existing
+                .map(|e| e.name.clone())
+                .unwrap_or(default_label),
             email,
             auth_type: GoogleAuthType::ServiceAccount,
             client_id: item.client_id.trim().to_string(),
@@ -2754,11 +2796,7 @@ async fn import_service_accounts(
         GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp())
             .map_err(internal_err)?;
 
-        st.coord
-            .db
-            .upsert_account(&acc)
-            .await
-            .map_err(internal_err)?;
+        st.coord.db.upsert_account(&acc).await.map_err(internal_err)?;
         st.coord.gdrive.invalidate_account_cache(&acc.id);
         added_ids.push(acc.id.clone());
         if existing.is_some() {
@@ -2822,7 +2860,9 @@ async fn import_service_accounts(
     })))
 }
 
-async fn list_account_health(State(st): State<ApiState>) -> ApiResult<Vec<AccountHealthSnapshot>> {
+async fn list_account_health(
+    State(st): State<ApiState>,
+) -> ApiResult<Vec<AccountHealthSnapshot>> {
     let accts = st.coord.db.list_accounts().await.map_err(internal_err)?;
     Ok(Json(st.coord.gdrive.get_account_health_snapshots(&accts)))
 }
@@ -2854,40 +2894,7 @@ struct AccountDriveRoleUpdateItem {
     pub error: String,
 }
 
-fn normalize_drive_role_target(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "reader" | "viewer" => Some("reader"),
-        "commenter" => Some("commenter"),
-        "writer" | "contributor" => Some("writer"),
-        "fileOrganizer" | "content_manager" => Some("fileOrganizer"),
-        "organizer" | "manager" => Some("organizer"),
-        "remove" => Some("remove"),
-        _ => None,
-    }
-}
-
-fn drive_role_rank(role: &str) -> u8 {
-    match role.trim() {
-        "organizer" | "manager" => 5,
-        "fileOrganizer" | "content_manager" => 4,
-        "writer" | "contributor" => 3,
-        "commenter" => 2,
-        "reader" | "viewer" => 1,
-        _ => 0,
-    }
-}
-
-fn drive_role_cn_label(role: &str) -> &'static str {
-    match role.trim() {
-        "organizer" | "manager" => "管理员 (manager)",
-        "fileOrganizer" | "content_manager" => "内容管理员 (content_manager)",
-        "writer" | "contributor" => "贡献者 (contributor)",
-        "commenter" => "评论者 (commenter)",
-        "reader" | "viewer" => "查看者 (viewer)",
-        "no_access" | "remove" => "无访问权限",
-        _ => "未知",
-    }
-}
+use crate::drive_role::{drive_role_cn_label, drive_role_rank, normalize_drive_role_target};
 
 async fn update_account_drive_roles(
     State(st): State<ApiState>,
@@ -3010,10 +3017,7 @@ async fn update_account_drive_roles(
                     action: "error".into(),
                     effective_role: String::new(),
                     note: String::new(),
-                    error: format!(
-                        "读取共享盘成员失败（请确认管理员拥有 organizer 权限）: {}",
-                        e
-                    ),
+                    error: format!("读取共享盘成员失败（请确认管理员拥有 organizer 权限）: {}", e),
                 });
                 continue;
             }
@@ -3041,8 +3045,8 @@ async fn update_account_drive_roles(
                 }
             } else {
                 action = "not_direct".into();
-                note =
-                    "未找到该账号的个人直加记录（如仍有访问权，说明权限继承自 Google 群组）".into();
+                note = "未找到该账号的个人直加记录（如仍有访问权，说明权限继承自 Google 群组）"
+                    .into();
             }
         } else if let Some(perm) = direct_perm {
             if perm.role.eq_ignore_ascii_case(norm_role) {
@@ -3062,13 +3066,7 @@ async fn update_account_drive_roles(
             match st
                 .coord
                 .gdrive
-                .create_drive_permission(
-                    &admin_acc,
-                    &drv.drive_id,
-                    "user",
-                    &target_email,
-                    norm_role,
-                )
+                .create_drive_permission(&admin_acc, &drv.drive_id, "user", &target_email, norm_role)
                 .await
             {
                 Ok(()) => action = "created".into(),
@@ -3299,10 +3297,7 @@ async fn audit_accounts(
     let mut roles_by_acc: HashMap<String, Vec<AccountDriveRole>> = HashMap::new();
     for r in all_roles {
         if shared_drive_ids.contains(&r.drive_id) {
-            roles_by_acc
-                .entry(r.account_id.clone())
-                .or_default()
-                .push(r);
+            roles_by_acc.entry(r.account_id.clone()).or_default().push(r);
         }
     }
 
@@ -3655,21 +3650,16 @@ async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_json::Value> 
     })))
 }
 
-async fn save_pool_inner(
-    st: &ApiState,
-    id_opt: Option<String>,
-    req: UpsertPoolReq,
-) -> ApiResult<AccountPool> {
+async fn save_pool_inner(st: &ApiState, id_opt: Option<String>, req: UpsertPoolReq) -> ApiResult<AccountPool> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "请填写号池名称"));
     }
-    let existing =
-        if let Some(ref pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            st.coord.db.get_pool(pid).await.map_err(internal_err)?
-        } else {
-            None
-        };
+    let existing = if let Some(ref pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        st.coord.db.get_pool(pid).await.map_err(internal_err)?
+    } else {
+        None
+    };
     let mut dedup_ids = Vec::new();
     for aid in req.account_ids {
         let a = aid.trim().to_string();
@@ -3681,11 +3671,7 @@ async fn save_pool_inner(
         id: existing
             .as_ref()
             .map(|e| e.id.clone())
-            .or_else(|| {
-                id_opt
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
+            .or_else(|| id_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
             .unwrap_or_else(|| format!("pool-{}", Uuid::new_v4().simple())),
         name: name.to_string(),
         description: req.description.trim().to_string(),
@@ -3760,9 +3746,7 @@ async fn reset_pool_health(
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     st.coord.gdrive.reset_accounts_health(&pool.account_ids);
-    Ok(Json(
-        json!({ "ok": true, "reset_count": pool.account_ids.len() }),
-    ))
+    Ok(Json(json!({ "ok": true, "reset_count": pool.account_ids.len() })))
 }
 
 async fn test_pool_accounts(
@@ -4184,11 +4168,7 @@ async fn delete_account(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord
-        .db
-        .delete_account(&id)
-        .await
-        .map_err(internal_err)?;
+    st.coord.db.delete_account(&id).await.map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4362,10 +4342,7 @@ async fn update_drive_remark(
                 st.coord.emit_log(
                     "INFO",
                     "Drive",
-                    format!(
-                        "网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）",
-                        drive.drive_name
-                    ),
+                    format!("网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）", drive.drive_name),
                 );
             }
         } else if wid != drive.watch_account_id {
@@ -4490,11 +4467,7 @@ async fn update_drive_remark(
     }
 
     drive.remark = req.remark.trim().to_string();
-    st.coord
-        .db
-        .upsert_drive(&drive)
-        .await
-        .map_err(internal_err)?;
+    st.coord.db.upsert_drive(&drive).await.map_err(internal_err)?;
     Ok(Json(json!({
         "drive": drive,
         "notice": notice
@@ -4622,7 +4595,8 @@ async fn register_drive_watch(
         })
         .await
         .map_err(internal_err)?;
-    let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    let mut drive =
+        drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     let acc = acc_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Webhook 通知账号不存在"))?;
 
     if drive.start_page_token.trim().is_empty() || drive.total_nodes <= 0 {
@@ -4714,7 +4688,8 @@ async fn stop_drive_watch(
         })
         .await
         .map_err(internal_err)?;
-    let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    let mut drive =
+        drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     if let Some(acc) = acc_opt {
         let _ = st
             .coord
@@ -4839,10 +4814,7 @@ struct ImportBenchDbReq {
     pub account_id: String,
 }
 
-fn resolve_confined_sqlite_import_path(
-    raw_path: &str,
-    import_root: &Path,
-) -> anyhow::Result<PathBuf> {
+fn resolve_confined_sqlite_import_path(raw_path: &str, import_root: &Path) -> anyhow::Result<PathBuf> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         anyhow::bail!("SQLite 路径不能为空");
@@ -4923,7 +4895,10 @@ fn resolve_confined_sqlite_import_path(
 
 fn validate_imported_drive_name(name: &str) -> anyhow::Result<()> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || matches!(trimmed, "." | "..") || name.chars().any(|c| c.is_control()) {
+    if trimmed.is_empty()
+        || matches!(trimmed, "." | "..")
+        || name.chars().any(|c| c.is_control())
+    {
         anyhow::bail!(
             "名称 '{}' 不合法（不能为空、'.'/'..' 或包含 NUL/控制字符）",
             name
@@ -4936,8 +4911,19 @@ async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
-    let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
-        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let raw_sqlite_path = req.sqlite_path.clone();
+    let import_root = st.import_root.clone();
+    let fs_permit = Arc::clone(&st.blocking_fs_semaphore)
+        .acquire_owned()
+        .await
+        .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "blocking fs semaphore closed"))?;
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        let _permit = fs_permit;
+        resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("sqlite import path check failed: {}", e)))?
+    .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
 
     let account_id = req.account_id.clone();
     let (prepared, total_imported) = tokio::task::spawn_blocking(
@@ -5074,7 +5060,9 @@ fn validate_task_local_roots(
     for m in &task.folder_mappings {
         let sub = m.strm_sub_dir.trim();
         if !sub.is_empty()
-            && (Path::new(sub).is_absolute() || Path::new(sub).has_root() || sub.contains(':'))
+            && (Path::new(sub).is_absolute()
+                || Path::new(sub).has_root()
+                || sub.contains(':'))
         {
             filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
         }
@@ -5225,7 +5213,9 @@ async fn test_emby_connection(
     if srv.api_key.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.emby_servers.iter().find(|e| e.id == srv.id) {
-                srv.api_key = prev.api_key.clone();
+                if target_origin_matches(&srv.host, &prev.host) {
+                    srv.api_key = prev.api_key.clone();
+                }
             }
         }
     }
@@ -5277,7 +5267,8 @@ async fn emby_force_refresh(
         .await
         .map_err(internal_err)?;
     for m in &msgs {
-        st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
+        st.coord
+            .emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
     }
     Ok(Json(json!({ "results": msgs })))
 }
@@ -5380,10 +5371,7 @@ async fn handle_emby_inbound_webhook(
     st.coord.emit_log(
         "INFO",
         "EmbyWebhook",
-        format!(
-            "收到 Emby 回调事件 '{}'：{} ({})",
-            event_name, item_name, item_path
-        ),
+        format!("收到 Emby 回调事件 '{}'：{} ({})", event_name, item_name, item_path),
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
@@ -5396,10 +5384,7 @@ async fn handle_emby_inbound_webhook(
         let msg = if public_link.is_empty() {
             format!("名称：{}\n路径：{}", item_name, item_path)
         } else {
-            format!(
-                "名称：{}\n路径：{}\n播放入口：{}",
-                item_name, item_path, public_link
-            )
+            format!("名称：{}\n路径：{}\n播放入口：{}", item_name, item_path, public_link)
         };
         let _ = st
             .coord
@@ -5445,18 +5430,41 @@ async fn handle_emby_inbound_webhook(
                 .unwrap_or(false);
             if is_strm_candidate {
                 let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
-                let allowed_roots = collect_canonical_strm_roots(&cfg, &tasks);
-                if let Some((matched_root, canonical_strm)) =
-                    resolve_confined_strm_path(&pb, &allowed_roots)
-                {
-                    if std::fs::remove_file(&canonical_strm).is_ok() {
-                        let _ = gc_after_strm_deleted(
-                            &matched_root,
-                            &canonical_strm,
-                            false,
-                            false,
-                            false,
-                        );
+                let Ok(fs_permit) = Arc::clone(&st.blocking_fs_semaphore).acquire_owned().await
+                else {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                };
+                enum EmbyDeleteOutcome {
+                    Deleted(PathBuf),
+                    NotFound,
+                    Rejected,
+                }
+                let cfg_bg = cfg.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let _permit = fs_permit;
+                    let allowed_roots = collect_canonical_strm_roots(&cfg_bg, &tasks);
+                    if let Some((matched_root, canonical_strm)) =
+                        resolve_confined_strm_path(&pb, &allowed_roots)
+                    {
+                        if std::fs::remove_file(&canonical_strm).is_ok() {
+                            let _ = gc_after_strm_deleted(
+                                &matched_root,
+                                &canonical_strm,
+                                false,
+                                false,
+                                false,
+                            );
+                            EmbyDeleteOutcome::Deleted(canonical_strm)
+                        } else {
+                            EmbyDeleteOutcome::NotFound
+                        }
+                    } else {
+                        EmbyDeleteOutcome::Rejected
+                    }
+                })
+                .await;
+                match outcome {
+                    Ok(EmbyDeleteOutcome::Deleted(canonical_strm)) => {
                         st.coord.emit_log(
                             "INFO",
                             "EmbyDeleteSync",
@@ -5466,12 +5474,14 @@ async fn handle_emby_inbound_webhook(
                             ),
                         );
                     }
-                } else {
-                    st.coord.emit_log(
-                        "WARN",
-                        "EmbyDeleteSync",
-                        format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
-                    );
+                    Ok(EmbyDeleteOutcome::Rejected) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
+                        );
+                    }
+                    Ok(EmbyDeleteOutcome::NotFound) | Err(_) => {}
                 }
             }
         }
@@ -5489,7 +5499,9 @@ async fn test_rclone_target(
     } else if target.password.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.rclone_targets.iter().find(|e| e.id == target.id) {
-                target.password = prev.password.clone();
+                if target_origin_matches(&target.host, &prev.host) {
+                    target.password = prev.password.clone();
+                }
             }
         }
     }
@@ -5511,10 +5523,7 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
         .full_refresh_rclone_targets(&cfg.rclone_targets)
         .await;
     if results.is_empty() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "未配置任何已启用的 Rclone 实例",
-        ));
+        return Err(err_resp(StatusCode::BAD_REQUEST, "未配置任何已启用的 Rclone 实例"));
     }
     for r in &results {
         st.coord.emit_log("INFO", "QuickAction", r.clone());
@@ -5561,7 +5570,9 @@ async fn test_alist_target(
     if target.token.trim().is_empty() {
         if let Ok(existing) = st.coord.db.load_config() {
             if let Some(prev) = existing.alist_targets.iter().find(|e| e.id == target.id) {
-                target.token = prev.token.clone();
+                if target_origin_matches(&target.host, &prev.host) {
+                    target.token = prev.token.clone();
+                }
             }
         }
     }
@@ -5603,16 +5614,20 @@ async fn test_message_notify(
         if req.config.telegram.bot_token.trim().is_empty() {
             req.config.telegram.bot_token = existing.telegram.bot_token;
         }
-        if req.config.wechat.appsecret.trim().is_empty() {
-            req.config.wechat.appsecret = existing.wechat.appsecret;
+        if wechat_origin_matches(&req.config.wechat.proxy_url, &existing.wechat.proxy_url) {
+            if req.config.wechat.appsecret.trim().is_empty() {
+                req.config.wechat.appsecret = existing.wechat.appsecret;
+            }
+            if req.config.wechat.bot_webhook_key.trim().is_empty() {
+                req.config.wechat.bot_webhook_key = existing.wechat.bot_webhook_key;
+            }
         }
-        if req.config.wechat.bot_webhook_key.trim().is_empty() {
-            req.config.wechat.bot_webhook_key = existing.wechat.bot_webhook_key;
+        if target_origin_matches(&req.config.custom_notify.url, &existing.custom_notify.url) {
+            merge_preserved_headers(
+                &mut req.config.custom_notify.headers,
+                &existing.custom_notify.headers,
+            );
         }
-        merge_preserved_headers(
-            &mut req.config.custom_notify.headers,
-            &existing.custom_notify.headers,
-        );
     }
     let title = "🔔 StrmFlow 通知管道连通性测试";
     let content = format!(
@@ -5628,11 +5643,7 @@ async fn test_message_notify(
             };
             st.coord
                 .dispatcher
-                .send_telegram(
-                    &cli,
-                    &req.config.telegram,
-                    &format!("{}\n{}", title, content),
-                )
+                .send_telegram(&cli, &req.config.telegram, &format!("{}\n{}", title, content))
                 .await
                 .map_err(internal_err)?
         }
@@ -5678,10 +5689,12 @@ async fn test_outbound_webhook(
     }
     if let Ok(existing) = st.coord.db.load_config() {
         if let Some(prev) = existing.outbound_webhooks.iter().find(|e| e.id == hook.id) {
-            if !hook.clear_secret && hook.secret.trim().is_empty() {
-                hook.secret = prev.secret.clone();
+            if target_origin_matches(&hook.url, &prev.url) {
+                if !hook.clear_secret && hook.secret.trim().is_empty() {
+                    hook.secret = prev.secret.clone();
+                }
+                merge_preserved_headers(&mut hook.headers, &prev.headers);
             }
-            merge_preserved_headers(&mut hook.headers, &prev.headers);
         }
     }
     hook.enabled = true;
@@ -5715,7 +5728,9 @@ struct RegexPreviewReq {
     pub prefix_rules: Vec<PathRule>,
 }
 
-async fn preview_regex_rules(Json(req): Json<RegexPreviewReq>) -> ApiResult<serde_json::Value> {
+async fn preview_regex_rules(
+    Json(req): Json<RegexPreviewReq>,
+) -> ApiResult<serde_json::Value> {
     for (idx, r) in req.shared_rules.iter().chain(req.rules.iter()).enumerate() {
         if !r.regex.trim().is_empty() {
             if let Err(e) = regex::Regex::new(r.regex.trim()) {
@@ -5750,7 +5765,8 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let raw_log_dir = st.coord.logging_config().log_dir;
-    let validated_dir = filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(fm_err)?;
+    let validated_dir =
+        filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(fm_err)?;
     let removed = st.coord.clear_file_logs(validated_dir).await;
     st.coord.emit_log(
         "INFO",
@@ -5760,7 +5776,9 @@ async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Va
     Ok(Json(json!({ "removed_files": removed })))
 }
 
-async fn list_history(State(st): State<ApiState>) -> ApiResult<Vec<(String, SyncExecutionStats)>> {
+async fn list_history(
+    State(st): State<ApiState>,
+) -> ApiResult<Vec<(String, SyncExecutionStats)>> {
     Ok(Json(
         st.coord.db.list_history(80).await.map_err(internal_err)?,
     ))
@@ -5814,8 +5832,9 @@ async fn handle_gd_webhook(State(st): State<ApiState>, headers: HeaderMap) -> im
         }
     };
     let expected_secret = cfg.server.gd_webhook_secret.trim();
-    if !expected_secret.is_empty()
-        && !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
+    if expected_secret.is_empty()
+        || channel_token.trim().is_empty()
+        || !constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
     {
         return StatusCode::FORBIDDEN;
     }
@@ -6016,13 +6035,8 @@ async fn create_workflow(
     let now = Utc::now();
     wf.created_at = now;
     wf.updated_at = now;
-    st.coord
-        .db
-        .upsert_workflow(&wf)
-        .await
-        .map_err(internal_err)?;
-    st.coord
-        .emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
+    st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
+    st.coord.emit_log("INFO", "Workflow", format!("已创建工作流 '{}'", wf.name));
     redact_workflow_node_headers(&mut wf);
     Ok(Json(wf))
 }
@@ -6050,11 +6064,7 @@ async fn update_workflow(
     }
     crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
     wf.updated_at = Utc::now();
-    st.coord
-        .db
-        .upsert_workflow(&wf)
-        .await
-        .map_err(internal_err)?;
+    st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     Ok(Json(redact_workflow(wf)))
 }
 
@@ -6071,11 +6081,7 @@ async fn rotate_workflow_token(
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     wf.webhook_token = Uuid::new_v4().simple().to_string();
     wf.updated_at = Utc::now();
-    st.coord
-        .db
-        .upsert_workflow(&wf)
-        .await
-        .map_err(internal_err)?;
+    st.coord.db.upsert_workflow(&wf).await.map_err(internal_err)?;
     st.coord.emit_log(
         "INFO",
         "Workflow",
@@ -6089,11 +6095,7 @@ async fn delete_workflow(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord
-        .db
-        .delete_workflow(&id)
-        .await
-        .map_err(internal_err)?;
+    st.coord.db.delete_workflow(&id).await.map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -6179,11 +6181,9 @@ async fn trigger_workflow_webhook(
     } else {
         hdr_tok
     };
-    if wf.webhook_token.trim().is_empty() || provided != wf.webhook_token.trim() {
-        return Err(err_resp(
-            StatusCode::FORBIDDEN,
-            "Invalid workflow webhook token",
-        ));
+    let expected = wf.webhook_token.trim();
+    if expected.is_empty() || !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        return Err(err_resp(StatusCode::FORBIDDEN, "Invalid workflow webhook token"));
     }
 
     let payload: serde_json::Value = if raw_body.is_empty() {
@@ -6212,16 +6212,27 @@ async fn trigger_workflow_webhook(
         let coord = st.coord.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ =
-                crate::workflow::execute_workflow(&coord, &wf, "WebhookAPI", entry_nodes, payload)
-                    .await;
+            let _ = crate::workflow::execute_workflow(
+                &coord,
+                &wf,
+                "WebhookAPI",
+                entry_nodes,
+                payload,
+            )
+            .await;
         });
         return Ok(Json(json!({ "accepted": true, "mode": "async" })));
     }
 
-    let rec = crate::workflow::execute_workflow(&st.coord, &wf, "WebhookAPI", entry_nodes, payload)
-        .await
-        .map_err(internal_err)?;
+    let rec = crate::workflow::execute_workflow(
+        &st.coord,
+        &wf,
+        "WebhookAPI",
+        entry_nodes,
+        payload,
+    )
+    .await
+    .map_err(internal_err)?;
     Ok(Json(serde_json::to_value(rec).map_err(internal_err)?))
 }
 
@@ -6264,13 +6275,12 @@ async fn fm_add_root(
     };
 
     let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if cfg.file_manager_roots.iter().any(|r| {
-        filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path
-    }) {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "该目录已存在于收藏根目录中",
-        ));
+    if cfg
+        .file_manager_roots
+        .iter()
+        .any(|r| filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path)
+    {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "该目录已存在于收藏根目录中"));
     }
     let item = FileManagerRoot {
         id: format!("fmroot-{}", Uuid::new_v4().simple()),
@@ -6329,7 +6339,9 @@ async fn fm_mkdir(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmMkdirReq>,
 ) -> ApiResult<filemanager::FmEntry> {
-    let entry = filemanager::mkdir(&st.coord, &req).await.map_err(fm_err)?;
+    let entry = filemanager::mkdir(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
     Ok(Json(entry))
 }
 
@@ -6526,10 +6538,7 @@ mod tests {
         assert!(red_acc.refresh_token.is_empty());
         assert!(red_acc.sa_private_key.is_empty());
         assert_eq!(red_acc.email, "u***r@example.com");
-        assert_eq!(
-            mask_email("alice.example99@gmail.com"),
-            "ali***99@gmail.com"
-        );
+        assert_eq!(mask_email("alice.example99@gmail.com"), "ali***99@gmail.com");
         assert_eq!(mask_email("ab@gmail.com"), "a***@gmail.com");
 
         let mut cfg = AppConfig::default();
@@ -6696,8 +6705,10 @@ mod tests {
         );
         assert_eq!(st3, "transient_error");
 
-        let (st4, _) =
-            classify_audit_token_error(false, "Google OAuth HTTP 503 Service Unavailable");
+        let (st4, _) = classify_audit_token_error(
+            false,
+            "Google OAuth HTTP 503 Service Unavailable",
+        );
         assert_eq!(st4, "transient_error");
     }
 
@@ -6789,11 +6800,7 @@ mod tests {
         let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
         let dispatcher = IntegrationDispatcher::new().unwrap();
         let coord = SyncCoordinator::new(db, gdrive, dispatcher);
-        let import_root = coord
-            .db
-            .data_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
         let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let state = ApiState {
             coord,
@@ -6803,7 +6810,9 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -6813,6 +6822,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -6970,11 +6982,7 @@ mod tests {
         for d in &bad_dirs {
             let resp = client
                 .get(format!("{}/api/fm/search", base))
-                .query(&[
-                    ("medium", "local"),
-                    ("root_path", d.as_str()),
-                    ("q", "secret"),
-                ])
+                .query(&[("medium", "local"), ("root_path", d.as_str()), ("q", "secret")])
                 .send()
                 .await
                 .unwrap();
@@ -7018,10 +7026,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_save.status(), reqwest::StatusCode::OK);
-        assert_eq!(
-            std::fs::read_to_string(&new_allowed_file).unwrap(),
-            "saved-ok"
-        );
+        assert_eq!(std::fs::read_to_string(&new_allowed_file).unwrap(), "saved-ok");
 
         // 7. POST /api/fm/mkdir
         for d in &bad_dirs {
@@ -7092,10 +7097,7 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_rejected(
-                resp.status(),
-                &format!("POST /api/fm/batch-rename/execute {}", p),
-            );
+            assert_rejected(resp.status(), &format!("POST /api/fm/batch-rename/execute {}", p));
         }
 
         // 10. POST /api/fm/delete
@@ -7299,11 +7301,7 @@ mod tests {
             IntegrationDispatcher::new().unwrap(),
         )
         .with_allowed_local_roots(vec![allow_base.clone()]);
-        let import_root = coord
-            .db
-            .data_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        let import_root = coord.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
         let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let state = ApiState {
             coord,
@@ -7313,7 +7311,9 @@ mod tests {
             allowed_local_roots: vec![allow_base.clone()],
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7323,6 +7323,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -7365,10 +7368,8 @@ mod tests {
 
         // 3. PUT /api/config accepts valid non-existent subdir under allow_base
         let mut ok_cfg = db.load_config().unwrap();
-        ok_cfg.strm_defaults.default_strm_output_root = allow_base
-            .join("default_strm")
-            .to_string_lossy()
-            .to_string();
+        ok_cfg.strm_defaults.default_strm_output_root =
+            allow_base.join("default_strm").to_string_lossy().to_string();
         let r_cfg_ok = client
             .put(format!("{}/api/config", base))
             .json(&ok_cfg)
@@ -7425,10 +7426,7 @@ mod tests {
 
         let r_task_bad_strm = client
             .post(format!("{}/api/tasks", base))
-            .json(&make_task(
-                outside_dir.to_string_lossy().to_string(),
-                String::new(),
-            ))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
             .send()
             .await
             .unwrap();
@@ -7461,10 +7459,7 @@ mod tests {
         // PUT /api/tasks/:id rejects updating to outside_dir
         let r_task_put_bad = client
             .put(format!("{}/api/tasks/t-policy", base))
-            .json(&make_task(
-                outside_dir.to_string_lossy().to_string(),
-                String::new(),
-            ))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
             .send()
             .await
             .unwrap();
@@ -7503,11 +7498,7 @@ mod tests {
             GoogleDriveHub::new("", 4.0).unwrap(),
             IntegrationDispatcher::new().unwrap(),
         );
-        let import_root2 = coord2
-            .db
-            .data_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        let import_root2 = coord2.db.data_dir().map(Path::to_path_buf).unwrap_or_default();
         let (_shutdown_tx2, shutdown_rx2) = tokio::sync::watch::channel(false);
         let app2 = build_router(ApiState {
             coord: coord2,
@@ -7517,7 +7508,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: import_root2,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -7527,6 +7520,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx: shutdown_rx2,
         });
@@ -7594,7 +7590,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
             metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
             import_root: std::fs::canonicalize(tmp.path())
@@ -7604,6 +7602,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -8615,7 +8616,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -8625,6 +8628,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         }
@@ -8741,10 +8747,7 @@ mod tests {
 
         let (matched_default, canon_default) =
             resolve_confined_strm_path(&in_default, &roots).expect("in-default should be allowed");
-        assert_eq!(
-            matched_default,
-            std::fs::canonicalize(&default_root).unwrap()
-        );
+        assert_eq!(matched_default, std::fs::canonicalize(&default_root).unwrap());
         assert_eq!(canon_default, std::fs::canonicalize(&in_default).unwrap());
 
         let (matched_task, canon_task) =
@@ -8832,8 +8835,12 @@ mod tests {
             .await
             .expect("save empty secret");
         assert_eq!(
-            send_emby_webhook_request(state, "/api/webhook/emby?token=super-secret-token", payload)
-                .await,
+            send_emby_webhook_request(
+                state,
+                "/api/webhook/emby?token=super-secret-token",
+                payload
+            )
+            .await,
             StatusCode::FORBIDDEN
         );
     }
@@ -8874,10 +8881,7 @@ mod tests {
             .await,
             StatusCode::OK
         );
-        assert!(
-            outside_strm.exists(),
-            "out-of-root .strm must not be deleted"
-        );
+        assert!(outside_strm.exists(), "out-of-root .strm must not be deleted");
 
         // Traversal path escaping root must NOT be deleted
         let traversal_str = format!(
@@ -8971,8 +8975,12 @@ mod tests {
             "Item": { "Name": "MovieB", "Path": task_strm.to_string_lossy() }
         });
         assert_eq!(
-            send_emby_webhook_request(state, "/api/webhook/emby?token=delete-secret", task_payload)
-                .await,
+            send_emby_webhook_request(
+                state,
+                "/api/webhook/emby?token=delete-secret",
+                task_payload
+            )
+            .await,
             StatusCode::OK
         );
         assert!(!task_strm.exists(), "task-root .strm should be deleted");
@@ -8986,7 +8994,10 @@ mod tests {
         );
     }
 
-    async fn call_router(state: ApiState, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+    async fn call_router(
+        state: ApiState,
+        req: Request<Body>,
+    ) -> (StatusCode, HeaderMap, String) {
         let mut app = build_router(state);
         let resp = tower::Service::call(&mut app, req)
             .await
@@ -8996,11 +9007,7 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
             .await
             .expect("read response body");
-        (
-            status,
-            headers,
-            String::from_utf8_lossy(&bytes).into_owned(),
-        )
+        (status, headers, String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn parse_prom_metric_value(body: &str, line_prefix: &str) -> Option<f64> {
@@ -9434,7 +9441,10 @@ mod tests {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let metric_name = line.split(|c| c == '{' || c == ' ').next().unwrap_or("");
+            let metric_name = line
+                .split(|c| c == '{' || c == ' ')
+                .next()
+                .unwrap_or("");
             assert!(
                 metric_name.starts_with("strmflow_"),
                 "metric `{}` must start with strmflow_",
@@ -9463,10 +9473,10 @@ mod tests {
         cfg.telegram.bot_token = "INERT_TG_BOT_TOKEN_MARKER".into();
         cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_MARKER".into();
         cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_MARKER".into();
-        cfg.custom_notify.headers.insert(
-            "Authorization".into(),
-            "Bearer INERT_CUSTOM_AUTH_MARKER".into(),
-        );
+        cfg.custom_notify.url = "http://127.0.0.1:9100/notify".into();
+        cfg.custom_notify
+            .headers
+            .insert("Authorization".into(), "Bearer INERT_CUSTOM_AUTH_MARKER".into());
         cfg.custom_notify
             .headers
             .insert("X-Api-Key".into(), "INERT_CUSTOM_APIKEY_MARKER".into());
@@ -9593,10 +9603,7 @@ mod tests {
 
         // 2. Round-trip saving redacted config preserves every stored secret
         let merged = merge_preserved_config_secrets(red.clone(), &cfg);
-        assert_eq!(
-            merged.server.gd_webhook_secret,
-            "INERT_GD_WEBHOOK_SECRET_MARKER"
-        );
+        assert_eq!(merged.server.gd_webhook_secret, "INERT_GD_WEBHOOK_SECRET_MARKER");
         assert_eq!(
             merged.google.proxy_url,
             "http://proxyuser:INERT_PROXY_PASS@127.0.0.1:7890"
@@ -9607,7 +9614,10 @@ mod tests {
         );
         assert_eq!(merged.telegram.bot_token, "INERT_TG_BOT_TOKEN_MARKER");
         assert_eq!(merged.wechat.appsecret, "INERT_WECHAT_APPSECRET_MARKER");
-        assert_eq!(merged.wechat.bot_webhook_key, "INERT_WECHAT_BOT_KEY_MARKER");
+        assert_eq!(
+            merged.wechat.bot_webhook_key,
+            "INERT_WECHAT_BOT_KEY_MARKER"
+        );
         assert_eq!(
             merged.custom_notify.headers.get("Authorization").unwrap(),
             "Bearer INERT_CUSTOM_AUTH_MARKER"
@@ -9617,10 +9627,7 @@ mod tests {
             "INERT_CUSTOM_APIKEY_MARKER"
         );
         assert_eq!(merged.emby_servers[0].api_key, "INERT_EMBY_API_KEY_MARKER");
-        assert_eq!(
-            merged.rclone_targets[0].password,
-            "INERT_RCLONE_PASS_MARKER"
-        );
+        assert_eq!(merged.rclone_targets[0].password, "INERT_RCLONE_PASS_MARKER");
         assert_eq!(merged.alist_targets[0].token, "INERT_ALIST_TOKEN_MARKER");
         assert_eq!(merged.outbound_webhooks[0].secret, "INERT_WH_SECRET_MARKER");
         assert_eq!(
@@ -9640,10 +9647,7 @@ mod tests {
         cleared.outbound_webhooks[0].clear_secret = true;
         let merged_cleared = merge_preserved_config_secrets(cleared, &cfg);
         assert!(merged_cleared.google.proxy_url.is_empty());
-        assert!(!merged_cleared
-            .custom_notify
-            .headers
-            .contains_key("X-Api-Key"));
+        assert!(!merged_cleared.custom_notify.headers.contains_key("X-Api-Key"));
         assert_eq!(merged_cleared.emby_servers[0].api_key, "ROTATED_EMBY_KEY");
         assert!(merged_cleared.rclone_targets[0].password.is_empty());
         assert!(!merged_cleared.rclone_targets[0].clear_password);
@@ -9677,7 +9681,10 @@ mod tests {
     fn test_escape_html_encodes_special_characters() {
         assert_eq!(escape_html(""), "");
         assert_eq!(escape_html("plain text 123"), "plain text 123");
-        assert_eq!(escape_html("&<>\"'"), "&amp;&lt;&gt;&quot;&#x27;");
+        assert_eq!(
+            escape_html("&<>\"'"),
+            "&amp;&lt;&gt;&quot;&#x27;"
+        );
         assert_eq!(
             escape_html(r#"<b data-marker="inert">probe</b>"#),
             "&lt;b data-marker=&quot;inert&quot;&gt;probe&lt;/b&gt;"
@@ -9795,16 +9802,8 @@ mod tests {
             "INERT_PROXY_SECRET",
             "INERT_EMBY_API_KEY_MARKER",
         ] {
-            assert!(
-                !put_body.contains(marker),
-                "PUT /api/config leaked {}",
-                marker
-            );
-            assert!(
-                !get_body.contains(marker),
-                "GET /api/config leaked {}",
-                marker
-            );
+            assert!(!put_body.contains(marker), "PUT /api/config leaked {}", marker);
+            assert!(!get_body.contains(marker), "GET /api/config leaked {}", marker);
         }
 
         // Save unmodified GET /api/config response back to PUT /api/config
@@ -9866,9 +9865,7 @@ mod tests {
         let create_wf_resp = app.clone().oneshot(create_wf_req).await.unwrap();
         assert_eq!(create_wf_resp.status(), StatusCode::OK);
         let created_wf: WorkflowDefinition = serde_json::from_slice(
-            &to_bytes(create_wf_resp.into_body(), usize::MAX)
-                .await
-                .unwrap(),
+            &to_bytes(create_wf_resp.into_body(), usize::MAX).await.unwrap(),
         )
         .unwrap();
         assert_eq!(created_wf.webhook_token, "INERT_WF_TOKEN_MARKER");
@@ -9906,9 +9903,10 @@ mod tests {
             .unwrap();
         let upd_wf_resp = app.clone().oneshot(upd_wf_req).await.unwrap();
         assert_eq!(upd_wf_resp.status(), StatusCode::OK);
-        let upd_wf: WorkflowDefinition =
-            serde_json::from_slice(&to_bytes(upd_wf_resp.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
+        let upd_wf: WorkflowDefinition = serde_json::from_slice(
+            &to_bytes(upd_wf_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
         assert!(upd_wf.webhook_token.is_empty());
         assert_eq!(
             state
@@ -9931,9 +9929,10 @@ mod tests {
             .unwrap();
         let rot_resp = app.clone().oneshot(rot_req).await.unwrap();
         assert_eq!(rot_resp.status(), StatusCode::OK);
-        let rotated: WorkflowDefinition =
-            serde_json::from_slice(&to_bytes(rot_resp.into_body(), usize::MAX).await.unwrap())
-                .unwrap();
+        let rotated: WorkflowDefinition = serde_json::from_slice(
+            &to_bytes(rot_resp.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
         assert!(!rotated.webhook_token.is_empty());
         assert_ne!(rotated.webhook_token, "INERT_WF_TOKEN_MARKER");
         assert_eq!(
@@ -10066,10 +10065,7 @@ mod tests {
             json!({ "Authorization": "", "X-Api-Key": "" }),
         );
         merge_preserved_workflow_node_headers(&mut scheme_changed, &existing);
-        assert_eq!(
-            scheme_changed.nodes[0].config["headers"]["Authorization"],
-            ""
-        );
+        assert_eq!(scheme_changed.nodes[0].config["headers"]["Authorization"], "");
         assert_eq!(scheme_changed.nodes[0].config["headers"]["X-Api-Key"], "");
 
         // Port change (:443 -> :8443) must NOT preserve
@@ -10743,21 +10739,13 @@ mod tests {
                     b"fake-jpeg".to_vec(),
                 )
                     .into_response(),
-                "png" => {
-                    ([(header::CONTENT_TYPE, "image/png")], b"fake-png".to_vec()).into_response()
-                }
-                "webp" => (
-                    [(header::CONTENT_TYPE, "image/webp")],
-                    b"fake-webp".to_vec(),
-                )
+                "png" => ([(header::CONTENT_TYPE, "image/png")], b"fake-png".to_vec())
                     .into_response(),
-                "gif" => {
-                    ([(header::CONTENT_TYPE, "image/gif")], b"fake-gif".to_vec()).into_response()
-                }
-                "avif" => (
-                    [(header::CONTENT_TYPE, "image/avif")],
-                    b"fake-avif".to_vec(),
-                )
+                "webp" => ([(header::CONTENT_TYPE, "image/webp")], b"fake-webp".to_vec())
+                    .into_response(),
+                "gif" => ([(header::CONTENT_TYPE, "image/gif")], b"fake-gif".to_vec())
+                    .into_response(),
+                "avif" => ([(header::CONTENT_TYPE, "image/avif")], b"fake-avif".to_vec())
                     .into_response(),
                 "canary123" => (
                     [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -10840,12 +10828,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                resp.status(),
-                StatusCode::OK,
-                "item {} should succeed",
-                item_id
-            );
+            assert_eq!(resp.status(), StatusCode::OK, "item {} should succeed", item_id);
             assert_eq!(
                 resp.headers()
                     .get(header::CONTENT_TYPE)
@@ -10871,13 +10854,7 @@ mod tests {
         }
 
         // Rejected active MIME types, missing Content-Type, and oversized bodies must not return 200
-        for rejected_id in [
-            "canary123",
-            "svg123",
-            "noct",
-            "oversized",
-            "oversized_chunked",
-        ] {
+        for rejected_id in ["canary123", "svg123", "noct", "oversized", "oversized_chunked"] {
             let resp = app
                 .clone()
                 .oneshot(
@@ -11031,9 +11008,7 @@ mod tests {
         assert!(resolve_confined_sqlite_import_path("   ", &import_root).is_err());
         assert!(resolve_confined_sqlite_import_path(".", &import_root).is_err());
         assert!(resolve_confined_sqlite_import_path("snap.db\0.txt", &import_root).is_err());
-        assert!(
-            resolve_confined_sqlite_import_path("../outside/external.db", &import_root).is_err()
-        );
+        assert!(resolve_confined_sqlite_import_path("../outside/external.db", &import_root).is_err());
         assert!(resolve_confined_sqlite_import_path(
             &format!("{}/../outside/external.db", import_root.to_string_lossy()),
             &import_root
@@ -11044,10 +11019,11 @@ mod tests {
             &import_root
         )
         .is_err());
-        assert!(
-            resolve_confined_sqlite_import_path(&outside_db.to_string_lossy(), &import_root)
-                .is_err()
-        );
+        assert!(resolve_confined_sqlite_import_path(
+            &outside_db.to_string_lossy(),
+            &import_root
+        )
+        .is_err());
         assert!(resolve_confined_sqlite_import_path("snapshots", &import_root).is_err());
         assert!(resolve_confined_sqlite_import_path("notes.txt", &import_root).is_err());
         assert!(resolve_confined_sqlite_import_path("snapshot", &import_root).is_err());
@@ -11351,13 +11327,7 @@ mod tests {
         assert_eq!(drives[0].drive_name, "  MyMediaDrive  ");
         assert_eq!(drives[0].total_nodes, 2);
         assert_eq!(
-            state
-                .coord
-                .db
-                .resolve_node_path("n1")
-                .await
-                .unwrap()
-                .as_deref(),
+            state.coord.db.resolve_node_path("n1").await.unwrap().as_deref(),
             Some("/  MyMediaDrive  /Fate\u{FF0F}Zero/AC\u{FF0F}DC - Live.mkv")
         );
         assert!(
@@ -11395,7 +11365,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: tmp.path().to_path_buf(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11407,14 +11379,15 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
+            )),
             shutdown_rx,
         };
 
         coord.emit_log("INFO", "ClearLogsTest", "before-clear-entry");
-        let today_file = log_dir.join(format!(
-            "strmflow-{}.log",
-            chrono::Utc::now().format("%Y-%m-%d")
-        ));
+        let today_file =
+            log_dir.join(format!("strmflow-{}.log", chrono::Utc::now().format("%Y-%m-%d")));
         let mut initial = String::new();
         for _ in 0..40 {
             if let Ok(s) = std::fs::read_to_string(&today_file) {
@@ -11490,7 +11463,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: data_dir.clone(),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11502,6 +11477,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
             shutdown_rx,
         };
 
@@ -11665,7 +11641,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: rel_data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11677,6 +11655,7 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
             shutdown_rx: rel_rx,
         };
         let mut back_to_default = db_rel.load_config().unwrap();
@@ -11746,7 +11725,9 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             import_root: data_dir,
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install prometheus recorder"),
@@ -11758,15 +11739,13 @@ mod tests {
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
             shutdown_rx,
         };
 
         let err = clear_file_logs(State(state.clone())).await.unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
-        assert!(
-            outside_canary.exists(),
-            "outside canary.txt must remain intact"
-        );
+        assert!(outside_canary.exists(), "outside canary.txt must remain intact");
         assert!(outside_log.exists(), "outside log must remain intact");
 
         // Part B: Valid log_dir inside --allowed-local-roots deletes only regular strmflow-*.log files
@@ -11793,19 +11772,10 @@ mod tests {
 
         let Json(resp) = clear_file_logs(State(state)).await.unwrap();
         assert_eq!(resp["removed_files"].as_u64(), Some(2));
-        assert!(
-            !valid_daily.exists(),
-            "daily strmflow log should be removed"
-        );
-        assert!(
-            !valid_rotated.exists(),
-            "rotated strmflow log should be removed"
-        );
+        assert!(!valid_daily.exists(), "daily strmflow log should be removed");
+        assert!(!valid_rotated.exists(), "rotated strmflow log should be removed");
         assert!(inside_canary.exists(), "canary.txt must be preserved");
-        assert!(
-            other_log.exists(),
-            "non-strmflow .log file must be preserved"
-        );
+        assert!(other_log.exists(), "non-strmflow .log file must be preserved");
         #[cfg(unix)]
         {
             assert!(
@@ -11950,8 +11920,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_oauth_callback_rejects_missing_unknown_and_replayed_states_without_token_exchange(
-    ) {
+    async fn test_oauth_callback_rejects_missing_unknown_and_replayed_states_without_token_exchange()
+    {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // Spawn a local TCP listener acting as the configured HTTP proxy so we can assert
@@ -12106,10 +12076,7 @@ mod tests {
             "expired state must not trigger outbound token exchange"
         );
         assert!(
-            !state
-                .oauth_states
-                .lock()
-                .contains_key(&expired_state_for_callback),
+            !state.oauth_states.lock().contains_key(&expired_state_for_callback),
             "expired state should be evicted on callback"
         );
 
@@ -12367,12 +12334,226 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_workflow_webhook_token_validation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = AppConfig::default();
+        let state = build_test_api_state(tmp.path(), &cfg);
+
+        let make_wf = |id: &str, token: &str| WorkflowDefinition {
+            id: id.into(),
+            name: format!("Webhook Token Test ({id})"),
+            description: String::new(),
+            enabled: true,
+            webhook_token: token.into(),
+            nodes: vec![],
+            edges: vec![],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        for wf in [
+            make_wf("wf-tok-normal", "wf-secret-token"),
+            make_wf("wf-tok-padded", "  wf-padded-secret \t "),
+            make_wf("wf-tok-empty", ""),
+            make_wf("wf-tok-ws", "   \t\n  "),
+        ] {
+            state
+                .coord
+                .db
+                .upsert_workflow(&wf)
+                .await
+                .expect("insert workflow");
+        }
+
+        let mut app = build_router(state.clone());
+
+        async fn send(app: &mut Router, uri: &str, header_tok: Option<&str>) -> StatusCode {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(tok) = header_tok {
+                builder = builder.header("x-workflow-token", tok);
+            }
+            let req = builder
+                .body(Body::from("{}"))
+                .expect("build workflow webhook request");
+            tower::Service::call(app, req)
+                .await
+                .expect("workflow webhook call")
+                .status()
+        }
+
+        // 1. Valid token via ?token= query parameter
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret-token&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 2. Valid token via x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 3. Empty/whitespace ?token= falls back to x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=%20%20&async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 4. Non-empty wrong ?token= takes precedence over valid x-workflow-token header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wrong-token-val&async=true",
+                Some("wf-secret-token"),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 5. Wrong token (same length and different length) via query and header
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret-tokeN&async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=wf-secret&async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("wf-secret-tokeN"),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 6. Missing / empty token
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                None,
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=&async=true",
+                Some(""),
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+
+        // 7. Whitespace-padded provided token (query & header) and whitespace-padded stored token
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?token=%20%20wf-secret-token%20%20&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-normal/trigger?async=true",
+                Some("  wf-secret-token  "),
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-padded/trigger?token=%20wf-padded-secret%20&async=true",
+                None,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &mut app,
+                "/api/workflows/wf-tok-padded/trigger?async=true",
+                Some("  wf-padded-secret  "),
+            )
+            .await,
+            StatusCode::OK
+        );
+
+        // 8. Empty and whitespace-only stored webhook_token must fail closed (403 Forbidden)
+        for wf_id in ["wf-tok-empty", "wf-tok-ws"] {
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?async=true"),
+                    None,
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?token=&async=true"),
+                    Some("   "),
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(
+                    &mut app,
+                    &format!("/api/workflows/{wf_id}/trigger?token=any-token&async=true"),
+                    None,
+                )
+                .await,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_sync_all_semaphore_bounds_concurrent_fanout() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let sem = Arc::new(tokio::sync::Semaphore::new(
-            SYNC_ALL_INCREMENTAL_CONCURRENCY,
-        ));
+        let sem = Arc::new(tokio::sync::Semaphore::new(SYNC_ALL_INCREMENTAL_CONCURRENCY));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let max_seen = Arc::new(AtomicUsize::new(0));
 
@@ -12582,12 +12763,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(
-                r.status(),
-                StatusCode::BAD_REQUEST,
-                "mkdir bad name '{}'",
-                bad_name
-            );
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "mkdir bad name '{}'", bad_name);
 
             let r = app
                 .clone()
@@ -12601,12 +12777,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(
-                r.status(),
-                StatusCode::BAD_REQUEST,
-                "rename bad name '{}'",
-                bad_name
-            );
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "rename bad name '{}'", bad_name);
         }
 
         // 2. Protected system paths rejected (403)
@@ -12620,12 +12791,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(
-                r.status(),
-                StatusCode::FORBIDDEN,
-                "delete protected {}",
-                sys_path
-            );
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "delete protected {}", sys_path);
 
             let r = app
                 .clone()
@@ -12635,12 +12801,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(
-                r.status(),
-                StatusCode::FORBIDDEN,
-                "save protected {}",
-                sys_path
-            );
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "save protected {}", sys_path);
         }
 
         // 3. Out-of-root paths & escaping symlinks rejected (403)
@@ -12695,9 +12856,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(r.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(r.into_body(), 1024 * 64)
-                .await
-                .unwrap();
+            let bytes = axum::body::to_bytes(r.into_body(), 1024 * 64).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["succeeded"], 0, "{} must not overwrite", uri);
             assert_eq!(body["failed"], 1, "{} must report collision failure", uri);
@@ -12727,9 +12886,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r_rb.status(), StatusCode::OK);
-        let rb_bytes = axum::body::to_bytes(r_rb.into_body(), 1024 * 64)
-            .await
-            .unwrap();
+        let rb_bytes = axum::body::to_bytes(r_rb.into_body(), 1024 * 64).await.unwrap();
         let rb_body: serde_json::Value = serde_json::from_slice(&rb_bytes).unwrap();
         assert_eq!(rb_body["succeeded"], 0);
         assert_eq!(rb_body["failed"], 1);
@@ -12762,9 +12919,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(r_dl.status(), StatusCode::OK);
-            let dl_bytes = axum::body::to_bytes(r_dl.into_body(), 1024 * 64)
-                .await
-                .unwrap();
+            let dl_bytes = axum::body::to_bytes(r_dl.into_body(), 1024 * 64).await.unwrap();
             let dl_body: serde_json::Value = serde_json::from_slice(&dl_bytes).unwrap();
             assert!(dl_body["failed"].as_u64().unwrap_or(0) >= 1);
         }
@@ -12944,7 +13099,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -12954,6 +13111,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -13083,7 +13243,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -13093,6 +13255,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -13186,7 +13351,9 @@ mod tests {
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
-            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+            login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                LOGIN_VERIFY_CONCURRENCY,
+            )),
             metrics_handle: crate::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
@@ -13196,6 +13363,9 @@ mod tests {
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+            )),
+            blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                BLOCKING_FS_CONCURRENCY,
             )),
             shutdown_rx,
         };
@@ -13279,8 +13449,11 @@ mod tests {
                     let hit = total_hits_c.fetch_add(1, Ordering::SeqCst) + 1;
 
                     let mut buf = [0u8; 4096];
-                    let _ = tokio::time::timeout(Duration::from_millis(200), stream.read(&mut buf))
-                        .await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(200),
+                        stream.read(&mut buf),
+                    )
+                    .await;
 
                     tokio::time::sleep(Duration::from_millis(60)).await;
 
@@ -13609,6 +13782,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_auth_status_omits_username_for_unauthenticated_callers() {
+        use tower::ServiceExt;
+
+        let (_tmp, db, app) = build_test_app();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = true;
+        cfg.auth.username = "ops-admin-canary".to_string();
+        cfg.auth.password = hash_password("StatusCheckPass1!");
+        db.save_config(&cfg).await.unwrap();
+        let token = cfg.auth.api_token.clone();
+
+        // 1. Unauthenticated caller receives auth_enabled: true without username
+        let unauth_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::OK);
+        let unauth_body = read_json_body(unauth_resp).await;
+        assert_eq!(unauth_body["auth_enabled"], true);
+        assert!(
+            unauth_body.get("username").is_none(),
+            "unauthenticated /api/auth/status must omit username, got: {}",
+            unauth_body
+        );
+
+        // 2. Invalid Bearer token and invalid session cookie still omit username
+        let bad_bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer wrong-token")
+                    .header(header::COOKIE, "strmflow_session=invalid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_bearer_resp.status(), StatusCode::OK);
+        let bad_bearer_body = read_json_body(bad_bearer_resp).await;
+        assert_eq!(bad_bearer_body["auth_enabled"], true);
+        assert!(bad_bearer_body.get("username").is_none());
+
+        // 3. Valid Bearer token receives username
+        let bearer_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_resp.status(), StatusCode::OK);
+        let bearer_body = read_json_body(bearer_resp).await;
+        assert_eq!(bearer_body["auth_enabled"], true);
+        assert_eq!(bearer_body["username"], "ops-admin-canary");
+
+        // 4. Valid session cookie receives username
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"username":"ops-admin-canary","password":"StatusCheckPass1!"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let cookie_pair = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header expected")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let cookie_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cookie_resp.status(), StatusCode::OK);
+        let cookie_body = read_json_body(cookie_resp).await;
+        assert_eq!(cookie_body["auth_enabled"], true);
+        assert_eq!(cookie_body["username"], "ops-admin-canary");
+
+        // 5. Empty configured api_token fails closed and omits username
+        let mut empty_tok_cfg = cfg.clone();
+        empty_tok_cfg.auth.api_token.clear();
+        db.save_config(&empty_tok_cfg).await.unwrap();
+        let empty_tok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .header(header::AUTHORIZATION, "Bearer ")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_tok_resp.status(), StatusCode::OK);
+        let empty_tok_body = read_json_body(empty_tok_resp).await;
+        assert_eq!(empty_tok_body["auth_enabled"], true);
+        assert!(empty_tok_body.get("username").is_none());
+
+        // 6. When auth.enabled is false, username is included without credentials
+        let mut disabled_cfg = cfg;
+        disabled_cfg.auth.enabled = false;
+        db.save_config(&disabled_cfg).await.unwrap();
+        let disabled_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(disabled_resp.status(), StatusCode::OK);
+        let disabled_body = read_json_body(disabled_resp).await;
+        assert_eq!(disabled_body["auth_enabled"], false);
+        assert_eq!(disabled_body["username"], "ops-admin-canary");
+    }
+
+    #[tokio::test]
     async fn test_http_query_token_rejected_and_session_cookie_for_browser_routes() {
         use tower::ServiceExt;
 
@@ -13828,6 +14149,51 @@ mod tests {
             .unwrap();
         assert_eq!(gd_403.status(), StatusCode::FORBIDDEN);
 
+        // Missing or whitespace-only channel token must fail closed with 403
+        for bad_token in [None, Some(""), Some("   ")] {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/gd-webhook")
+                .header("X-Goog-Channel-Id", "chan-1")
+                .header("X-Goog-Resource-State", "sync");
+            if let Some(tok) = bad_token {
+                req = req.header("X-Goog-Channel-Token", tok);
+            }
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+
+        // Empty or whitespace-only configured gd_webhook_secret must fail closed with 403
+        for empty_secret in ["", "   "] {
+            let mut empty_cfg = valid_cfg.clone();
+            empty_cfg.server.gd_webhook_secret = empty_secret.to_string();
+            db.save_config(&empty_cfg).await.unwrap();
+
+            for token_header in [None, Some(""), Some("   "), Some("any-token")] {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/gd-webhook")
+                    .header("X-Goog-Channel-Id", "chan-1")
+                    .header("X-Goog-Resource-State", "sync");
+                if let Some(tok) = token_header {
+                    req = req.header("X-Goog-Channel-Token", tok);
+                }
+                let resp = app
+                    .clone()
+                    .oneshot(req.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            }
+        }
+
+        // Restore valid config: matching secret still succeeds with 204 for unknown channel
+        db.save_config(&valid_cfg).await.unwrap();
+
         let gd_204 = app
             .oneshot(
                 Request::builder()
@@ -13841,6 +14207,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(gd_204.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[test]
+    fn test_merge_preserved_config_secrets_regenerates_empty_gd_webhook_secret() {
+        let mut existing = AppConfig::default();
+        existing.server.gd_webhook_secret.clear();
+        let mut incoming = AppConfig::default();
+        incoming.server.gd_webhook_secret.clear();
+
+        let merged = merge_preserved_config_secrets(incoming, &existing);
+        assert!(
+            !merged.server.gd_webhook_secret.trim().is_empty(),
+            "empty gd_webhook_secret in both incoming and existing must be regenerated"
+        );
+        assert_eq!(merged.server.gd_webhook_secret.len(), 32);
+
+        // Whitespace-only secrets must also be regenerated
+        let mut existing_ws = AppConfig::default();
+        existing_ws.server.gd_webhook_secret = "   ".to_string();
+        let mut incoming_ws = AppConfig::default();
+        incoming_ws.server.gd_webhook_secret = " \t ".to_string();
+
+        let merged_ws = merge_preserved_config_secrets(incoming_ws, &existing_ws);
+        assert!(
+            !merged_ws.server.gd_webhook_secret.trim().is_empty(),
+            "whitespace-only gd_webhook_secret must be regenerated"
+        );
+        assert_eq!(merged_ws.server.gd_webhook_secret.len(), 32);
     }
 
     #[tokio::test]
@@ -13936,9 +14330,7 @@ mod tests {
             ("default_strm_output_root traversal", |c| {
                 c.strm_defaults.default_strm_output_root = "/tmp/../etc".into()
             }),
-            ("log_dir traversal", |c| {
-                c.logging.log_dir = "../../etc".into()
-            }),
+            ("log_dir traversal", |c| c.logging.log_dir = "../../etc".into()),
             ("file_manager_roots traversal", |c| {
                 c.file_manager_roots.push(FileManagerRoot {
                     id: "fm1".into(),
@@ -13996,10 +14388,7 @@ mod tests {
         assert_eq!(ok_resp.status(), StatusCode::OK);
         let saved = db.load_config().unwrap();
         assert_eq!(saved.google.qps_limit, 8.0);
-        assert_eq!(
-            saved.strm_defaults.default_cloud_base_url,
-            "smb://nas.local/media"
-        );
+        assert_eq!(saved.strm_defaults.default_cloud_base_url, "smb://nas.local/media");
         assert_eq!(saved.auth.api_token, token);
     }
 
@@ -14092,9 +14481,7 @@ mod tests {
                     .uri("/api/tasks")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::AUTHORIZATION, format!("Bearer {}", token))
-                    .body(Body::from(
-                        serde_json::to_string(&protected_override).unwrap(),
-                    ))
+                    .body(Body::from(serde_json::to_string(&protected_override).unwrap()))
                     .unwrap(),
             )
             .await
@@ -14283,6 +14670,160 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_emby_delete_webhook_respects_blocking_fs_semaphore_and_confinement() {
+        use tower::ServiceExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let strm_root = tmp.path().join("strm_root");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&strm_root).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let confined_strm = strm_root.join("Movie.strm");
+        let outside_strm = outside_dir.join("Secret.strm");
+        std::fs::write(&confined_strm, "/mnt/media/Movie.mkv").unwrap();
+        std::fs::write(&outside_strm, "/mnt/media/Secret.mkv").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.emby_webhook.callback_secret = "sem_secret".into();
+        cfg.emby_webhook.sync_delete_enabled = true;
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby1".into(),
+            name: "Emby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![PathRule {
+                from_prefix: strm_root.to_string_lossy().to_string(),
+                to_prefix: "/emby_strm".into(),
+            }],
+        });
+
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let task = sample_sync_task("t_emby_sem", &strm_root.to_string_lossy());
+        state.coord.db.upsert_task(&task).await.unwrap();
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        // Hold the sole semaphore permit so the webhook must wait before running blocking FS ops.
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let app = build_router(state);
+
+        let confined_payload = json!({
+            "Event": "library.deleted",
+            "Item": {
+                "Name": "Movie",
+                "Path": "/emby_strm/Movie.strm"
+            }
+        });
+        let app_req = app.clone();
+        let mut handle = tokio::spawn(async move {
+            app_req
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/webhook/emby?token=sem_secret")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(confined_payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut handle)
+                .await
+                .is_err(),
+            "Emby delete webhook must wait when blocking_fs_semaphore is exhausted"
+        );
+        assert!(confined_strm.exists());
+
+        drop(held_permit);
+        let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Emby delete webhook must complete once permit is released")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!confined_strm.exists());
+
+        // Confinement check: outside STRM must remain untouched.
+        let outside_payload = json!({
+            "Event": "library.deleted",
+            "Item": {
+                "Name": "Secret",
+                "Path": outside_strm.to_string_lossy().to_string()
+            }
+        });
+        let resp2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhook/emby?token=sem_secret")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(outside_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert!(
+            outside_strm.exists(),
+            "Emby delete webhook must preserve STRM root confinement"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_import_sqlite_tree_respects_blocking_fs_semaphore() {
+        use tower::ServiceExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = AppConfig::default();
+        let api_token = cfg.auth.api_token.clone();
+        let mut state = build_test_api_state(tmp.path(), &cfg);
+        let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+        state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+        let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+        let app = build_router(state);
+
+        let payload = json!({
+            "sqlite_path": "../escape.db",
+            "account_id": "acc1"
+        });
+        let mut handle = tokio::spawn(async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drives/import-bench-db")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", api_token))
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut handle)
+                .await
+                .is_err(),
+            "import_existing_sqlite_tree must wait when blocking_fs_semaphore is exhausted"
+        );
+
+        drop(held_permit);
+        let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("import_existing_sqlite_tree must complete once permit is released")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
     #[tokio::test]
     async fn test_action_rclone_full_refresh_runs_targets_in_parallel_and_preserves_order() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -14439,9 +14980,7 @@ mod tests {
                     .uri("/api/accounts/import-sa")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::AUTHORIZATION, "Bearer sa-import-admin-token")
-                    .body(Body::from(
-                        json!({ "sa_json_text": trusted_batch }).to_string(),
-                    ))
+                    .body(Body::from(json!({ "sa_json_text": trusted_batch }).to_string()))
                     .unwrap(),
             )
             .await
@@ -14684,8 +15223,10 @@ mod tests {
     async fn fm_raw_file_sandboxes_svg_and_preserves_raster_images() {
         use tower::ServiceExt;
 
-        let root =
-            std::env::temp_dir().join(format!("strmflow-fm-raw-svg-test-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "strmflow-fm-raw-svg-test-{}",
+            Uuid::new_v4()
+        ));
         let data_dir = root.join("data");
         let media_dir = root.join("media");
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -14703,11 +15244,7 @@ mod tests {
             ("thumb.jpg", "image/jpeg", b"\xff\xd8\xff\xe0".as_slice()),
             ("cover.jpeg", "image/jpeg", b"\xff\xd8\xff\xe1".as_slice()),
             ("logo.png", "image/png", b"\x89PNG\r\n\x1a\n".as_slice()),
-            (
-                "art.webp",
-                "image/webp",
-                b"RIFF\x00\x00\x00\x00WEBP".as_slice(),
-            ),
+            ("art.webp", "image/webp", b"RIFF\x00\x00\x00\x00WEBP".as_slice()),
             ("anim.gif", "image/gif", b"GIF89a".as_slice()),
         ];
         for (name, _, bytes) in &raster_cases {
@@ -14726,7 +15263,8 @@ mod tests {
         let app = build_router(state);
 
         let encode_item = |p: &Path| {
-            url::form_urlencoded::byte_serialize(p.to_string_lossy().as_bytes()).collect::<String>()
+            url::form_urlencoded::byte_serialize(p.to_string_lossy().as_bytes())
+                .collect::<String>()
         };
 
         // 1. SVG (both .svg and .SVG) and non-raster files must be sandboxed and forced to download
@@ -14744,12 +15282,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                resp.status(),
-                StatusCode::OK,
-                "raw fetch for {:?}",
-                non_raster
-            );
+            assert_eq!(resp.status(), StatusCode::OK, "raw fetch for {:?}", non_raster);
 
             let ctype = resp
                 .headers()
@@ -15169,5 +15702,534 @@ mod tests {
         retry_req.extensions_mut().insert(ConnectInfo(peer));
         let retry_resp = app.oneshot(retry_req).await.unwrap();
         assert_eq!(retry_resp.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn test_target_origin_matches_and_wechat_default_origin() {
+        // Default port normalization and case/path/query invariance
+        assert!(target_origin_matches("http://host:80", "http://host"));
+        assert!(target_origin_matches("http://HOST:80/a/b?x=1", "http://host/c"));
+        assert!(target_origin_matches("https://host:443/hook", "https://HOST"));
+        assert!(target_origin_matches(
+            "http://127.0.0.1:8096/emby",
+            "http://127.0.0.1:8096/"
+        ));
+        assert!(target_origin_matches(
+            "http://[::1]:8096/emby",
+            "http://[::1]:8096"
+        ));
+
+        // Scheme, host, and port mismatches fail closed
+        assert!(!target_origin_matches("https://host", "http://host"));
+        assert!(!target_origin_matches("http://host:81", "http://host"));
+        assert!(!target_origin_matches("https://host:8443", "https://host"));
+        assert!(!target_origin_matches("http://other.local", "http://host"));
+        assert!(!target_origin_matches(
+            "http://127.0.0.1:8097",
+            "http://127.0.0.1:8096"
+        ));
+
+        // Empty, whitespace, invalid, control-char, or non-http(s) URLs fail closed
+        assert!(!target_origin_matches("", ""));
+        assert!(!target_origin_matches("   ", "http://host"));
+        assert!(!target_origin_matches("http://host", ""));
+        assert!(!target_origin_matches("not-a-url", "not-a-url"));
+        assert!(!target_origin_matches("ftp://host:21", "ftp://host:21"));
+        assert!(!target_origin_matches("http://host\r\n/path", "http://host"));
+
+        // WeChat proxy_url treats empty consistently as https://qyapi.weixin.qq.com
+        assert!(wechat_origin_matches("", ""));
+        assert!(wechat_origin_matches("", "https://qyapi.weixin.qq.com"));
+        assert!(wechat_origin_matches("https://qyapi.weixin.qq.com:443/", ""));
+        assert!(wechat_origin_matches(
+            "https://proxy.corp.local:443/prefix",
+            "https://proxy.corp.local"
+        ));
+        assert!(!wechat_origin_matches("", "https://proxy.corp.local"));
+        assert!(!wechat_origin_matches("https://proxy.corp.local", ""));
+        assert!(!wechat_origin_matches(
+            "http://qyapi.weixin.qq.com",
+            "https://qyapi.weixin.qq.com"
+        ));
+        assert!(!wechat_origin_matches("invalid-url", ""));
+    }
+
+    #[test]
+    fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
+        let mut stored = AppConfig::default();
+        stored.wechat.proxy_url = String::new(); // effective https://qyapi.weixin.qq.com
+        stored.wechat.appsecret = "INERT_WECHAT_APPSECRET".into();
+        stored.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY".into();
+        stored.custom_notify.url = "http://notify.local/v1".into();
+        stored
+            .custom_notify
+            .headers
+            .insert("Authorization".into(), "Bearer INERT_CUSTOM_TOKEN".into());
+        stored
+            .custom_notify
+            .headers
+            .insert("X-Source".into(), "strmflow".into());
+        stored.emby_servers.push(EmbyServerConfig {
+            id: "emby-1".into(),
+            name: "Emby".into(),
+            enabled: true,
+            host: "http://emby.local:80".into(),
+            public_host: String::new(),
+            api_key: "INERT_EMBY_KEY".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        });
+        stored.rclone_targets.push(RcloneTarget {
+            id: "rc-1".into(),
+            name: "Rclone".into(),
+            enabled: true,
+            host: "https://rclone.local:443/rc".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: "rcuser".into(),
+            password: "INERT_RCLONE_PASS".into(),
+            clear_password: false,
+            timeout_seconds: 60,
+            wait_sync: true,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        stored.alist_targets.push(AlistTarget {
+            id: "al-1".into(),
+            name: "Alist".into(),
+            enabled: true,
+            host: "http://alist.local:5244".into(),
+            token: "INERT_ALIST_TOKEN".into(),
+            timeout_seconds: 60,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        let mut wh_headers = HashMap::new();
+        wh_headers.insert("X-Webhook-Token".into(), "INERT_WH_HDR_TOKEN".into());
+        wh_headers.insert("X-Custom".into(), "plain".into());
+        stored.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "wh-1".into(),
+            name: "Hook".into(),
+            enabled: true,
+            url: "https://hook.local/events".into(),
+            timeout_seconds: 60,
+            secret: "INERT_WH_SECRET".into(),
+            clear_secret: false,
+            format: WebhookFormat::NativeJson,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            headers: wh_headers,
+            custom_body_template: String::new(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+        });
+
+        // 1. Same normalized origin (including default port normalization and path changes) preserves secrets
+        let mut same_origin = redact_config(stored.clone());
+        same_origin.wechat.proxy_url = "https://QYAPI.WEIXIN.QQ.COM:443/".into();
+        same_origin.custom_notify.url = "http://NOTIFY.LOCAL:80/v2/send".into();
+        same_origin.emby_servers[0].host = "http://emby.local/emby".into();
+        same_origin.emby_servers[0].name = "Renamed Emby".into();
+        same_origin.rclone_targets[0].host = "https://rclone.local".into();
+        same_origin.alist_targets[0].host = "http://ALIST.LOCAL:5244/api".into();
+        same_origin.outbound_webhooks[0].url = "https://hook.local:443/v2/events".into();
+
+        let merged_same = merge_preserved_config_secrets(same_origin, &stored);
+        assert_eq!(merged_same.wechat.appsecret, "INERT_WECHAT_APPSECRET");
+        assert_eq!(merged_same.wechat.bot_webhook_key, "INERT_WECHAT_BOT_KEY");
+        assert_eq!(
+            merged_same.custom_notify.headers.get("Authorization").unwrap(),
+            "Bearer INERT_CUSTOM_TOKEN"
+        );
+        assert_eq!(merged_same.emby_servers[0].api_key, "INERT_EMBY_KEY");
+        assert_eq!(merged_same.rclone_targets[0].password, "INERT_RCLONE_PASS");
+        assert_eq!(merged_same.alist_targets[0].token, "INERT_ALIST_TOKEN");
+        assert_eq!(merged_same.outbound_webhooks[0].secret, "INERT_WH_SECRET");
+        assert_eq!(
+            merged_same.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            "INERT_WH_HDR_TOKEN"
+        );
+
+        // 2. Changed scheme, host, or port must NOT reuse stored secrets or sensitive headers
+        let mut changed_origin = redact_config(stored.clone());
+        changed_origin.wechat.proxy_url = "https://attacker.example".into(); // host change
+        changed_origin.custom_notify.url = "https://notify.local/v1".into(); // scheme change
+        changed_origin.emby_servers[0].host = "http://emby.local:8096".into(); // port change
+        changed_origin.rclone_targets[0].host = "http://rclone.local:443/rc".into(); // scheme change
+        changed_origin.alist_targets[0].host = "http://attacker.example:5244".into(); // host change
+        changed_origin.outbound_webhooks[0].url = "https://hook.local:8443/events".into(); // port change
+
+        let merged_changed = merge_preserved_config_secrets(changed_origin, &stored);
+        assert!(merged_changed.wechat.appsecret.is_empty());
+        assert!(merged_changed.wechat.bot_webhook_key.is_empty());
+        assert_eq!(
+            merged_changed
+                .custom_notify
+                .headers
+                .get("Authorization")
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            merged_changed.custom_notify.headers.get("X-Source").unwrap(),
+            "strmflow"
+        );
+        assert!(merged_changed.emby_servers[0].api_key.is_empty());
+        assert!(merged_changed.rclone_targets[0].password.is_empty());
+        assert!(merged_changed.alist_targets[0].token.is_empty());
+        assert!(merged_changed.outbound_webhooks[0].secret.is_empty());
+        assert_eq!(
+            merged_changed.outbound_webhooks[0]
+                .headers
+                .get("X-Webhook-Token")
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            merged_changed.outbound_webhooks[0]
+                .headers
+                .get("X-Custom")
+                .unwrap(),
+            "plain"
+        );
+
+        // 3. Explicit new secret supplied alongside origin change is kept
+        let mut rotated = redact_config(stored.clone());
+        rotated.emby_servers[0].host = "http://new-emby.local:8096".into();
+        rotated.emby_servers[0].api_key = "NEW_EMBY_KEY".into();
+        let merged_rotated = merge_preserved_config_secrets(rotated, &stored);
+        assert_eq!(merged_rotated.emby_servers[0].api_key, "NEW_EMBY_KEY");
+    }
+
+    #[tokio::test]
+    async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
+        use axum::extract::Request as AxumRequest;
+        use base64::Engine;
+        use tower::ServiceExt;
+
+        #[derive(Clone, Debug)]
+        struct CapturedReq {
+            uri: String,
+            headers: Vec<(String, String)>,
+        }
+
+        async fn spawn_mock_target() -> (String, Arc<Mutex<Vec<CapturedReq>>>) {
+            let captured: Arc<Mutex<Vec<CapturedReq>>> = Arc::new(Mutex::new(Vec::new()));
+            let cap_clone = Arc::clone(&captured);
+            let app = axum::Router::new().fallback(move |req: AxumRequest| {
+                let cap = Arc::clone(&cap_clone);
+                async move {
+                    let uri = req.uri().to_string();
+                    let headers: Vec<(String, String)> = req
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_ascii_lowercase(),
+                                v.to_str().unwrap_or("").to_string(),
+                            )
+                        })
+                        .collect();
+                    cap.lock().push(CapturedReq {
+                        uri: uri.clone(),
+                        headers,
+                    });
+                    if uri.starts_with("/System/Info") {
+                        Json(json!({ "ServerName": "MockEmby", "Version": "4.8.0" }))
+                    } else if uri.starts_with("/Library/VirtualFolders") {
+                        Json(json!([]))
+                    } else if uri.starts_with("/cgi-bin/gettoken") {
+                        Json(json!({ "errcode": 0, "access_token": "mock-at", "expires_in": 7200 }))
+                    } else if uri.starts_with("/cgi-bin/message/send")
+                        || uri.starts_with("/cgi-bin/webhook/send")
+                    {
+                        Json(json!({ "errcode": 0, "errmsg": "ok" }))
+                    } else {
+                        Json(json!({ "code": 200, "message": "ok", "data": { "username": "admin" } }))
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (format!("http://{}", addr), captured)
+        }
+
+        let (stored_origin, stored_reqs) = spawn_mock_target().await;
+        let (other_origin, other_reqs) = spawn_mock_target().await;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.auth.enabled = false;
+        cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+        cfg.wechat.mode = "webhook_bot".into();
+        cfg.wechat.corpid = "corp-1".into();
+        cfg.wechat.agentid = "1000001".into();
+        cfg.wechat.proxy_url = stored_origin.clone();
+        cfg.wechat.appsecret = "INERT_WECHAT_APPSECRET_WIRE".into();
+        cfg.wechat.bot_webhook_key = "INERT_WECHAT_BOT_KEY_WIRE".into();
+        cfg.custom_notify.url = format!("{}/notify", stored_origin);
+        cfg.custom_notify.method = "POST".into();
+        cfg.custom_notify
+            .headers
+            .insert("Authorization".into(), "Bearer INERT_CUSTOM_AUTH_WIRE".into());
+        cfg.emby_servers.push(EmbyServerConfig {
+            id: "emby-wire".into(),
+            name: "Emby Wire".into(),
+            enabled: true,
+            host: stored_origin.clone(),
+            public_host: String::new(),
+            api_key: "INERT_EMBY_KEY_WIRE".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            path_mappings: vec![],
+        });
+        cfg.rclone_targets.push(RcloneTarget {
+            id: "rc-wire".into(),
+            name: "Rclone Wire".into(),
+            enabled: true,
+            host: stored_origin.clone(),
+            endpoint: "/vfs/refresh".into(),
+            username: "rcuser".into(),
+            password: "INERT_RCLONE_PASS_WIRE".into(),
+            clear_password: false,
+            timeout_seconds: 10,
+            wait_sync: false,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        cfg.alist_targets.push(AlistTarget {
+            id: "al-wire".into(),
+            name: "Alist Wire".into(),
+            enabled: true,
+            host: stored_origin.clone(),
+            token: "INERT_ALIST_TOKEN_WIRE".into(),
+            timeout_seconds: 10,
+            mappings: vec![],
+            regex_mappings: vec![],
+        });
+        let mut wh_headers = HashMap::new();
+        wh_headers.insert("X-Webhook-Token".into(), "INERT_WH_HDR_WIRE".into());
+        cfg.outbound_webhooks.push(OutboundWebhookConfig {
+            id: "wh-wire".into(),
+            name: "Hook Wire".into(),
+            enabled: true,
+            url: format!("{}/hook", stored_origin),
+            timeout_seconds: 10,
+            secret: "INERT_WH_SECRET_WIRE".into(),
+            clear_secret: false,
+            format: WebhookFormat::NativeJson,
+            notify_unmatched: true,
+            expand_folder_delete: false,
+            headers: wh_headers,
+            custom_body_template: String::new(),
+            path_mappings: vec![],
+            regex_mappings: vec![],
+        });
+
+        let state = build_test_api_state(tmp.path(), &cfg);
+        let app = build_router(state);
+
+        let post = |uri: &str, payload: serde_json::Value| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap();
+                app.oneshot(req).await.unwrap()
+            }
+        };
+
+        let red = redact_config(cfg.clone());
+        let expected_rclone_basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("rcuser:INERT_RCLONE_PASS_WIRE")
+        );
+
+        // --- A. Matching origin: all five handlers preserve and transmit stored secrets ---
+        let r = post("/api/emby/test", serde_json::to_value(&red.emby_servers[0]).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post("/api/test/rclone", serde_json::to_value(&red.rclone_targets[0]).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post("/api/test/alist", serde_json::to_value(&red.alist_targets[0]).unwrap()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": red }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let mut red_wechat_app = red.clone();
+        red_wechat_app.wechat.mode = "app".into();
+        let r = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": red_wechat_app }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post(
+            "/api/test/notify",
+            json!({ "channel": "custom", "config": red }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        let r = post(
+            "/api/test/outbound-webhook",
+            json!({
+                "hook": red.outbound_webhooks[0],
+                "test_path": "/Movies/a.strm",
+                "action": "create"
+            }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        {
+            let captured = stored_reqs.lock();
+            assert!(
+                captured.iter().any(|c| c.uri.contains("INERT_EMBY_KEY_WIRE")),
+                "same-origin Emby test must include stored api_key"
+            );
+            assert!(
+                captured.iter().any(|c| c
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "authorization" && v == &expected_rclone_basic)),
+                "same-origin Rclone test must include stored basic_auth password"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|c| c.uri.starts_with("/api/public/settings")),
+                "same-origin Alist test must reach /api/public/settings"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|c| c.uri.contains("INERT_WECHAT_BOT_KEY_WIRE")),
+                "same-origin WeChat bot test must include stored bot_webhook_key"
+            );
+            assert!(
+                captured
+                    .iter()
+                    .any(|c| c.uri.contains("INERT_WECHAT_APPSECRET_WIRE")),
+                "same-origin WeChat app test must include stored appsecret"
+            );
+            assert!(
+                captured.iter().any(|c| c
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "authorization" && v == "Bearer INERT_CUSTOM_AUTH_WIRE")),
+                "same-origin Custom notify test must include stored Authorization header"
+            );
+            assert!(
+                captured.iter().any(|c| c
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "x-webhook-token" && v == "INERT_WH_HDR_WIRE")
+                    && c.headers.iter().any(|(k, _)| k == "x-strmflow-signature")),
+                "same-origin Outbound webhook test must include stored header and HMAC signature"
+            );
+        }
+
+        // --- B. Different origin: none of the five handlers may send stored secrets to other_origin ---
+        let mut other_emby = red.emby_servers[0].clone();
+        other_emby.host = other_origin.clone();
+        let _ = post("/api/emby/test", serde_json::to_value(&other_emby).unwrap()).await;
+
+        let mut other_rclone = red.rclone_targets[0].clone();
+        other_rclone.host = other_origin.clone();
+        let _ = post("/api/test/rclone", serde_json::to_value(&other_rclone).unwrap()).await;
+
+        let mut other_alist = red.alist_targets[0].clone();
+        other_alist.host = other_origin.clone();
+        let _ = post("/api/test/alist", serde_json::to_value(&other_alist).unwrap()).await;
+
+        let mut other_notify_cfg = red.clone();
+        other_notify_cfg.wechat.proxy_url = other_origin.clone();
+        other_notify_cfg.custom_notify.url = format!("{}/notify", other_origin);
+        let _ = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": other_notify_cfg }),
+        )
+        .await;
+
+        let mut other_wechat_app = other_notify_cfg.clone();
+        other_wechat_app.wechat.mode = "app".into();
+        let _ = post(
+            "/api/test/notify",
+            json!({ "channel": "wechat", "config": other_wechat_app }),
+        )
+        .await;
+
+        let _ = post(
+            "/api/test/notify",
+            json!({ "channel": "custom", "config": other_notify_cfg }),
+        )
+        .await;
+
+        let mut other_hook = red.outbound_webhooks[0].clone();
+        other_hook.url = format!("{}/hook", other_origin);
+        let _ = post(
+            "/api/test/outbound-webhook",
+            json!({
+                "hook": other_hook,
+                "test_path": "/Movies/a.strm",
+                "action": "create"
+            }),
+        )
+        .await;
+
+        let leaked = other_reqs.lock();
+        for req in leaked.iter() {
+            for secret in [
+                "INERT_EMBY_KEY_WIRE",
+                "INERT_RCLONE_PASS_WIRE",
+                expected_rclone_basic.as_str(),
+                "INERT_ALIST_TOKEN_WIRE",
+                "INERT_WECHAT_BOT_KEY_WIRE",
+                "INERT_WECHAT_APPSECRET_WIRE",
+                "INERT_CUSTOM_AUTH_WIRE",
+                "INERT_WH_HDR_WIRE",
+                "INERT_WH_SECRET_WIRE",
+            ] {
+                assert!(
+                    !req.uri.contains(secret),
+                    "mismatched-origin request URI leaked secret {}: {:?}",
+                    secret,
+                    req
+                );
+                assert!(
+                    !req.headers.iter().any(|(_, v)| v.contains(secret)),
+                    "mismatched-origin request header leaked secret {}: {:?}",
+                    secret,
+                    req
+                );
+            }
+            assert!(
+                !req.headers.iter().any(|(k, _)| k == "x-strmflow-signature"),
+                "mismatched-origin webhook must not sign with stored secret: {:?}",
+                req
+            );
+        }
     }
 }
