@@ -9,6 +9,7 @@ mod metadata;
 mod metrics;
 mod models;
 mod outbound;
+mod sa_provision;
 mod strm;
 mod workflow;
 
