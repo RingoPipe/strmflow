@@ -576,7 +576,6 @@ export function NotifyPipelinesPanel({
         </Panel>
       )}
 
-      {/* 下游业务 Webhook 编辑弹窗 */}
       {editWh && (
         <Modal
           title={editWh.idx >= 0 ? '编辑下游 Webhook' : '添加下游 Webhook'}

@@ -86,7 +86,6 @@ export function FileManagerPanel({
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-zinc-100">文件管理</h2>
@@ -147,7 +146,6 @@ export function FileManagerPanel({
         </div>
       </div>
 
-      {/* Panes */}
       {loadingMedia && media.length === 0 ? (
         <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-5 space-y-3">
           <div className="flex items-center gap-2.5">

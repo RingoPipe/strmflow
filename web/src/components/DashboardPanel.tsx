@@ -271,7 +271,6 @@ export function DashboardPanel({
 
   return (
     <div className="space-y-6">
-      {/* 顶部控制条 + 4 张宽松指标卡 */}
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
           <div className="w-full sm:w-auto overflow-x-auto">
@@ -456,7 +455,6 @@ export function DashboardPanel({
         </div>
       </div>
 
-      {/* Emby 媒体库海报墙（全宽 2:3 竖版海报，内网安全代理） */}
       <Panel
         title={
           <span className="inline-flex items-center gap-2">
@@ -587,7 +585,6 @@ export function DashboardPanel({
                       </div>
                     )}
 
-                    {/* 左上角评分标签 */}
                     {item.rating && item.rating > 0 ? (
                       <span className="absolute top-1 left-1 inline-flex items-center gap-0.5 rounded bg-black/75 backdrop-blur-sm px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
                         <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
@@ -595,14 +592,12 @@ export function DashboardPanel({
                       </span>
                     ) : null}
 
-                    {/* 右上角集数标签 */}
                     {item.child_count && item.child_count > 0 ? (
                       <span className="absolute top-1 right-1 rounded bg-blue-600/90 backdrop-blur-sm px-1 py-0.5 font-mono text-[10px] font-medium text-white">
                         {item.child_count}集
                       </span>
                     ) : null}
 
-                    {/* 底部渐变库名 */}
                     {item.library_name && (
                       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-1.5 pt-4 pb-1">
                         <span className="text-[10px] text-white/90 truncate block">
@@ -631,7 +626,6 @@ export function DashboardPanel({
         )}
       </Panel>
 
-      {/* 等宽双栏媒体变更动态流（最近新增 vs 最近删除，均宽屏不挤压） */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
         <Panel
           title={
@@ -728,7 +722,6 @@ export function DashboardPanel({
         </Panel>
       </div>
 
-      {/* 底部全宽：同步任务状态表 + 服务健康胶囊条 */}
       <Panel
         title="同步任务与服务健康状态"
         noPad

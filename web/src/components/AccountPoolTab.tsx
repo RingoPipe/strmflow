@@ -169,7 +169,6 @@ export function AccountPoolTab({
           />
         )}
 
-        {/* 号池无效账号巡检与清理弹窗 */}
         {ctrl.auditingPool && (
           <InvalidAccountAuditModal
             poolId={ctrl.auditingPool.id}

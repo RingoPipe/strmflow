@@ -87,7 +87,6 @@ export function SystemSettingsPanel({
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-5 items-start">
-        {/* 二级左侧分类菜单 */}
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 space-y-1 shadow-sm">
           {sections.map((s) => (
             <button
@@ -105,7 +104,6 @@ export function SystemSettingsPanel({
           ))}
         </div>
 
-        {/* 右侧配置表单 */}
         <Panel
           title={sections.find((s) => s.key === sec)?.label}
           right={

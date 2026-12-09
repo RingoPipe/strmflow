@@ -443,7 +443,6 @@ export function StoragePanel({
         </Panel>
       )}
 
-      {/* Rclone 编辑弹窗 */}
       {editRc && (
         <Modal
           title={editRc.idx >= 0 ? '编辑 Rclone 实例' : '添加 Rclone 实例'}
@@ -596,7 +595,6 @@ export function StoragePanel({
         </Modal>
       )}
 
-      {/* Alist 编辑弹窗 */}
       {editAl && (
         <Modal
           title={editAl.idx >= 0 ? '编辑 Alist 实例' : '添加 Alist 实例'}
@@ -661,7 +659,6 @@ export function StoragePanel({
         </Modal>
       )}
 
-      {/* 掉盘检测组编辑弹窗 */}
       {editMount && (
         <Modal
           title={editMount.idx >= 0 ? '编辑掉盘检测组' : '添加掉盘检测组'}

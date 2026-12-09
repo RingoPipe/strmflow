@@ -83,7 +83,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
 
   return (
     <>
-      {/* Main File Table (supports Blank-Area Right-Click & Cross-Pane Drop, zero layout-shift!) */}
       <div className="relative flex-1 min-w-0">
         {dropHighlight && (
           <div
@@ -490,7 +489,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       </div>
 
-      {/* Multi-Select Batch Action Bar (anchored below table so clicking/double-clicking never shifts rows!) */}
+      {/* Anchored below table so clicking/double-clicking never shifts rows */}
       {selectedItems.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-blue-200/80 dark:border-blue-900/60 bg-blue-50/75 dark:bg-blue-950/35">
           <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
@@ -602,7 +601,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       )}
 
-      {/* Footer Status Bar */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-slate-100 dark:border-zinc-800/80 bg-slate-50/60 dark:bg-zinc-950/40 text-[11px] text-ink-muted">
         <span className="truncate">
           共 {displayedEntries.length} 项（文件夹 {displayedEntries.filter((e) => e.is_dir).length}，文件{' '}

@@ -228,7 +228,6 @@ export function InvalidAccountAuditModal({
           </div>
         ) : audit ? (
           <>
-            {/* KPI 汇总卡片 */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2">
                 <div className="text-[11px] text-ink-muted">检测总数</div>
@@ -286,7 +285,6 @@ export function InvalidAccountAuditModal({
               </div>
             )}
 
-            {/* 过滤栏与清理方式 */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5">
@@ -357,7 +355,6 @@ export function InvalidAccountAuditModal({
               )}
             </div>
 
-            {/* 巡检结果表格 */}
             <div className="max-h-[44vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800">
               <table className="w-full border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-900 shadow-xs">
