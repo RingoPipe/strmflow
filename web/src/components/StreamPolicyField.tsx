@@ -169,7 +169,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             <button
               type="button"
               onClick={() => setCapOpen((v) => !v)}
-              className="text-xs text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+              className="text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
             >
               高级上限 {capOpen ? '▾' : '▸'}
             </button>
@@ -238,7 +238,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 onChange={(e) => onConcurrencyChange(Math.max(1, Number(e.target.value) || 1))}
                 className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
               />
-              <span className="text-xs text-slate-500 dark:text-zinc-400">
+              <span className="text-xs text-ink-muted">
                 流 · 均摊{' '}
                 <span className="font-mono text-slate-700 dark:text-zinc-200">
                   {formatPerAccountLoad(manualVal, carrier.accountCount)}
@@ -272,7 +272,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                     }
                     className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
                   />
-                  <span className="text-slate-400">流（硬上限 {hardCap}）</span>
+                  <span className="text-ink-muted">流（硬上限 {hardCap}）</span>
                 </div>
               )}
             </div>
@@ -282,7 +282,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             <div className="text-xs text-amber-600 dark:text-amber-400">{warningText}</div>
           )}
 
-          <div className="text-xs text-slate-500 dark:text-zinc-400">
+          <div className="text-xs text-ink-muted">
             载体：{formatCarrierCaption(carrier)} · 推荐上限{' '}
             <span className="font-mono">{recCap}</span> 流
             {totalNodesLabel ? ` · 约 ${totalNodesLabel} 节点` : ''}
@@ -346,7 +346,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
               <button
                 type="button"
                 onClick={() => setCapOpen((v) => !v)}
-                className="text-xs text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+                className="text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
               >
                 高级上限 {capOpen ? '▾' : '▸'}
               </button>
@@ -377,7 +377,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 onChange={(e) => onStreamsChange(Math.max(1, Number(e.target.value) || 1))}
                 className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
               />
-              <span className="text-xs text-slate-500 dark:text-zinc-400">
+              <span className="text-xs text-ink-muted">
                 流
                 {!isLocalMount && (
                   <>
@@ -417,7 +417,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                     }
                     className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
                   />
-                  <span className="text-slate-400">流（硬上限 {hardCap}）</span>
+                  <span className="text-ink-muted">流（硬上限 {hardCap}）</span>
                 </div>
               )}
             </div>
@@ -429,7 +429,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             </div>
           )}
 
-          <div className="text-xs text-slate-500 dark:text-zinc-400">
+          <div className="text-xs text-ink-muted">
             {isLocalMount ? (
               '本地挂载复制默认 4 流，切至 Google Drive API 可按载体并发'
             ) : (
@@ -488,7 +488,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             <button
               type="button"
               onClick={() => setCapOpen((v) => !v)}
-              className="text-xs text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+              className="text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
             >
               高级上限 {capOpen ? '▾' : '▸'}
             </button>
@@ -512,7 +512,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                 onChange={(e) => onStreamsChange(Math.max(1, Number(e.target.value) || 1))}
                 className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
               />
-              <span className="text-xs text-slate-500 dark:text-zinc-400">
+              <span className="text-xs text-ink-muted">
                 流 · 均摊{' '}
                 <span className="font-mono text-slate-700 dark:text-zinc-200">
                   {formatPerAccountLoad(activeStreams, effN)}
@@ -546,7 +546,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
                     }
                     className={`${inputCls} w-20 lg:h-7 font-mono text-xs`}
                   />
-                  <span className="text-slate-400">流（硬上限 {hardCap}）</span>
+                  <span className="text-ink-muted">流（硬上限 {hardCap}）</span>
                 </div>
               )}
             </div>
@@ -558,7 +558,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
             </div>
           )}
 
-          <div className="text-xs text-slate-500 dark:text-zinc-400">
+          <div className="text-xs text-ink-muted">
             可写载体：约 <span className="font-mono">{effN}</span> 个账号 · 推荐上限{' '}
             <span className="font-mono">{recCap}</span> 流
           </div>
@@ -622,7 +622,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
           <button
             type="button"
             onClick={() => setCapOpen((v) => !v)}
-            className="text-xs text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+            className="text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
           >
             高级上限 {capOpen ? '▾' : '▸'}
           </button>
@@ -646,7 +646,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
               onChange={(e) => onConcurrencyChange(Math.max(1, Number(e.target.value) || 1))}
               className={`${inputCls} w-24 lg:h-8 font-mono text-xs`}
             />
-            <span className="text-xs text-slate-500 dark:text-zinc-400">
+            <span className="text-xs text-ink-muted">
               流 · 均摊{' '}
               <span className="font-mono text-slate-700 dark:text-zinc-200">
                 {formatPerAccountLoad(activeWrite, effN)}
@@ -680,7 +680,7 @@ export function StreamPolicyField(props: StreamPolicyFieldProps) {
           className={`text-xs ${
             writeBlocked
               ? 'text-amber-600 dark:text-amber-400'
-              : 'text-slate-500 dark:text-zinc-400'
+              : 'text-ink-muted'
           }`}
         >
           {writeSourceDesc} · 推荐上限 <span className="font-mono">{recWriteCap}</span> 流

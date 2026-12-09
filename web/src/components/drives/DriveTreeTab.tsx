@@ -128,15 +128,15 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                     </button>
                   ) : (
                     <div className="inline-flex items-center gap-2">
-                      <File className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+                      <File className="h-4 w-4 text-ink-muted shrink-0" aria-hidden="true" />
                       <span>{item.name}</span>
                     </div>
                   )}
                 </td>
-                <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                   {item.is_dir ? '-' : formatBytes(item.size)}
                 </td>
-                <td className={`${tableTdCls} font-mono text-xs text-slate-400`}>
+                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                   {item.id}
                 </td>
                 <td className={stickyActionTdCls}>

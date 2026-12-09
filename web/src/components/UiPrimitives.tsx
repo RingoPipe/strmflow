@@ -28,10 +28,10 @@ import type { PathRule, RegexMappingRule } from '../types';
 import { api } from '../api';
 
 export const inputCls =
-  'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
+  'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 placeholder:text-ink-subtle shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const textareaCls =
-  'w-full rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 p-3 text-[13.5px] leading-relaxed text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
+  'w-full rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 p-3 text-[13.5px] leading-relaxed text-slate-900 dark:text-zinc-100 placeholder:text-ink-subtle shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
 
 export const selectCls =
   'w-full h-9 max-lg:h-11 rounded-lg border border-slate-300/90 dark:border-zinc-700/90 hover:border-slate-400/90 dark:hover:border-zinc-600 bg-white dark:bg-zinc-900/95 px-3 text-[13.5px] leading-normal text-slate-900 dark:text-zinc-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none transition-all duration-150';
@@ -53,13 +53,13 @@ export const btnDangerCls =
   'inline-flex items-center justify-center gap-1 h-7 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-md border border-red-200/80 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/90 hover:border-red-300/80 dark:hover:bg-red-950/75 dark:hover:border-red-800/80 active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-red-600 dark:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const tableThCls =
-  'px-4 py-3 text-left text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50/85 dark:bg-zinc-900/95 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap';
+  'px-4 py-3 text-left text-[11.5px] font-semibold tracking-wide text-ink-muted bg-slate-50/85 dark:bg-zinc-900/95 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap';
 
 export const tableTdCls =
   'px-4 py-3.5 text-[13.5px] leading-snug text-slate-800 dark:text-zinc-200 border-b border-slate-100/90 dark:border-zinc-800/60 align-middle tabular-nums';
 
 export const stickyActionThCls =
-  'px-4 py-3 text-right text-[11.5px] font-semibold tracking-wide text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-900 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.12)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
+  'px-4 py-3 text-right text-[11.5px] font-semibold tracking-wide text-ink-muted bg-slate-50 dark:bg-zinc-900 border-b border-slate-200/80 dark:border-zinc-800 whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.12)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
 
 export const stickyActionTdCls =
   'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-white dark:bg-[#121216] group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
@@ -151,7 +151,7 @@ export function UnderlineTabs<T extends string>({
               className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 isAct
                   ? 'text-blue-600 dark:text-blue-400 font-semibold'
-                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  : 'text-ink-muted hover:text-ink-primary'
               }`}
             >
               <span>{t.label}</span>
@@ -159,8 +159,8 @@ export function UnderlineTabs<T extends string>({
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                     isAct
-                      ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-300'
-                      : 'bg-slate-100 dark:bg-zinc-800/90 text-slate-500 dark:text-zinc-400'
+                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                      : 'bg-surface-badge text-ink-badge border border-border-badge/70'
                   }`}
                 >
                   {t.count}
@@ -316,7 +316,7 @@ export function Tooltip({ text, label }: { text: string; label?: string }) {
           }
           setOpen((v) => !v);
         }}
-        className="inline-flex items-center justify-center rounded-full text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors duration-150"
+        className="inline-flex items-center justify-center rounded-full text-ink-muted hover:text-ink-primary cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors duration-150"
       >
         <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
@@ -600,7 +600,7 @@ export function SearchField({
     <div className={`relative ${className}`}>
       <Search
         aria-hidden="true"
-        className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+        className="h-3.5 w-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
       />
       <input
         value={value}
@@ -621,7 +621,7 @@ export function SearchField({
               onChange('');
             }
           }}
-          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
+          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-0.5 text-ink-muted hover:text-ink-primary"
         >
           <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
         </button>
@@ -673,7 +673,7 @@ export function FormRow({
             <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
               <span aria-hidden="true">{label}</span>
               {required && (
-                <span className="text-red-500 ml-0.5" aria-hidden="true">
+                <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
                   *
                 </span>
               )}
@@ -682,7 +682,7 @@ export function FormRow({
             <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
               {children}
               {extra && (
-                <div id={hintId} className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                <div id={hintId} className="mt-1 text-xs text-ink-muted">
                   {extra}
                 </div>
               )}
@@ -704,7 +704,7 @@ export function FormRow({
           >
             <span>{label}</span>
             {required && (
-              <span className="text-red-500 ml-0.5" aria-hidden="true">
+              <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
                 *
               </span>
             )}
@@ -714,7 +714,7 @@ export function FormRow({
         <div className={fullWidth ? 'min-w-0 w-full' : 'min-w-0 max-w-xl w-full'}>
           {children}
           {extra && (
-            <div id={hintId} className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+            <div id={hintId} className="mt-1 text-xs text-ink-muted">
               {extra}
             </div>
           )}
@@ -744,12 +744,12 @@ export function StatusDot({
         )}
         <span
           className={`relative h-2 w-2 rounded-full transition-colors duration-200 ${
-            on ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-600'
+            on ? 'bg-emerald-500' : 'bg-slate-500 dark:bg-zinc-500'
           }`}
         />
       </span>
       {label && (
-        <span className={on ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}>
+        <span className={on ? 'text-ink-secondary' : 'text-ink-muted'}>
           {label}
         </span>
       )}
@@ -821,7 +821,7 @@ export function SecretInput({
           aria-label={visible ? '隐藏' : '显示'}
           aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
-          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
         >
           {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
         </button>
@@ -835,7 +835,7 @@ export function SecretInput({
               setCopied(true);
               setTimeout(() => setCopied(false), 1200);
             }}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -850,7 +850,7 @@ export function SecretInput({
             title="清空"
             aria-label="清空"
             onClick={() => onChange('')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-slate-400 hover:text-red-500"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded lg:p-1 text-ink-muted hover:text-red-600 dark:hover:text-red-400"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -971,7 +971,7 @@ export function Modal({
                 <button
                   type="button"
                   aria-label={closeLabel}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1063,7 +1063,7 @@ export function ConfirmDialog({
                 <button
                   type="button"
                   aria-label="关闭确认弹窗"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-700 dark:hover:text-zinc-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1200,7 +1200,7 @@ export function PathRulesEditor({
             aria-label={`${fromPlaceholder} ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-slate-400 font-mono" aria-hidden="true">→</span>
+          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">→</span>
           <input
             value={r.to_prefix}
             onChange={(e) => {
@@ -1280,7 +1280,7 @@ export function RegexRulesEditor({
             aria-label={`正则表达式 ${idx + 1}`}
             className={`${inputCls} font-mono text-xs`}
           />
-          <span className="text-xs text-slate-400 font-mono" aria-hidden="true">⇒</span>
+          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">⇒</span>
           <input
             value={r.replacement}
             onChange={(e) => {
@@ -1326,12 +1326,12 @@ export function RegexRulesEditor({
               <Play className="h-3.5 w-3.5" /> 测试匹配
             </button>
           </div>
-          {previewErr && <div className="text-xs text-red-500">{previewErr}</div>}
+          {previewErr && <div className="text-xs text-red-600 dark:text-red-400">{previewErr}</div>}
           {previewOut && (
             <div className="text-xs font-mono flex items-center gap-2">
               <span
                 className={
-                  previewOut.matched ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'
+                  previewOut.matched ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
                 }
               >
                 [{previewOut.matched ? '命中' : '未命中'}]

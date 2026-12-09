@@ -208,7 +208,7 @@ export function FilePaneContextMenu({
                   <span className="flex items-center gap-2">
                     <Edit3 className="h-3.5 w-3.5" aria-hidden="true" /> 重命名
                   </span>
-                  <span className="text-[10px] text-slate-400">F2</span>
+                  <span className="text-[10px] text-ink-muted">F2</span>
                 </button>
               )}
               <button
@@ -345,7 +345,7 @@ export function FilePaneContextMenu({
                 ? '取消全选'
                 : '全选当前列表'}
             </span>
-            <span className="text-[10px] text-slate-400">Ctrl+A</span>
+            <span className="text-[10px] text-ink-muted">Ctrl+A</span>
           </button>
           <div role="separator" className="my-1 border-t border-slate-100 dark:border-zinc-800" />
           {isGdrive ? (

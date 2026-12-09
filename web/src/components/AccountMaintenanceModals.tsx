@@ -174,7 +174,7 @@ export function InvalidAccountAuditModal({
       onClose={() => !cleaning && onClose()}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-          <div className="text-xs text-slate-500 dark:text-zinc-400">
+          <div className="text-xs text-ink-muted">
             {audit && (
               <>
                 已勾选 <b className="text-slate-800 dark:text-zinc-100">{selectedIds.length}</b> 个账号
@@ -227,7 +227,7 @@ export function InvalidAccountAuditModal({
     >
       <div className="space-y-3 text-xs">
         {loading && !audit ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-12 text-slate-500 dark:text-zinc-400">
+          <div className="flex flex-col items-center justify-center gap-2 py-12 text-ink-muted">
             <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
             <div>正在并发实测每个账号的 Google 令牌签发状态（12 并发，通常 2–4 秒完成）...</div>
           </div>
@@ -236,7 +236,7 @@ export function InvalidAccountAuditModal({
             {/* KPI 汇总卡片 */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2">
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">检测总数</div>
+                <div className="text-[11px] text-ink-muted">检测总数</div>
                 <div className="mt-0.5 text-lg font-semibold tabular-nums text-slate-800 dark:text-zinc-100">
                   {audit.total}
                 </div>
@@ -260,7 +260,7 @@ export function InvalidAccountAuditModal({
                 </div>
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2">
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">临时网络异常</div>
+                <div className="text-[11px] text-ink-muted">临时网络异常</div>
                 <div className="mt-0.5 text-lg font-semibold tabular-nums text-slate-700 dark:text-zinc-200">
                   {audit.transient_count}
                 </div>
@@ -335,11 +335,11 @@ export function InvalidAccountAuditModal({
                 >
                   全选确定失效
                 </button>
-                <span className="text-slate-300 dark:text-zinc-700">|</span>
+                <span className="text-ink-subtle">|</span>
                 <button
                   type="button"
                   onClick={() => setSelectedIds([])}
-                  className="text-slate-500 hover:underline dark:text-zinc-400"
+                  className="text-ink-muted hover:underline dark:text-zinc-400"
                 >
                   清空勾选
                 </button>
@@ -347,7 +347,7 @@ export function InvalidAccountAuditModal({
 
               {poolId && (
                 <div className="inline-flex items-center gap-2">
-                  <span className="text-slate-500 dark:text-zinc-400">清理方式：</span>
+                  <span className="text-ink-muted">清理方式：</span>
                   <select
                     value={cleanupMode}
                     onChange={(e) =>
@@ -377,7 +377,7 @@ export function InvalidAccountAuditModal({
                 <tbody>
                   {filteredItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-10 text-center text-slate-400">
+                      <td colSpan={5} className="py-10 text-center text-ink-muted">
                         {filterMode === 'abnormal'
                           ? '全部账号凭证均正常，未检测到失效账号'
                           : '当前筛选下没有记录'}
@@ -432,7 +432,7 @@ export function InvalidAccountAuditModal({
                                 {isSa ? 'SA' : 'OAuth'}
                               </span>
                             </div>
-                            <div className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                            <div className="font-mono text-[11px] text-ink-muted">
                               {it.email || '-'}
                             </div>
                           </td>
@@ -442,7 +442,7 @@ export function InvalidAccountAuditModal({
                             >
                               {badge.label}
                             </span>
-                            <div className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted tabular-nums">
                               {it.latency_ms} ms
                             </div>
                           </td>
@@ -458,7 +458,7 @@ export function InvalidAccountAuditModal({
                                   </span>
                                 ))
                               ) : (
-                                <span className="text-[10px] text-slate-400">未入池</span>
+                                <span className="text-[10px] text-ink-muted">未入池</span>
                               )}
                               {it.bound_drives.map((bd) => (
                                 <span
@@ -528,7 +528,7 @@ export function DirectSaCleanupModal({
           onClose={() => !busy && onClose()}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-              <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+              <span className="text-[11px] text-ink-muted">
                 安全保护：本模式仅针对所选 SA 执行清理，绝不删除整个号池或将整个群组踢出共享盘
               </span>
               <div className="inline-flex items-center gap-2">
