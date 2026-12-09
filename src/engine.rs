@@ -1,13 +1,19 @@
 use crate::db::{BlockingReadDb, BlockingWriteDb, Database};
-use crate::gdrive::{DriveChangeEntry, GoogleDriveHub, PoolErrorKind};
-use crate::integrations::{
-    is_strict_descendant_path, norm_slash_path, IntegrationDispatcher, RcloneRefreshHint,
-};
+use crate::gdrive::{DriveChangeEntry, GoogleDriveHub};
+use crate::integrations::{IntegrationDispatcher, RcloneRefreshHint};
+pub use crate::job_control::JobControl;
 use crate::logging::{
     AsyncLogWriter, LogFilterReloader, LogWriteEntry, LOG_WRITER_CHANNEL_CAPACITY,
 };
 use crate::metadata::*;
+#[cfg(test)]
+pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
+use crate::metadata_transfer::{
+    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetaUploadOptions,
+    MetaWritePool, MetadataTransferPipeline,
+};
 use crate::models::*;
+use crate::path_utils::{is_strict_descendant_path, join_rel_path, norm_slash_path};
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -15,129 +21,11 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
 use walkdir::WalkDir;
-
-pub struct JobControl {
-    cancelled: AtomicBool,
-    paused: AtomicBool,
-    notify: tokio::sync::Notify,
-    timing: Mutex<(u64, Option<Instant>)>,
-    children: Mutex<Vec<Weak<JobControl>>>,
-}
-
-impl JobControl {
-    pub fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-            timing: Mutex::new((0, Some(Instant::now()))),
-            children: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Registers a child `JobControl` so that cancelling `self` immediately cancels `child`.
-    /// If `self` is already cancelled, `child` is cancelled immediately with no TOCTOU gap.
-    pub fn link_child(&self, child: &Arc<JobControl>) {
-        {
-            let mut guard = self.children.lock();
-            guard.retain(|w| w.strong_count() > 0);
-            guard.push(Arc::downgrade(child));
-        }
-        if self.is_cancelled() {
-            child.cancel();
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
-    }
-
-    pub fn pause(&self) {
-        self.paused.store(true, Ordering::SeqCst);
-        let mut t = self.timing.lock();
-        if let Some(since) = t.1.take() {
-            t.0 += since.elapsed().as_secs();
-        }
-    }
-
-    pub fn resume(&self) {
-        self.paused.store(false, Ordering::SeqCst);
-        let mut t = self.timing.lock();
-        if t.1.is_none() {
-            t.1 = Some(Instant::now());
-        }
-        drop(t);
-        self.notify.notify_waiters();
-    }
-
-    pub fn cancel(&self) {
-        let was_cancelled = self.cancelled.swap(true, Ordering::SeqCst);
-        self.paused.store(false, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        if !was_cancelled {
-            let children: Vec<Arc<JobControl>> = {
-                let mut guard = self.children.lock();
-                guard.retain(|w| w.strong_count() > 0);
-                guard.iter().filter_map(|w| w.upgrade()).collect()
-            };
-            for child in children {
-                child.cancel();
-            }
-        }
-    }
-
-    pub fn elapsed_seconds(&self) -> u64 {
-        let t = self.timing.lock();
-        t.0 + t.1.map(|s| s.elapsed().as_secs()).unwrap_or(0)
-    }
-
-    /// Resolves as soon as this job is cancelled.
-    pub async fn cancelled(&self) {
-        loop {
-            if self.cancelled.load(Ordering::SeqCst) {
-                return;
-            }
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.cancelled.load(Ordering::SeqCst) {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    /// Parks cleanly while paused; returns `true` if cancelled, `false` if safe to proceed.
-    pub async fn wait_if_paused_or_cancelled(&self) -> bool {
-        loop {
-            if self.cancelled.load(Ordering::SeqCst) {
-                return true;
-            }
-            if !self.paused.load(Ordering::SeqCst) {
-                return self.cancelled.load(Ordering::SeqCst);
-            }
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.cancelled.load(Ordering::SeqCst) {
-                return true;
-            }
-            if !self.paused.load(Ordering::SeqCst) {
-                return self.cancelled.load(Ordering::SeqCst);
-            }
-            notified.await;
-        }
-    }
-}
 
 #[derive(Default)]
 struct ActiveJobsState {
@@ -145,106 +33,16 @@ struct ActiveJobsState {
     controls: HashMap<String, Arc<JobControl>>,
 }
 
-#[derive(Clone)]
-pub(crate) struct AdaptiveSlotLimiter {
-    active_conc: Arc<AtomicUsize>,
-    inflight: Arc<AtomicUsize>,
-    rl_streak: Arc<AtomicUsize>,
-    slot_notify: Arc<tokio::sync::Notify>,
-}
-
-pub(crate) struct SlotGuard {
-    inflight: Arc<AtomicUsize>,
-    slot_notify: Arc<tokio::sync::Notify>,
-}
-
-impl Drop for SlotGuard {
-    fn drop(&mut self) {
-        self.inflight.fetch_sub(1, Ordering::Release);
-        self.slot_notify.notify_one();
-    }
-}
-
-impl AdaptiveSlotLimiter {
-    pub(crate) fn new(initial_concurrency: usize) -> Self {
-        Self {
-            active_conc: Arc::new(AtomicUsize::new(initial_concurrency.max(1))),
-            inflight: Arc::new(AtomicUsize::new(0)),
-            rl_streak: Arc::new(AtomicUsize::new(0)),
-            slot_notify: Arc::new(tokio::sync::Notify::new()),
-        }
-    }
-
-    pub(crate) fn current_cap(&self) -> usize {
-        self.active_conc.load(Ordering::Relaxed).max(1)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn inflight(&self) -> usize {
-        self.inflight.load(Ordering::Acquire)
-    }
-
-    /// Acquires a concurrency slot, parking while at capacity or paused.
-    /// Returns `None` if `ctrl` is cancelled before a slot is acquired.
-    pub(crate) async fn acquire(&self, ctrl: &JobControl) -> Option<SlotGuard> {
-        loop {
-            if ctrl.wait_if_paused_or_cancelled().await {
-                return None;
-            }
-            let notified = self.slot_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-
-            let cur_cap = self.active_conc.load(Ordering::Relaxed).max(1);
-            let cur_in = self.inflight.load(Ordering::Acquire);
-            if cur_in < cur_cap {
-                if self
-                    .inflight
-                    .compare_exchange(cur_in, cur_in + 1, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    return Some(SlotGuard {
-                        inflight: self.inflight.clone(),
-                        slot_notify: self.slot_notify.clone(),
-                    });
-                }
-                continue;
-            }
-            tokio::select! {
-                _ = notified => {}
-                _ = ctrl.cancelled() => return None,
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-            }
-        }
-    }
-
-    pub(crate) fn record_success(&self) {
-        self.rl_streak.store(0, Ordering::Relaxed);
-    }
-
-    /// Records a 429 rate-limit error. After 2 consecutive 429s, halves concurrency down to a floor of 2.
-    /// Returns `Some((prev, next))` when concurrency was reduced.
-    pub(crate) fn record_rate_limit(&self) -> Option<(usize, usize)> {
-        let streak = self.rl_streak.fetch_add(1, Ordering::Relaxed) + 1;
-        if streak >= 2 {
-            self.rl_streak.store(0, Ordering::Relaxed);
-            let prev = self.active_conc.load(Ordering::Relaxed);
-            if prev > 2 {
-                let next = (prev / 2).max(2);
-                if self
-                    .active_conc
-                    .compare_exchange(prev, next, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    return Some((prev, next));
-                }
-            }
-        }
-        None
-    }
-}
-
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+
+/// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
+/// (`drive_push_completed`, `task_completed`, `circuit_breaker_triggered`) to the workflow
+/// engine without introducing a compile-time dependency from `engine` to `workflow`.
+pub type InternalEventSink = Arc<
+    dyn Fn(SyncCoordinator, String, Option<String>, Option<String>, serde_json::Value)
+        + Send
+        + Sync,
+>;
 
 #[derive(Debug, Clone)]
 struct LoggingRuntimeState {
@@ -273,6 +71,7 @@ pub struct SyncCoordinator {
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
+    internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
 
@@ -945,10 +744,34 @@ impl SyncCoordinator {
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
+            internal_event_sink: None,
             allowed_local_roots: Vec::new(),
         };
         coord.refresh_validated_log_dir();
         coord
+    }
+
+    pub fn with_internal_event_sink(mut self, sink: InternalEventSink) -> Self {
+        self.internal_event_sink = Some(sink);
+        self
+    }
+
+    fn emit_internal_event(
+        &self,
+        event_type: &str,
+        drive_id: Option<String>,
+        task_id: Option<String>,
+        payload: serde_json::Value,
+    ) {
+        if let Some(ref sink) = self.internal_event_sink {
+            sink(
+                self.clone(),
+                event_type.to_string(),
+                drive_id,
+                task_id,
+                payload,
+            );
+        }
     }
 
     pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
@@ -4214,8 +4037,7 @@ impl SyncCoordinator {
                     let total_created: usize = all_reports.iter().map(|r| r.strm_created).sum();
                     let total_deleted: usize = all_reports.iter().map(|r| r.strm_deleted).sum();
                     let any_cb = all_reports.iter().any(|r| r.circuit_breaker_triggered);
-                    crate::workflow::dispatch_internal_event(
-                        self.clone(),
+                    self.emit_internal_event(
                         "drive_push_completed",
                         Some(drive_id.to_string()),
                         None,
@@ -4228,8 +4050,7 @@ impl SyncCoordinator {
                         }),
                     );
                     if any_cb {
-                        crate::workflow::dispatch_internal_event(
-                            self.clone(),
+                        self.emit_internal_event(
                             "circuit_breaker_triggered",
                             Some(drive_id.to_string()),
                             None,
@@ -6265,13 +6086,6 @@ impl SyncCoordinator {
                     }
                 }
 
-                struct PendingMetaUp {
-                    drive_id: String,
-                    parent_id: String,
-                    existing_file_id: Option<String>,
-                    file_name: String,
-                    src: PathBuf,
-                }
                 struct FullTreeReconcileOutcome {
                     was_cancelled: bool,
                     strm_created: usize,
@@ -6286,7 +6100,7 @@ impl SyncCoordinator {
                     expected_strm_paths: HashSet<PathBuf>,
                     expected_meta_paths: HashSet<PathBuf>,
                     pending_meta_dls: Vec<PendingMetaDl>,
-                    pending_meta_ups: Vec<PendingMetaUp>,
+                    pending_meta_ups: Vec<MetaUploadItem>,
                 }
 
                 let coord_bg = self.clone();
@@ -6316,7 +6130,7 @@ impl SyncCoordinator {
                     let mut local_errors: Vec<String> = Vec::new();
                     let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
                     let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
-                    let mut pending_meta_ups: Vec<PendingMetaUp> = Vec::new();
+                    let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
 
                     for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
                         if ctrl_bg.is_cancelled() {
@@ -6521,11 +6335,12 @@ impl SyncCoordinator {
                                     if dry_run {
                                         local_meta_uploaded += 1;
                                     } else {
-                                        pending_meta_ups.push(PendingMetaUp {
+                                        pending_meta_ups.push(MetaUploadItem {
                                             drive_id: node.drive_id.clone(),
                                             parent_id: node.parent_id.clone(),
                                             existing_file_id: Some(node.id.clone()),
                                             file_name: node.name.clone(),
+                                            rel_path: rel_path.clone(),
                                             src: dst_meta,
                                         });
                                     }
@@ -6610,71 +6425,36 @@ impl SyncCoordinator {
                             scoped_task.meta_upload_cap,
                             pending_meta_ups.len(),
                         );
-                        let sem = Arc::new(Semaphore::new(up_conc));
-                        let w_accts = Arc::new(w_accts);
-                        let mut handles = Vec::with_capacity(pending_meta_ups.len());
-                        for up in pending_meta_ups {
-                            let permit = sem.clone().acquire_owned().await?;
-                            if task_ctrl.wait_if_paused_or_cancelled().await {
-                                was_cancelled = true;
-                                drop(permit);
-                                break;
-                            }
-                            let hub = self.gdrive.clone();
-                            let db = self.db.clone();
-                            let accts = w_accts.clone();
-                            let pkey = w_pkey.clone();
-                            handles.push(tokio::spawn(async move {
-                                let _permit = permit;
-                                let src_path = up.src.clone();
-                                let bytes = match tokio::task::spawn_blocking(move || {
-                                    std::fs::read(&src_path)
-                                })
-                                .await
-                                {
-                                    Ok(Ok(b)) => b,
-                                    Ok(Err(e)) => return Err(e.to_string()),
-                                    Err(e) => return Err(format!("读取元数据文件任务异常: {}", e)),
-                                };
-                                match hub
-                                    .upload_metadata_file_pooled(
-                                        &accts,
-                                        &pkey,
-                                        w_strat,
-                                        w_cd,
-                                        &up.drive_id,
-                                        &up.parent_id,
-                                        up.existing_file_id.as_deref(),
-                                        &up.file_name,
-                                        &bytes,
-                                    )
-                                    .await
-                                {
-                                    Ok(up_node) => {
-                                        let id_for_rec = up_node.id.clone();
-                                        let md5_for_rec = up_node.md5_checksum.clone();
-                                        let _ = db
-                                            .run_blocking_write(move |db| {
-                                                db.record_self_upload(&id_for_rec, &md5_for_rec)
-                                            })
-                                            .await;
-                                        Ok(up_node)
-                                    }
-                                    Err(e) => Err(e.to_string()),
-                                }
-                            }));
+                        let write_pool = MetaWritePool {
+                            accounts: Arc::new(w_accts),
+                            pool_key: w_pkey,
+                            strategy: w_strat,
+                            cooldown_base_secs: w_cd,
+                        };
+                        let pipeline =
+                            MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+                        let up_outcome = pipeline
+                            .upload_batch(
+                                pending_meta_ups,
+                                &write_pool,
+                                MetaUploadOptions {
+                                    concurrency: up_conc,
+                                    use_resumable: false,
+                                    upsert_node_immediately: false,
+                                    control: Some(task_ctrl.clone()),
+                                },
+                            )
+                            .await;
+                        if up_outcome.was_cancelled {
+                            was_cancelled = true;
                         }
-                        let mut uploaded_nodes = Vec::new();
-                        for h in handles {
-                            if let Ok(res) = h.await {
-                                match res {
-                                    Ok(up_node) => {
-                                        stats.meta_uploaded += 1;
-                                        uploaded_nodes.push(up_node);
-                                    }
-                                    Err(e) => stats.errors.push(e),
-                                }
-                            }
+                        let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
+                        for (_rel, up_node) in up_outcome.uploaded_items {
+                            stats.meta_uploaded += 1;
+                            uploaded_nodes.push(up_node);
+                        }
+                        for (_rel, err) in up_outcome.errors {
+                            stats.errors.push(err);
                         }
                         if !uploaded_nodes.is_empty() {
                             let _commit_guard = if !task.drive_id.is_empty() && !drive_lock_held {
@@ -6882,13 +6662,7 @@ impl SyncCoordinator {
             downstream_events.extend(del_events);
         }
 
-        struct PendingLocalUpload {
-            lp: PathBuf,
-            rel_s: String,
-            parent_fid: String,
-            fname: String,
-        }
-        let mut pending_local_uploads: Vec<PendingLocalUpload> = Vec::new();
+        let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
         let mut local_metas_to_delete: Vec<(PathBuf, String)> = Vec::new();
 
         let existing_local_only_metas = if local_only_metas.is_empty() {
@@ -6938,11 +6712,13 @@ impl SyncCoordinator {
                                     .file_name()
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_default();
-                                pending_local_uploads.push(PendingLocalUpload {
-                                    lp,
-                                    rel_s,
-                                    parent_fid,
-                                    fname,
+                                pending_local_uploads.push(MetaUploadItem {
+                                    drive_id: drive.drive_id.clone(),
+                                    parent_id: parent_fid,
+                                    existing_file_id: None,
+                                    file_name: fname,
+                                    rel_path: rel_s,
+                                    src: lp,
                                 });
                             }
                         }
@@ -6990,76 +6766,36 @@ impl SyncCoordinator {
                         task.meta_upload_cap,
                         pending_local_uploads.len(),
                     );
-                    let sem = Arc::new(Semaphore::new(up_conc));
-                    let w_accts = Arc::new(w_accts);
-                    let mut handles = Vec::with_capacity(pending_local_uploads.len());
-                    for item in pending_local_uploads {
-                        let permit = sem.clone().acquire_owned().await?;
-                        if task_ctrl.wait_if_paused_or_cancelled().await {
-                            drop(permit);
-                            break;
+                    let write_pool = MetaWritePool {
+                        accounts: Arc::new(w_accts),
+                        pool_key: w_pkey,
+                        strategy: w_strat,
+                        cooldown_base_secs: w_cd,
+                    };
+                    let pipeline =
+                        MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+                    let up_outcome = pipeline
+                        .upload_batch(
+                            pending_local_uploads,
+                            &write_pool,
+                            MetaUploadOptions {
+                                concurrency: up_conc,
+                                use_resumable: false,
+                                upsert_node_immediately: false,
+                                control: Some(task_ctrl.clone()),
+                            },
+                        )
+                        .await;
+                    let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
+                    for (rel_s, uploaded_node) in up_outcome.uploaded_items {
+                        stats.meta_uploaded += 1;
+                        if stats.sample_actions.len() < 40 {
+                            stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
                         }
-                        let hub = self.gdrive.clone();
-                        let db = self.db.clone();
-                        let accts = w_accts.clone();
-                        let pkey = w_pkey.clone();
-                        let did = drive.drive_id.clone();
-                        handles.push(tokio::spawn(async move {
-                            let _permit = permit;
-                            let lp_bg = item.lp.clone();
-                            let bytes = match tokio::task::spawn_blocking(move || {
-                                std::fs::read(&lp_bg)
-                            })
-                            .await
-                            {
-                                Ok(Ok(b)) => b,
-                                Ok(Err(e)) => return (item.rel_s, Err(e.to_string())),
-                                Err(e) => {
-                                    return (item.rel_s, Err(format!("读取本地元数据任务异常: {}", e)));
-                                }
-                            };
-                            match hub
-                                .upload_metadata_file_pooled(
-                                    &accts,
-                                    &pkey,
-                                    w_strat,
-                                    w_cd,
-                                    &did,
-                                    &item.parent_fid,
-                                    None,
-                                    &item.fname,
-                                    &bytes,
-                                )
-                                .await
-                            {
-                                Ok(uploaded_node) => {
-                                    let id_for_rec = uploaded_node.id.clone();
-                                    let md5_for_rec = uploaded_node.md5_checksum.clone();
-                                    let _ = db
-                                        .run_blocking_write(move |db| {
-                                            db.record_self_upload(&id_for_rec, &md5_for_rec)
-                                        })
-                                        .await;
-                                    (item.rel_s, Ok(uploaded_node))
-                                }
-                                Err(e) => (item.rel_s, Err(e.to_string())),
-                            }
-                        }));
+                        uploaded_nodes.push(uploaded_node);
                     }
-                    let mut uploaded_nodes = Vec::new();
-                    for h in handles {
-                        if let Ok((rel_s, res)) = h.await {
-                            match res {
-                                Ok(uploaded_node) => {
-                                    stats.meta_uploaded += 1;
-                                    if stats.sample_actions.len() < 40 {
-                                        stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
-                                    }
-                                    uploaded_nodes.push(uploaded_node);
-                                }
-                                Err(e) => stats.errors.push(e),
-                            }
-                        }
+                    for (_rel_s, err) in up_outcome.errors {
+                        stats.errors.push(err);
                     }
                     if !uploaded_nodes.is_empty() {
                         let _commit_guard = if !task.drive_id.is_empty() && !drive_lock_held {
@@ -7185,8 +6921,7 @@ impl SyncCoordinator {
                         stats.duration_ms
                     ),
                 );
-                crate::workflow::dispatch_internal_event(
-                    self.clone(),
+                self.emit_internal_event(
                     "task_completed",
                     if task.drive_id.is_empty() {
                         None
@@ -7203,8 +6938,7 @@ impl SyncCoordinator {
                     }),
                 );
                 if stats.circuit_breaker_triggered {
-                    crate::workflow::dispatch_internal_event(
-                        self.clone(),
+                    self.emit_internal_event(
                         "circuit_breaker_triggered",
                         if task.drive_id.is_empty() {
                             None
@@ -7260,61 +6994,6 @@ impl SyncCoordinator {
         Ok((stats, None))
     }
 
-    fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
-        let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-        parent.join(format!(".strmflow_meta_{}.tmp", Uuid::new_v4().simple()))
-    }
-
-    fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
-        match std::fs::rename(tmp_path, dst) {
-            Ok(()) => Ok(()),
-            Err(first_err) => {
-                #[cfg(windows)]
-                {
-                    if dst.exists() {
-                        let _ = std::fs::remove_file(dst);
-                        if std::fs::rename(tmp_path, dst).is_ok() {
-                            return Ok(());
-                        }
-                    }
-                }
-                Err(first_err)
-            }
-        }
-    }
-
-    fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
-        if let Some(p) = dst.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        let tmp_path = Self::unique_sibling_tmp_path(dst);
-        let res = (|| -> std::io::Result<()> {
-            std::fs::write(&tmp_path, bytes)?;
-            Self::replace_file_atomically(&tmp_path, dst)
-        })();
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-        }
-        res?;
-        Ok(())
-    }
-
-    fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
-        if let Some(p) = dst.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        let tmp_path = Self::unique_sibling_tmp_path(dst);
-        let res = (|| -> std::io::Result<()> {
-            std::fs::copy(src, &tmp_path)?;
-            Self::replace_file_atomically(&tmp_path, dst)
-        })();
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-        }
-        res?;
-        Ok(())
-    }
-
     /// Shared bounded concurrent SA-pooled metadata download runner used by both
     /// full sync and incremental sync (auto-adaptive streams, LocalMount limits,
     /// dynamic 429 concurrency backoff, optional job progress and cancellation).
@@ -7329,29 +7008,21 @@ impl SyncCoordinator {
         job_id: Option<&str>,
         task_ctrl: Option<&Arc<JobControl>>,
     ) -> MetaDownloadBatchOutcome {
-        let orig_len = pending_meta_dls.len();
-        let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
-        let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
-        let unique_dls: Vec<(usize, PendingMetaDl)> = pending_meta_dls
-            .into_iter()
-            .enumerate()
-            .filter(|(_, item)| seen_dsts.insert(item.dst.clone()))
-            .collect();
-        let dl_total = unique_dls.len();
-        let mut errors: Vec<String> = Vec::new();
-        let mut downloaded = 0usize;
-        let mut was_cancelled = false;
-
-        if dl_total == 0 {
+        if pending_meta_dls.is_empty() {
             return MetaDownloadBatchOutcome {
-                was_cancelled,
-                downloaded,
-                events,
-                errors,
+                was_cancelled: false,
+                downloaded: 0,
+                events: Vec::new(),
+                errors: Vec::new(),
             };
         }
 
-        let all_local_mount = unique_dls.iter().all(|(_, i)| i.use_local_mount);
+        let unique_count = pending_meta_dls
+            .iter()
+            .map(|i| &i.dst)
+            .collect::<HashSet<_>>()
+            .len();
+        let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
         let read_projects = crate::gdrive::count_distinct_projects(&read_pool.accounts);
         let is_auto_conc = num_threads == 0;
         let dl_conc = Self::resolve_meta_download_streams(
@@ -7360,159 +7031,99 @@ impl SyncCoordinator {
             read_projects,
             meta_download_cap,
             all_local_mount,
-            dl_total,
+            unique_count,
         );
         let mode_tag = if is_auto_conc { "自动" } else { "手动" };
+        let acct_n = read_pool.accounts.len();
         if let Some(jid) = job_id {
             self.update_job_progress(
                 jid,
                 format!(
                     "正在拉取元数据 0/{}（{} {} 流 · 载体 {} 号）",
-                    dl_total,
-                    mode_tag,
-                    dl_conc,
-                    read_pool.accounts.len()
+                    unique_count, mode_tag, dl_conc, acct_n
                 ),
                 0,
-                Some(dl_total),
+                Some(unique_count),
             );
         }
 
-        let limiter = AdaptiveSlotLimiter::new(dl_conc);
-        let default_ctrl = task_ctrl.is_none().then(JobControl::new);
-        let effective_ctrl: &JobControl = task_ctrl
-            .map(|c| c.as_ref())
-            .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
-        let done_cnt = Arc::new(AtomicUsize::new(0));
-        let read_accts = read_pool.accounts.clone();
-        let read_strat = read_pool.strategy;
-        let read_cd = read_pool.cooldown_base_secs;
-        let mut handles = Vec::with_capacity(dl_total);
+        let items: Vec<MetaDownloadItem> = pending_meta_dls
+            .into_iter()
+            .map(|item| {
+                let dst_display = item.dst.to_string_lossy().to_string();
+                MetaDownloadItem {
+                    node: item.node,
+                    full_cp: item.full_cp,
+                    rel_path: item.rel_path,
+                    dst: item.dst,
+                    dst_display,
+                    local_mount_root: item.local_mount_root,
+                    use_local_mount: item.use_local_mount,
+                    is_overwrite: item.is_overwrite,
+                }
+            })
+            .collect();
 
-        for (idx, item) in unique_dls {
-            // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
-            let Some(slot_guard) = limiter.acquire(effective_ctrl).await else {
-                was_cancelled = true;
-                break;
-            };
-            let hub = self.gdrive.clone();
-            let accts = read_accts.clone();
-            let pkey = read_pool.pool_key.clone();
-            let did = drive_id.to_string();
-            let coord = self.clone();
-            let jid_opt = job_id.map(|s| s.to_string());
-            let dc = done_cnt.clone();
-            let ctrl_opt = task_ctrl.cloned();
-            let acct_n = accts.len();
-            let lim = limiter.clone();
+        let pipe_read_pool = MetaReadPool {
+            accounts: read_pool.accounts.clone(),
+            pool_key: read_pool.pool_key.clone(),
+            strategy: read_pool.strategy,
+            cooldown_base_secs: read_pool.cooldown_base_secs,
+        };
+        let coord_rl = self.clone();
+        let on_progress = job_id.map(|jid| {
+            let coord_p = self.clone();
+            let jid_owned = jid.to_string();
+            Arc::new(move |done: usize, total: usize, cur_c: usize| {
+                if done % 10 == 0 || done == total {
+                    coord_p.update_job_progress(
+                        &jid_owned,
+                        format!(
+                            "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
+                            done, total, mode_tag, cur_c, acct_n
+                        ),
+                        done,
+                        Some(total),
+                    );
+                }
+            }) as Arc<dyn Fn(usize, usize, usize) + Send + Sync>
+        });
 
-            handles.push(tokio::spawn(async move {
-                let _slot_guard = slot_guard;
-                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
-                    return None;
-                }
-                let res: Result<()> = async {
-                    if item.use_local_mount {
-                        let src = Self::join_rel(
-                            Path::new(&item.local_mount_root),
-                            &item.rel_path,
-                        )?;
-                        let dst = item.dst.clone();
-                        tokio::task::spawn_blocking(move || -> Result<()> {
-                            Self::atomic_copy_file(&src, &dst)
-                        })
-                        .await
-                        .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
-                    } else {
-                        let bytes = hub
-                            .download_file_bytes_pooled(
-                                &accts,
-                                &pkey,
-                                read_strat,
-                                read_cd,
-                                &did,
-                                &item.node.id,
-                            )
-                            .await?;
-                        let dst = item.dst.clone();
-                        tokio::task::spawn_blocking(move || -> Result<()> {
-                            Self::atomic_write_file(&dst, &bytes)
-                        })
-                        .await
-                        .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
-                    }
-                    Ok(())
-                }
-                .await;
-                match &res {
-                    Ok(()) => {
-                        lim.record_success();
-                    }
-                    Err(e) => {
-                        if !item.use_local_mount
-                            && GoogleDriveHub::classify_error(&e.to_string())
-                                == PoolErrorKind::RateLimited
-                        {
-                            if let Some((prev, next)) = lim.record_rate_limit() {
-                                coord.emit_log(
-                                    "WARN",
-                                    "SyncMeta",
-                                    format!(
-                                        "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
-                                        prev, next
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-                let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
-                if let Some(ref jid) = jid_opt {
-                    if done % 10 == 0 || done == dl_total {
-                        let cur_c = lim.current_cap();
-                        coord.update_job_progress(
-                            jid,
+        let pipeline = MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+        let outcome = pipeline
+            .download_batch(
+                items,
+                &pipe_read_pool,
+                MetaDownloadOptions {
+                    drive_id: drive_id.to_string(),
+                    concurrency: dl_conc,
+                    control: task_ctrl.cloned(),
+                    stream_to_path: false,
+                    local_mount_resolver: None,
+                    on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+                        coord_rl.emit_log(
+                            "WARN",
+                            "SyncMeta",
                             format!(
-                                "正在并发拉取元数据 {}/{}（{} {} 并发 · {} 账号）",
-                                done, dl_total, mode_tag, cur_c, acct_n
+                                "元数据并发拉取检测到连续 429 限流，本轮自动降速：{} → {} 并发",
+                                prev, next
                             ),
-                            done,
-                            Some(dl_total),
                         );
-                    }
-                }
-                Some((idx, item, res))
-            }));
-        }
-
-        for h in handles {
-            if let Ok(Some((idx, item, res))) = h.await {
-                match res {
-                    Ok(()) => {
-                        downloaded += 1;
-                        events[idx] = Some(DownstreamChangeEvent {
-                            action: if item.is_overwrite {
-                                "update_meta".into()
-                            } else {
-                                "create".into()
-                            },
-                            media_kind: "metadata".into(),
-                            is_dir: false,
-                            cloud_rel_path: item.full_cp,
-                            local_path: item.dst.to_string_lossy().to_string(),
-                            file_size: item.node.size,
-                        });
-                    }
-                    Err(e) => errors.push(format!("{}: {}", item.rel_path, e)),
-                }
-            }
-        }
+                    })),
+                    on_progress,
+                },
+            )
+            .await;
 
         MetaDownloadBatchOutcome {
-            was_cancelled,
-            downloaded,
-            events,
-            errors,
+            was_cancelled: outcome.was_cancelled,
+            downloaded: outcome.downloaded,
+            events: outcome.events,
+            errors: outcome
+                .errors
+                .into_iter()
+                .map(|(rel, err)| format!("{}: {}", rel, err))
+                .collect(),
         }
     }
 
@@ -7955,7 +7566,7 @@ impl SyncCoordinator {
     }
 
     fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
-        safe_join_under_root(base, rel)
+        join_rel_path(base, rel)
     }
 
     fn format_human_bytes(bytes: i64) -> String {
