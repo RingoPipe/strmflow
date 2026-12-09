@@ -299,6 +299,7 @@ async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_del
         "Manual".into(),
         make_test_node("rc_par", "rclone_refresh", json!({})),
         UpstreamContext::default(),
+        Arc::new(JobControl::new()),
     )
     .await;
     let elapsed = t0.elapsed();
