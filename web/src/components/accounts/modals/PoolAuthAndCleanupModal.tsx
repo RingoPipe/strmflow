@@ -22,6 +22,7 @@ import {
   filterSharedDrives,
   findDefaultDriveAdminAccount,
 } from '../accountFilters';
+import { getErrorMessage } from '../../../utils/error';
 
 export function PoolAuthAndCleanupModal({
   pool,
@@ -112,8 +113,8 @@ export function PoolAuthAndCleanupModal({
           ? '号池授权操作完成，并已自动刷新权限缓存'
           : `操作结束，含 ${res.errors.length} 条告警或错误`
       );
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setGrantBusy(false);
     }

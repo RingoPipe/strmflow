@@ -40,6 +40,31 @@ pub struct GoogleAccount {
     pub created_at: DateTime<Utc>,
 }
 
+pub const DEFAULT_GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+pub const TRUSTED_GOOGLE_TOKEN_URIS: &[&str] = &[
+    DEFAULT_GOOGLE_TOKEN_URI,
+    "https://accounts.google.com/o/oauth2/token",
+];
+
+/// Validates a Google Service Account `token_uri`.
+///
+/// Permits only an empty/whitespace string (which defaults to `DEFAULT_GOOGLE_TOKEN_URI`)
+/// or an exact match against `TRUSTED_GOOGLE_TOKEN_URIS`.
+pub fn validate_google_token_uri(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_GOOGLE_TOKEN_URI);
+    }
+    if TRUSTED_GOOGLE_TOKEN_URIS.contains(&trimmed) {
+        return Ok(trimmed);
+    }
+    Err(format!(
+        "Disallowed Service Account token_uri '{}': only {} are permitted",
+        trimmed,
+        TRUSTED_GOOGLE_TOKEN_URIS.join(" or ")
+    ))
+}
+
 impl GoogleAccount {
     pub fn is_service_account(&self) -> bool {
         self.auth_type == GoogleAuthType::ServiceAccount
@@ -48,7 +73,7 @@ impl GoogleAccount {
     pub fn effective_token_uri(&self) -> &str {
         let u = self.sa_token_uri.trim();
         if u.is_empty() {
-            "https://oauth2.googleapis.com/token"
+            DEFAULT_GOOGLE_TOKEN_URI
         } else {
             u
         }

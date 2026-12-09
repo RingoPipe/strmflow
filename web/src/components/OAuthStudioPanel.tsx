@@ -50,6 +50,7 @@ import {
   type DiscoveredDrivesData,
 } from './accounts/modals/DiscoveredDrivesModal';
 import { EditAccountModal } from './accounts/modals/EditAccountModal';
+import { getErrorMessage } from '../utils/error';
 
 export function OAuthStudioPanel({
   config,
@@ -174,8 +175,8 @@ export function OAuthStudioPanel({
     try {
       const res = await api.discoverDrives(accId);
       setDiscovered({ accountId: accId, email: res.email, shared_drives: res.shared_drives });
-    } catch (e: any) {
-      notify('error', e.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
     } finally {
       setBusy('');
     }
@@ -573,8 +574,8 @@ export function OAuthStudioPanel({
                                           await api.deleteDrive(personalDrive.drive_id);
                                           notify('info', '已取消添加个人云端硬盘');
                                           await onRefreshAll();
-                                        } catch (e: any) {
-                                          notify('error', e.message);
+                                        } catch (e: unknown) {
+                                          notify('error', getErrorMessage(e));
                                         }
                                       }}
                                       className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
@@ -596,8 +597,8 @@ export function OAuthStudioPanel({
                                           });
                                           notify('success', '已添加个人云端硬盘');
                                           await onRefreshAll();
-                                        } catch (e: any) {
-                                          notify('error', e.message);
+                                        } catch (e: unknown) {
+                                          notify('error', getErrorMessage(e));
                                         }
                                       }}
                                       className={btnGhostCls}

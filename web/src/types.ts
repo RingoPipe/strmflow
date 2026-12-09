@@ -26,7 +26,7 @@ export interface OAuthAppDraft {
   login_hint?: string;
 }
 
-export interface LoggingConfig {
+interface LoggingConfig {
   log_level: 'quiet' | 'info' | 'debug' | string;
   log_save_enabled: boolean;
   log_dir: string;
@@ -44,7 +44,7 @@ export interface CloudStatusRule {
   sign_file_url: string;
 }
 
-export interface TelegramChannelConfig {
+interface TelegramChannelConfig {
   enabled: boolean;
   bot_token: string;
   chat_id: string;
@@ -57,7 +57,7 @@ export interface TelegramChannelConfig {
   filter_words: string;
 }
 
-export interface WeChatChannelConfig {
+interface WeChatChannelConfig {
   enabled: boolean;
   mode: 'app' | 'webhook_bot' | string;
   corpid: string;
@@ -73,7 +73,7 @@ export interface WeChatChannelConfig {
   filter_words: string;
 }
 
-export interface CustomMessageNotifyConfig {
+interface CustomMessageNotifyConfig {
   enabled: boolean;
   name: string;
   method: string;
@@ -221,7 +221,7 @@ export interface AppConfig {
   file_manager_roots?: FileManagerRoot[];
 }
 
-export interface EmbyLibraryBrief {
+interface EmbyLibraryBrief {
   name: string;
   item_id: string;
   locations: string[];
@@ -302,7 +302,7 @@ export interface SaProvisionRunReq {
   grant_group_to_drives?: boolean;
 }
 
-export interface SaProvisionStepLog {
+interface SaProvisionStepLog {
   stage: string;
   ok: boolean;
   message: string;
@@ -327,16 +327,8 @@ export interface SaProvisionRunReport {
   errors: string[];
 }
 
-export interface SaProvisionRevokeReq {
-  drive_admin_account_id: string;
-  drive_ids: string[];
-  pool_id?: string;
-  account_ids?: string[];
-  group_email?: string;
-  dry_run: boolean;
-}
 
-export interface SaRevokeItem {
+interface SaRevokeItem {
   drive_id: string;
   drive_name: string;
   permission_id: string;
@@ -347,13 +339,6 @@ export interface SaRevokeItem {
   error: string;
 }
 
-export interface SaProvisionRevokeReport {
-  dry_run: boolean;
-  matched: number;
-  revoked: number;
-  items: SaRevokeItem[];
-  errors: string[];
-}
 
 export interface OrgGroupBrief {
   email: string;
@@ -378,14 +363,14 @@ export interface SaCleanupReq {
   delete_pool: boolean;
 }
 
-export interface OrgGroupCleanupMemberItem {
+interface OrgGroupCleanupMemberItem {
   group_email: string;
   member_email: string;
   removed: boolean;
   error: string;
 }
 
-export interface GcpSaCleanupItem {
+interface GcpSaCleanupItem {
   project_id: string;
   sa_email: string;
   exists_in_gcp: boolean;
@@ -393,7 +378,7 @@ export interface GcpSaCleanupItem {
   error: string;
 }
 
-export interface LocalSaCleanupItem {
+interface LocalSaCleanupItem {
   account_id: string;
   name: string;
   email: string;
@@ -465,7 +450,7 @@ export interface AccountHealthSnapshot {
   denied_drives: string[];
 }
 
-export type DriveRoleKind =
+type DriveRoleKind =
   | 'manager'
   | 'content_manager'
   | 'contributor'
@@ -614,7 +599,7 @@ export interface PendingApprovalBatch {
   delete_folder_paths: string[];
 }
 
-export interface DuplicateNodeBrief {
+interface DuplicateNodeBrief {
   id: string;
   size: number;
   md5_checksum: string;
@@ -672,7 +657,7 @@ export interface DriveDedupeOptions {
   allow_over_cap?: boolean;
 }
 
-export interface DedupeActionItem {
+interface DedupeActionItem {
   kind: string;
   path: string;
   node_id: string;
@@ -754,7 +739,7 @@ export interface MediaActivityRecord {
   emby_web_url?: string | null;
 }
 
-export interface EmbyLibrarySummary {
+interface EmbyLibrarySummary {
   server_id: string;
   server_name: string;
   public_host: string;
@@ -765,7 +750,7 @@ export interface EmbyLibrarySummary {
   libraries: EmbyLibraryBrief[];
 }
 
-export interface EmbyPosterItem {
+interface EmbyPosterItem {
   server_id: string;
   server_name: string;
   emby_server_uid: string;
@@ -828,7 +813,7 @@ export interface FmStorageMedium {
   write_stream_summary?: string;
 }
 
-export interface FmBreadcrumb {
+interface FmBreadcrumb {
   id: string;
   name: string;
   path: string;
@@ -927,13 +912,13 @@ export interface FmPreviewResp {
   strm_target_note?: string | null;
 }
 
-export interface FmCompareMissingItem {
+interface FmCompareMissingItem {
   node_id: string;
   rel_path: string;
   size: number;
 }
 
-export interface FmCompareOrphanItem {
+interface FmCompareOrphanItem {
   local_path: string;
   rel_path: string;
 }
@@ -946,7 +931,7 @@ export interface FmCompareStrmResp {
   orphan_local: FmCompareOrphanItem[];
 }
 
-export interface FmLocalOrganizeItem {
+interface FmLocalOrganizeItem {
   kind: 'empty_dir' | 'orphan_meta' | 'zero_file' | string;
   path: string;
   detail: string;
@@ -1004,7 +989,7 @@ export interface FmSyncSelectedResp {
   errors: string[];
 }
 
-export type WorkflowErrorPolicy = 'stop' | 'continue';
+type WorkflowErrorPolicy = 'stop' | 'continue';
 
 export interface WorkflowNode {
   id: string;
@@ -1080,7 +1065,7 @@ export interface AccountDriveRoleUpdateResp {
   results: AccountDriveRoleUpdateItem[];
 }
 
-export interface AccountAuditItem {
+interface AccountAuditItem {
   account_id: string;
   name: string;
   email: string;

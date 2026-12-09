@@ -7,6 +7,7 @@ import {
   btnSecondaryCls,
   inputCls,
 } from '../../UiPrimitives';
+import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({
   onClose,
@@ -30,8 +31,8 @@ export function AddCustomRootModal({
       notify('success', `已添加本地目录「${name.trim() || path.trim()}」`);
       onAdded();
       onClose();
-    } catch (err: any) {
-      notify('error', err.message || '添加失败');
+    } catch (err: unknown) {
+      notify('error', getErrorMessage(err, '添加失败'));
     } finally {
       setSaving(false);
     }
