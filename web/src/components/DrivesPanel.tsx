@@ -13,6 +13,7 @@ import {
   btnSecondaryCls,
 } from './UiPrimitives';
 import type { AppDomainKey } from '../hooks/useAppDomains';
+import { useActiveJobsState } from '../stores/activeJobsStore';
 import { AddDriveModal } from './drives/AddDriveModal';
 import { DriveDedupeModal } from './drives/DriveDedupeModal';
 import { DriveDuplicatesTab } from './drives/DriveDuplicatesTab';
@@ -27,8 +28,8 @@ export function DrivesPanel({
   accounts,
   pools = [],
   accountDriveRoles = [],
-  activeJobs = [],
-  jobsFetchedAt = Date.now(),
+  activeJobs: activeJobsProp,
+  jobsFetchedAt: jobsFetchedAtProp,
   presetDupDriveId,
   onClearPresetDupDriveId,
   onRefreshAll,
@@ -49,6 +50,9 @@ export function DrivesPanel({
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const storeJobsState = useActiveJobsState();
+  const activeJobs = activeJobsProp ?? storeJobsState.activeJobs;
+  const jobsFetchedAt = jobsFetchedAtProp ?? storeJobsState.jobsFetchedAt;
   const ctrl = useDriveTree({
     drives,
     accounts,
