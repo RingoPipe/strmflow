@@ -1,26 +1,3 @@
-mod api;
-mod db;
-mod engine;
-mod filemanager;
-mod gdrive;
-mod integrations;
-mod logging;
-mod metadata;
-mod metrics;
-mod models;
-mod outbound;
-mod sa_provision;
-mod strm;
-mod workflow;
-
-use crate::api::{build_router, ApiState};
-use crate::db::Database;
-use crate::engine::SyncCoordinator;
-use crate::gdrive::GoogleDriveHub;
-use crate::integrations::IntegrationDispatcher;
-use crate::logging::LogFormat;
-use crate::metrics::MetricsRuntimeOverrides;
-use crate::models::{DriveRecord, SyncTriggerMode};
 use anyhow::Result;
 use clap::Parser;
 use parking_lot::Mutex;
@@ -30,6 +7,16 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use strmflow::api::{build_router, ApiState};
+use strmflow::db::Database;
+use strmflow::engine::{
+    renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator,
+};
+use strmflow::gdrive::GoogleDriveHub;
+use strmflow::integrations::IntegrationDispatcher;
+use strmflow::logging::LogFormat;
+use strmflow::metrics::MetricsRuntimeOverrides;
+use strmflow::models::SyncTriggerMode;
 use tokio::time::{Instant, MissedTickBehavior};
 use tower_http::compression::CompressionLayer;
 use tracing_subscriber::EnvFilter;
@@ -149,12 +136,12 @@ async fn main() -> Result<()> {
     let initial_filter = rust_log_env.unwrap_or_else(|| {
         args.log_level
             .as_deref()
-            .map(crate::logging::env_filter_from_log_level)
+            .map(strmflow::logging::env_filter_from_log_level)
             .unwrap_or_else(|| EnvFilter::new("info"))
     });
-    let log_filter_reloader = crate::logging::init_tracing(args.log_format, initial_filter);
+    let log_filter_reloader = strmflow::logging::init_tracing(args.log_format, initial_filter);
 
-    let metrics_handle = crate::metrics::install_prometheus_recorder()?;
+    let metrics_handle = strmflow::metrics::install_prometheus_recorder()?;
 
     std::fs::create_dir_all(&args.data_dir)?;
     let import_root = std::fs::canonicalize(&args.data_dir)?;
@@ -163,7 +150,7 @@ async fn main() -> Result<()> {
     let cfg = db.load_config()?;
 
     if !has_explicit_log_level {
-        let _ = log_filter_reloader(crate::logging::env_filter_from_log_level(
+        let _ = log_filter_reloader(strmflow::logging::env_filter_from_log_level(
             &cfg.logging.log_level,
         ));
     }
@@ -203,7 +190,7 @@ async fn main() -> Result<()> {
         },
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
+            strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore: coord.workflow_semaphore(),
         shutdown_rx: shutdown_rx.clone(),
@@ -211,7 +198,7 @@ async fn main() -> Result<()> {
 
     let app = build_router(api_state)
         .layer(CompressionLayer::new())
-        .layer(crate::logging::build_http_trace_layer());
+        .layer(strmflow::logging::build_http_trace_layer());
 
     let addr: SocketAddr = args.listen.parse()?;
     tracing::info!(
@@ -294,8 +281,6 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-const WATCH_RENEW_WINDOW_MS: i64 = 24 * 3600 * 1000;
-
 #[derive(Clone, Default)]
 struct InFlightJobTracker {
     active: Arc<Mutex<HashSet<String>>>,
@@ -361,13 +346,6 @@ impl InFlightJobTracker {
     }
 }
 
-fn should_renew_watch_channel(drive: &DriveRecord, now_epoch_ms: i64) -> bool {
-    !drive.watch_channel_id.is_empty()
-        && drive
-            .watch_expiration
-            .is_some_and(|exp_ms| exp_ms.saturating_sub(now_epoch_ms) < WATCH_RENEW_WINDOW_MS)
-}
-
 fn spawn_background_schedulers(
     coord: SyncCoordinator,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -401,7 +379,7 @@ fn spawn_background_schedulers(
             }
             while scheduled_tasks.try_join_next().is_some() {}
 
-            crate::workflow::tick_cron_workflows(
+            strmflow::workflow::tick_cron_workflows(
                 &coord,
                 &mut fired_cron_minutes,
                 &shutdown_rx,
@@ -411,7 +389,7 @@ fn spawn_background_schedulers(
             // Scheduled log retention cleanup based on LoggingConfig.cleanup_cron
             let logging_cfg = coord.logging_config();
             let now_local = chrono::Local::now();
-            if crate::logging::should_run_log_retention_cleanup(
+            if strmflow::logging::should_run_log_retention_cleanup(
                 &logging_cfg,
                 &now_local,
                 &mut last_log_cleanup_minute,
@@ -546,76 +524,14 @@ fn spawn_background_schedulers(
                         let gd_webhook_secret = cfg.server.gd_webhook_secret.clone();
                         let key = format!("watch_renew:{}", drive_id);
                         in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
-                            // Reload fresh drive state right before renewing so we use the latest
-                            // start_page_token and abort if the watch channel was stopped or
-                            // already renewed by an API call.
-                            let Ok(Some(fresh_drive)) = coord_bg.db.get_drive(&drive_id) else {
-                                return;
-                            };
-                            let fresh_now_ms = chrono::Utc::now().timestamp() * 1000;
-                            if !should_renew_watch_channel(&fresh_drive, fresh_now_ms) {
-                                return;
-                            }
-                            let watch_acc_id = fresh_drive.effective_watch_account_id().to_string();
-                            let Ok(Some(acc)) = coord_bg.db.get_account(&watch_acc_id) else {
-                                return;
-                            };
-                            let old_channel_id = fresh_drive.watch_channel_id.clone();
-                            let old_resource_id = fresh_drive.watch_resource_id.clone();
-                            let cb = format!(
-                                "{}/{}",
-                                public_url.trim_end_matches('/'),
-                                gd_webhook_path.trim_start_matches('/')
-                            );
-                            // Register and persist the replacement channel BEFORE stopping the old one
-                            // so transient network/API errors never leave the drive without an active Push channel.
-                            if let Ok(reg) = coord_bg
-                                .gdrive
-                                .register_watch_channel(
-                                    &acc,
-                                    &fresh_drive.drive_id,
-                                    fresh_drive.is_team_drive,
-                                    &fresh_drive.start_page_token,
-                                    &cb,
-                                    &gd_webhook_secret,
-                                )
-                                .await
-                            {
-                                if let Err(e) = coord_bg.db.update_drive_watch_channel(
-                                    &fresh_drive.drive_id,
-                                    &reg.channel_id,
-                                    &reg.resource_id,
-                                    Some(reg.expiration_ms),
-                                ) {
-                                    tracing::warn!(
-                                        "Failed to persist renewed watch channel for drive {}: {}",
-                                        fresh_drive.drive_id,
-                                        e
-                                    );
-                                    return;
-                                }
-                                if !old_channel_id.is_empty()
-                                    && !old_resource_id.is_empty()
-                                    && old_channel_id != reg.channel_id
-                                {
-                                    let _ = coord_bg
-                                        .gdrive
-                                        .stop_watch_channel(
-                                            &acc,
-                                            &old_channel_id,
-                                            &old_resource_id,
-                                        )
-                                        .await;
-                                }
-                                coord_bg.emit_log(
-                                    "SUCCESS",
-                                    "WatchRenew",
-                                    format!(
-                                        "网盘 '{}' Webhook 通道已自动续期",
-                                        fresh_drive.drive_name
-                                    ),
-                                );
-                            }
+                            let _ = renew_drive_watch_channel(
+                                &coord_bg,
+                                &drive_id,
+                                &public_url,
+                                &gd_webhook_path,
+                                &gd_webhook_secret,
+                            )
+                            .await;
                         });
                     }
                 }
@@ -659,6 +575,7 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use strmflow::models::DriveRecord;
     use tokio::sync::Notify;
 
     fn sample_drive(watch_channel_id: &str, watch_expiration: Option<i64>) -> DriveRecord {
@@ -865,15 +782,15 @@ mod tests {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
-            metrics_handle: crate::metrics::install_prometheus_recorder()
+            metrics_handle: strmflow::metrics::install_prometheus_recorder()
                 .expect("install test prometheus recorder"),
             metrics_overrides: MetricsRuntimeOverrides::default(),
             import_root: tmp.path().to_path_buf(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                crate::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
+                strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
             )),
             workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                crate::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+                strmflow::api::WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
             shutdown_rx: shutdown_rx.clone(),
         };
