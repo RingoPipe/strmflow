@@ -70,7 +70,10 @@ fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
     }
 }
 
-pub fn build_router(state: ApiState) -> Router {
+pub fn build_router(mut state: ApiState) -> Router {
+    if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
+        state.coord.allowed_local_roots = state.allowed_local_roots.clone();
+    }
     let protected_api = Router::new()
         .route("/overview", get(get_overview))
         .route("/jobs/active", get(list_active_jobs))
@@ -610,6 +613,37 @@ async fn put_config(
 ) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
     let cfg = merge_preserved_config_secrets(incoming, &existing);
+
+    for root in &cfg.file_manager_roots {
+        if !root.path.trim().is_empty() {
+            filemanager::validate_configured_local_root(&st.coord, &root.path, false)
+                .map_err(fm_err)?;
+        }
+    }
+    let new_default_strm = cfg.strm_defaults.default_strm_output_root.trim();
+    if !new_default_strm.is_empty() {
+        let unchanged_default =
+            new_default_strm == existing.strm_defaults.default_strm_output_root.trim();
+        if !unchanged_default {
+            filemanager::validate_configured_local_root(&st.coord, new_default_strm, false)
+                .map_err(fm_err)?;
+        } else {
+            let p = std::path::Path::new(new_default_strm);
+            if filemanager::is_protected_system_path(p)
+                || filemanager::is_in_data_dir(&st.coord, p)
+            {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{}禁止将受保护的系统目录或数据目录 '{}' 设为默认 STRM 输出目录",
+                        filemanager::ACCESS_DENIED_PREFIX,
+                        new_default_strm
+                    ),
+                ));
+            }
+        }
+    }
+
     st.coord
         .gdrive
         .reconfigure(&cfg.google.proxy_url, cfg.google.qps_limit)
@@ -3252,10 +3286,26 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().map_err(internal_err)?))
 }
 
+fn validate_task_local_roots(
+    coord: &SyncCoordinator,
+    task: &SyncTask,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if !task.strm_output_dir.trim().is_empty() {
+        filemanager::validate_configured_local_root(coord, &task.strm_output_dir, false)
+            .map_err(fm_err)?;
+    }
+    if !task.local_mount_root.trim().is_empty() {
+        filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
+            .map_err(fm_err)?;
+    }
+    Ok(())
+}
+
 async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_task_local_roots(&st.coord, &task)?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
@@ -3270,6 +3320,7 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    validate_task_local_roots(&st.coord, &task)?;
     task.id = id;
     st.coord.db.upsert_task(&task).map_err(internal_err)?;
     st.coord
@@ -4233,34 +4284,6 @@ async fn fm_list_media(State(st): State<ApiState>) -> ApiResult<Vec<filemanager:
     Ok(Json(list))
 }
 
-fn resolve_operator_allowed_local_bases(st: &ApiState) -> Vec<PathBuf> {
-    let mut bases: Vec<PathBuf> = Vec::new();
-    let candidates: Vec<PathBuf> = if !st.allowed_local_roots.is_empty() {
-        st.allowed_local_roots.clone()
-    } else if std::path::Path::new("/Media").is_dir() {
-        vec![PathBuf::from("/Media")]
-    } else {
-        Vec::new()
-    };
-    for raw in candidates {
-        let Ok(canon) = std::fs::canonicalize(&raw) else {
-            continue;
-        };
-        if !canon.is_dir() {
-            continue;
-        }
-        if filemanager::is_protected_system_path(&canon)
-            || filemanager::is_in_data_dir(&st.coord, &canon)
-        {
-            continue;
-        }
-        if !bases.contains(&canon) {
-            bases.push(canon);
-        }
-    }
-    bases
-}
-
 async fn fm_add_root(
     State(st): State<ApiState>,
     Json(req): Json<filemanager::FmAddRootReq>,
@@ -4269,58 +4292,10 @@ async fn fm_add_root(
     if raw_path.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "目录路径不能为空"));
     }
-    let p = PathBuf::from(raw_path);
-    if !p.exists() || !p.is_dir() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            format!("目录 '{}' 不存在或不是文件夹", raw_path),
-        ));
-    }
-    let canon = std::fs::canonicalize(&p).map_err(|_| {
-        err_resp(
-            StatusCode::FORBIDDEN,
-            format!("{}无法解析目录 '{}'", filemanager::ACCESS_DENIED_PREFIX, raw_path),
-        )
-    })?;
-    if !canon.is_dir() {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            format!("目录 '{}' 不是文件夹", raw_path),
-        ));
-    }
-    if filemanager::is_protected_system_path(&canon) {
-        return Err(err_resp(
-            StatusCode::FORBIDDEN,
-            format!(
-                "{}禁止将系统目录 '{}' 添加为本地根目录",
-                filemanager::ACCESS_DENIED_PREFIX,
-                raw_path
-            ),
-        ));
-    }
-    if filemanager::is_in_data_dir(&st.coord, &canon) {
-        return Err(err_resp(
-            StatusCode::FORBIDDEN,
-            format!(
-                "{}禁止将应用数据目录 '{}' 添加为本地根目录",
-                filemanager::ACCESS_DENIED_PREFIX,
-                raw_path
-            ),
-        ));
-    }
-    let allowed_bases = resolve_operator_allowed_local_bases(&st);
-    if allowed_bases.is_empty() || !allowed_bases.iter().any(|base| canon.starts_with(base)) {
-        return Err(err_resp(
-            StatusCode::FORBIDDEN,
-            format!(
-                "{}目录 '{}' 不在允许添加的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
-                filemanager::ACCESS_DENIED_PREFIX,
-                raw_path
-            ),
-        ));
-    }
+    let canon = filemanager::validate_configured_local_root(&st.coord, raw_path, true)
+        .map_err(fm_err)?;
 
-    let norm_path = canon.to_string_lossy().replace('\\', "/");
+    let norm_path = filemanager::path_to_display_slash(&canon);
     let label = if req.name.trim().is_empty() {
         canon
             .file_name()
@@ -4335,7 +4310,7 @@ async fn fm_add_root(
     if cfg
         .file_manager_roots
         .iter()
-        .any(|r| r.path.replace('\\', "/") == norm_path)
+        .any(|r| filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path)
     {
         return Err(err_resp(StatusCode::BAD_REQUEST, "该目录已存在于收藏根目录中"));
     }
@@ -4845,13 +4820,27 @@ mod tests {
             .unwrap();
         assert_eq!(r_data.status(), reqwest::StatusCode::FORBIDDEN);
 
-        let r_sys = client
-            .post(format!("{}/api/fm/roots", base))
-            .json(&json!({ "name": "Etc", "path": "/etc" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        #[cfg(unix)]
+        {
+            let r_sys = client
+                .post(format!("{}/api/fm/roots", base))
+                .json(&json!({ "name": "Etc", "path": "/etc" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        #[cfg(windows)]
+        {
+            let r_sys = client
+                .post(format!("{}/api/fm/roots", base))
+                .json(&json!({ "name": "CDrive", "path": "C:\\" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys.status(), reqwest::StatusCode::FORBIDDEN);
+        }
 
         let r_out = client
             .post(format!("{}/api/fm/roots", base))
@@ -5209,6 +5198,298 @@ mod tests {
         assert_eq!(ok_org.status(), reqwest::StatusCode::OK);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
+        // Part A: Explicit STRMFLOW_ALLOWED_LOCAL_ROOTS enforces confinement on PUT /api/config & POST/PUT /api/tasks
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let allow_base = tmp.path().join("media_base");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&allow_base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.auth.enabled = false;
+        db.save_config(&cfg).unwrap();
+
+        db.upsert_account(&GoogleAccount {
+            id: "acc-pol".into(),
+            name: "Test".into(),
+            email: "t@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-pol".into(),
+            account_id: "acc-pol".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        })
+        .unwrap();
+
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_allowed_local_roots(vec![allow_base.clone()]);
+        let state = ApiState {
+            coord,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: vec![allow_base.clone()],
+        };
+        let app = build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+
+        // 1. PUT /api/config rejects file_manager_roots outside allowlist
+        let mut bad_cfg = db.load_config().unwrap();
+        bad_cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-out".into(),
+            name: "Out".into(),
+            path: outside_dir.to_string_lossy().to_string(),
+        });
+        let r_cfg_out = client
+            .put(format!("{}/api/config", base))
+            .json(&bad_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cfg_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2. PUT /api/config rejects modified default_strm_output_root outside allowlist
+        let mut bad_default_cfg = db.load_config().unwrap();
+        bad_default_cfg.strm_defaults.default_strm_output_root =
+            outside_dir.to_string_lossy().to_string();
+        let r_def_out = client
+            .put(format!("{}/api/config", base))
+            .json(&bad_default_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_def_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. PUT /api/config accepts valid non-existent subdir under allow_base
+        let mut ok_cfg = db.load_config().unwrap();
+        ok_cfg.strm_defaults.default_strm_output_root =
+            allow_base.join("default_strm").to_string_lossy().to_string();
+        let r_cfg_ok = client
+            .put(format!("{}/api/config", base))
+            .json(&ok_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cfg_ok.status(), reqwest::StatusCode::OK);
+
+        // 4. POST /api/tasks rejects strm_output_dir and local_mount_root outside allowlist
+        let make_task = |strm_dir: String, mount_dir: String| SyncTask {
+            id: "t-policy".into(),
+            name: "PolicyTask".into(),
+            enabled: true,
+            drive_id: "drv-pol".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv-pol".into(),
+            local_mount_root: mount_dir,
+            strm_output_dir: strm_dir,
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let r_task_bad_strm = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_bad_strm.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_task_bad_mnt = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(
+                allow_base.join("strm_ok").to_string_lossy().to_string(),
+                outside_dir.to_string_lossy().to_string(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_bad_mnt.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 5. POST /api/tasks accepts non-existent strm_output_dir under allow_base, and initial /fm/compare-strm succeeds
+        let initial_strm_dir = allow_base.join("new_task_strm");
+        let r_task_ok = client
+            .post(format!("{}/api/tasks", base))
+            .json(&make_task(
+                initial_strm_dir.to_string_lossy().to_string(),
+                String::new(),
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_ok.status(), reqwest::StatusCode::OK);
+
+        // PUT /api/tasks/:id rejects updating to outside_dir
+        let r_task_put_bad = client
+            .put(format!("{}/api/tasks/t-policy", base))
+            .json(&make_task(outside_dir.to_string_lossy().to_string(), String::new()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_task_put_bad.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Initial compare-strm against non-existent configured task strm_output_dir succeeds (not 403)
+        let r_cmp = client
+            .post(format!("{}/api/fm/compare-strm", base))
+            .json(&json!({
+                "drive_id": "drv-pol",
+                "cloud_folder_id": "drv-pol",
+                "local_strm_dir": initial_strm_dir.to_string_lossy(),
+                "task_id": "t-policy"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cmp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+
+        // Part B: Unset STRMFLOW_ALLOWED_LOCAL_ROOTS allows non-system, non-data_dir roots via POST /api/fm/roots
+        let tmp2 = tempfile::tempdir().unwrap();
+        let data_dir2 = tmp2.path().join("data");
+        let custom_mount = tmp2.path().join("custom_rclone_mount");
+        std::fs::create_dir_all(&data_dir2).unwrap();
+        std::fs::create_dir_all(&custom_mount).unwrap();
+
+        let db2 = crate::db::Database::open(&data_dir2.join("strmflow.db")).unwrap();
+        let mut cfg2 = db2.load_config().unwrap();
+        cfg2.auth.enabled = false;
+        db2.save_config(&cfg2).unwrap();
+
+        let coord2 = SyncCoordinator::new(
+            db2,
+            GoogleDriveHub::new("", 4.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let app2 = build_router(ApiState {
+            coord: coord2,
+            webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
+        });
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let _ = axum::serve(listener2, app2).await;
+        });
+        let base2 = format!("http://{}", addr2);
+
+        // Legitimate custom mount succeeds when STRMFLOW_ALLOWED_LOCAL_ROOTS is unset
+        let r_custom = client
+            .post(format!("{}/api/fm/roots", base2))
+            .json(&json!({ "name": "Rclone", "path": custom_mount.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_custom.status(), reqwest::StatusCode::OK);
+
+        // Data dir and protected system roots are STILL rejected with 403
+        let r_data2 = client
+            .post(format!("{}/api/fm/roots", base2))
+            .json(&json!({ "name": "Data", "path": data_dir2.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_data2.status(), reqwest::StatusCode::FORBIDDEN);
+
+        #[cfg(unix)]
+        {
+            let r_sys2 = client
+                .post(format!("{}/api/fm/roots", base2))
+                .json(&json!({ "name": "Etc", "path": "/etc" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys2.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+        #[cfg(windows)]
+        {
+            let r_sys2 = client
+                .post(format!("{}/api/fm/roots", base2))
+                .json(&json!({ "name": "CDrive", "path": "C:\\" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sys2.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        server2.abort();
     }
 
     fn build_test_app() -> (tempfile::TempDir, crate::db::Database, Router) {

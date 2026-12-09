@@ -41,6 +41,7 @@ chmod +x ./strmflow
 | `--listen` | `STRMFLOW_LISTEN` | `0.0.0.0:8686` | Web 面板、REST API 与 Webhook 监听地址 |
 | `--data-dir` | `STRMFLOW_DATA_DIR` | `./data` | SQLite 数据库 (`strmflow.db`) 存储目录 |
 | `--log-level` | `STRMFLOW_LOG_LEVEL` | `info` | 控制台日志级别 (`debug` / `info` / `warn` / `error`) |
+| `--allowed-local-roots` | `STRMFLOW_ALLOWED_LOCAL_ROOTS` | *(留空)* | 逗号分隔的本地允许根目录白名单；配置后文件管理与同步任务仅允许访问白名单内路径，未配置时默认拦截受保护系统目录与 `--data-dir` |
 
 ### 方式 2：Docker Compose 部署
 
@@ -57,6 +58,8 @@ services:
       - TZ=Asia/Shanghai
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
+      # 可选：显式限制文件管理与同步任务可访问的本地根目录白名单（逗号分隔）
+      # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
     volumes:
       - ./data:/app/data
       - /vol1/Media/strm:/Media/strm

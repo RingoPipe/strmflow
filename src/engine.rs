@@ -109,6 +109,7 @@ pub struct SyncCoordinator {
     active_jobs: Arc<Mutex<Vec<ActiveJob>>>,
     job_controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
+    pub allowed_local_roots: Vec<PathBuf>,
 }
 
 pub struct ActiveJobGuard {
@@ -401,7 +402,13 @@ impl SyncCoordinator {
             active_jobs: Arc::new(Mutex::new(Vec::new())),
             job_controls: Arc::new(Mutex::new(HashMap::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
+            allowed_local_roots: Vec::new(),
         }
+    }
+
+    pub fn with_allowed_local_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.allowed_local_roots = roots;
+        self
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {

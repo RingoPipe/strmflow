@@ -27,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 
+# Optional: set STRMFLOW_ALLOWED_LOCAL_ROOTS (comma-separated, e.g. /Media,/mnt/rclone)
+# to restrict local file manager & sync task roots to an explicit operator allowlist.
 ENV TZ=Asia/Shanghai \
     STRMFLOW_LISTEN=0.0.0.0:8686 \
     STRMFLOW_DATA_DIR=/app/data \

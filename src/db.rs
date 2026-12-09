@@ -109,7 +109,10 @@ impl Database {
         let data_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+            .map(|p| {
+                crate::filemanager::canonicalize_clean(p)
+                    .unwrap_or_else(|_| crate::filemanager::strip_windows_verbatim_prefix(p))
+            });
 
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),

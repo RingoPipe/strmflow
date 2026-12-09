@@ -11,6 +11,8 @@ services:
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
       - STRMFLOW_LOG_LEVEL=info
+      # （可选）限制文件管理与同步任务可访问的本地根目录白名单（逗号分隔）；留空时仅拦截系统目录与数据目录
+      # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
