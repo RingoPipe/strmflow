@@ -25,13 +25,20 @@ use tempfile::TempDir;
 const TEST_API_TOKEN: &str = "tok-api-crud-lifecycle-test";
 
 struct ApiTestServer {
-    harness: TestHarness,
     base_url: String,
-    client: Client,
-    _shutdown_tx: tokio::sync::watch::Sender<bool>,
-    _media_dir: TempDir,
     media_root: PathBuf,
-    _server_handle: tokio::task::JoinHandle<()>,
+    client: Client,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    server_handle: tokio::task::JoinHandle<()>,
+    harness: TestHarness,
+    _media_dir: TempDir,
+}
+
+impl Drop for ApiTestServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        self.server_handle.abort();
+    }
 }
 
 impl ApiTestServer {
@@ -52,6 +59,7 @@ impl ApiTestServer {
             .expect("save test auth config");
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let mut server_shutdown_rx = shutdown_rx.clone();
         let api_state = ApiState {
             coord: harness.coord.clone(),
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
@@ -85,6 +93,9 @@ impl ApiTestServer {
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             )
+            .with_graceful_shutdown(async move {
+                let _ = server_shutdown_rx.wait_for(|&shutdown| shutdown).await;
+            })
             .await;
         });
 
@@ -100,13 +111,13 @@ impl ApiTestServer {
             .expect("build reqwest client");
 
         Self {
-            harness,
             base_url: format!("http://{}", addr),
-            client,
-            _shutdown_tx: shutdown_tx,
-            _media_dir: media_dir,
             media_root,
-            _server_handle: server_handle,
+            client,
+            shutdown_tx,
+            server_handle,
+            harness,
+            _media_dir: media_dir,
         }
     }
 
@@ -685,7 +696,7 @@ async fn test_drives_crud_validation_and_persistence_lifecycle() {
     assert_eq!(persisted.drive_name, "4K Movies");
 
     // 3. Re-upserting an existing drive_id preserves sync cursor state without duplicating rows.
-    let mut with_cursor = persisted.clone();
+    let mut with_cursor = persisted;
     with_cursor.start_page_token = "tok-preserved-99".to_string();
     with_cursor.total_nodes = 42;
     srv.harness.db.upsert_drive(&with_cursor).await.unwrap();
