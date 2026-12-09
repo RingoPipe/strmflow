@@ -194,6 +194,7 @@ fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
 pub fn build_router(mut state: ApiState) -> Router {
     if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
         state.coord.allowed_local_roots = state.allowed_local_roots.clone();
+        state.coord.refresh_validated_log_dir();
     }
     let protected_api = Router::new()
         .route("/overview", get(get_overview))
@@ -1586,10 +1587,7 @@ async fn put_config(
             filemanager::validate_log_dir(&st.coord, new_log_dir).map_err(fm_err)?;
         } else {
             let p = std::path::Path::new(new_log_dir);
-            let is_symlink = std::fs::symlink_metadata(p)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
-            if is_symlink
+            if filemanager::is_direct_symlink(p)
                 || filemanager::is_protected_system_path(p)
                 || filemanager::is_in_data_dir(&st.coord, p)
             {
@@ -10444,21 +10442,47 @@ mod tests {
             std::os::unix::fs::symlink(&real_inside, &link_in).unwrap();
 
             for link in [&link_out, &link_in] {
-                let mut sym_cfg = db.load_config().unwrap();
-                sym_cfg.logging.log_dir = link.to_string_lossy().to_string();
-                let resp = client
-                    .put(format!("{}/api/config", base))
-                    .json(&sym_cfg)
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    resp.status(),
-                    reqwest::StatusCode::FORBIDDEN,
-                    "expected symlink log_dir {} to be rejected with 403",
-                    link.display()
-                );
+                let raw = link.to_string_lossy().to_string();
+                for candidate in [
+                    raw.clone(),
+                    format!("{}/", raw),
+                    format!("{}///", raw),
+                    format!("{}/.", raw),
+                ] {
+                    let mut sym_cfg = db.load_config().unwrap();
+                    sym_cfg.logging.log_dir = candidate.clone();
+                    let resp = client
+                        .put(format!("{}/api/config", base))
+                        .json(&sym_cfg)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        resp.status(),
+                        reqwest::StatusCode::FORBIDDEN,
+                        "expected symlink log_dir {} to be rejected with 403",
+                        candidate
+                    );
+                }
             }
+
+            // Unchanged trailing-slash symlink persisted in DB must still be rejected on PUT /api/config
+            let saved_before = db.load_config().unwrap();
+            let mut tampered = saved_before.clone();
+            tampered.logging.log_dir = format!("{}/", link_in.to_string_lossy());
+            db.save_config(&tampered).unwrap();
+            let resp = client
+                .put(format!("{}/api/config", base))
+                .json(&tampered)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "expected unchanged trailing-slash symlink log_dir to be rejected with 403"
+            );
+            db.save_config(&saved_before).unwrap();
         }
 
         // 5. Accept valid non-existent subdir inside --allowed-local-roots
@@ -10472,6 +10496,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        // 5b. Default `./logs` remains permitted even when --allowed-local-roots is configured
+        let mut default_with_allowlist_cfg = db.load_config().unwrap();
+        default_with_allowlist_cfg.logging.log_dir = "./logs".to_string();
+        let resp = client
+            .put(format!("{}/api/config", base))
+            .json(&default_with_allowlist_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::OK,
+            "expected default ./logs to remain permitted when --allowed-local-roots is configured"
+        );
 
         // Verify no strmflow-*.log was created in outside_dir and canary remains intact
         let outside_entries: Vec<String> = std::fs::read_dir(&outside_dir)

@@ -197,7 +197,8 @@ fn next_rotation_path(log_dir: &Path, date: &str) -> PathBuf {
 }
 
 fn open_daily_log_file(log_dir: &Path, date: &str) -> Option<OpenLogFile> {
-    if std::fs::symlink_metadata(log_dir)
+    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    if std::fs::symlink_metadata(&clean_dir)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
@@ -288,7 +289,8 @@ fn parse_log_file_date(file_name: &str) -> Option<NaiveDate> {
 /// Deletes all regular non-symlink `strmflow-*.log` files in `log_dir`.
 pub fn clear_log_files_in_dir(log_dir: &Path) -> usize {
     let mut removed = 0usize;
-    let Ok(dir_meta) = std::fs::symlink_metadata(log_dir) else {
+    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
         return 0;
     };
     if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
@@ -322,7 +324,8 @@ pub fn cleanup_expired_logs_in_dir(
     now: DateTime<Utc>,
 ) -> usize {
     let mut removed = 0usize;
-    let Ok(dir_meta) = std::fs::symlink_metadata(log_dir) else {
+    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    let Ok(dir_meta) = std::fs::symlink_metadata(&clean_dir) else {
         return 0;
     };
     if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
