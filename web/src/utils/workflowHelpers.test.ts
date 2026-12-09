@@ -8,7 +8,11 @@ import {
   summarizeNodeConfig,
 } from './workflowHelpers';
 
-function makeNode(id: string, kind = 'task_sync', config: Record<string, any> = {}): WorkflowNode {
+function makeNode(
+  id: string,
+  kind = 'task_sync',
+  config: Record<string, unknown> = {}
+): WorkflowNode {
   return { id, kind: kind as WorkflowNode['kind'], label: id, x: 0, y: 0, config, on_error: 'stop' };
 }
 

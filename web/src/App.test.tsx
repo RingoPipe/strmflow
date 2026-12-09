@@ -7,6 +7,7 @@ import type { ActiveJob } from './types';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,
+  type MockRouteHandler,
   jsonResponse,
   makeAccount,
   makeApproval,
@@ -17,7 +18,7 @@ import {
   makeWorkflow,
 } from './test/fixtures';
 
-function buildBootstrapRoutes(overrides: Record<string, any> = {}) {
+function buildBootstrapRoutes(overrides: Record<string, MockRouteHandler> = {}) {
   return {
     'GET /api/overview': () => makeOverview(),
     'GET /api/config': () =>

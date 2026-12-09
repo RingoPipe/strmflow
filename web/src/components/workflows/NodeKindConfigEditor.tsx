@@ -21,7 +21,7 @@ export function NodeKindConfigEditor({
   webhookUrl: string;
   visibleWebhookToken: string;
   rotatingToken: boolean;
-  onUpdateConfig: (patch: Record<string, any>) => void;
+  onUpdateConfig: (patch: Record<string, unknown>) => void;
   onCopyWebhook: () => void;
   onRotateWebhookToken: () => void;
 }) {

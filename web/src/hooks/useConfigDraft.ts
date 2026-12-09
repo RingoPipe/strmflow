@@ -83,11 +83,7 @@ export function useConfigDraft<TSource, TDraft = TSource>(
     return serializeNormalized(normalized);
   }, []);
 
-  const normalizedSource = useMemo(
-    () => selectSource(source),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [source, selectSource]
-  );
+  const normalizedSource = useMemo(() => selectSource(source), [source, selectSource]);
 
   const sourceKey = useMemo(
     () => toComparable(normalizedSource),

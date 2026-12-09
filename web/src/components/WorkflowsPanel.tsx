@@ -360,7 +360,7 @@ export function WorkflowsPanel({
   );
 
   const updateSelectedNodeConfig = useCallback(
-    (patch: Record<string, any>) => {
+    (patch: Record<string, unknown>) => {
       if (!selectedNodeId) return;
       updatePresent((prev) => ({
         ...prev,

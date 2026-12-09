@@ -997,6 +997,7 @@ export interface WorkflowNode {
   label: string;
   x: number;
   y: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dynamic per-node workflow JSON config
   config: Record<string, any>;
   on_error: WorkflowErrorPolicy;
 }
