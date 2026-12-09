@@ -268,7 +268,7 @@ export function useCanvasViewport({
       }
     };
 
-    const onUp = (e: PointerEvent) => {
+    const cleanupPointer = (e: PointerEvent, commitDrag: boolean) => {
       const pointers = activePointersRef.current;
       pointers.delete(e.pointerId);
       if (pointers.size < 2) {
@@ -280,6 +280,7 @@ export function useCanvasViewport({
         draggingNodeRef.current = null;
         setDragPreview(null);
         if (
+          commitDrag &&
           activeDrag.hasMoved &&
           (activeDrag.lastX !== activeDrag.origX || activeDrag.lastY !== activeDrag.origY)
         ) {
@@ -293,7 +294,7 @@ export function useCanvasViewport({
 
       const activeWire = wiringRef.current;
       if (activeWire) {
-        if (activeWire.hasDragged) {
+        if (commitDrag && activeWire.hasDragged) {
           suppressNextPortClickRef.current = true;
           setTimeout(() => {
             suppressNextPortClickRef.current = false;
@@ -304,13 +305,16 @@ export function useCanvasViewport({
       }
     };
 
+    const onUp = (e: PointerEvent) => cleanupPointer(e, true);
+    const onCancel = (e: PointerEvent) => cleanupPointer(e, false);
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     };
   }, [toCanvasCoords]);
 

@@ -118,6 +118,43 @@ describe('WorkflowCanvas drag commit, cursor-anchored zoom, pinch, and post-rend
     expect(onMoveNode).toHaveBeenCalledWith('n1', 250, 190);
   });
 
+  it('clears drag preview without committing coordinates on pointercancel', () => {
+    const onMoveNode = vi.fn();
+    render(
+      <WorkflowCanvas
+        nodes={makeSampleNodes()}
+        edges={[]}
+        selectedNodeId={null}
+        selectedEdgeId={null}
+        nodeRunMap={{}}
+        driveNameById={{}}
+        taskNameById={{}}
+        onSelectNode={vi.fn()}
+        onSelectEdge={vi.fn()}
+        onMoveNode={onMoveNode}
+        onConnect={vi.fn()}
+        onDeleteNode={vi.fn()}
+        onDeleteEdge={vi.fn()}
+        onAutoLayout={vi.fn()}
+      />
+    );
+
+    const nodeCard = screen.getByRole('button', { name: /节点：手动触发/ });
+    dispatchPointer(nodeCard, 'pointerdown', { pointerId: 1, clientX: 200, clientY: 200 });
+    dispatchPointer(window, 'pointermove', { pointerId: 1, clientX: 280, clientY: 260 });
+
+    // Local preview reflects the dragged position before cancellation
+    expect(nodeCard.style.left).toBe('180px');
+    expect(nodeCard.style.top).toBe('160px');
+
+    dispatchPointer(window, 'pointercancel', { pointerId: 1, clientX: 280, clientY: 260 });
+
+    // Aborted gesture clears drag preview back to original coordinates without committing
+    expect(onMoveNode).not.toHaveBeenCalled();
+    expect(nodeCard.style.left).toBe('100px');
+    expect(nodeCard.style.top).toBe('100px');
+  });
+
   it('anchors Ctrl+Wheel zoom around the pointer and supports two-pointer touch pinch', () => {
     render(
       <WorkflowCanvas

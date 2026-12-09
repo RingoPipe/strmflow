@@ -62,7 +62,7 @@ export function AddNodePopover({
     });
   }, [open]);
 
-  // Outside click dismissal
+  // Outside click, Escape, and focus-outside (Tab) dismissal
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (e: PointerEvent) => {
@@ -77,11 +77,18 @@ export function AddNodePopover({
         closeAndReturnFocus(true);
       }
     };
+    const handleFocusIn = (e: FocusEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        closeAndReturnFocus(false);
+      }
+    };
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('focusin', handleFocusIn);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('focusin', handleFocusIn);
     };
   }, [open, closeAndReturnFocus]);
 
@@ -130,7 +137,17 @@ export function AddNodePopover({
   };
 
   return (
-    <div ref={wrapperRef} className="relative">
+    <div
+      ref={wrapperRef}
+      className="relative"
+      onBlur={(e) => {
+        if (!open) return;
+        const nextFocused = e.relatedTarget as Node | null;
+        if (nextFocused && !wrapperRef.current?.contains(nextFocused)) {
+          closeAndReturnFocus(false);
+        }
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -162,7 +179,7 @@ export function AddNodePopover({
           <div className="relative">
             <Search
               aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400"
+              className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-muted"
             />
             <input
               ref={searchRef}
@@ -171,9 +188,9 @@ export function AddNodePopover({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索节点..."
-              className="w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800/80 py-1.5 pl-8 pr-11 text-xs text-slate-700 dark:text-zinc-200 placeholder:text-slate-400 focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-900 focus:outline-none focus:ring-1 focus:ring-blue-400"
+              className="w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800/80 py-1.5 pl-8 pr-11 text-xs text-slate-700 dark:text-zinc-200 placeholder:text-ink-muted focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-900 focus:outline-none focus:ring-1 focus:ring-blue-400"
             />
-            <kbd className="pointer-events-none absolute right-2 top-1.5 rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+            <kbd className="pointer-events-none absolute right-2 top-1.5 rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
               Esc
             </kbd>
           </div>

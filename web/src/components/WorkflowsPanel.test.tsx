@@ -252,8 +252,18 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
 
     // Reopen and dismiss via outside pointerdown
     await user.click(trigger);
-    expect(screen.getByRole('menu', { name: '添加节点菜单' })).toBeInTheDocument();
+    const reopenedMenu = screen.getByRole('menu', { name: '添加节点菜单' });
+    expect(reopenedMenu).toBeInTheDocument();
+    expect(reopenedMenu.innerHTML).not.toContain('text-slate-400');
+    expect(reopenedMenu.innerHTML).not.toContain('placeholder:text-slate-400');
     fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu', { name: '添加节点菜单' })).not.toBeInTheDocument();
+
+    // Reopen and dismiss when Tab moves focus outside the popover wrapper
+    await user.click(trigger);
+    expect(screen.getByRole('menu', { name: '添加节点菜单' })).toBeInTheDocument();
+    const saveBtn = screen.getByRole('button', { name: /保存/ });
+    fireEvent.blur(screen.getByLabelText('搜索节点'), { relatedTarget: saveBtn });
     expect(screen.queryByRole('menu', { name: '添加节点菜单' })).not.toBeInTheDocument();
   });
 });
