@@ -3660,6 +3660,7 @@ impl SyncCoordinator {
         }
         let mut candidate_events: Vec<CandidateEventSlot> = Vec::new();
         let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
+        let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
 
         for (node, full_cp, rel_path, m_strm_root, scoped_task) in create_candidates {
             if is_excluded_by_keywords(&rel_path, &exclude_kws) {
@@ -3732,6 +3733,7 @@ impl SyncCoordinator {
                         dry_run,
                         &mut stats,
                         &mut pending_meta_dls,
+                        &mut staged_meta_dsts,
                     )
                     .await
                 {
@@ -4819,7 +4821,10 @@ impl SyncCoordinator {
                                     continue;
                                 }
                             };
-                            exp_metas_bg.insert(dst_meta.clone());
+                            let is_first_for_meta = exp_metas_bg.insert(dst_meta.clone());
+                            if !is_first_for_meta {
+                                continue;
+                            }
 
                             let local_exists = dst_meta.exists();
                             let same_content = if local_exists {
@@ -5462,6 +5467,61 @@ impl SyncCoordinator {
         Ok((stats, None))
     }
 
+    fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
+        let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+        parent.join(format!(".strmflow_meta_{}.tmp", Uuid::new_v4().simple()))
+    }
+
+    fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
+        match std::fs::rename(tmp_path, dst) {
+            Ok(()) => Ok(()),
+            Err(first_err) => {
+                #[cfg(windows)]
+                {
+                    if dst.exists() {
+                        let _ = std::fs::remove_file(dst);
+                        if std::fs::rename(tmp_path, dst).is_ok() {
+                            return Ok(());
+                        }
+                    }
+                }
+                Err(first_err)
+            }
+        }
+    }
+
+    fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let tmp_path = Self::unique_sibling_tmp_path(dst);
+        let res = (|| -> std::io::Result<()> {
+            std::fs::write(&tmp_path, bytes)?;
+            Self::replace_file_atomically(&tmp_path, dst)
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res?;
+        Ok(())
+    }
+
+    fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let tmp_path = Self::unique_sibling_tmp_path(dst);
+        let res = (|| -> std::io::Result<()> {
+            std::fs::copy(src, &tmp_path)?;
+            Self::replace_file_atomically(&tmp_path, dst)
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        res?;
+        Ok(())
+    }
+
     /// Shared bounded concurrent SA-pooled metadata download runner used by both
     /// full sync and incremental sync (auto-adaptive streams, LocalMount limits,
     /// dynamic 429 concurrency backoff, optional job progress and cancellation).
@@ -5476,8 +5536,15 @@ impl SyncCoordinator {
         job_id: Option<&str>,
         task_ctrl: Option<&Arc<JobControl>>,
     ) -> MetaDownloadBatchOutcome {
-        let dl_total = pending_meta_dls.len();
-        let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; dl_total];
+        let orig_len = pending_meta_dls.len();
+        let mut events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
+        let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
+        let unique_dls: Vec<(usize, PendingMetaDl)> = pending_meta_dls
+            .into_iter()
+            .enumerate()
+            .filter(|(_, item)| seen_dsts.insert(item.dst.clone()))
+            .collect();
+        let dl_total = unique_dls.len();
         let mut errors: Vec<String> = Vec::new();
         let mut downloaded = 0usize;
         let mut was_cancelled = false;
@@ -5491,7 +5558,7 @@ impl SyncCoordinator {
             };
         }
 
-        let all_local_mount = pending_meta_dls.iter().all(|i| i.use_local_mount);
+        let all_local_mount = unique_dls.iter().all(|(_, i)| i.use_local_mount);
         let read_projects = crate::gdrive::count_distinct_projects(&read_pool.accounts);
         let is_auto_conc = num_threads == 0;
         let dl_conc = Self::resolve_meta_download_streams(
@@ -5529,7 +5596,7 @@ impl SyncCoordinator {
         let read_cd = read_pool.cooldown_base_secs;
         let mut handles = Vec::with_capacity(dl_total);
 
-        for (idx, item) in pending_meta_dls.into_iter().enumerate() {
+        for (idx, item) in unique_dls {
             // Dynamic concurrency gate so 429 backoff shrinks active workers immediately
             let Some(slot_guard) = limiter.acquire(effective_ctrl).await else {
                 was_cancelled = true;
@@ -5559,11 +5626,7 @@ impl SyncCoordinator {
                         )?;
                         let dst = item.dst.clone();
                         tokio::task::spawn_blocking(move || -> Result<()> {
-                            if let Some(p) = dst.parent() {
-                                std::fs::create_dir_all(p)?;
-                            }
-                            std::fs::copy(src, &dst)?;
-                            Ok(())
+                            Self::atomic_copy_file(&src, &dst)
                         })
                         .await
                         .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
@@ -5580,11 +5643,7 @@ impl SyncCoordinator {
                             .await?;
                         let dst = item.dst.clone();
                         tokio::task::spawn_blocking(move || -> Result<()> {
-                            if let Some(p) = dst.parent() {
-                                std::fs::create_dir_all(p)?;
-                            }
-                            std::fs::write(&dst, &bytes)?;
-                            Ok(())
+                            Self::atomic_write_file(&dst, &bytes)
                         })
                         .await
                         .map_err(|e| anyhow!("元数据本地写入任务异常: {}", e))??;
@@ -5677,6 +5736,7 @@ impl SyncCoordinator {
         dry_run: bool,
         stats: &mut SyncExecutionStats,
         pending_meta_dls: &mut Vec<PendingMetaDl>,
+        staged_meta_dsts: &mut HashSet<PathBuf>,
     ) -> Option<usize> {
         let dst = match Self::join_rel(strm_root, rel_path) {
             Ok(p) => p,
@@ -5726,6 +5786,9 @@ impl SyncCoordinator {
 
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
+                if !staged_meta_dsts.insert(dst.clone()) {
+                    return None;
+                }
                 if dry_run {
                     stats.meta_downloaded += 1;
                     if stats.sample_actions.len() < 40 {
@@ -13761,6 +13824,207 @@ mod tests {
                 .any(|l| l.scope == "SyncMeta" && l.message.contains("429")),
             "Expected dynamic 429 concurrency backoff warning log, got: {:?}",
             logs.iter().map(|l| &l.message).collect::<Vec<_>>()
+        );
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() {
+        use axum::{
+            extract::{Path as AxumPath, State as AxumState},
+            http::StatusCode,
+            routing::get,
+            Router,
+        };
+
+        #[derive(Clone)]
+        struct DupMockState {
+            download_calls: Arc<AtomicUsize>,
+        }
+
+        async fn handle_dup_dl(
+            AxumState(st): AxumState<DupMockState>,
+            AxumPath(file_id): AxumPath<String>,
+        ) -> (StatusCode, String) {
+            st.download_calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            (StatusCode::OK, format!("<movie id=\"{}\">intact</movie>", file_id))
+        }
+
+        let mock_state = DupMockState {
+            download_calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let app = Router::new()
+            .route("/files/:file_id", get(handle_dup_dl))
+            .with_state(mock_state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("strmflow_dup_meta_dst_{}", Uuid::new_v4()));
+        let strm_dir = tmp_dir.join("strm");
+        let mount_dir = tmp_dir.join("mnt");
+        std::fs::create_dir_all(&strm_dir).unwrap();
+        std::fs::create_dir_all(&mount_dir).unwrap();
+
+        let db = Database::open(&tmp_dir.join("dup.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 1000.0).unwrap();
+        hub.set_test_drive_api_base(format!("http://{}", addr));
+
+        let acc = make_test_sa_account("sa_dup", "proj_dup", true);
+        db.upsert_account(&acc).unwrap();
+        hub.seed_test_access_token(&acc.id, "tok_dup");
+
+        let drive = DriveRecord {
+            drive_id: "drv_dup".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "MediaDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 2,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).unwrap();
+
+        let coord = SyncCoordinator::new(db, hub, IntegrationDispatcher::new().unwrap());
+        let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+        task.num_threads = 4;
+        let cfg = AppConfig::default();
+        let overlay = StagedTreeOverlay::default();
+
+        // Two distinct cloud metadata entries resolving to the exact same local dst path.
+        let mk_dup_change = |fid: &str| ResolvedCloudChange {
+            file_id: fid.into(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some("/MediaDrive/ShowDup/movie.nfo".into()),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: fid.into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_dup".into(),
+                name: "movie.nfo".into(),
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 32,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        };
+        let changes = vec![mk_dup_change("meta_dup_1"), mk_dup_change("meta_dup_2")];
+
+        // 1. Dry-run deduplicates duplicate dst candidates too.
+        let (dry_stats, _) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+            .await
+            .unwrap();
+        assert_eq!(dry_stats.meta_downloaded, 1);
+        assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Real incremental sync downloads only once, writes atomically, and emits 1 event.
+        let (stats, pd) = coord
+            .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+            .await
+            .unwrap();
+        assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stats.meta_downloaded, 1);
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+
+        let dst_file = strm_dir.join("ShowDup/movie.nfo");
+        assert_eq!(
+            std::fs::read_to_string(&dst_file).unwrap(),
+            "<movie id=\"meta_dup_1\">intact</movie>"
+        );
+        // No leftover temp files in dst.parent()
+        let siblings: Vec<String> = std::fs::read_dir(dst_file.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(siblings, vec!["movie.nfo".to_string()]);
+
+        let pd = pd.expect("pending downstream must be present");
+        assert_eq!(pd.downstream_events.len(), 1);
+        assert_eq!(pd.downstream_events[0].media_kind, "metadata");
+        assert_eq!(
+            pd.downstream_events[0].local_path,
+            dst_file.to_string_lossy()
+        );
+
+        // 3. Direct call to run_concurrent_meta_downloads also defensively deduplicates duplicate dsts.
+        mock_state.download_calls.store(0, Ordering::SeqCst);
+        let direct_dst = strm_dir.join("ShowDirect/poster.nfo");
+        let read_pool = ResolvedReadPool {
+            accounts: Arc::new(vec![acc.clone()]),
+            pool_key: "pool_dup".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 5,
+        };
+        let mk_pending = |fid: &str| PendingMetaDl {
+            node: CloudNode {
+                id: fid.into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_dup".into(),
+                name: "poster.nfo".into(),
+                mime_type: "application/xml".into(),
+                is_dir: false,
+                size: 32,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            },
+            full_cp: "/MediaDrive/ShowDirect/poster.nfo".into(),
+            rel_path: "ShowDirect/poster.nfo".into(),
+            dst: direct_dst.clone(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            is_overwrite: false,
+        };
+        let direct_outcome = coord
+            .run_concurrent_meta_downloads(
+                vec![mk_pending("direct_1"), mk_pending("direct_2")],
+                &drive.drive_id,
+                &read_pool,
+                4,
+                0,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(mock_state.download_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(direct_outcome.downloaded, 1);
+        assert!(direct_outcome.errors.is_empty(), "{:?}", direct_outcome.errors);
+        assert_eq!(direct_outcome.events.len(), 2);
+        assert!(direct_outcome.events[0].is_some());
+        assert!(direct_outcome.events[1].is_none());
+        assert_eq!(
+            std::fs::read_to_string(&direct_dst).unwrap(),
+            "<movie id=\"direct_1\">intact</movie>"
         );
 
         server_handle.abort();
