@@ -61,6 +61,10 @@ struct CliArgs {
     /// Restrict `/metrics` scrapes to loopback peer addresses only (defaults to true in ServerConfig)
     #[arg(long, env = "STRMFLOW_METRICS_LOOPBACK_ONLY")]
     metrics_loopback_only: Option<bool>,
+
+    /// Comma-separated base directories allowed to be added as local file manager roots
+    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
+    allowed_local_roots: Vec<PathBuf>,
 }
 
 #[tokio::main]
@@ -86,7 +90,8 @@ async fn main() -> Result<()> {
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+        .with_allowed_local_roots(args.allowed_local_roots.clone());
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     spawn_background_schedulers(coord.clone());
@@ -95,6 +100,7 @@ async fn main() -> Result<()> {
         coord: coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         metrics_handle,
         metrics_overrides: MetricsRuntimeOverrides {
