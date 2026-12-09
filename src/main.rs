@@ -51,6 +51,10 @@ struct CliArgs {
     /// Probe the local /readyz endpoint and exit 0 if healthy or 1 otherwise
     #[arg(long, default_value_t = false)]
     healthcheck: bool,
+
+    /// Comma-separated base directories allowed to be added as local file manager roots
+    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
+    allowed_local_roots: Vec<PathBuf>,
 }
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
@@ -136,7 +140,8 @@ async fn main() -> Result<()> {
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+        .with_allowed_local_roots(args.allowed_local_roots.clone());
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -149,6 +154,7 @@ async fn main() -> Result<()> {
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
         webhook_tasks: Arc::clone(&webhook_tasks),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: args.allowed_local_roots,
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
         import_root,
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -776,6 +782,7 @@ mod tests {
             webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
             webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            allowed_local_roots: Vec::new(),
             auth_sessions: Arc::new(Mutex::new(HashMap::new())),
             import_root: tmp.path().to_path_buf(),
             sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
