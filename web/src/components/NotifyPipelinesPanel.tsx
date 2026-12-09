@@ -51,7 +51,7 @@ export function NotifyPipelinesPanel({
   const [testing, setTesting] = useState('');
 
   const [editWh, setEditWh] = useState<{ idx: number; item: OutboundWebhookConfig } | null>(null);
-  const [testPath, setTestPath] = useState('/pilipili2/动漫/S01E01.strm');
+  const [testPath, setTestPath] = useState('/my-drive/动漫/S01E01.strm');
   const [testAction, setTestAction] = useState('create');
 
   const saveAll = async () => {

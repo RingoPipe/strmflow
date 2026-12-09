@@ -436,8 +436,8 @@ export function SyncCloudModal({
               onChange={(e) => setField('localMountRoot', e.target.value)}
               placeholder={
                 state.taskId
-                  ? '留空沿用任务映射路径（如 /Media/cloud/pilipili2/pilipili/动漫）'
-                  : '/Media/cloud/pilipili2'
+                  ? '留空沿用任务映射路径（如 /Media/cloud/my-drive/动漫）'
+                  : '/Media/cloud/my-drive'
               }
               className={`${inputCls} font-mono`}
             />

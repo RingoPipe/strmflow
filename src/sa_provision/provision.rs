@@ -45,7 +45,7 @@ impl SyncCoordinator {
         let auth_mode = resolve_provision_auth_mode(req)?;
         let norm_role = normalize_drive_perm_role(&req.drive_role);
         if GoogleDriveHub::is_free_google_group_email(req.group_email.trim()) {
-            let _ = self.record_free_group_history(req.group_email.trim());
+            let _ = self.record_free_group_history(req.group_email.trim()).await;
         }
 
         if self.has_active_job("sa_provision", "global") {
@@ -89,8 +89,10 @@ impl SyncCoordinator {
         };
 
         // Resolve Target SAs & Target Drives for Authorization
-        let target_accounts = self.resolve_provision_target_sas(req, &created_ids, &mut report)?;
-        let all_drives = self.db.list_drives()?;
+        let target_accounts = self
+            .resolve_provision_target_sas(req, &created_ids, &mut report)
+            .await?;
+        let all_drives = self.db.list_drives().await?;
         let target_drives: Vec<DriveRecord> = req
             .drive_ids
             .iter()
@@ -165,7 +167,8 @@ impl SyncCoordinator {
     ) -> Result<Vec<String>> {
         let gcp_acc = self
             .db
-            .get_account(req.gcp_account_id.trim())?
+            .get_account(req.gcp_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("请选择用于创建 SA 的 GCP OAuth 账号"))?;
         if gcp_acc.is_service_account() {
             bail!("GCP 建号账号必须是人类 OAuth 账号");
@@ -265,7 +268,8 @@ impl SyncCoordinator {
         }
 
         if !created_ids.is_empty() {
-            self.attach_created_sas_to_pool(req, &project_id, &created_ids, report)?;
+            self.attach_created_sas_to_pool(req, &project_id, &created_ids, report)
+                .await?;
         }
 
         Ok(created_ids)
@@ -489,7 +493,7 @@ impl SyncCoordinator {
                 report.errors.push(msg);
                 continue;
             }
-            self.db.upsert_account(&acc)?;
+            self.db.upsert_account(&acc).await?;
             self.gdrive.invalidate_account_cache(&acc.id);
             created_ids.push(acc.id.clone());
             report.created_sa_emails.push(acc.email.clone());
@@ -599,7 +603,7 @@ impl SyncCoordinator {
         }
     }
 
-    fn attach_created_sas_to_pool(
+    async fn attach_created_sas_to_pool(
         &self,
         req: &SaProvisionRunReq,
         project_id: &str,
@@ -607,7 +611,7 @@ impl SyncCoordinator {
         report: &mut SaProvisionRunReport,
     ) -> Result<()> {
         if !req.pool_id.trim().is_empty() {
-            let Some(mut pool) = self.db.get_pool(req.pool_id.trim())? else {
+            let Some(mut pool) = self.db.get_pool(req.pool_id.trim()).await? else {
                 return Ok(());
             };
             for cid in created_ids {
@@ -615,7 +619,7 @@ impl SyncCoordinator {
                     pool.account_ids.push(cid.clone());
                 }
             }
-            self.db.upsert_pool(&pool)?;
+            self.db.upsert_pool(&pool).await?;
             report.pool_id = pool.id.clone();
             report.steps.push(SaProvisionStepLog {
                 stage: "pool".into(),
@@ -648,7 +652,7 @@ impl SyncCoordinator {
             cooldown_base_secs: 15,
             created_at: Utc::now(),
         };
-        self.db.upsert_pool(&pool)?;
+        self.db.upsert_pool(&pool).await?;
         report.pool_id = pool.id.clone();
         report.steps.push(SaProvisionStepLog {
             stage: "pool".into(),
@@ -664,7 +668,7 @@ impl SyncCoordinator {
 
     // ---------------- Target SA Resolution ----------------
 
-    fn resolve_provision_target_sas(
+    async fn resolve_provision_target_sas(
         &self,
         req: &SaProvisionRunReq,
         created_ids: &[String],
@@ -675,7 +679,7 @@ impl SyncCoordinator {
             target_account_ids.extend(created_ids.iter().cloned());
         } else {
             if !req.pool_id.trim().is_empty() {
-                if let Some(pool) = self.db.get_pool(req.pool_id.trim())? {
+                if let Some(pool) = self.db.get_pool(req.pool_id.trim()).await? {
                     report.pool_id = pool.id.clone();
                     target_account_ids.extend(pool.account_ids);
                 }
@@ -688,21 +692,29 @@ impl SyncCoordinator {
             }
         }
 
-        let mut target_accounts: Vec<GoogleAccount> = Vec::new();
-        let mut seen_emails = HashSet::new();
-        for aid in &target_account_ids {
-            let Some(acc) = self.db.get_account(aid)? else {
-                continue;
-            };
-            if !acc.is_service_account() || acc.email.trim().is_empty() {
-                continue;
-            }
-            let low = acc.email.trim().to_lowercase();
-            if seen_emails.insert(low) {
-                report.target_sa_emails.push(acc.email.trim().to_string());
-                target_accounts.push(acc);
-            }
-        }
+        let (target_accounts, target_emails) = self
+            .db
+            .run_blocking(move |db| {
+                let mut target_accounts: Vec<GoogleAccount> = Vec::new();
+                let mut target_emails: Vec<String> = Vec::new();
+                let mut seen_emails = HashSet::new();
+                for aid in &target_account_ids {
+                    let Some(acc) = db.get_account(aid)? else {
+                        continue;
+                    };
+                    if !acc.is_service_account() || acc.email.trim().is_empty() {
+                        continue;
+                    }
+                    let low = acc.email.trim().to_lowercase();
+                    if seen_emails.insert(low) {
+                        target_emails.push(acc.email.trim().to_string());
+                        target_accounts.push(acc);
+                    }
+                }
+                Ok((target_accounts, target_emails))
+            })
+            .await?;
+        report.target_sa_emails.extend(target_emails);
         Ok(target_accounts)
     }
 
@@ -786,7 +798,8 @@ impl SyncCoordinator {
 
         let admin_acc = self
             .db
-            .get_account(admin_id)?
+            .get_account(admin_id)
+            .await?
             .ok_or_else(|| anyhow!("所选共享盘管理员账号不存在"))?;
         self.grant_group_to_drives(
             &admin_acc,
@@ -816,7 +829,8 @@ impl SyncCoordinator {
         }
         let org_acc = self
             .db
-            .get_account(req.org_group_account_id.trim())?
+            .get_account(req.org_group_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("请选择域名群组管理员 OAuth 账号"))?;
 
         self.update_job_progress(
@@ -864,7 +878,8 @@ impl SyncCoordinator {
 
         let admin_acc = self
             .db
-            .get_account(admin_id)?
+            .get_account(admin_id)
+            .await?
             .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
         self.grant_group_to_drives(
             &admin_acc,
@@ -1003,7 +1018,8 @@ impl SyncCoordinator {
         }
         let admin_acc = self
             .db
-            .get_account(req.drive_admin_account_id.trim())?
+            .get_account(req.drive_admin_account_id.trim())
+            .await?
             .ok_or_else(|| anyhow!("请选择共享盘管理员 OAuth 账号"))?;
 
         let total_ops = target_drives.len() * report.target_sa_emails.len();

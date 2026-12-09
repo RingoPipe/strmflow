@@ -73,7 +73,7 @@ export function TaskStrmTab({
               onChange={(e) =>
                 onChange({ ...editing, strm_strip_prefix: e.target.value })
               }
-              placeholder="可选，如 /pilipili2"
+              placeholder="可选，如 /my-drive"
               className={`${inputCls} font-mono text-xs`}
             />
           </FormRow>
