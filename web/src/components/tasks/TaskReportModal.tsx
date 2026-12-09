@@ -6,8 +6,7 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../types';
-import { confirmAction } from '../../utils/confirmAction';
-import { Modal, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { Modal, btnPrimaryCls, btnSecondaryCls, useConfirm } from '../UiPrimitives';
 
 export function TaskReportModal({
   report,
@@ -27,6 +26,7 @@ export function TaskReportModal({
     duplicatePolicy?: DuplicateStrmPolicy
   ) => Promise<void>;
 }) {
+  const confirmDialog = useConfirm();
   const dupConflicts: DuplicateStrmConflict[] = report.duplicate_conflicts || [];
   const dupSkippedCount = report.duplicate_conflicts_skipped ?? 0;
   const groupedConflicts = Object.values(
@@ -81,18 +81,20 @@ export function TaskReportModal({
               {dupSkippedCount > 0 && taskForReport && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (
-                      !confirmAction(
-                        `确认跳过警告，直接生成这 ${dupSkippedCount} 个 STRM 吗？\n\n同级存在重名文件夹或文件时，Rclone 本地挂载可能指向空目录，导致 Emby 无法播放。`
-                      )
+                      !(await confirmDialog({
+                        title: '强制生成 STRM',
+                        message: `确认跳过警告，直接生成这 ${dupSkippedCount} 个 STRM 吗？\n\n同级存在重名文件夹或文件时，Rclone 本地挂载可能指向空目录，导致 Emby 无法播放。`,
+                        confirmLabel: '强制生成',
+                      }))
                     ) {
                       return;
                     }
                     onClose();
                     void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 h-8 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
                 >
                   忽视警告，强制生成 ({dupSkippedCount})
                 </button>

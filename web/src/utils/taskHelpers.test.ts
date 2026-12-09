@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest';
+import {
+  countWritableAccountsForDrive,
+  createEmptyTask,
+  previewStrmLine,
+} from './taskHelpers';
+import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../test/fixtures';
+
+describe('createEmptyTask', () => {
+  it('applies strm_defaults and derives task name from preset mappings', () => {
+    const cfg = makeConfig({
+      strm_defaults: {
+        default_strm_output_root: '/custom/strm',
+        default_strm_mode: 'local',
+        default_cloud_link_type: 'alist',
+        default_cloud_base_url: 'http://alist:5244',
+        default_cloud_url_suffix: '?sign=abc',
+        default_strm_exts: '.mkv',
+        default_meta_exts: '.nfo',
+        default_upload_whitelist: '.nfo',
+        default_min_video_size_mb: 50,
+        default_exclude_keywords: 'trailer',
+      },
+    });
+
+    const empty = createEmptyTask(cfg, 'drv-1');
+    expect(empty.name).toBe('新建同步任务');
+    expect(empty.strm_output_dir).toBe('/custom/strm');
+    expect(empty.strm_mode).toBe('local');
+    expect(empty.cloud_link_type).toBe('alist');
+    expect(empty.min_video_size_mb).toBe(50);
+
+    const single = createEmptyTask(cfg, 'drv-1', [
+      {
+        cloud_path: '/Anime',
+        cloud_folder_id: 'f-anime',
+        strm_sub_dir: 'Anime',
+        local_mount_path: '',
+      },
+    ]);
+    expect(single.name).toBe('Anime');
+    expect(single.cloud_monitor_path).toBe('/Anime');
+    expect(single.cloud_monitor_folder_id).toBe('f-anime');
+
+    const multi = createEmptyTask(cfg, 'drv-1', [
+      { cloud_path: '/A', cloud_folder_id: 'fa', strm_sub_dir: 'A', local_mount_path: '' },
+      { cloud_path: '/B', cloud_folder_id: 'fb', strm_sub_dir: 'B', local_mount_path: '' },
+    ]);
+    expect(multi.name).toBe('多目录同步 (2)');
+  });
+});
+
+describe('countWritableAccountsForDrive', () => {
+  it('returns 1 when drive is undefined', () => {
+    expect(countWritableAccountsForDrive(undefined, [], [])).toBe(1);
+  });
+
+  it('counts enabled non-readonly accounts in the bound pool first', () => {
+    const accounts = [
+      makeAccount({ id: 'sa-1', enabled: true, read_only_lock: false }),
+      makeAccount({ id: 'sa-2', enabled: true, read_only_lock: true }),
+      makeAccount({ id: 'sa-3', enabled: false, read_only_lock: false }),
+      makeAccount({ id: 'sa-4', enabled: true, read_only_lock: false }),
+    ];
+    const pools = [makePool({ id: 'pool-1', account_ids: ['sa-1', 'sa-2', 'sa-3', 'sa-4'] })];
+    const drv = makeDrive({ pool_id: 'pool-1', account_id: 'sa-2' });
+
+    expect(countWritableAccountsForDrive(drv, pools, accounts)).toBe(2);
+  });
+
+  it('falls back to primary account when pool has zero writable members or is unbound', () => {
+    const accounts = [
+      makeAccount({ id: 'sa-ro', enabled: true, read_only_lock: true }),
+      makeAccount({ id: 'acc-rw', enabled: true, read_only_lock: false }),
+    ];
+    const pools = [makePool({ id: 'pool-ro', account_ids: ['sa-ro'] })];
+
+    const drvFallback = makeDrive({ pool_id: 'pool-ro', account_id: 'acc-rw' });
+    expect(countWritableAccountsForDrive(drvFallback, pools, accounts)).toBe(1);
+
+    const drvReadOnly = makeDrive({ pool_id: undefined, account_id: 'sa-ro' });
+    expect(countWritableAccountsForDrive(drvReadOnly, pools, accounts)).toBe(0);
+  });
+});
+
+describe('previewStrmLine', () => {
+  it('formats local mount path trimming trailing slashes', () => {
+    const task = makeTask({
+      strm_mode: 'local',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: '',
+          local_mount_path: '/mnt/gd/Movies///',
+        },
+      ],
+    });
+    expect(previewStrmLine(task)).toBe('/mnt/gd/Movies/Show/Season 1/S01E01.mkv');
+  });
+
+  it('formats cd2, alist, and generic cloud URLs with encoding and suffix', () => {
+    const cd2 = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'cd2',
+      cloud_base_url: 'http://127.0.0.1:19798/',
+      folder_mappings: [
+        { cloud_path: '/My Drive/', cloud_folder_id: 'f1', strm_sub_dir: '', local_mount_path: '' },
+      ],
+    });
+    expect(previewStrmLine(cd2)).toBe(
+      `http://127.0.0.1:19798/static/http/127.0.0.1:19798/False/${encodeURIComponent(
+        '/My Drive/Show/Season 1/S01E01.mkv'
+      )}`
+    );
+
+    const alist = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'alist',
+      cloud_base_url: 'https://alist.example.com/',
+      cloud_url_suffix: '?sign=xyz',
+      folder_mappings: [],
+      cloud_monitor_path: '/',
+    });
+    expect(previewStrmLine(alist)).toBe(
+      'https://alist.example.com/d/Show/Season%201/S01E01.mkv?sign=xyz'
+    );
+
+    const custom = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'custom',
+      cloud_base_url: 'https://cdn.example.com',
+      cloud_url_suffix: '?token=1',
+      folder_mappings: [
+        { cloud_path: '/TV', cloud_folder_id: 'f2', strm_sub_dir: '', local_mount_path: '' },
+      ],
+    });
+    expect(previewStrmLine(custom)).toBe(
+      'https://cdn.example.com/TV/Show/Season%201/S01E01.mkv?token=1'
+    );
+  });
+});

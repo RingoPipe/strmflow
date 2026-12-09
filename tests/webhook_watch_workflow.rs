@@ -31,9 +31,11 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
     cfg.server.debounce_seconds = 1;
     h.db.save_config(&cfg).unwrap();
 
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let api_state = ApiState {
         coord: h.coord.clone(),
         webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
         allowed_local_roots: Vec::new(),
         auth_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -47,6 +49,7 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
         workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
+        shutdown_rx,
     };
 
     let app = build_router(api_state);
@@ -500,9 +503,21 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
     };
     h.db.upsert_workflow(&cron_wf).unwrap();
 
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut scheduled_tasks = tokio::task::JoinSet::new();
     let mut fired_minutes = HashMap::new();
-    tick_cron_workflows(&h.coord, &mut fired_minutes);
-    tick_cron_workflows(&h.coord, &mut fired_minutes);
+    tick_cron_workflows(
+        &h.coord,
+        &mut fired_minutes,
+        &shutdown_rx,
+        &mut scheduled_tasks,
+    );
+    tick_cron_workflows(
+        &h.coord,
+        &mut fired_minutes,
+        &shutdown_rx,
+        &mut scheduled_tasks,
+    );
 
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
