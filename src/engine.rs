@@ -11412,7 +11412,7 @@ mod tests {
         assert_eq!(stats.meta_downloaded, 1);
         assert!(stats.errors.is_empty(), "{:?}", stats.errors);
 
-        let dst_file = strm_dir.join("ShowDup/movie.nfo");
+        let dst_file = strm_dir.join("ShowDup").join("movie.nfo");
         assert_eq!(
             std::fs::read_to_string(&dst_file).unwrap(),
             "<movie id=\"meta_dup_1\">intact</movie>"
@@ -11435,7 +11435,7 @@ mod tests {
 
         // 3. Direct call to run_concurrent_meta_downloads also defensively deduplicates duplicate dsts.
         mock_state.download_calls.store(0, Ordering::SeqCst);
-        let direct_dst = strm_dir.join("ShowDirect/poster.nfo");
+        let direct_dst = strm_dir.join("ShowDirect").join("poster.nfo");
         let read_pool = ResolvedReadPool {
             accounts: Arc::new(vec![acc.clone()]),
             pool_key: "pool_dup".into(),
