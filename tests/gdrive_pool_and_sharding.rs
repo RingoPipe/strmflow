@@ -213,7 +213,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
     tokio::time::timeout(Duration::from_secs(5), arrived2.notified())
         .await
         .expect("forced refresh request should reach mock /token");
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     proceed2.notify_one();
 
     let mut refreshed = Vec::with_capacity(4);
@@ -352,7 +352,7 @@ async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache
     assert!(validate_google_token_uri("https://evil.example.com/token").is_err());
 
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
-    let mut sa_untrusted = sa_ro.clone();
+    let mut sa_untrusted = sa_ro;
     sa_untrusted.sa_token_uri = "http://127.0.0.1:9/token".to_string();
 
     // Seeded token is returned directly from cache without touching token_uri.
@@ -471,7 +471,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     let mut disabled = make_oauth_account("a_disabled", false);
     disabled.enabled = false;
-    let accts = vec![
+    let accts = [
         disabled,
         make_oauth_account("a1", true),
         make_oauth_account("a2", true),
@@ -646,7 +646,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     let acc1 = make_oauth_account("acc1", true);
     let acc2 = make_oauth_account("acc2", true);
     let acc3 = make_oauth_account("acc3", true);
-    let pool = vec![acc1.clone(), acc2.clone(), acc3.clone()];
+    let pool = [acc1, acc2, acc3];
 
     hub.seed_access_token("acc1", "tok_acc1");
     hub.seed_access_token("acc2", "tok_acc2");
@@ -1237,7 +1237,7 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     }
 
     // acc1 was marked denied for drv_sharded after 404, while acc2 succeeded.
-    let snaps = hub.get_account_health_snapshots(&[acc1.clone(), acc2.clone()]);
+    let snaps = hub.get_account_health_snapshots(&[acc1, acc2.clone()]);
     let s1 = snaps.iter().find(|s| s.account_id == "acc1").unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == "acc2").unwrap();
     assert!(s1.denied_drives.contains(&"drv_sharded".to_string()));
@@ -1352,29 +1352,26 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
     let pull_child = Arc::new(JobControl::new());
     pull_parent.link_child(&pull_child);
 
-    let hub_c = hub.clone();
-    let acc_c = acc.clone();
     let pull_child_c = pull_child.clone();
     let pull_handle = tokio::spawn(async move {
-        hub_c
-            .pull_full_drive_tree_pooled(
-                &acc_c,
-                std::slice::from_ref(&acc_c),
-                "pool_cancel",
-                PoolScheduleStrategy::Failover,
-                PooledPullPlan {
-                    fixed_workers: 2,
-                    max_streams: 4,
-                    calibrate: false,
-                },
-                10,
-                "drv_sharded",
-                true,
-                Some(pull_child_c),
-                |_, _, _, _| {},
-                |_| {},
-            )
-            .await
+        hub.pull_full_drive_tree_pooled(
+            &acc,
+            std::slice::from_ref(&acc),
+            "pool_cancel",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            Some(pull_child_c),
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
     });
 
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
