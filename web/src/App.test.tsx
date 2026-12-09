@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
+import { ConfirmProvider } from './components/UiPrimitives';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,
@@ -60,7 +61,11 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       })
     );
 
-    render(<App />);
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
 
     // 401 during bootstrap triggers the login screen
     expect(await screen.findByText('StrmFlow 登录')).toBeInTheDocument();
@@ -122,7 +127,11 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       })
     );
 
-    render(<App />);
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
 
     // Pending approval badge appears in header
     const badgeBtn = await screen.findByRole('button', { name: /待确认删除/ });

@@ -4,13 +4,22 @@ services:
     image: strmflow:latest
     container_name: strmflow
     restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/strmflow", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     ports:
       - "8686:8686"
     environment:
       - TZ=Asia/Shanghai
       - STRMFLOW_LISTEN=0.0.0.0:8686
       - STRMFLOW_DATA_DIR=/app/data
-      - STRMFLOW_LOG_LEVEL=info
+      - STRMFLOW_LOG_FORMAT=text
+      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 trace / debug / info / warn / error / quiet）
+      # - STRMFLOW_LOG_LEVEL=info
       # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
       # - STRMFLOW_METRICS_ENABLED=true
       # - STRMFLOW_METRICS_LOOPBACK_ONLY=true

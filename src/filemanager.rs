@@ -1995,6 +1995,27 @@ async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHi
     }
 }
 
+async fn resolve_drive_writable_pool_or_err(
+    coord: &SyncCoordinator,
+    drive: &DriveRecord,
+    primary_acc: &GoogleAccount,
+    require_trash_move: bool,
+    action_desc: &str,
+) -> Result<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
+    let (accts, pkey, strat, cd) = coord
+        .resolve_drive_write_pool(drive, primary_acc, None, require_trash_move)
+        .await;
+    if accts.is_empty() {
+        bail!(
+            "{}目标网盘「{}」无可用可写账号（主账号已开启只读保护或权限不足且号池无可用可写账号），禁止{}",
+            ACCESS_DENIED_PREFIX,
+            drive.drive_name,
+            action_desc
+        );
+    }
+    Ok((accts, pkey, strat, cd))
+}
+
 pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry> {
     let name = validate_single_name(&req.name)?;
     if req.medium == "local" {
@@ -2010,7 +2031,7 @@ pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry>
             &raw_target.to_string_lossy(),
             &allowed_roots,
         )?;
-        if target.exists() {
+        if std::fs::symlink_metadata(&target).is_ok() {
             bail!("目标文件夹 '{}' 已存在", name);
         }
         std::fs::create_dir(&target)?;
@@ -2043,6 +2064,9 @@ pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry>
             Ok((drive, acc))
         })
         .await?;
+    let (write_accts, _, _, _) =
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "创建云端文件夹").await?;
+    let write_acc = &write_accts[0];
     let pid = if req.parent_id.trim().is_empty() {
         drive.drive_id.clone()
     } else {
@@ -2050,7 +2074,7 @@ pub async fn mkdir(coord: &SyncCoordinator, req: &FmMkdirReq) -> Result<FmEntry>
     };
     let node = coord
         .gdrive
-        .create_folder(&acc, &drive.drive_id, &pid, &name)
+        .create_folder(write_acc, &drive.drive_id, &pid, &name)
         .await?;
     let node_for_db = node.clone();
     let drive_id_w = drive.drive_id.clone();
@@ -2118,7 +2142,7 @@ pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<(
         if dst == src {
             return Ok(());
         }
-        if dst.exists() {
+        if std::fs::symlink_metadata(&dst).is_ok() {
             bail!("目标名称 '{}' 已存在", new_name);
         }
         std::fs::rename(&src, &dst)?;
@@ -2127,7 +2151,7 @@ pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<(
 
     let drive_id_q = req.drive_id.trim().to_string();
     let item_id_q = req.item_id.trim().to_string();
-    let (_drive, acc, is_dir, old_path) = coord
+    let (drive, acc, is_dir, old_path) = coord
         .db
         .run_blocking(move |db| {
             let drive = db
@@ -2142,10 +2166,13 @@ pub async fn rename_item(coord: &SyncCoordinator, req: &FmRenameReq) -> Result<(
             Ok((drive, acc, is_dir, old_path))
         })
         .await?;
+    let (write_accts, _, _, _) =
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "重命名云端文件").await?;
+    let write_acc = &write_accts[0];
 
     coord
         .gdrive
-        .rename_file(&acc, req.item_id.trim(), &new_name)
+        .rename_file(write_acc, req.item_id.trim(), &new_name)
         .await?;
     let item_id_w = req.item_id.trim().to_string();
     let new_name_w = new_name.clone();
@@ -2282,20 +2309,31 @@ pub async fn execute_batch_rename(
             validated.push((src, tmp, final_dst, row.old_name.clone(), clean_new));
         }
         // Two-phase temp rename to safely handle cyclic shifts like E01 -> E02, E02 -> E03
-        let mut staged: Vec<(PathBuf, PathBuf, String, String)> = Vec::new();
+        let mut staged: Vec<(PathBuf, PathBuf, PathBuf, String, String)> = Vec::new();
         for (src, tmp, final_dst, old_name, clean_new) in validated {
             match std::fs::rename(&src, &tmp) {
-                Ok(_) => staged.push((tmp, final_dst, old_name, clean_new)),
+                Ok(_) => staged.push((src, tmp, final_dst, old_name, clean_new)),
                 Err(e) => {
                     out.failed += 1;
                     out.errors.push(format!("{} -> {}: {}", old_name, clean_new, e));
                 }
             }
         }
-        for (tmp, final_dst, old_n, new_n) in staged {
-            if final_dst.exists() {
+        for (src, tmp, final_dst, old_n, new_n) in staged {
+            if std::fs::symlink_metadata(&final_dst).is_ok() {
                 out.failed += 1;
-                out.errors.push(format!("目标已存在，跳过 '{}'", new_n));
+                if std::fs::symlink_metadata(&src).is_err() {
+                    if let Err(rb_err) = std::fs::rename(&tmp, &src) {
+                        out.errors.push(format!(
+                            "目标已存在，跳过 '{}'（回滚失败: {}）",
+                            new_n, rb_err
+                        ));
+                    } else {
+                        out.errors.push(format!("目标已存在，已回滚 '{}'", old_n));
+                    }
+                } else {
+                    out.errors.push(format!("目标已存在，跳过 '{}'", new_n));
+                }
                 continue;
             }
             match std::fs::rename(&tmp, &final_dst) {
@@ -2305,7 +2343,21 @@ pub async fn execute_batch_rename(
                 }
                 Err(e) => {
                     out.failed += 1;
-                    out.errors.push(format!("{} -> {}: {}", old_n, new_n, e));
+                    if std::fs::symlink_metadata(&src).is_err() {
+                        if let Err(rb_err) = std::fs::rename(&tmp, &src) {
+                            out.errors.push(format!(
+                                "{} -> {}: {}（回滚失败: {}）",
+                                old_n, new_n, e, rb_err
+                            ));
+                        } else {
+                            out.errors.push(format!(
+                                "{} -> {}: {}（已回滚至 '{}'）",
+                                old_n, new_n, e, old_n
+                            ));
+                        }
+                    } else {
+                        out.errors.push(format!("{} -> {}: {}", old_n, new_n, e));
+                    }
                 }
             }
         }
@@ -2325,12 +2377,9 @@ pub async fn execute_batch_rename(
             Ok((drive, acc))
         })
         .await?;
-    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(&drive, &acc, None, true).await;
-    let write_pool: Vec<GoogleAccount> = if write_accts.is_empty() {
-        vec![acc.clone()]
-    } else {
-        write_accts
-    };
+    let (write_pool, _, _, _) =
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "批量重命名云端文件")
+            .await?;
     let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
         .min(active.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
@@ -2473,7 +2522,7 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
                         if is_protected_system_path(&canon) {
                             bail!("{}拒绝删除受保护的系统目录 '{}'", ACCESS_DENIED_PREFIX, raw);
                         }
-                        let is_dir = canon.is_dir();
+                        let is_dir = meta.is_dir();
                         if is_dir {
                             ensure_tree_has_no_escaping_symlinks(coord, &canon, &allowed_roots)?;
                         }
@@ -2527,12 +2576,8 @@ pub async fn delete_items(coord: &SyncCoordinator, req: &FmDeleteReq) -> Result<
             Ok((drive, acc, item_meta))
         })
         .await?;
-    let (write_accts, _, _, _) = coord.resolve_drive_write_pool(&drive, &acc, None, true).await;
-    let write_pool: Vec<GoogleAccount> = if write_accts.is_empty() {
-        vec![acc.clone()]
-    } else {
-        write_accts
-    };
+    let (write_pool, _, _, _) =
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "删除云端文件").await?;
     let streams = crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0)
         .min(item_meta.len().max(1));
     let sem = Arc::new(Semaphore::new(streams));
@@ -2622,6 +2667,12 @@ fn copy_local_recursive(
             copy_local_recursive(coord, &child_src, &child_dst, allowed_roots)?;
         }
     } else {
+        if std::fs::symlink_metadata(&resolved_dst).is_ok() {
+            bail!(
+                "目标路径 '{}' 已存在，拒绝覆盖",
+                path_to_display_slash(&resolved_dst)
+            );
+        }
         if let Some(p) = resolved_dst.parent() {
             std::fs::create_dir_all(p)?;
         }
@@ -2677,8 +2728,19 @@ pub async fn transfer_items(
             if dst == src {
                 continue;
             }
+            if std::fs::symlink_metadata(&dst).is_ok() {
+                out.failed += 1;
+                out.errors.push(format!(
+                    "目标 '{}' 已存在，拒绝覆盖",
+                    fname.to_string_lossy()
+                ));
+                continue;
+            }
+            let src_is_dir = std::fs::symlink_metadata(&src)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
             if is_move {
-                if src.is_dir() && dst.starts_with(&src) {
+                if src_is_dir && dst.starts_with(&src) {
                     out.failed += 1;
                     out.errors.push(format!("不能将 '{}' 移动到自身子目录", raw));
                     continue;
@@ -2688,7 +2750,7 @@ pub async fn transfer_items(
                     Err(_) => {
                         // Cross-filesystem move fallback: copy + remove
                         copy_local_recursive(coord, &src, &dst, &allowed_roots).and_then(|_| {
-                            if src.is_dir() {
+                            if src_is_dir {
                                 std::fs::remove_dir_all(&src)?;
                             } else {
                                 std::fs::remove_file(&src)?;
@@ -2725,8 +2787,18 @@ pub async fn transfer_items(
 
     // Case 2: GDrive -> GDrive (Move or Copy)
     if req.src_medium == "gdrive" && req.dst_medium == "gdrive" {
-        let dst_drive_id_q = req.dst_drive_id.trim().to_string();
-        let (dst_drive, dst_acc) = coord
+        let src_drive_id = req.src_drive_id.trim();
+        let dst_drive_id = req.dst_drive_id.trim();
+        let mutates_source = is_move || req.delete_source;
+        if mutates_source && src_drive_id.is_empty() {
+            bail!(
+                "{}移动或删除源云端文件时必须指定源网盘",
+                ACCESS_DENIED_PREFIX
+            );
+        }
+        let dst_drive_id_q = dst_drive_id.to_string();
+        let src_drive_id_q = src_drive_id.to_string();
+        let (dst_drive, dst_acc, src_pair) = coord
             .db
             .run_blocking(move |db| {
                 let dst_drive = db
@@ -2735,14 +2807,87 @@ pub async fn transfer_items(
                 let dst_acc = db
                     .get_account(&dst_drive.account_id)?
                     .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
-                Ok((dst_drive, dst_acc))
+                let same_drive =
+                    !src_drive_id_q.is_empty() && src_drive_id_q == dst_drive.drive_id;
+                let src_pair = if mutates_source && !same_drive {
+                    let src_drive = db
+                        .get_drive(&src_drive_id_q)?
+                        .ok_or_else(|| anyhow!("源网盘不存在"))?;
+                    let src_acc = db
+                        .get_account(&src_drive.account_id)?
+                        .ok_or_else(|| anyhow!("未找到源网盘账号"))?;
+                    Some((src_drive, src_acc))
+                } else {
+                    None
+                };
+                Ok((dst_drive, dst_acc, src_pair))
             })
             .await?;
+        let same_drive = !src_drive_id.is_empty() && src_drive_id == dst_drive.drive_id;
+        let dst_require_trash_move = mutates_source && same_drive;
+        let (dst_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
+            coord,
+            &dst_drive,
+            &dst_acc,
+            dst_require_trash_move,
+            if is_move {
+                "移动云端文件"
+            } else {
+                "复制云端文件"
+            },
+        )
+        .await?;
+        let dst_write_acc = dst_write_accts[0].clone();
+        let src_trash_acc = if mutates_source {
+            if same_drive {
+                Some(dst_write_acc.clone())
+            } else {
+                let (src_drive, src_acc) =
+                    src_pair.ok_or_else(|| anyhow!("源网盘不存在"))?;
+                let (src_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
+                    coord,
+                    &src_drive,
+                    &src_acc,
+                    true,
+                    "删除源云端文件",
+                )
+                .await?;
+                Some(src_write_accts[0].clone())
+            }
+        } else {
+            None
+        };
         let dst_fid = if req.dst_folder_id.trim().is_empty() {
             dst_drive.drive_id.clone()
         } else {
             req.dst_folder_id.trim().to_string()
         };
+
+        // Upfront verify every existing source node belongs to the authorized source drive
+        // so an empty or spoofed src_drive_id cannot bypass another drive's read_only_lock.
+        if !src_drive_id.is_empty() {
+            let item_ids_check = req.item_ids.clone();
+            let src_drive_id_check = src_drive_id.to_string();
+            coord
+                .db
+                .run_blocking(move |db| {
+                    for id in &item_ids_check {
+                        if let Some(node) = db.get_node(id)? {
+                            if node.drive_id != src_drive_id_check {
+                                bail!(
+                                    "{}源云端节点 '{}' 属于网盘 '{}'，与请求源网盘 '{}' 不匹配",
+                                    ACCESS_DENIED_PREFIX,
+                                    node.id,
+                                    node.drive_id,
+                                    src_drive_id_check
+                                );
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
         let mut hints = Vec::new();
 
         for id in &req.item_ids {
@@ -2751,14 +2896,14 @@ pub async fn transfer_items(
                 out.errors.push(format!("未找到云端节点 {}", id));
                 continue;
             };
-            if is_move && req.src_drive_id == req.dst_drive_id {
+            if is_move && same_drive {
                 if node.parent_id == dst_fid || node.id == dst_fid {
                     continue;
                 }
                 let old_p = coord.db.resolve_node_path(&node.id).await.ok().flatten();
                 match coord
                     .gdrive
-                    .move_file_parent(&dst_acc, &node.id, &node.parent_id, &dst_fid)
+                    .move_file_parent(&dst_write_acc, &node.id, &node.parent_id, &dst_fid)
                     .await
                 {
                     Ok(_) => {
@@ -2801,7 +2946,7 @@ pub async fn transfer_items(
                     // Recursive folder copy using SQLite subtree
                     match copy_cloud_folder_recursive(
                         coord,
-                        &dst_acc,
+                        &dst_write_acc,
                         &dst_drive.drive_id,
                         &node,
                         &dst_fid,
@@ -2819,8 +2964,8 @@ pub async fn transfer_items(
                             out.succeeded += 1;
                             out.messages
                                 .push(format!("已复制目录 {} ({} 项)", node.name, copied_cnt));
-                            if is_move || req.delete_source {
-                                let _ = coord.gdrive.trash_file(&dst_acc, &node.id).await;
+                            if let Some(ref trash_acc) = src_trash_acc {
+                                let _ = coord.gdrive.trash_file(trash_acc, &node.id).await;
                                 let _ = coord.db.delete_node_subtree(&node.id).await;
                             }
                         }
@@ -2832,7 +2977,13 @@ pub async fn transfer_items(
                 } else {
                     match coord
                         .gdrive
-                        .copy_file(&dst_acc, &dst_drive.drive_id, &node.id, &dst_fid, Some(&node.name))
+                        .copy_file(
+                            &dst_write_acc,
+                            &dst_drive.drive_id,
+                            &node.id,
+                            &dst_fid,
+                            Some(&node.name),
+                        )
                         .await
                     {
                         Ok(copied) => {
@@ -2853,8 +3004,8 @@ pub async fn transfer_items(
                                     is_deleted: false,
                                 });
                             }
-                            if is_move || req.delete_source {
-                                let _ = coord.gdrive.trash_file(&dst_acc, &node.id).await;
+                            if let Some(ref trash_acc) = src_trash_acc {
+                                let _ = coord.gdrive.trash_file(trash_acc, &node.id).await;
                                 let _ = coord.db.delete_single_node(&node.id).await;
                             }
                             out.succeeded += 1;
@@ -3097,12 +3248,9 @@ pub async fn transfer_items(
                 Ok((dst_drive, dst_acc))
             })
             .await?;
-        let (w_accts, w_pkey, w_strat, w_cd) = coord
-            .resolve_drive_write_pool(&dst_drive, &dst_acc, None, false)
-            .await;
-        if w_accts.is_empty() {
-            bail!("目标网盘无可用可写账号（主账号已开启只读保护且号池无可用可写账号），无法上传文件");
-        }
+        let (w_accts, w_pkey, w_strat, w_cd) =
+            resolve_drive_writable_pool_or_err(coord, &dst_drive, &dst_acc, false, "上传文件")
+                .await?;
         let dst_fid = if req.dst_folder_id.trim().is_empty() {
             dst_drive.drive_id.clone()
         } else {
@@ -3417,13 +3565,18 @@ pub async fn preview_file(coord: &SyncCoordinator, q: &FmPreviewQuery) -> Result
     {
         let bytes = coord.download_cloud_file_bytes(&drive, &acc, &node.id).await?;
         let content = String::from_utf8_lossy(&bytes).to_string();
+        let editable = !coord
+            .resolve_drive_write_pool(&drive, &acc, None, false)
+            .await
+            .0
+            .is_empty();
         return Ok(FmPreviewResp {
             name: node.name,
             path: full_p,
             preview_kind: "text".into(),
             ext,
             size: node.size,
-            editable: !acc.read_only_lock,
+            editable,
             content,
             strm_target_exists: None,
             strm_target_note: None,
@@ -3449,7 +3602,10 @@ pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) 
         if is_protected_system_path(&p) {
             bail!("{}禁止写入受保护系统路径", ACCESS_DENIED_PREFIX);
         }
-        if p.is_dir() {
+        if std::fs::symlink_metadata(&p)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
             bail!("目标路径 '{}' 是目录，无法写入内容", req.item_id);
         }
         std::fs::write(&p, req.content.as_bytes())?;
@@ -3467,19 +3623,19 @@ pub async fn save_file_content(coord: &SyncCoordinator, req: &FmSaveContentReq) 
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-            if acc.read_only_lock {
-                bail!("当前账号已开启只读保护，无法编辑云端文件");
-            }
             let node = db
                 .get_node(&item_id_q)?
                 .ok_or_else(|| anyhow!("云端文件不存在"))?;
             Ok((drive, acc, node))
         })
         .await?;
+    let (write_accts, _, _, _) =
+        resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "编辑云端文件").await?;
+    let write_acc = &write_accts[0];
     let updated = coord
         .gdrive
         .upload_metadata_file(
-            &acc,
+            write_acc,
             &drive.drive_id,
             &node.parent_id,
             Some(&node.id),
@@ -4604,7 +4760,10 @@ pub async fn organize_local_dir(
     // 1. 0-byte files
     if req.clean_zero_files {
         for f in &all_files {
-            if f.metadata().map(|m| m.len()).unwrap_or(1) == 0 {
+            if std::fs::symlink_metadata(f)
+                .map(|m| !m.file_type().is_symlink() && m.len() == 0)
+                .unwrap_or(false)
+            {
                 resp.zero_files += 1;
                 if !req.dry_run {
                     match std::fs::remove_file(f) {
@@ -5717,6 +5876,442 @@ mod tests {
             );
             assert!(!dl_parent.join("canary_escape_dd.mkv").exists());
         }
+    }
+
+    #[test]
+    fn test_validate_single_name_rejects_separators_traversal_and_empty() {
+        assert_eq!(validate_single_name("Movie.mkv").unwrap(), "Movie.mkv");
+        assert_eq!(validate_single_name("  Season 1  ").unwrap(), "Season 1");
+        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "../etc", "bad\0name"] {
+            assert!(
+                validate_single_name(bad).is_err(),
+                "validate_single_name must reject '{}'",
+                bad
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_transfer_items_rejects_collisions_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root = tmp.path().join("media");
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+
+        let src_file = src_dir.join("ep01.mkv");
+        let dst_file = dst_dir.join("ep01.mkv");
+        std::fs::write(&src_file, "NEW_CONTENT").unwrap();
+        std::fs::write(&dst_file, "ORIGINAL_CONTENT").unwrap();
+
+        let db = Database::open(&data_dir.join("collision.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-media".into(),
+            name: "Media".into(),
+            path: root.to_string_lossy().to_string(),
+        });
+        db.save_config(&cfg).await.unwrap();
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let req = FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![src_file.to_string_lossy().to_string()],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_folder_id: String::new(),
+            dst_path: dst_dir.to_string_lossy().to_string(),
+            delete_source: false,
+        };
+
+        // Copy collision must fail and preserve both files
+        let copy_res = transfer_items(&coord, &req, false).await.unwrap();
+        assert_eq!(copy_res.succeeded, 0);
+        assert_eq!(copy_res.failed, 1);
+        assert_eq!(std::fs::read_to_string(&dst_file).unwrap(), "ORIGINAL_CONTENT");
+        assert_eq!(std::fs::read_to_string(&src_file).unwrap(), "NEW_CONTENT");
+
+        // Move collision must fail and preserve both files
+        let move_res = transfer_items(&coord, &req, true).await.unwrap();
+        assert_eq!(move_res.succeeded, 0);
+        assert_eq!(move_res.failed, 1);
+        assert_eq!(std::fs::read_to_string(&dst_file).unwrap(), "ORIGINAL_CONTENT");
+        assert_eq!(std::fs::read_to_string(&src_file).unwrap(), "NEW_CONTENT");
+
+        // Broken symlink at destination must also be treated as a collision (via symlink_metadata)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let src_link_test = src_dir.join("broken_target.mkv");
+            std::fs::write(&src_link_test, "SRC_DATA").unwrap();
+            let dst_broken_link = dst_dir.join("broken_target.mkv");
+            symlink(root.join("nonexistent_file.mkv"), &dst_broken_link).unwrap();
+
+            let req_link = FmTransferReq {
+                item_ids: vec![src_link_test.to_string_lossy().to_string()],
+                ..req.clone()
+            };
+            let res_link = transfer_items(&coord, &req_link, false).await;
+            assert!(
+                res_link.is_err(),
+                "transfer_items must reject broken symlink at destination"
+            );
+            assert!(std::fs::symlink_metadata(&dst_broken_link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_batch_rename_rolls_back_temp_files_on_phase_two_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root = tmp.path().join("media");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+
+        let src_a = root.join("a.mkv");
+        let existing_b = root.join("b.mkv");
+        std::fs::write(&src_a, "FILE_A").unwrap();
+        std::fs::write(&existing_b, "FILE_B").unwrap();
+
+        let db = Database::open(&data_dir.join("rollback.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-media".into(),
+            name: "Media".into(),
+            path: root.to_string_lossy().to_string(),
+        });
+        db.save_config(&cfg).await.unwrap();
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        // Phase 1 renames a.mkv -> .__sf_tmp_*, phase 2 collides with existing b.mkv and must roll back
+        let res = execute_batch_rename(
+            &coord,
+            &FmBatchRenameExecuteReq {
+                medium: "local".into(),
+                drive_id: String::new(),
+                items: vec![FmBatchRenamePreviewRow {
+                    id: src_a.to_string_lossy().to_string(),
+                    old_name: "a.mkv".into(),
+                    new_name: "b.mkv".into(),
+                    changed: true,
+                    conflict: None,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.succeeded, 0);
+        assert_eq!(res.failed, 1);
+        assert!(src_a.exists(), "a.mkv must be rolled back to its original path");
+        assert_eq!(std::fs::read_to_string(&src_a).unwrap(), "FILE_A");
+        assert_eq!(std::fs::read_to_string(&existing_b).unwrap(), "FILE_B");
+
+        let leftover_tmps: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(".__sf_tmp_"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "no .__sf_tmp_* temp files may remain after rollback, found: {:?}",
+            leftover_tmps
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cloud_write_paths_enforce_read_only_lock_and_writable_pool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root = tmp.path().join("media");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let local_file = root.join("upload.nfo");
+        std::fs::write(&local_file, "<movie/>").unwrap();
+
+        let db = Database::open(&data_dir.join("ro_lock.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.file_manager_roots.push(FileManagerRoot {
+            id: "r-media".into(),
+            name: "Media".into(),
+            path: root.to_string_lossy().to_string(),
+        });
+        db.save_config(&cfg).await.unwrap();
+
+        let ro_acc = GoogleAccount {
+            id: "acc-ro".into(),
+            name: "ReadOnly".into(),
+            email: "ro@local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: true,
+            created_at: chrono::Utc::now(),
+        };
+        let rw_acc = GoogleAccount {
+            id: "acc-rw".into(),
+            name: "Writable".into(),
+            email: "rw@local".into(),
+            read_only_lock: false,
+            ..ro_acc.clone()
+        };
+        db.upsert_account(&ro_acc).await.unwrap();
+        db.upsert_account(&rw_acc).await.unwrap();
+
+        let ro_drive = DriveRecord {
+            drive_id: "drv-ro".into(),
+            account_id: "acc-ro".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "LockedDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 1,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        let rw_drive = DriveRecord {
+            drive_id: "drv-rw".into(),
+            account_id: "acc-rw".into(),
+            drive_name: "WritableDrive".into(),
+            ..ro_drive.clone()
+        };
+        db.upsert_drive(&ro_drive).await.unwrap();
+        db.upsert_drive(&rw_drive).await.unwrap();
+
+        let node = CloudNode {
+            id: "node-1".into(),
+            drive_id: "drv-ro".into(),
+            parent_id: "drv-ro".into(),
+            name: "movie.nfo".into(),
+            mime_type: "text/plain".into(),
+            is_dir: false,
+            size: 16,
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        db.replace_drive_tree(&ro_drive, &[node]).await.unwrap();
+
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        // 1) Cloud mkdir
+        let err = mkdir(
+            &coord,
+            &FmMkdirReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-ro".into(),
+                parent_id: "drv-ro".into(),
+                parent_path: String::new(),
+                name: "NewDir".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "mkdir: {}", err);
+
+        // 2) Cloud rename_item
+        let err = rename_item(
+            &coord,
+            &FmRenameReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-ro".into(),
+                item_id: "node-1".into(),
+                new_name: "renamed.nfo".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "rename: {}", err);
+
+        // 3) Cloud execute_batch_rename
+        let err = execute_batch_rename(
+            &coord,
+            &FmBatchRenameExecuteReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-ro".into(),
+                items: vec![FmBatchRenamePreviewRow {
+                    id: "node-1".into(),
+                    old_name: "movie.nfo".into(),
+                    new_name: "movie2.nfo".into(),
+                    changed: true,
+                    conflict: None,
+                }],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "batch_rename: {}", err);
+
+        // 4) Cloud delete_items
+        let err = delete_items(
+            &coord,
+            &FmDeleteReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-ro".into(),
+                item_ids: vec!["node-1".into()],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "delete: {}", err);
+
+        // 5) GDrive -> GDrive copy & move (to locked drive)
+        let g2g_req = FmTransferReq {
+            src_medium: "gdrive".into(),
+            src_drive_id: "drv-ro".into(),
+            item_ids: vec!["node-1".into()],
+            dst_medium: "gdrive".into(),
+            dst_drive_id: "drv-ro".into(),
+            dst_folder_id: "drv-ro".into(),
+            dst_path: String::new(),
+            delete_source: false,
+        };
+        let err = transfer_items(&coord, &g2g_req, false).await.unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "g2g copy: {}", err);
+        let err = transfer_items(&coord, &g2g_req, true).await.unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "g2g move: {}", err);
+
+        // 6) Cross-drive move from locked source drive to writable destination drive
+        let cross_move_req = FmTransferReq {
+            dst_drive_id: "drv-rw".into(),
+            dst_folder_id: "drv-rw".into(),
+            ..g2g_req.clone()
+        };
+        let err = transfer_items(&coord, &cross_move_req, true).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "cross-drive move from locked source: {}",
+            err
+        );
+
+        // 6b) Cross-drive move/delete_source with empty src_drive_id must be rejected
+        let empty_src_req = FmTransferReq {
+            src_drive_id: String::new(),
+            dst_drive_id: "drv-rw".into(),
+            dst_folder_id: "drv-rw".into(),
+            delete_source: true,
+            ..g2g_req.clone()
+        };
+        let err = transfer_items(&coord, &empty_src_req, true).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "empty src_drive_id move must be rejected: {}",
+            err
+        );
+        let err = transfer_items(&coord, &empty_src_req, false).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "empty src_drive_id delete_source must be rejected: {}",
+            err
+        );
+
+        // 6c) Spoofed src_drive_id="drv-rw" targeting node-1 (owned by drv-ro) must be rejected
+        let spoofed_src_req = FmTransferReq {
+            src_drive_id: "drv-rw".into(),
+            dst_drive_id: "drv-rw".into(),
+            dst_folder_id: "drv-rw".into(),
+            delete_source: true,
+            ..g2g_req.clone()
+        };
+        let err = transfer_items(&coord, &spoofed_src_req, true).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "spoofed src_drive_id move must be rejected: {}",
+            err
+        );
+        let err = transfer_items(&coord, &spoofed_src_req, false).await.unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "spoofed src_drive_id delete_source must be rejected: {}",
+            err
+        );
+
+        // 7) Cloud save_file_content
+        let err = save_file_content(
+            &coord,
+            &FmSaveContentReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-ro".into(),
+                item_id: "node-1".into(),
+                content: "edited".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "save_content: {}", err);
+
+        // 8) Local -> GDrive upload to locked drive
+        let err = transfer_items(
+            &coord,
+            &FmTransferReq {
+                src_medium: "local".into(),
+                src_drive_id: String::new(),
+                item_ids: vec![local_file.to_string_lossy().to_string()],
+                dst_medium: "gdrive".into(),
+                dst_drive_id: "drv-ro".into(),
+                dst_folder_id: "drv-ro".into(),
+                dst_path: String::new(),
+                delete_source: false,
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(is_access_denied_error(&err.to_string()), "local->gdrive: {}", err);
+
+        // 9) Binding a pool with a writable account allows resolve_drive_writable_pool_or_err to succeed
+        db.upsert_pool(&AccountPool {
+            id: "pool-rw".into(),
+            name: "WritablePool".into(),
+            description: String::new(),
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 4,
+            cooldown_base_secs: 15,
+            account_ids: vec!["acc-ro".into(), "acc-rw".into()],
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+        let mut pooled_drive = ro_drive.clone();
+        pooled_drive.pool_id = "pool-rw".into();
+        let (accts, _, _, _) =
+            resolve_drive_writable_pool_or_err(&coord, &pooled_drive, &ro_acc, true, "test")
+                .await
+                .unwrap();
+        assert_eq!(accts.len(), 1);
+        assert_eq!(accts[0].id, "acc-rw");
     }
 
     #[tokio::test]

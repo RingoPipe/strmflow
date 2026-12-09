@@ -21,6 +21,7 @@ import {
   selectCls,
   tableTdCls,
   tableThCls,
+  useConfirm,
 } from './UiPrimitives';
 
 export function StoragePanel({
@@ -33,6 +34,7 @@ export function StoragePanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState<'rclone' | 'shared_regex' | 'alist' | 'mount'>('rclone');
+  const confirmDialog = useConfirm();
 
   const [editRc, setEditRc] = useState<{ idx: number; item: RcloneTarget } | null>(null);
   const [editAl, setEditAl] = useState<{ idx: number; item: AlistTarget } | null>(null);
@@ -183,7 +185,7 @@ export function StoragePanel({
             <tbody>
               {config.rclone_targets.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={7} className="py-10 text-center text-xs text-ink-muted">
                     暂无 Rclone RC 实例
                   </td>
                 </tr>
@@ -203,7 +205,7 @@ export function StoragePanel({
                     </td>
                     <td className={`${tableTdCls} font-medium`}>{rc.name}</td>
                     <td className={`${tableTdCls} font-mono text-xs`}>{rc.host}</td>
-                    <td className={`${tableTdCls} font-mono text-xs text-slate-500`}>
+                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                       {rc.endpoint}
                     </td>
                     <td className={`${tableTdCls} text-xs`}>{rc.wait_sync ? '是' : '否'}</td>
@@ -237,7 +239,15 @@ export function StoragePanel({
                           type="button"
                           aria-label={`删除 Rclone ${rc.name}`}
                           onClick={async () => {
-                            if (!confirm(`删除 Rclone「${rc.name}」？`)) return;
+                            if (
+                              !(await confirmDialog({
+                                title: '删除 Rclone 实例',
+                                message: `删除 Rclone「${rc.name}」？`,
+                                confirmLabel: '确认删除',
+                              }))
+                            ) {
+                              return;
+                            }
                             await onSaveConfig({
                               ...config,
                               rclone_targets: config.rclone_targets.filter((_, i) => i !== idx),
@@ -278,7 +288,7 @@ export function StoragePanel({
             <tbody>
               {config.alist_targets.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={5} className="py-10 text-center text-xs text-ink-muted">
                     暂无 Alist 实例
                   </td>
                 </tr>
@@ -325,7 +335,15 @@ export function StoragePanel({
                         type="button"
                         aria-label={`删除 Alist ${al.name}`}
                         onClick={async () => {
-                          if (!confirm(`删除 Alist「${al.name}」？`)) return;
+                          if (
+                            !(await confirmDialog({
+                              title: '删除 Alist 实例',
+                              message: `删除 Alist「${al.name}」？`,
+                              confirmLabel: '确认删除',
+                            }))
+                          ) {
+                            return;
+                          }
                           await onSaveConfig({
                             ...config,
                             alist_targets: config.alist_targets.filter((_, i) => i !== idx),
@@ -359,7 +377,7 @@ export function StoragePanel({
             <tbody>
               {config.mount_checks.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={5} className="py-10 text-center text-xs text-ink-muted">
                     暂无掉盘检测配置组
                   </td>
                 </tr>

@@ -42,6 +42,8 @@ import {
   btnSecondaryCls,
   inputCls,
   selectCls,
+  textareaCls,
+  useConfirm,
 } from './UiPrimitives';
 
 function uid(prefix: string): string {
@@ -167,6 +169,7 @@ export function WorkflowsPanel({
   const [rotatingToken, setRotatingToken] = useState(false);
   const [revealedTokens, setRevealedTokens] = useState<Record<string, string>>({});
 
+  const confirmDialog = useConfirm();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [newConnPort, setNewConnPort] = useState<'out' | 'true' | 'false'>('out');
@@ -261,8 +264,17 @@ export function WorkflowsPanel({
     return m;
   }, [activeRun]);
 
-  const selectWorkflow = (wf: WorkflowDefinition) => {
-    if (dirty && !confirm('当前工作流有未保存修改，确认切换吗？')) return;
+  const selectWorkflow = async (wf: WorkflowDefinition) => {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        title: '切换工作流',
+        message: '当前工作流有未保存修改，确认切换吗？',
+        confirmLabel: '放弃修改并切换',
+      }))
+    ) {
+      return;
+    }
     setActiveId(wf.id);
     setDraft(structuredClone(wf));
     setDirty(false);
@@ -492,7 +504,15 @@ export function WorkflowsPanel({
 
   const rotateWebhookToken = async () => {
     if (!draft) return;
-    if (!confirm('重置 Webhook 密钥后，旧触发地址将立即失效，确认继续吗？')) return;
+    if (
+      !(await confirmDialog({
+        title: '重置 Webhook 密钥',
+        message: '重置 Webhook 密钥后，旧触发地址将立即失效，确认继续吗？',
+        confirmLabel: '确认重置',
+      }))
+    ) {
+      return;
+    }
     setRotatingToken(true);
     try {
       const updated = await api.rotateWorkflowToken(draft.id);
@@ -525,22 +545,23 @@ export function WorkflowsPanel({
           <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
             工作流列表 ({workflows.length})
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5 lg:gap-1">
             <button
               type="button"
               title="从模板创建"
               onClick={() => setShowTemplates((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2 py-1 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
             >
               <Sparkles className="h-3 w-3 text-blue-600" /> 模板
             </button>
             <button
               type="button"
               title="新建空白工作流"
+              aria-label="新建空白工作流"
               onClick={() => createNewWorkflow()}
-              className="inline-flex items-center justify-center rounded-md bg-blue-600 p-1 text-white hover:bg-blue-700"
+              className="inline-flex items-center justify-center rounded-md bg-blue-600 h-11 w-11 lg:h-auto lg:w-auto lg:p-1 text-white hover:bg-blue-700"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
             </button>
           </div>
         </div>
@@ -556,7 +577,7 @@ export function WorkflowsPanel({
               className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
             >
               <div className="font-medium">每晚定时拉树 → 树同步 → 通知</div>
-              <div className="text-[10px] text-slate-400">Cron 03:00 + 条件分支判断变更</div>
+              <div className="text-[10px] text-ink-muted">Cron 03:00 + 条件分支判断变更</div>
             </button>
             <button
               type="button"
@@ -564,7 +585,7 @@ export function WorkflowsPanel({
               className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
             >
               <div className="font-medium">Webhook 触发重名体检</div>
-              <div className="text-[10px] text-slate-400">接口触发 + 整合预览 + 告警通知</div>
+              <div className="text-[10px] text-ink-muted">接口触发 + 整合预览 + 告警通知</div>
             </button>
             <button
               type="button"
@@ -572,14 +593,14 @@ export function WorkflowsPanel({
               className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
             >
               <div className="font-medium">Push 后并行刷缓存 + 通知</div>
-              <div className="text-[10px] text-slate-400">内部事件 + 延时 + 并行分支 + 汇合</div>
+              <div className="text-[10px] text-ink-muted">内部事件 + 延时 + 并行分支 + 汇合</div>
             </button>
           </div>
         )}
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {workflows.length === 0 ? (
-            <div className="py-10 px-3 text-center text-xs text-slate-400 space-y-2">
+            <div className="py-10 px-3 text-center text-xs text-ink-muted space-y-2">
               <div>还没有工作流</div>
               <button
                 type="button"
@@ -612,7 +633,7 @@ export function WorkflowsPanel({
                       }`}
                     />
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                  <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted">
                     <span>{w.nodes.length} 节点 · {w.edges.length} 连线</span>
                     <span className="truncate max-w-[110px]">{w.last_status || '未运行'}</span>
                   </div>
@@ -629,10 +650,10 @@ export function WorkflowsPanel({
           <div className="text-sm font-semibold text-slate-800 dark:text-zinc-200">
             可视化 DAG 工作流编排
           </div>
-          <p className="max-w-md text-xs text-slate-500">
+          <p className="max-w-md text-xs text-ink-muted">
             通过拖拽节点与连线，将定时任务、Webhook 回调、内部事件与全量拉树、树同步、重名整合、条件分支、并行刷缓存和通知自由串联。
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => createNewWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
@@ -651,12 +672,13 @@ export function WorkflowsPanel({
           <div className="shrink-0 px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <input
+                aria-label="工作流名称"
                 value={draft.name}
                 onChange={(e) => {
                   setDraft({ ...draft, name: e.target.value });
                   setDirty(true);
                 }}
-                className="h-8 w-56 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500 focus:outline-none"
+                className="h-11 lg:h-8 w-56 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500 focus:outline-none"
               />
               <Switch
                 checked={draft.enabled}
@@ -707,7 +729,7 @@ export function WorkflowsPanel({
                         const items = WORKFLOW_NODE_CATALOG.filter((m) => m.category === cat);
                         return (
                           <div key={cat}>
-                            <div className="px-1.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            <div className="px-1.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
                               {items[0]?.categoryLabel}
                             </div>
                             <div className="grid grid-cols-2 gap-1">
@@ -766,9 +788,18 @@ export function WorkflowsPanel({
 
               <button
                 type="button"
+                aria-label="删除此工作流"
                 title="删除此工作流"
                 onClick={async () => {
-                  if (!confirm(`确认删除工作流「${draft.name}」？`)) return;
+                  if (
+                    !(await confirmDialog({
+                      title: '删除工作流',
+                      message: `确认删除工作流「${draft.name}」？`,
+                      confirmLabel: '确认删除',
+                    }))
+                  ) {
+                    return;
+                  }
                   await api.deleteWorkflow(draft.id);
                   notify('info', '已删除工作流');
                   await loadWorkflows();
@@ -841,7 +872,7 @@ export function WorkflowsPanel({
                     className={`rounded px-2 py-1 font-medium ${
                       rightMode === 'inspector'
                         ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                        : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                        : 'text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800'
                     }`}
                   >
                     节点配置
@@ -855,7 +886,7 @@ export function WorkflowsPanel({
                     className={`rounded px-2 py-1 font-medium ${
                       rightMode === 'runs'
                         ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                        : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                        : 'text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800'
                     }`}
                   >
                     运行记录 ({runs.length})
@@ -865,7 +896,7 @@ export function WorkflowsPanel({
                   <button
                     type="button"
                     onClick={() => loadRuns(draft.id)}
-                    className="p-1 text-slate-400 hover:text-slate-600"
+                    className="p-1 text-ink-muted hover:text-slate-600"
                     title="刷新运行记录"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -876,7 +907,7 @@ export function WorkflowsPanel({
               <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
                 {rightMode === 'runs' ? (
                   runs.length === 0 ? (
-                    <div className="py-10 text-center text-slate-400">暂无运行记录</div>
+                    <div className="py-10 text-center text-ink-muted">暂无运行记录</div>
                   ) : (
                     <div className="space-y-2.5">
                       <div className="space-y-1.5">
@@ -900,12 +931,12 @@ export function WorkflowsPanel({
                                 )}
                                 {r.trigger_source}
                               </span>
-                              <span className="font-mono text-[10px] text-slate-400">
+                              <span className="font-mono text-[10px] text-ink-muted">
                                 {r.duration_ms}ms
                               </span>
                             </div>
-                            <div className="mt-0.5 text-[11px] text-slate-500">{r.summary}</div>
-                            <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                            <div className="mt-0.5 text-[11px] text-ink-muted">{r.summary}</div>
+                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
                               {new Date(r.started_at).toLocaleString()}
                             </div>
                           </button>
@@ -933,13 +964,13 @@ export function WorkflowsPanel({
                                       ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                       : nr.status === 'failed'
                                       ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                      : 'bg-slate-200/70 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
+                                      : 'bg-slate-200/70 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
                                   }`}
                                 >
                                   {nr.status} · {nr.duration_ms}ms
                                 </span>
                               </div>
-                              <div className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400 break-all">
+                              <div className="mt-1 text-[11px] text-ink-muted break-all">
                                 {nr.summary}
                               </div>
                             </div>
@@ -950,11 +981,11 @@ export function WorkflowsPanel({
                   )
                 ) : !selectedNode ? (
                   <div className="space-y-3">
-                    <div className="text-slate-500">
+                    <div className="text-ink-muted">
                       点击画布上的任意节点即可编辑参数；也可在下方配置工作流说明与 Webhook 触发密钥。
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      <label className="block text-[11px] font-medium text-ink-muted mb-1">
                         工作流描述
                       </label>
                       <textarea
@@ -965,11 +996,11 @@ export function WorkflowsPanel({
                           setDirty(true);
                         }}
                         placeholder="记录此工作流的用途..."
-                        className={`${inputCls} h-auto py-1.5 text-xs`}
+                        className={`${textareaCls} py-1.5 text-xs`}
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      <label className="block text-[11px] font-medium text-ink-muted mb-1">
                         外部 Webhook 触发地址 (POST)
                       </label>
                       <div className="flex gap-1">
@@ -1003,7 +1034,7 @@ export function WorkflowsPanel({
                           />
                         </button>
                       </div>
-                      <p className="mt-1 text-[10px] text-slate-400">
+                      <p className="mt-1 text-[10px] text-ink-muted">
                         {visibleWebhookToken
                           ? '此密钥仅在创建或重置后展示一次，请及时复制保存。'
                           : '出于安全原因，已有密钥不回显；保存工作流时将自动保留现有密钥，如需获取新地址请点击右侧重置按钮。'}
@@ -1016,11 +1047,11 @@ export function WorkflowsPanel({
                       <span className={`rounded px-2 py-0.5 text-[11px] font-medium ${getNodeMeta(selectedNode.kind).badgeCls}`}>
                         {getNodeMeta(selectedNode.kind).label}
                       </span>
-                      <span className="font-mono text-[10px] text-slate-400">{selectedNode.id}</span>
+                      <span className="font-mono text-[10px] text-ink-muted">{selectedNode.id}</span>
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      <label className="block text-[11px] font-medium text-ink-muted mb-1">
                         节点显示名称
                       </label>
                       <input
@@ -1032,12 +1063,12 @@ export function WorkflowsPanel({
 
                     {/* Node Position (X/Y inputs + directional nudge controls) */}
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      <label className="block text-[11px] font-medium text-ink-muted mb-1">
                         节点位置
                       </label>
                       <div className="flex items-center gap-1.5">
                         <div className="flex items-center gap-1 flex-1 min-w-0">
-                          <span className="text-[11px] font-medium text-slate-400 shrink-0">X</span>
+                          <span className="text-[11px] font-medium text-ink-muted shrink-0">X</span>
                           <input
                             type="number"
                             step={10}
@@ -1049,11 +1080,11 @@ export function WorkflowsPanel({
                                 updateSelectedNode({ x: Math.round(val) });
                               }
                             }}
-                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                            className={`${inputCls} lg:h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
                           />
                         </div>
                         <div className="flex items-center gap-1 flex-1 min-w-0">
-                          <span className="text-[11px] font-medium text-slate-400 shrink-0">Y</span>
+                          <span className="text-[11px] font-medium text-ink-muted shrink-0">Y</span>
                           <input
                             type="number"
                             step={10}
@@ -1065,7 +1096,7 @@ export function WorkflowsPanel({
                                 updateSelectedNode({ y: Math.round(val) });
                               }
                             }}
-                            className={`${inputCls} !h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+                            className={`${inputCls} lg:h-8 !px-2 !text-xs font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
                           />
                         </div>
                         <div
@@ -1080,7 +1111,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ y: selectedNode.y - (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronUp className="h-3.5 w-3.5" />
                           </button>
@@ -1091,7 +1122,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ y: selectedNode.y + (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronDown className="h-3.5 w-3.5" />
                           </button>
@@ -1102,7 +1133,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ x: selectedNode.x - (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronLeft className="h-3.5 w-3.5" />
                           </button>
@@ -1113,7 +1144,7 @@ export function WorkflowsPanel({
                             onClick={(e) =>
                               updateSelectedNode({ x: selectedNode.x + (e.shiftKey ? 50 : 10) })
                             }
-                            className={`${btnGhostCls} !h-8 !px-1.5`}
+                            className={`${btnGhostCls} lg:h-8 !px-1.5`}
                           >
                             <ChevronRight className="h-3.5 w-3.5" />
                           </button>
@@ -1123,9 +1154,9 @@ export function WorkflowsPanel({
 
                     {/* Outgoing Connections */}
                     <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-2">
-                      <div className="text-[11px] font-medium text-slate-500">下游连线</div>
+                      <div className="text-[11px] font-medium text-ink-muted">下游连线</div>
                       {selectedNodeOutgoingEdges.length === 0 ? (
-                        <div className="text-[11px] text-slate-400">暂无下游连线</div>
+                        <div className="text-[11px] text-ink-muted">暂无下游连线</div>
                       ) : (
                         <div className="space-y-1.5">
                           {selectedNodeOutgoingEdges.map((edge) => {
@@ -1175,7 +1206,7 @@ export function WorkflowsPanel({
                               setNewConnPort(e.target.value as 'true' | 'false');
                               setNewConnTarget('');
                             }}
-                            className={`${selectCls} h-8 text-xs`}
+                            className={`${selectCls} lg:h-8 text-xs`}
                           >
                             <option value="true">True 分支 (满足条件)</option>
                             <option value="false">False 分支 (不满足条件)</option>
@@ -1186,7 +1217,7 @@ export function WorkflowsPanel({
                             aria-label="选择目标节点"
                             value={newConnTarget}
                             onChange={(e) => setNewConnTarget(e.target.value)}
-                            className={`${selectCls} h-8 text-xs flex-1 min-w-0`}
+                            className={`${selectCls} lg:h-8 text-xs flex-1 min-w-0`}
                           >
                             <option value="">选择目标节点...</option>
                             {availableTargetNodes.map((n) => (
@@ -1204,7 +1235,7 @@ export function WorkflowsPanel({
                               connectNodes(selectedNode.id, port, newConnTarget);
                               setNewConnTarget('');
                             }}
-                            className={`${btnPrimaryCls} h-8 px-2.5 text-xs`}
+                            className={`${btnPrimaryCls} lg:h-8 px-2.5 text-xs`}
                           >
                             添加连线
                           </button>
@@ -1216,7 +1247,7 @@ export function WorkflowsPanel({
                     {selectedNode.kind === 'trigger_cron' && (
                       <div className="space-y-2">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             5 段 Cron 表达式（分 时 日 月 周，本地时区）
                           </label>
                           <input
@@ -1248,7 +1279,7 @@ export function WorkflowsPanel({
 
                     {selectedNode.kind === 'trigger_webhook' && (
                       <div className="space-y-2">
-                        <label className="block text-[11px] font-medium text-slate-500">
+                        <label className="block text-[11px] font-medium text-ink-muted">
                           专属触发接口（无需登录 Cookie，凭 token 鉴权）
                         </label>
                         <div className="flex gap-1">
@@ -1282,7 +1313,7 @@ export function WorkflowsPanel({
                             />
                           </button>
                         </div>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="text-[11px] text-ink-muted">
                           {visibleWebhookToken
                             ? '当前密钥仅展示一次，请及时复制保存。'
                             : '已有密钥已隐藏，留空保存不会清除；点击右侧按钮可重置生成新密钥。'}{' '}
@@ -1294,7 +1325,7 @@ export function WorkflowsPanel({
                     {selectedNode.kind === 'trigger_event' && (
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             监听内部事件
                           </label>
                           <select
@@ -1308,7 +1339,7 @@ export function WorkflowsPanel({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             限定网盘（留空不限）
                           </label>
                           <select
@@ -1325,7 +1356,7 @@ export function WorkflowsPanel({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             限定同步任务（留空不限）
                           </label>
                           <select
@@ -1347,7 +1378,7 @@ export function WorkflowsPanel({
                     {selectedNode.kind === 'condition' && (
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             分支条件规则（满足走绿 T，不满足走橙 F）
                           </label>
                           <select
@@ -1366,7 +1397,7 @@ export function WorkflowsPanel({
                         {(selectedNode.config.rule === 'prev_strm_created_gte' ||
                           selectedNode.config.rule === 'prev_dedupe_found') && (
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                            <label className="block text-[11px] font-medium text-ink-muted mb-1">
                               数量阈值
                             </label>
                             <input
@@ -1382,7 +1413,7 @@ export function WorkflowsPanel({
                         )}
                         {selectedNode.config.rule === 'payload_contains' && (
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                            <label className="block text-[11px] font-medium text-ink-muted mb-1">
                               匹配关键词
                             </label>
                             <input
@@ -1398,7 +1429,7 @@ export function WorkflowsPanel({
 
                     {selectedNode.kind === 'delay' && (
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        <label className="block text-[11px] font-medium text-ink-muted mb-1">
                           等待秒数（0 ~ 3600）
                         </label>
                         <input
@@ -1419,7 +1450,7 @@ export function WorkflowsPanel({
                       selectedNode.kind === 'drive_dedupe') && (
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             目标网盘
                           </label>
                           <select
@@ -1445,7 +1476,7 @@ export function WorkflowsPanel({
                         {selectedNode.kind === 'drive_dedupe' && (
                           <>
                             <div>
-                              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                              <label className="block text-[11px] font-medium text-ink-muted mb-1">
                                 限定目录前缀（留空整盘）
                               </label>
                               <input
@@ -1458,7 +1489,7 @@ export function WorkflowsPanel({
                               />
                             </div>
                             <div>
-                              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                              <label className="block text-[11px] font-medium text-ink-muted mb-1">
                                 同名不同大小策略
                               </label>
                               <select
@@ -1496,7 +1527,7 @@ export function WorkflowsPanel({
                     {selectedNode.kind === 'task_sync' && (
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             目标同步任务
                           </label>
                           <select
@@ -1513,7 +1544,7 @@ export function WorkflowsPanel({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             执行模式
                           </label>
                           <select
@@ -1528,7 +1559,7 @@ export function WorkflowsPanel({
                         </div>
                         {(selectedNode.config.mode || 'full_tree') === 'full_tree' && (
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                            <label className="block text-[11px] font-medium text-ink-muted mb-1">
                               重名目录 / 文件冲突策略
                             </label>
                             <select
@@ -1553,7 +1584,7 @@ export function WorkflowsPanel({
 
                     {selectedNode.kind === 'rclone_refresh' && (
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        <label className="block text-[11px] font-medium text-ink-muted mb-1">
                           刷新目录路径（留空全盘刷新）
                         </label>
                         <input
@@ -1568,7 +1599,7 @@ export function WorkflowsPanel({
                     {selectedNode.kind === 'emby_refresh' && (
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             Emby 服务器
                           </label>
                           <select
@@ -1585,7 +1616,7 @@ export function WorkflowsPanel({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             刷新目录或文件路径
                           </label>
                           <input
@@ -1611,7 +1642,7 @@ export function WorkflowsPanel({
                     {selectedNode.kind === 'notify_message' && (
                       <div className="space-y-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             通知标题
                           </label>
                           <input
@@ -1621,14 +1652,14 @@ export function WorkflowsPanel({
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             通知正文（可用变量：{'{{workflow_name}} {{summary}} {{strm_created}} {{strm_deleted}}'}）
                           </label>
                           <textarea
                             rows={4}
                             value={selectedNode.config.body || ''}
                             onChange={(e) => updateSelectedNodeConfig({ body: e.target.value })}
-                            className={`${inputCls} h-auto py-1.5 text-xs`}
+                            className={`${textareaCls} py-1.5 text-xs`}
                           />
                         </div>
                       </div>
@@ -1654,14 +1685,14 @@ export function WorkflowsPanel({
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          <label className="block text-[11px] font-medium text-ink-muted mb-1">
                             JSON 请求体（支持模板变量）
                           </label>
                           <textarea
                             rows={4}
                             value={selectedNode.config.body || ''}
                             onChange={(e) => updateSelectedNodeConfig({ body: e.target.value })}
-                            className={`${inputCls} h-auto py-1.5 font-mono text-[11px]`}
+                            className={`${textareaCls} py-1.5 font-mono text-[11px]`}
                           />
                         </div>
                       </div>
@@ -1669,7 +1700,7 @@ export function WorkflowsPanel({
 
                     {!selectedNode.kind.startsWith('trigger_') && (
                       <div className="pt-2 border-t border-slate-200 dark:border-zinc-800">
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        <label className="block text-[11px] font-medium text-ink-muted mb-1">
                           节点出错时策略
                         </label>
                         <select

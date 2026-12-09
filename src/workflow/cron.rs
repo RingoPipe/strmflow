@@ -168,18 +168,30 @@ pub fn tick_cron_workflows_with_loaded(
     coord: &SyncCoordinator,
     workflows: Vec<WorkflowDefinition>,
     fired_minutes: &mut HashMap<String, String>,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+    tasks: &mut tokio::task::JoinSet<()>,
 ) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
     let now_local = Local::now();
     let minute_key = now_local.format("%Y-%m-%d %H:%M").to_string();
 
     for wf in workflows.into_iter().filter(|w| w.enabled) {
+        if *shutdown_rx.borrow() {
+            break;
+        }
         let due_nodes = collect_due_cron_nodes(&wf, &now_local, &minute_key, fired_minutes);
         if due_nodes.is_empty() {
             continue;
         }
         let c = coord.clone();
         let mk = minute_key.clone();
-        tokio::spawn(async move {
+        let rx = shutdown_rx.clone();
+        tasks.spawn(async move {
+            if *rx.borrow() {
+                return;
+            }
             let _ = execute_workflow(
                 &c,
                 &wf,
@@ -197,11 +209,16 @@ pub fn tick_cron_workflows_with_loaded(
 pub async fn tick_cron_workflows(
     coord: &SyncCoordinator,
     fired_minutes: &mut HashMap<String, String>,
+    shutdown_rx: &tokio::sync::watch::Receiver<bool>,
+    tasks: &mut tokio::task::JoinSet<()>,
 ) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
     let Ok(workflows) = coord.db.list_workflows().await else {
         return;
     };
-    tick_cron_workflows_with_loaded(coord, workflows, fired_minutes);
+    tick_cron_workflows_with_loaded(coord, workflows, fired_minutes, shutdown_rx, tasks);
 }
 
 #[cfg(test)]
