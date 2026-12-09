@@ -184,6 +184,7 @@ async fn test_database_open_schema_init_and_idempotent_migrations() {
         .await
         .expect("get_account on second reopen")
         .is_some());
+    drop(reopened_again);
     drop(dir);
 }
 
