@@ -20,16 +20,16 @@ use strmflow::workflow::{dispatch_internal_event, execute_workflow, tick_cron_wo
 #[tokio::test]
 async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_reloop() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
-    let mut drv = h.seed_drive("drv_wh", "acc1", "tok_0");
+    h.seed_account("acc1").await;
+    let mut drv = h.seed_drive("drv_wh", "acc1", "tok_0").await;
     drv.watch_channel_id = "ch_live".to_string();
     drv.watch_resource_id = "res_live".to_string();
-    h.db.upsert_drive(&drv).unwrap();
+    h.db.upsert_drive(&drv).await.unwrap();
 
     let mut cfg = h.db.load_config().unwrap();
     cfg.server.gd_webhook_secret = "topsecret".to_string();
     cfg.server.debounce_seconds = 1;
-    h.db.save_config(&cfg).unwrap();
+    h.db.save_config(&cfg).await.unwrap();
 
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let api_state = ApiState {
@@ -119,7 +119,7 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
     // Wait for debounce window (1s) + sync completion.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if h.db.get_drive("drv_wh").unwrap().unwrap().start_page_token == "tok_burst" {
+            if h.db.get_drive("drv_wh").await.unwrap().unwrap().start_page_token == "tok_burst" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -175,7 +175,7 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
     // Wait for dirty re-loop (sync #3) to complete and persist `tok_reloop_2`.
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
-            if h.db.get_drive("drv_wh").unwrap().unwrap().start_page_token == "tok_reloop_2" {
+            if h.db.get_drive("drv_wh").await.unwrap().unwrap().start_page_token == "tok_reloop_2" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -193,20 +193,20 @@ async fn test_gd_webhook_validation_handshake_debounce_coalescing_and_dirty_relo
 #[tokio::test]
 async fn test_watch_renewal_persists_new_channel_before_stopping_old_and_handles_failure() {
     let h = TestHarness::new().await;
-    h.seed_account("acc1");
+    h.seed_account("acc1").await;
 
     let mut cfg = h.db.load_config().unwrap();
     cfg.server.public_url = "https://strm.example.com".to_string();
     cfg.server.gd_webhook_path = "/gd-webhook".to_string();
     cfg.server.gd_webhook_secret = "watch_sec".to_string();
-    h.db.save_config(&cfg).unwrap();
+    h.db.save_config(&cfg).await.unwrap();
 
     let now_ms = Utc::now().timestamp() * 1000;
-    let mut drv = h.seed_drive("drv_watch", "acc1", "tok_watch");
+    let mut drv = h.seed_drive("drv_watch", "acc1", "tok_watch").await;
     drv.watch_channel_id = "old_ch_1".to_string();
     drv.watch_resource_id = "old_res_1".to_string();
     drv.watch_expiration = Some(now_ms + 2 * 3600 * 1000); // expires in 2h (< 24h window)
-    h.db.upsert_drive(&drv).unwrap();
+    h.db.upsert_drive(&drv).await.unwrap();
 
     let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
     h.mock.push_watch(MockResponse::ok(json!({
@@ -219,9 +219,13 @@ async fn test_watch_renewal_persists_new_channel_before_stopping_old_and_handles
     let persisted_before_stop = Arc::new(AtomicBool::new(false));
     let persisted_flag = persisted_before_stop.clone();
     h.mock.set_on_stop_hook(move || {
-        if let Ok(Some(d)) = db_check.get_drive("drv_watch") {
-            if d.watch_channel_id != "old_ch_1" && d.watch_resource_id == "new_res_999" {
-                persisted_flag.store(true, Ordering::SeqCst);
+        let db_check = db_check.clone();
+        let persisted_flag = persisted_flag.clone();
+        async move {
+            if let Ok(Some(d)) = db_check.get_drive("drv_watch").await {
+                if d.watch_channel_id != "old_ch_1" && d.watch_resource_id == "new_res_999" {
+                    persisted_flag.store(true, Ordering::SeqCst);
+                }
             }
         }
     });
@@ -253,11 +257,11 @@ async fn test_watch_renewal_persists_new_channel_before_stopping_old_and_handles
     // Failure path: if register_watch_channel fails, stop_watch_channel MUST NOT be called
     // and the existing watch channel must remain persisted.
     h.mock.clear_requests();
-    let mut drv_fail = h.seed_drive("drv_watch_fail", "acc1", "tok_wf");
+    let mut drv_fail = h.seed_drive("drv_watch_fail", "acc1", "tok_wf").await;
     drv_fail.watch_channel_id = "keep_ch".to_string();
     drv_fail.watch_resource_id = "keep_res".to_string();
     drv_fail.watch_expiration = Some(now_ms + 3600 * 1000);
-    h.db.upsert_drive(&drv_fail).unwrap();
+    h.db.upsert_drive(&drv_fail).await.unwrap();
 
     h.mock.push_watch(MockResponse::err(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -271,7 +275,7 @@ async fn test_watch_renewal_persists_new_channel_before_stopping_old_and_handles
         0,
         "failed watch registration must NOT stop the old channel"
     );
-    let kept = h.db.get_drive("drv_watch_fail").unwrap().unwrap();
+    let kept = h.db.get_drive("drv_watch_fail").await.unwrap().unwrap();
     assert_eq!(kept.watch_channel_id, "keep_ch");
     assert_eq!(kept.watch_resource_id, "keep_res");
 }
@@ -455,8 +459,8 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
         last_run_at: None,
         last_status: String::new(),
     };
-    h.db.upsert_workflow(&matching_ev_wf).unwrap();
-    h.db.upsert_workflow(&other_drive_wf).unwrap();
+    h.db.upsert_workflow(&matching_ev_wf).await.unwrap();
+    h.db.upsert_workflow(&other_drive_wf).await.unwrap();
 
     dispatch_internal_event(
         h.coord.clone(),
@@ -467,7 +471,7 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
     );
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let runs = h.db.list_workflow_runs("wf_ev_match", 10).unwrap();
+            let runs = h.db.list_workflow_runs("wf_ev_match", 10).await.unwrap();
             if !runs.is_empty() {
                 break;
             }
@@ -476,7 +480,7 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
     })
     .await
     .expect("matching event workflow should be triggered");
-    let other_runs = h.db.list_workflow_runs("wf_ev_other", 10).unwrap();
+    let other_runs = h.db.list_workflow_runs("wf_ev_other", 10).await.unwrap();
     assert!(
         other_runs.is_empty(),
         "non-matching drive_id workflow must NOT be triggered"
@@ -504,7 +508,7 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
         last_run_at: None,
         last_status: String::new(),
     };
-    h.db.upsert_workflow(&cron_wf).unwrap();
+    h.db.upsert_workflow(&cron_wf).await.unwrap();
 
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut scheduled_tasks = tokio::task::JoinSet::new();
@@ -514,17 +518,19 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
         &mut fired_minutes,
         &shutdown_rx,
         &mut scheduled_tasks,
-    );
+    )
+    .await;
     tick_cron_workflows(
         &h.coord,
         &mut fired_minutes,
         &shutdown_rx,
         &mut scheduled_tasks,
-    );
+    )
+    .await;
 
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let runs = h.db.list_workflow_runs("wf_cron", 10).unwrap();
+            let runs = h.db.list_workflow_runs("wf_cron", 10).await.unwrap();
             if !runs.is_empty() {
                 break;
             }
@@ -536,7 +542,7 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
 
     // Brief yield to ensure no duplicate second run was spawned.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let cron_runs = h.db.list_workflow_runs("wf_cron", 10).unwrap();
+    let cron_runs = h.db.list_workflow_runs("wf_cron", 10).await.unwrap();
     assert_eq!(
         cron_runs.len(),
         1,
