@@ -1,0 +1,225 @@
+import { useMemo, useState } from 'react';
+import { Check, KeyRound, Loader2, X } from 'lucide-react';
+import { api } from '../../../api';
+import type {
+  AccountPool,
+  DriveRecord,
+  GoogleAccount,
+  SaProvisionAuthMode,
+  SaProvisionRunReport,
+} from '../../../types';
+import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
+import { CopySaEmailsBox } from '../CopySaEmailsBox';
+import {
+  SaAuthModeConfigurator,
+  type SaDriveRoleOption,
+} from '../SaAuthModeConfigurator';
+import { SaCleanupFlow } from '../SaCleanupFlow';
+import {
+  filterOAuthAccounts,
+  filterOrgGroupAccounts,
+  filterSharedDrives,
+  findDefaultDriveAdminAccount,
+} from '../accountFilters';
+
+export function PoolAuthAndCleanupModal({
+  pool,
+  initialTab = 'grant',
+  accounts,
+  drives,
+  onClose,
+  onRefreshAll,
+  notify,
+}: {
+  pool: AccountPool;
+  initialTab?: 'grant' | 'cleanup';
+  accounts: GoogleAccount[];
+  drives: DriveRecord[];
+  onClose: () => void;
+  onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
+  const defaultOrgAccId = useMemo(
+    () => filterOrgGroupAccounts(accounts)[0]?.id || '',
+    [accounts]
+  );
+  const defaultDriveAdminId = useMemo(
+    () => findDefaultDriveAdminAccount(accounts)?.id || '',
+    [accounts]
+  );
+  const teamDrives = useMemo(() => filterSharedDrives(drives, true), [drives]);
+  const initialDriveIds = useMemo(() => {
+    const bound = teamDrives.filter((d) => d.pool_id === pool.id).map((d) => d.drive_id);
+    return bound.length > 0 ? bound : teamDrives.map((d) => d.drive_id);
+  }, [teamDrives, pool.id]);
+
+  const [tab, setTab] = useState<'grant' | 'cleanup'>(initialTab);
+  const [authMode, setAuthMode] = useState<SaProvisionAuthMode>(() =>
+    defaultOrgAccId ? 'org_group' : 'direct_sa'
+  );
+  const [authOrgAccId, setAuthOrgAccId] = useState(defaultOrgAccId);
+  const [authGroupEmail, setAuthGroupEmail] = useState('');
+  const [authDriveAdminId, setAuthDriveAdminId] = useState(defaultDriveAdminId);
+  const [authDriveRole, setAuthDriveRole] = useState<SaDriveRoleOption>('reader');
+  const [authDriveIds, setAuthDriveIds] = useState<string[]>(initialDriveIds);
+  const [grantBusy, setGrantBusy] = useState(false);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [authRunReport, setAuthRunReport] = useState<SaProvisionRunReport | null>(null);
+
+  const busy = grantBusy || cleanupBusy;
+
+  const handleRunPoolGrant = async () => {
+    if (authMode === 'direct_sa') {
+      if (!authDriveAdminId) {
+        notify('error', '直加 SA 模式请选择共享盘管理员 OAuth 账号');
+        return;
+      }
+      if (authDriveIds.length === 0) {
+        notify('error', '请至少勾选 1 个目标共享盘');
+        return;
+      }
+    }
+    if (authMode === 'org_group' && (!authOrgAccId || !authGroupEmail.trim())) {
+      notify('error', '域名组织群组模式请选择域名群组管理员并填写群组邮箱');
+      return;
+    }
+    setGrantBusy(true);
+    setAuthRunReport(null);
+    try {
+      const res = await api.runSaProvision({
+        generate_sas: false,
+        pool_id: pool.id,
+        auth_mode: authMode,
+        org_group_account_id: authMode === 'org_group' ? authOrgAccId : '',
+        group_email: authGroupEmail.trim(),
+        create_group_if_missing: true,
+        drive_admin_account_id: authDriveAdminId,
+        drive_ids: authDriveAdminId ? authDriveIds : [],
+        drive_role: authDriveRole,
+        grant_group_to_drives: Boolean(authDriveAdminId && authDriveIds.length > 0),
+      });
+      setAuthRunReport(res);
+      await onRefreshAll();
+      notify(
+        res.errors.length === 0 ? 'success' : 'info',
+        res.errors.length === 0
+          ? '号池授权操作完成，并已自动刷新权限缓存'
+          : `操作结束，含 ${res.errors.length} 条告警或错误`
+      );
+    } catch (e: any) {
+      notify('error', e.message);
+    } finally {
+      setGrantBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={`号池授权与全链路清理 · ${pool.name}`}
+      widthCls="max-w-5xl"
+      onClose={() => !busy && onClose()}
+      footer={
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onClose}
+          className={btnSecondaryCls}
+        >
+          关闭
+        </button>
+      }
+    >
+      <div className="space-y-4">
+        <UnderlineTabs
+          active={tab}
+          onChange={setTab}
+          tabs={[
+            { key: 'grant', label: '批量授权（3 模式）' },
+            { key: 'cleanup', label: '全链路安全清理（授权 / 群组 / SA / 本地）' },
+          ]}
+        />
+
+        {tab === 'grant' ? (
+          <div className="space-y-3">
+            <SaAuthModeConfigurator
+              variant="pool_modal"
+              oauthAccounts={oauthAccounts}
+              teamDrives={teamDrives}
+              authMode={authMode}
+              onAuthModeChange={setAuthMode}
+              orgGroupAccountId={authOrgAccId}
+              onOrgGroupAccountIdChange={setAuthOrgAccId}
+              groupEmail={authGroupEmail}
+              onGroupEmailChange={setAuthGroupEmail}
+              driveAdminAccountId={authDriveAdminId}
+              onDriveAdminAccountIdChange={setAuthDriveAdminId}
+              driveRole={authDriveRole}
+              onDriveRoleChange={setAuthDriveRole}
+              selectedDriveIds={authDriveIds}
+              onSelectedDriveIdsChange={setAuthDriveIds}
+              notify={notify}
+            />
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                disabled={grantBusy}
+                onClick={() => void handleRunPoolGrant()}
+                className={btnPrimaryCls}
+              >
+                {grantBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="h-3.5 w-3.5" />
+                )}
+                执行授权
+              </button>
+            </div>
+
+            {authRunReport && (
+              <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50/50 dark:bg-zinc-900/40 text-xs">
+                <div className="font-medium text-slate-800 dark:text-zinc-200">
+                  执行结果：群组 +{authRunReport.group_members_added} · 网盘权限 +
+                  {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated}{' '}
+                  / 跳过 {authRunReport.drive_perms_skipped} · 错误 {authRunReport.errors.length}
+                </div>
+                {authRunReport.target_sa_emails.length > 0 && authMode === 'free_group' && (
+                  <CopySaEmailsBox
+                    emails={authRunReport.target_sa_emails}
+                    groupEmail={authRunReport.group_email || undefined}
+                    notify={notify}
+                  />
+                )}
+                {authRunReport.steps.map((s, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400"
+                  >
+                    {s.ok ? (
+                      <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                    )}
+                    <span>{s.message}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <SaCleanupFlow
+            targetMode="pool"
+            pool={pool}
+            accounts={accounts}
+            drives={drives}
+            onCleaned={onRefreshAll}
+            onPoolDeleted={onClose}
+            onBusyChange={setCleanupBusy}
+            notify={notify}
+          />
+        )}
+      </div>
+    </Modal>
+  );
+}
