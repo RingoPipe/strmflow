@@ -346,6 +346,9 @@ impl Database {
                 ON gd_nodes(parent_id);
             CREATE INDEX IF NOT EXISTS idx_nodes_drive_trashed_dir_name
                 ON gd_nodes(drive_id, trashed, is_dir DESC, name ASC);
+            CREATE INDEX IF NOT EXISTS idx_nodes_drive_parent_dir_name
+                ON gd_nodes(drive_id, parent_id, is_dir DESC, name ASC)
+                WHERE trashed = 0;
 
             CREATE TABLE IF NOT EXISTS sync_tasks (
                 id TEXT PRIMARY KEY,
@@ -1967,33 +1970,38 @@ impl Database {
         } else {
             (cap * 4).min(2000)
         };
-        let use_fts5 =
-            self.fts5_trigram_enabled && kw.chars().count() >= 3 && !kw.contains('\0');
+        const FTS5_BROAD_MATCH_THRESHOLD: i64 = 2000;
+        let use_fts5 = self.fts5_trigram_enabled
+            && !dir_only
+            && kw.chars().count() >= 3
+            && !kw.contains('\0');
 
         let conn = self.read_conn();
-        let nodes: Vec<CloudNode> = if use_fts5 {
-            let fts_query = Self::escape_fts5_trigram_query(kw);
-            let sql = if dir_only {
-                "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
-                 FROM gd_nodes_fts f
-                 CROSS JOIN gd_nodes g ON g.rowid = f.rowid
-                 WHERE f.name MATCH ?1
-                   AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0 AND g.is_dir = 1
-                   AND g.name LIKE ?3 ESCAPE '\\'
-                 ORDER BY g.is_dir DESC, g.name ASC
-                 LIMIT ?4"
-            } else {
-                "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
-                 FROM gd_nodes_fts f
-                 CROSS JOIN gd_nodes g ON g.rowid = f.rowid
-                 WHERE f.name MATCH ?1
-                   AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
-                   AND g.name LIKE ?3 ESCAPE '\\'
-                 ORDER BY g.is_dir DESC, g.name ASC
-                 LIMIT ?4"
-            };
+        let fts_query = if use_fts5 {
+            let candidate = Self::escape_fts5_trigram_query(kw);
+            let mut probe_stmt = conn.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts WHERE name MATCH ?1 LIMIT 1 OFFSET ?2)",
+            )?;
+            let is_broad: bool = probe_stmt
+                .query_row(params![&candidate, FTS5_BROAD_MATCH_THRESHOLD], |r| {
+                    r.get::<_, i64>(0)
+                })?
+                != 0;
+            if is_broad { None } else { Some(candidate) }
+        } else {
+            None
+        };
+
+        let nodes: Vec<CloudNode> = if let Some(fts_query) = fts_query {
+            let sql = "SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                              g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                       FROM gd_nodes_fts f
+                       CROSS JOIN gd_nodes g ON g.rowid = f.rowid
+                       WHERE f.name MATCH ?1
+                         AND g.drive_id = ?2 AND g.id != ?2 AND g.trashed = 0
+                         AND g.name LIKE ?3 ESCAPE '\\'
+                       ORDER BY g.is_dir DESC, g.name ASC
+                       LIMIT ?4";
             let mut stmt = conn.prepare_cached(sql)?;
             let rows = stmt.query_map(
                 params![fts_query, drive_id, pattern, fetch_cap],
@@ -3664,6 +3672,125 @@ mod tests {
     }
 
     #[test]
+    fn test_search_drive_nodes_50k_broad_match_parity_and_latency() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("bench_50k_broad.db")).unwrap();
+        let drive = sample_drive("bench_broad_drive", "BenchBroadDrive");
+        db.upsert_drive(&drive).unwrap();
+
+        // Build a 50,000+ node tree where ~50,000 files match "Episode" (broad match).
+        let mut nodes = Vec::with_capacity(50_300);
+        let mut idx = 0usize;
+        for s in 0..50 {
+            let show_id = format!("show_{:03}", s);
+            nodes.push(sample_node(
+                &show_id,
+                "bench_broad_drive",
+                "bench_broad_drive",
+                &format!("Series {:03}", s),
+                true,
+            ));
+            for sea in 0..5 {
+                let sea_id = format!("show_{:03}_s{:02}", s, sea);
+                nodes.push(sample_node(
+                    &sea_id,
+                    "bench_broad_drive",
+                    &show_id,
+                    &format!("Season {:02}", sea + 1),
+                    true,
+                ));
+                for f in 0..200 {
+                    let name = format!("Show{:03}.S{:02}.Episode.{:03}.1080p.mkv", s, sea + 1, f);
+                    nodes.push(sample_node(
+                        &format!("f_{:05}", idx),
+                        "bench_broad_drive",
+                        &sea_id,
+                        &name,
+                        false,
+                    ));
+                    idx += 1;
+                }
+            }
+        }
+        assert!(nodes.len() >= 50_000);
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        // Also add a second small drive to verify multi-drive selectivity fallback parity.
+        let small_drive = sample_drive("small_drive", "SmallDrive");
+        db.upsert_drive(&small_drive).unwrap();
+        db.replace_drive_tree(
+            &small_drive,
+            &[
+                sample_node("sd_dir", "small_drive", "small_drive", "Episodes", true),
+                sample_node("sd_f1", "small_drive", "sd_dir", "Pilot.Episode.01.mkv", false),
+                sample_node("sd_f2", "small_drive", "sd_dir", "Bonus.mkv", false),
+            ],
+        )
+        .unwrap();
+
+        // Warmup + exact parity check against reference_baseline_search on broad drive.
+        for kind in ["all", "video", "dir"] {
+            let baseline_res =
+                reference_baseline_search(&db, "bench_broad_drive", "Episode", kind, 201).unwrap();
+            let optimized_res = db
+                .search_drive_nodes("bench_broad_drive", "Episode", kind, 201)
+                .unwrap();
+            let base_pairs: Vec<(&str, &str)> = baseline_res
+                .iter()
+                .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                .collect();
+            let opt_pairs: Vec<(&str, &str)> = optimized_res
+                .iter()
+                .map(|(n, p)| (n.id.as_str(), p.as_str()))
+                .collect();
+            assert_eq!(
+                opt_pairs, base_pairs,
+                "broad-match parity mismatch for kind={}",
+                kind
+            );
+        }
+
+        // Verify parity on the second small drive even when global FTS5 matches exceed threshold.
+        let small_base =
+            reference_baseline_search(&db, "small_drive", "Episode", "all", 50).unwrap();
+        let small_opt = db
+            .search_drive_nodes("small_drive", "Episode", "all", 50)
+            .unwrap();
+        let small_base_pairs: Vec<(&str, &str)> = small_base
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        let small_opt_pairs: Vec<(&str, &str)> = small_opt
+            .iter()
+            .map(|(n, p)| (n.id.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(small_opt_pairs, small_base_pairs);
+        assert_eq!(small_opt.len(), 2);
+
+        let rounds = 11usize;
+        let mut optimized_us = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let t0 = std::time::Instant::now();
+            let r = db
+                .search_drive_nodes("bench_broad_drive", "Episode", "all", 201)
+                .unwrap();
+            assert_eq!(r.len(), 201);
+            optimized_us.push(t0.elapsed().as_micros());
+        }
+        optimized_us.sort_unstable();
+        let opt_med_ms = optimized_us[rounds / 2] as f64 / 1000.0;
+        eprintln!(
+            "[50k broad search bench] selectivity-gated median = {:.2} ms",
+            opt_med_ms
+        );
+        assert!(
+            opt_med_ms < 20.0,
+            "broad 50k search median ({:.2} ms) should stay below 20 ms target",
+            opt_med_ms
+        );
+    }
+
+    #[test]
     fn test_update_drive_watch_channel_preserves_sync_cursors_and_metadata() {
         let tmp = TempDir::new().unwrap();
         let db = Database::open(&tmp.path().join("partial_watch.db")).unwrap();
@@ -4512,6 +4639,74 @@ mod tests {
             child_plan_joined.contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
             "direct child count should use covering partial index; plan was: {}",
             child_plan_joined
+        );
+
+        // 4. browse_children must use parent-scoped partial index with no temporary B-tree
+        let mut browse_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE drive_id = ?1 AND parent_id = ?2 AND id != ?1 AND trashed = 0
+                 ORDER BY is_dir DESC, name ASC
+                 LIMIT 1000",
+            )
+            .unwrap();
+        let browse_plan: Vec<String> = browse_stmt
+            .query_map(params!["drv_eqp", "p1"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let browse_plan_joined = browse_plan.join(" | ");
+        assert!(
+            browse_plan_joined.contains("USING INDEX idx_nodes_drive_parent_dir_name (drive_id=? AND parent_id=?)"),
+            "browse_children should use idx_nodes_drive_parent_dir_name with (drive_id=? AND parent_id=?); plan was: {}",
+            browse_plan_joined
+        );
+        assert!(
+            !browse_plan_joined.contains("USE TEMP B-TREE"),
+            "browse_children must avoid temporary B-tree; plan was: {}",
+            browse_plan_joined
+        );
+
+        // 5. list_subtree_files_with_rel_path must use parent-scoped partial index with no temporary B-tree
+        let mut subtree_stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
+                                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
+                     SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                            g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                     FROM gd_nodes g
+                     WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
+                     UNION ALL
+                     SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
+                            c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
+                     FROM gd_nodes c
+                     JOIN sub s ON c.parent_id = s.id
+                     WHERE c.trashed = 0
+                 )
+                 SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM sub",
+            )
+            .unwrap();
+        let subtree_plan: Vec<String> = subtree_stmt
+            .query_map(params!["drv_eqp", "p1"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let subtree_plan_joined = subtree_plan.join(" | ");
+        assert!(
+            subtree_plan_joined.contains("USING INDEX idx_nodes_drive_parent_dir_name (drive_id=? AND parent_id=?)"),
+            "list_subtree_files_with_rel_path should use idx_nodes_drive_parent_dir_name with (drive_id=? AND parent_id=?); plan was: {}",
+            subtree_plan_joined
+        );
+        assert!(
+            !subtree_plan_joined.contains("USE TEMP B-TREE"),
+            "list_subtree_files_with_rel_path must avoid temporary B-tree; plan was: {}",
+            subtree_plan_joined
         );
     }
 
