@@ -3764,7 +3764,7 @@ impl SyncCoordinator {
                             if strm_exts.contains(&ext) {
                                 match target_strm_file_path(&m_strm_root, &o_rel) {
                                     Ok(sp) => {
-                                        if sp.exists() {
+                                        if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
                                             pending_strm_deletes.push((
                                                 sp,
                                                 o_rel,
@@ -3795,19 +3795,21 @@ impl SyncCoordinator {
                                         continue;
                                     }
                                 };
+                                let local_meta_exists =
+                                    tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task,
                                     false,
-                                    local_meta.exists(),
+                                    local_meta_exists,
                                     false,
                                     0,
                                     0,
                                     true,
                                     false,
                                 );
-                                if dec == AliveMetaDecision::DeleteLocal && local_meta.exists() {
+                                if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
                                     if !dry_run {
-                                        let _ = std::fs::remove_file(&local_meta);
+                                        let _ = tokio::fs::remove_file(&local_meta).await;
                                     }
                                     stats.meta_deleted_or_gc += 1;
                                     stats.sample_actions.push(format!("[-元数据] {}", o_rel));
@@ -3956,9 +3958,13 @@ impl SyncCoordinator {
                                     } else if meta_exts.contains(&old_ext) {
                                         match Self::join_rel(&m_strm_root, &o_rel) {
                                             Ok(old_meta) => {
-                                                if old_meta.exists() {
+                                                if tokio::fs::try_exists(&old_meta)
+                                                    .await
+                                                    .unwrap_or(false)
+                                                {
                                                     if !dry_run {
-                                                        let _ = std::fs::remove_file(&old_meta);
+                                                        let _ =
+                                                            tokio::fs::remove_file(&old_meta).await;
                                                     }
                                                     stats.meta_deleted_or_gc += 1;
                                                 }
@@ -4004,14 +4010,19 @@ impl SyncCoordinator {
                                             continue;
                                         }
                                     };
-                                    if sp.exists() {
+                                    let sp_wash = sp.clone();
+                                    let sp_existed = tokio::task::spawn_blocking(move || {
+                                        if !sp_wash.exists() {
+                                            return false;
+                                        }
                                         if !dry_run {
-                                            if let Ok(c) = std::fs::read(&sp) {
-                                                let _ = std::fs::write(&sp, c);
+                                            if let Ok(c) = std::fs::read(&sp_wash) {
+                                                let _ = std::fs::write(&sp_wash, c);
                                             }
-                                            if let (Some(pdir), Some(stem)) =
-                                                (sp.parent(), sp.file_stem().and_then(|s| s.to_str()))
-                                            {
+                                            if let (Some(pdir), Some(stem)) = (
+                                                sp_wash.parent(),
+                                                sp_wash.file_stem().and_then(|s| s.to_str()),
+                                            ) {
                                                 if let Ok(rd) = std::fs::read_dir(pdir) {
                                                     for e in rd.flatten() {
                                                         let fnm = e
@@ -4027,6 +4038,11 @@ impl SyncCoordinator {
                                                 }
                                             }
                                         }
+                                        true
+                                    })
+                                    .await
+                                    .map_err(|e| anyhow!("洗版刷新本地任务异常: {}", e))?;
+                                    if sp_existed {
                                         stats.wash_upgrades_refreshed += 1;
                                         stats.sample_actions.push(format!("[洗版刷新] {}", n_rel));
                                         downstream_events.push(DownstreamChangeEvent {
@@ -4057,7 +4073,9 @@ impl SyncCoordinator {
                                     let cloud_unchanged = !node.md5_checksum.is_empty()
                                         && node.md5_checksum == ch.old_md5
                                         && node.size == ch.old_size;
-                                    if !(local_meta.exists() && cloud_unchanged) {
+                                    let local_meta_exists =
+                                        tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
+                                    if !(local_meta_exists && cloud_unchanged) {
                                         create_candidates.push((
                                             node.clone(),
                                             ch.new_path.clone().unwrap_or_default(),
@@ -4145,17 +4163,18 @@ impl SyncCoordinator {
         } else {
             let mut covered_folders: Vec<PathBuf> = Vec::new();
             for (folder_path, o_rel, _, m_strm_root, cloud_fp) in &pending_folder_deletes {
-                if !folder_path.exists() {
+                if !tokio::fs::try_exists(folder_path).await.unwrap_or(false) {
                     continue;
                 }
-                let f_res = smart_delete_local_folder_subtree(
-                    m_strm_root,
-                    folder_path,
-                    &meta_exts,
+                let f_res = smart_delete_local_folder_subtree_async(
+                    m_strm_root.clone(),
+                    folder_path.clone(),
+                    meta_exts.clone(),
                     task.protect_subtitles_on_delete,
                     task.direct_folder_delete_fastpath,
                     dry_run,
-                )?;
+                )
+                .await?;
                 if f_res.used_direct_fastpath {
                     stats.folders_fast_deleted += 1;
                 }
@@ -4181,9 +4200,9 @@ impl SyncCoordinator {
                 if covered_folders.iter().any(|cf| sp.starts_with(cf)) {
                     continue;
                 }
-                if sp.exists() {
+                if tokio::fs::try_exists(sp).await.unwrap_or(false) {
                     if !dry_run {
-                        let _ = std::fs::remove_file(sp);
+                        let _ = tokio::fs::remove_file(sp).await;
                     }
                     stats.strm_deleted += 1;
                     stats.sample_actions.push(format!("[-STRM] {}", o_rel));
@@ -4204,13 +4223,15 @@ impl SyncCoordinator {
                 }
             }
             for (m_strm_root, batch_paths) in gc_batches_by_root {
-                if let Ok(gc_paths) = gc_after_strms_deleted_batch(
-                    &m_strm_root,
-                    &batch_paths,
+                if let Ok(gc_paths) = gc_after_strms_deleted_batch_async(
+                    m_strm_root,
+                    batch_paths,
                     task.protect_subtitles_on_delete,
                     task.clean_empty_folders,
                     dry_run,
-                ) {
+                )
+                .await
+                {
                     stats.meta_deleted_or_gc += gc_paths.len();
                 }
             }
@@ -4249,12 +4270,14 @@ impl SyncCoordinator {
                     }
                 };
                 let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
-                match write_strm_if_changed(
-                    &strm_path,
-                    &link,
+                match write_strm_if_changed_async(
+                    strm_path.clone(),
+                    link,
                     scoped_task.force_overwrite_strm,
                     dry_run,
-                )? {
+                )
+                .await?
+                {
                     StrmWriteOutcome::Created => {
                         stats.strm_created += 1;
                         if stats.sample_actions.len() < 40 {
@@ -4341,7 +4364,7 @@ impl SyncCoordinator {
         }
 
         for (local_dir, cloud_dir) in created_or_moved_dirs {
-            if local_dir.exists() {
+            if tokio::fs::try_exists(&local_dir).await.unwrap_or(false) {
                 downstream_events.push(DownstreamChangeEvent {
                     action: "create".into(),
                     media_kind: "folder".into(),
@@ -4861,7 +4884,7 @@ impl SyncCoordinator {
 
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
         if !dry_run {
-            std::fs::create_dir_all(&base_strm_root)?;
+            tokio::fs::create_dir_all(&base_strm_root).await?;
         }
 
         let strm_exts = parse_ext_set(&task.strm_exts);
@@ -5610,7 +5633,7 @@ impl SyncCoordinator {
                             let pkey = w_pkey.clone();
                             handles.push(tokio::spawn(async move {
                                 let _permit = permit;
-                                let bytes = match std::fs::read(&up.src) {
+                                let bytes = match tokio::fs::read(&up.src).await {
                                     Ok(b) => b,
                                     Err(e) => return Err(e.to_string()),
                                 };
@@ -5783,7 +5806,7 @@ impl SyncCoordinator {
             let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
             for (sp, m_strm_root) in &stale_strms {
                 if !dry_run {
-                    let _ = std::fs::remove_file(sp);
+                    let _ = tokio::fs::remove_file(sp).await;
                 }
                 stats.strm_deleted += 1;
                 if stats.sample_actions.len() < 40 {
@@ -5807,13 +5830,15 @@ impl SyncCoordinator {
                 }
             }
             for (m_strm_root, batch_paths) in gc_batches_by_root {
-                if let Ok(gc_list) = gc_after_strms_deleted_batch(
-                    &m_strm_root,
-                    &batch_paths,
+                if let Ok(gc_list) = gc_after_strms_deleted_batch_async(
+                    m_strm_root,
+                    batch_paths,
                     task.protect_subtitles_on_delete,
                     task.clean_empty_folders,
                     dry_run,
-                ) {
+                )
+                .await
+                {
                     stats.meta_deleted_or_gc += gc_list.len();
                 }
             }
@@ -5828,7 +5853,7 @@ impl SyncCoordinator {
         let mut pending_local_uploads: Vec<PendingLocalUpload> = Vec::new();
 
         for (lp, rel_s, ext, m_cloud_path) in local_only_metas {
-            if !lp.exists() {
+            if !tokio::fs::try_exists(&lp).await.unwrap_or(false) {
                 continue;
             }
             let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&rel_s);
@@ -5837,7 +5862,7 @@ impl SyncCoordinator {
             match dec {
                 AliveMetaDecision::DeleteLocal => {
                     if !dry_run {
-                        let _ = std::fs::remove_file(&lp);
+                        let _ = tokio::fs::remove_file(&lp).await;
                     }
                     stats.meta_deleted_or_gc += 1;
                     if stats.sample_actions.len() < 40 {
@@ -5916,7 +5941,7 @@ impl SyncCoordinator {
                         let did = drive.drive_id.clone();
                         handles.push(tokio::spawn(async move {
                             let _permit = permit;
-                            let bytes = match std::fs::read(&item.lp) {
+                            let bytes = match tokio::fs::read(&item.lp).await {
                                 Ok(b) => b,
                                 Err(e) => return (item.rel_s, Err(e.to_string())),
                             };
@@ -6412,26 +6437,40 @@ impl SyncCoordinator {
                 return None;
             }
         };
-        let local_exists = dst.exists();
-        let same_content = if local_exists {
-            if !node.md5_checksum.is_empty() {
-                compute_file_md5(&dst)
-                    .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
-                    .unwrap_or(false)
+        let dst_probe = dst.clone();
+        let node_md5 = node.md5_checksum.clone();
+        let node_size = node.size;
+        let (local_exists, same_content, local_mtime) = match tokio::task::spawn_blocking(move || {
+            let local_exists = dst_probe.exists();
+            let same_content = if local_exists {
+                if !node_md5.is_empty() {
+                    compute_file_md5(&dst_probe)
+                        .map(|m| m.eq_ignore_ascii_case(&node_md5))
+                        .unwrap_or(false)
+                } else {
+                    dst_probe.metadata().map(|m| m.len() as i64).unwrap_or(-1) == node_size
+                }
             } else {
-                dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == node.size
-            }
-        } else {
-            false
-        };
+                false
+            };
 
-        let local_mtime = dst
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            let local_mtime = dst_probe
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            (local_exists, same_content, local_mtime)
+        })
+        .await
+        {
+            Ok(probe) => probe,
+            Err(e) => {
+                stats.errors.push(format!("{}: 元数据探测任务异常: {}", rel_path, e));
+                return None;
+            }
+        };
         let ext = file_ext_lower(&node.name);
         let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
 
@@ -6477,7 +6516,7 @@ impl SyncCoordinator {
                     stats.meta_uploaded += 1;
                     return None;
                 }
-                if let Ok(bytes) = std::fs::read(&dst) {
+                if let Ok(bytes) = tokio::fs::read(&dst).await {
                     match self
                         .gdrive
                         .upload_metadata_file(
@@ -6562,15 +6601,17 @@ impl SyncCoordinator {
 
         for fp in &batch.delete_folder_paths {
             let p = PathBuf::from(fp);
-            if p.exists() && !strm_root.as_os_str().is_empty() {
-                let r = smart_delete_local_folder_subtree(
-                    &strm_root,
-                    &p,
-                    &meta_exts,
+            if tokio::fs::try_exists(&p).await.unwrap_or(false) && !strm_root.as_os_str().is_empty()
+            {
+                let r = smart_delete_local_folder_subtree_async(
+                    strm_root.clone(),
+                    p,
+                    meta_exts.clone(),
                     protect_subs,
                     true,
                     false,
-                )?;
+                )
+                .await?;
                 stats.strm_deleted += r.deleted_strm_count;
                 stats.meta_deleted_or_gc += r.deleted_meta_count;
                 if r.used_direct_fastpath {
@@ -6581,8 +6622,8 @@ impl SyncCoordinator {
         let mut deleted_strms: Vec<PathBuf> = Vec::new();
         for sp_s in &batch.delete_strm_paths {
             let sp = PathBuf::from(sp_s);
-            if sp.exists() {
-                std::fs::remove_file(&sp).map_err(|e| {
+            if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
+                tokio::fs::remove_file(&sp).await.map_err(|e| {
                     anyhow!(
                         "删除挂起批准批次 '{}' 的 STRM 文件失败 ({}): {}",
                         batch_id,
@@ -6595,8 +6636,14 @@ impl SyncCoordinator {
             }
         }
         if !strm_root.as_os_str().is_empty() && !deleted_strms.is_empty() {
-            if let Ok(gc) =
-                gc_after_strms_deleted_batch(&strm_root, &deleted_strms, protect_subs, true, false)
+            if let Ok(gc) = gc_after_strms_deleted_batch_async(
+                strm_root.clone(),
+                deleted_strms,
+                protect_subs,
+                true,
+                false,
+            )
+            .await
             {
                 stats.meta_deleted_or_gc += gc.len();
             }

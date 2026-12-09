@@ -4868,8 +4868,14 @@ async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
 ) -> ApiResult<serde_json::Value> {
-    let canonical_path = resolve_confined_sqlite_import_path(&req.sqlite_path, &st.import_root)
-        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    let sqlite_path = req.sqlite_path.clone();
+    let import_root = st.import_root.clone();
+    let canonical_path = tokio::task::spawn_blocking(move || {
+        resolve_confined_sqlite_import_path(&sqlite_path, &import_root)
+    })
+    .await
+    .map_err(|e| internal_err(anyhow::anyhow!("校验 SQLite 导入路径任务异常: {}", e)))?
+    .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
 
     let account_id = req.account_id.clone();
     let (prepared, total_imported) = tokio::task::spawn_blocking(
@@ -5374,18 +5380,37 @@ async fn handle_emby_inbound_webhook(
                 .unwrap_or(false);
             if is_strm_candidate {
                 let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
-                let allowed_roots = collect_canonical_strm_roots(&cfg, &tasks);
-                if let Some((matched_root, canonical_strm)) =
-                    resolve_confined_strm_path(&pb, &allowed_roots)
-                {
-                    if std::fs::remove_file(&canonical_strm).is_ok() {
-                        let _ = gc_after_strm_deleted(
-                            &matched_root,
-                            &canonical_strm,
-                            false,
-                            false,
-                            false,
-                        );
+                let cfg_c = cfg.clone();
+                let pb_c = pb.clone();
+                enum EmbyDeleteOutcome {
+                    Removed(PathBuf),
+                    RemoveFailed,
+                    Rejected,
+                }
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let allowed_roots = collect_canonical_strm_roots(&cfg_c, &tasks);
+                    if let Some((matched_root, canonical_strm)) =
+                        resolve_confined_strm_path(&pb_c, &allowed_roots)
+                    {
+                        if std::fs::remove_file(&canonical_strm).is_ok() {
+                            let _ = gc_after_strm_deleted(
+                                &matched_root,
+                                &canonical_strm,
+                                false,
+                                false,
+                                false,
+                            );
+                            EmbyDeleteOutcome::Removed(canonical_strm)
+                        } else {
+                            EmbyDeleteOutcome::RemoveFailed
+                        }
+                    } else {
+                        EmbyDeleteOutcome::Rejected
+                    }
+                })
+                .await;
+                match outcome {
+                    Ok(EmbyDeleteOutcome::Removed(canonical_strm)) => {
                         st.coord.emit_log(
                             "INFO",
                             "EmbyDeleteSync",
@@ -5395,12 +5420,14 @@ async fn handle_emby_inbound_webhook(
                             ),
                         );
                     }
-                } else {
-                    st.coord.emit_log(
-                        "WARN",
-                        "EmbyDeleteSync",
-                        format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
-                    );
+                    Ok(EmbyDeleteOutcome::Rejected) => {
+                        st.coord.emit_log(
+                            "WARN",
+                            "EmbyDeleteSync",
+                            format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
+                        );
+                    }
+                    Ok(EmbyDeleteOutcome::RemoveFailed) | Err(_) => {}
                 }
             }
         }
