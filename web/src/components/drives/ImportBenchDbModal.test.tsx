@@ -1,0 +1,120 @@
+import { useState } from 'react';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import { installFetchRouter, jsonResponse, makeAccount } from '../../test/fixtures';
+import { ImportBenchDbModal } from './ImportBenchDbModal';
+import type { DriveTreeController } from './useDriveTree';
+
+function Harness({
+  initialOpen = true,
+  onRefreshAll = vi.fn().mockResolvedValue(undefined),
+  notify = vi.fn(),
+}: {
+  initialOpen?: boolean;
+  onRefreshAll?: DriveTreeController['onRefreshAll'];
+  notify?: DriveTreeController['notify'];
+}) {
+  const [showImportModal, setShowImportModal] = useState(initialOpen);
+  const [importForm, setImportForm] = useState({
+    sqlite_path: '/tmp/bench.db',
+    account_id: 'acc-1',
+  });
+
+  const ctrl = {
+    accounts: [
+      makeAccount({ id: 'acc-1', name: 'Primary OAuth' }),
+      makeAccount({ id: 'acc-2', name: 'Backup OAuth' }),
+    ],
+    onRefreshAll,
+    notify,
+    showImportModal,
+    setShowImportModal,
+    importForm,
+    setImportForm,
+  } as unknown as DriveTreeController;
+
+  return <ImportBenchDbModal ctrl={ctrl} />;
+}
+
+describe('ImportBenchDbModal', () => {
+  it('renders nothing when showImportModal is false', () => {
+    const { container } = render(<Harness initialOpen={false} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('edits form fields, imports SQLite snapshot, notifies success, and refreshes', async () => {
+    const user = userEvent.setup();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+
+    const calls = installFetchRouter({
+      'POST /api/drives/import-bench-db': () => ({
+        drives_imported: 2,
+        nodes_imported: 1500,
+      }),
+    });
+
+    render(<Harness onRefreshAll={onRefreshAll} notify={notify} />);
+
+    const dialog = screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' });
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    const pathInput = screen.getByLabelText(/SQLite 路径/);
+    await user.clear(pathInput);
+    await user.type(pathInput, '/data/snapshot.sqlite');
+
+    const accountSelect = screen.getByLabelText(/绑定账号/);
+    await user.selectOptions(accountSelect, 'acc-2');
+
+    await user.click(screen.getByRole('button', { name: '开始导入' }));
+
+    await waitFor(() => {
+      expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/drives/import-bench-db',
+      body: {
+        sqlite_path: '/data/snapshot.sqlite',
+        account_id: 'acc-2',
+      },
+    });
+    expect(notify).toHaveBeenCalledWith('success', '导入 2 个盘，1500 节点');
+    expect(
+      screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('notifies error and keeps modal open when import fails, and closes on close button', async () => {
+    const user = userEvent.setup();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+
+    installFetchRouter({
+      'POST /api/drives/import-bench-db': () => jsonResponse({ error: 'SQLite 文件不存在' }, 400),
+    });
+
+    render(<Harness onRefreshAll={onRefreshAll} notify={notify} />);
+
+    await user.click(screen.getByRole('button', { name: '开始导入' }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', 'SQLite 文件不存在');
+    });
+    expect(onRefreshAll).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })
+      ).not.toBeInTheDocument();
+    });
+  });
+});
