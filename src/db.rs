@@ -905,10 +905,27 @@ impl Database {
         .map_err(Into::into)
     }
 
-    /// Maps literal half-width `/` inside a single Google Drive folder/file name to full-width `／`
-    /// (U+FF0F), matching Rclone's standard filesystem encoding so Linux/Rclone paths and tree paths align 1:1.
+    /// Sanitizes a single Google Drive folder/file name segment for safe local filesystem paths:
+    /// - Maps literal half-width `/` to full-width `／` (U+FF0F), matching Rclone's standard encoding
+    /// - Maps literal `\` to full-width `＼` (U+FF3C) to neutralize backslash path separators
+    /// - Strips NUL bytes and control characters
+    /// - Neutralizes reserved/empty segments (`.`, `..`, empty) so no segment can traverse parents
     pub fn sanitize_drive_segment(name: &str) -> String {
-        name.replace('/', "\u{FF0F}")
+        let mut out = String::with_capacity(name.len());
+        for ch in name.chars() {
+            match ch {
+                '/' => out.push('\u{FF0F}'),
+                '\\' => out.push('\u{FF3C}'),
+                c if c == '\0' || c.is_control() => {}
+                c => out.push(c),
+            }
+        }
+        match out.as_str() {
+            "" => "_".to_string(),
+            "." => "\u{FF0E}".to_string(),
+            ".." => "\u{FF0E}\u{FF0E}".to_string(),
+            _ => out,
+        }
     }
 
     pub fn resolve_node_path(&self, id: &str) -> Result<Option<String>> {
@@ -1285,26 +1302,24 @@ impl Database {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
-                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path) AS (
+                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
                 SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed,
-                       REPLACE(g.name, '/', '／')
+                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
                 FROM gd_nodes g
                 WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
                 UNION ALL
                 SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
-                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed,
-                       s.rel_path || '/' || REPLACE(c.name, '/', '／')
+                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
                 FROM gd_nodes c
                 JOIN sub s ON c.parent_id = s.id
                 WHERE c.trashed = 0
             )
             SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed, rel_path
+                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
             FROM sub",
         )?;
         let rows = stmt.query_map(params![drive_id, root_folder_id], |r| {
-            let node = CloudNode {
+            Ok(CloudNode {
                 id: r.get(0)?,
                 drive_id: r.get(1)?,
                 parent_id: r.get(2)?,
@@ -1317,13 +1332,34 @@ impl Database {
                 shortcut_target_id: r.get(9)?,
                 shortcut_target_mime: r.get(10)?,
                 trashed: r.get::<_, i64>(11)? != 0,
-            };
-            let rel: String = r.get(12)?;
-            Ok((node, rel))
+            })
         })?;
-        let mut out = Vec::new();
+        let mut by_parent: std::collections::HashMap<String, Vec<CloudNode>> =
+            std::collections::HashMap::new();
         for r in rows {
-            out.push(r?);
+            let node = r?;
+            by_parent.entry(node.parent_id.clone()).or_default().push(node);
+        }
+        let mut out = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut visited_dirs: HashSet<String> = HashSet::new();
+        visited_dirs.insert(root_folder_id.to_string());
+        queue.push_back((root_folder_id.to_string(), String::new()));
+        while let Some((dir_id, prefix)) = queue.pop_front() {
+            if let Some(children) = by_parent.remove(&dir_id) {
+                for child in children {
+                    let seg = Self::sanitize_drive_segment(&child.name);
+                    let rel = if prefix.is_empty() {
+                        seg
+                    } else {
+                        format!("{}/{}", prefix, seg)
+                    };
+                    if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                        queue.push_back((child.id.clone(), rel.clone()));
+                    }
+                    out.push((child, rel));
+                }
+            }
         }
         Ok(out)
     }
@@ -2291,6 +2327,129 @@ mod tests {
             .run_blocking(|_db| Err(anyhow::anyhow!("boom")))
             .await;
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_sanitize_drive_segment_neutralizes_separators_traversal_and_controls() {
+        // Rclone `/` compatibility preserved
+        assert_eq!(
+            Database::sanitize_drive_segment("A/B.mkv"),
+            "A\u{FF0F}B.mkv"
+        );
+        // Backslash neutralized
+        assert_eq!(
+            Database::sanitize_drive_segment(r"..\canary.mkv"),
+            "..\u{FF3C}canary.mkv"
+        );
+        assert_eq!(
+            Database::sanitize_drive_segment("../canary.mkv"),
+            "..\u{FF0F}canary.mkv"
+        );
+        // Reserved traversal segments neutralized
+        assert_eq!(Database::sanitize_drive_segment(".."), "\u{FF0E}\u{FF0E}");
+        assert_eq!(Database::sanitize_drive_segment("."), "\u{FF0E}");
+        // NUL and control characters stripped
+        assert_eq!(
+            Database::sanitize_drive_segment("ep\0\n\r\t01.mkv"),
+            "ep01.mkv"
+        );
+        assert_eq!(Database::sanitize_drive_segment("\0\n"), "_");
+        assert_eq!(Database::sanitize_drive_segment(""), "_");
+    }
+
+    #[test]
+    fn test_list_subtree_files_with_rel_path_sanitizes_traversal_segments() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("subtree_sanitize.db")).unwrap();
+        let drive = sample_drive("drv_sec", "SecDrive");
+        db.upsert_drive(&drive).unwrap();
+
+        let nodes = vec![
+            CloudNode {
+                id: "node-bs".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "drv_sec".into(),
+                name: r"..\canary_escape_bs.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir-dd".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "drv_sec".into(),
+                name: "..".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "node-dd".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "dir-dd".into(),
+                name: "canary_escape_dd.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir-dot".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "drv_sec".into(),
+                name: ".".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "node-dot".into(),
+                drive_id: "drv_sec".into(),
+                parent_id: "dir-dot".into(),
+                name: "dot_child.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024,
+                md5_checksum: String::new(),
+                modified_time: 1,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ];
+        db.replace_drive_tree(&drive, &nodes).unwrap();
+
+        let sub = db
+            .list_subtree_files_with_rel_path("drv_sec", "drv_sec")
+            .unwrap();
+        let find_rel = |id: &str| {
+            sub.iter()
+                .find(|(n, _)| n.id == id)
+                .map(|(_, rel)| rel.clone())
+                .unwrap()
+        };
+        assert_eq!(find_rel("node-bs"), "..\u{FF3C}canary_escape_bs.mkv");
+        assert_eq!(find_rel("node-dd"), "\u{FF0E}\u{FF0E}/canary_escape_dd.mkv");
+        assert_eq!(find_rel("node-dot"), "\u{FF0E}/dot_child.mkv");
     }
 
     #[test]
