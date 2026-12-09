@@ -4617,11 +4617,7 @@ impl SyncCoordinator {
                             if strm_exts.contains(&ext) {
                                 match target_strm_file_path(&m_strm_root, &o_rel) {
                                     Ok(sp) => {
-                                        let sp_check = sp.clone();
-                                        let exists = tokio::task::spawn_blocking(move || sp_check.exists())
-                                            .await
-                                            .map_err(|e| anyhow!("检查待删 STRM 状态任务异常: {}", e))?;
-                                        if exists {
+                                        if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
                                             pending_strm_deletes.push((
                                                 sp,
                                                 o_rel,
@@ -4652,28 +4648,21 @@ impl SyncCoordinator {
                                         continue;
                                     }
                                 };
-                                let meta_check = local_meta.clone();
-                                let meta_exists =
-                                    tokio::task::spawn_blocking(move || meta_check.exists())
-                                        .await
-                                        .map_err(|e| anyhow!("检查待删元数据状态任务异常: {}", e))?;
+                                let local_meta_exists =
+                                    tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task,
                                     false,
-                                    meta_exists,
+                                    local_meta_exists,
                                     false,
                                     0,
                                     0,
                                     true,
                                     false,
                                 );
-                                if dec == AliveMetaDecision::DeleteLocal && meta_exists {
+                                if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
                                     if !dry_run {
-                                        let meta_to_rm = local_meta.clone();
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            std::fs::remove_file(&meta_to_rm)
-                                        })
-                                        .await;
+                                        let _ = tokio::fs::remove_file(&local_meta).await;
                                     }
                                     stats.meta_deleted_or_gc += 1;
                                     stats.sample_actions.push(format!("[-元数据] {}", o_rel));
@@ -4946,9 +4935,7 @@ impl SyncCoordinator {
                                         && node.md5_checksum == ch.old_md5
                                         && node.size == ch.old_size;
                                     let local_exists = if cloud_unchanged {
-                                        tokio::task::spawn_blocking(move || local_meta.exists())
-                                            .await
-                                            .map_err(|e| anyhow!("检查本地元数据状态任务异常: {}", e))?
+                                        tokio::fs::try_exists(&local_meta).await.unwrap_or(false)
                                     } else {
                                         false
                                     };
@@ -5173,14 +5160,14 @@ impl SyncCoordinator {
                     }
                 };
                 let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
-                let strm_path_bg = strm_path.clone();
-                let force_overwrite = scoped_task.force_overwrite_strm;
-                let write_outcome = tokio::task::spawn_blocking(move || {
-                    write_strm_if_changed(&strm_path_bg, &link, force_overwrite, dry_run)
-                })
-                .await
-                .map_err(|e| anyhow!("写入 STRM 文件任务异常: {}", e))??;
-                match write_outcome {
+                match write_strm_if_changed_async(
+                    strm_path.clone(),
+                    link,
+                    scoped_task.force_overwrite_strm,
+                    dry_run,
+                )
+                .await?
+                {
                     StrmWriteOutcome::Created => {
                         stats.strm_created += 1;
                         if stats.sample_actions.len() < 40 {
@@ -5842,10 +5829,7 @@ impl SyncCoordinator {
             None
         };
         if !dry_run {
-            let base_to_create = base_strm_root.clone();
-            tokio::task::spawn_blocking(move || std::fs::create_dir_all(&base_to_create))
-                .await
-                .map_err(|e| anyhow!("创建输出根目录任务异常: {}", e))??;
+            tokio::fs::create_dir_all(&base_strm_root).await?;
         }
 
         let strm_exts = parse_ext_set(&task.strm_exts);
@@ -7422,10 +7406,7 @@ impl SyncCoordinator {
                     stats.meta_uploaded += 1;
                     return None;
                 }
-                let dst_read = dst.clone();
-                if let Ok(Ok(bytes)) =
-                    tokio::task::spawn_blocking(move || std::fs::read(&dst_read)).await
-                {
+                if let Ok(bytes) = tokio::fs::read(&dst).await {
                     match self
                         .gdrive
                         .upload_metadata_file(
