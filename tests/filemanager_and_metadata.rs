@@ -6,16 +6,15 @@ use strmflow::db::Database;
 use strmflow::engine::SyncCoordinator;
 use strmflow::filemanager::{
     canonicalize_clean, classify_media_kind, collect_allowed_local_roots,
-    compute_batch_rename_preview, delete_items, execute_batch_rename, init_local_root,
-    is_access_denied_error, is_protected_system_path, is_protected_system_path_lexical,
-    list_directory, list_storage_media, open_raw_stream, preview_batch_rename, preview_file,
-    rename_item, resolve_allowed_existing_path, resolve_allowed_target_path, save_file_content,
-    search_files, strip_trailing_separators, strip_windows_verbatim_prefix_str,
-    validate_configured_local_root, validate_log_dir, validate_mount_sign_file_lexical,
-    validate_mount_sign_file_with_policy, validate_single_name, FmBatchRenameExecuteReq,
-    FmBatchRenameItemInput, FmBatchRenamePreviewReq, FmBatchRenamePreviewRow, FmBatchRenameRule,
-    FmDeleteReq, FmListQuery, FmPreviewQuery, FmRenameReq, FmSaveContentReq, FmSearchQuery,
-    MountSignFilePolicy, ACCESS_DENIED_PREFIX,
+    compute_batch_rename_preview, execute_batch_rename, init_local_root, is_access_denied_error,
+    is_protected_system_path, is_protected_system_path_lexical, list_directory, list_storage_media,
+    open_raw_stream, preview_batch_rename, preview_file, rename_item,
+    resolve_allowed_existing_path, resolve_allowed_target_path, save_file_content, search_files,
+    strip_trailing_separators, strip_windows_verbatim_prefix_str, validate_configured_local_root,
+    validate_log_dir, validate_mount_sign_file_lexical, validate_mount_sign_file_with_policy,
+    validate_single_name, FmBatchRenameExecuteReq, FmBatchRenameItemInput, FmBatchRenamePreviewReq,
+    FmBatchRenamePreviewRow, FmBatchRenameRule, FmListQuery, FmPreviewQuery, FmRenameReq,
+    FmSaveContentReq, FmSearchQuery, MountSignFilePolicy,
 };
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
@@ -42,12 +41,13 @@ use strmflow::strm::{
 use tempfile::TempDir;
 
 struct LocalFmEnv {
-    // Declare TempDir before SyncCoordinator so SQLite handles drop before temp dir cleanup on Windows.
-    _tmp: TempDir,
     data_dir: PathBuf,
     allowed_root: PathBuf,
     outside_dir: PathBuf,
     coord: SyncCoordinator,
+    // Declare TempDir last (struct fields drop in declaration order) so SyncCoordinator closes
+    // SQLite WAL/SHM handles before temp dir cleanup on Windows.
+    _tmp: TempDir,
 }
 
 impl LocalFmEnv {
@@ -77,11 +77,11 @@ impl LocalFmEnv {
         }
 
         Self {
-            _tmp: tmp,
             data_dir,
             allowed_root,
             outside_dir,
             coord,
+            _tmp: tmp,
         }
     }
 }
@@ -423,7 +423,9 @@ async fn path_traversal_and_symlink_escape_rejected_across_resolvers_and_path_ut
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        use strmflow::filemanager::is_direct_symlink;
+        use strmflow::filemanager::{
+            delete_items, is_direct_symlink, FmDeleteReq, ACCESS_DENIED_PREFIX,
+        };
 
         let link_to_secret = env.allowed_root.join("escape_file.txt");
         symlink(&outside_secret, &link_to_secret).unwrap();
@@ -1030,7 +1032,7 @@ fn classify_media_kind_covers_all_categories_and_case_insensitivity() {
 
 #[test]
 fn batch_rename_preview_rules_and_conflict_edge_cases() {
-    let items = vec![
+    let items = [
         FmBatchRenameItemInput {
             id: "1".into(),
             name: "Frieren.S01E01.1080p.mkv".into(),
@@ -1088,7 +1090,7 @@ fn batch_rename_preview_rules_and_conflict_edge_cases() {
     assert!(compute_batch_rename_preview(&items[..1], &rep_rule, &siblings).is_err());
 
     // 3. Affix mode with Unicode characters & over-trim clamping
-    let unicode_item = vec![FmBatchRenameItemInput {
+    let unicode_item = [FmBatchRenameItemInput {
         id: "u1".into(),
         name: "一二三四五.mkv".into(),
         is_dir: false,
@@ -1130,7 +1132,7 @@ fn batch_rename_preview_rules_and_conflict_edge_cases() {
     assert!(bad_rows[0].conflict.is_some());
 
     // 6. Cyclic swap inside batch is allowed (existing sibling is part of batch)
-    let swap_items = vec![
+    let swap_items = [
         FmBatchRenameItemInput {
             id: "s1".into(),
             name: "E01.mkv".into(),
@@ -1632,7 +1634,7 @@ async fn metadata_orphan_gc_and_smart_folder_delete_policies() {
     let sample = root.join("hash_me.nfo");
     std::fs::write(&sample, b"<movie>strmflow</movie>").unwrap();
     let sync_hash = compute_file_md5(&sample).unwrap();
-    let async_hash = compute_file_md5_async(sample.clone()).await.unwrap();
+    let async_hash = compute_file_md5_async(sample).await.unwrap();
     assert_eq!(sync_hash, async_hash);
 
     // Multi-version episode GC with dry_run, subtitle protection, and auxiliary trailers/ dir
