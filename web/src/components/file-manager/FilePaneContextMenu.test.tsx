@@ -5,7 +5,8 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeFmEntry } from '../../test/fixtures';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
-import { FilePaneContextMenu, type FilePaneContextMenuProps } from './FilePaneContextMenu';
+import type { FilePaneController } from './hooks/useFilePaneState';
+import { FilePaneContextMenu } from './FilePaneContextMenu';
 
 const fileEntry = makeFmEntry({
   id: 'file-1',
@@ -31,47 +32,48 @@ const peerLocation: PaneLocation = {
   readOnly: false,
 };
 
-function createProps(overrides: Partial<FilePaneContextMenuProps> = {}): FilePaneContextMenuProps {
+function createController(overrides: Partial<FilePaneController> = {}): FilePaneController {
   return {
     ctxMenu: { x: 120, y: 160, kind: 'item', targetEntry: fileEntry },
-    menuRef: createRef<HTMLDivElement>(),
+    ctxMenuRef: createRef<HTMLDivElement>(),
     selectedItems: [fileEntry],
-    selectedCount: 1,
-    displayedCount: 5,
+    selectedIds: new Set([fileEntry.id]),
+    displayedEntries: [fileEntry, folderEntry, fileEntry, folderEntry, fileEntry],
     readOnly: false,
     isGdrive: false,
     canTransferToPeer: true,
     peerLocation,
-    onClose: vi.fn(),
-    onOpenEntry: vi.fn(),
-    onOpenSyncModal: vi.fn(),
-    onOpenTransferPicker: vi.fn(),
-    onTransferToPeer: vi.fn(),
-    onStartRename: vi.fn(),
-    onOpenBatchRename: vi.fn(),
-    onNotifyRefresh: vi.fn(),
-    onCopyPath: vi.fn(),
-    onDelete: vi.fn(),
-    onRefresh: vi.fn(),
-    onOpenMkdir: vi.fn(),
-    onToggleSelectAll: vi.fn(),
-    onOpenCompareStrm: vi.fn(),
-    onOpenLocalOrganize: vi.fn(),
+    closeContextMenu: vi.fn(),
+    handleOpenEntry: vi.fn(),
+    setShowSyncModal: vi.fn(),
+    setTransferAction: vi.fn(),
+    handleTransferSelectedTo: vi.fn().mockResolvedValue(undefined),
+    handleStartRename: vi.fn(),
+    setShowBatchRename: vi.fn(),
+    handleNotifyRefresh: vi.fn().mockResolvedValue(undefined),
+    handleCopyPath: vi.fn().mockResolvedValue(undefined),
+    handleDelete: vi.fn().mockResolvedValue(undefined),
+    refreshCurrent: vi.fn().mockResolvedValue(undefined),
+    setMkdirName: vi.fn(),
+    setShowMkdir: vi.fn(),
+    toggleSelectAll: vi.fn(),
+    setShowCompareStrm: vi.fn(),
+    setShowLocalOrganize: vi.fn(),
     ...overrides,
-  };
+  } as unknown as FilePaneController;
 }
 
 describe('FilePaneContextMenu', () => {
   it('renders nothing when ctxMenu has never been opened', () => {
-    render(<FilePaneContextMenu {...createProps({ ctxMenu: null })} />);
+    render(<FilePaneContextMenu ctrl={createController({ ctxMenu: null })} />);
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 
   it('renders item menu with ARIA role="menu"/menuitem semantics, roving arrow/Home/End/Escape/Tab navigation, and zero axe violations', async () => {
     const user = userEvent.setup();
-    const props = createProps();
+    const ctrl = createController();
 
-    render(<FilePaneContextMenu {...props} />);
+    render(<FilePaneContextMenu ctrl={ctrl} />);
 
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     const items = within(menu).getAllByRole('menuitem');
@@ -109,25 +111,26 @@ describe('FilePaneContextMenu', () => {
 
     // Escape closes menu with restoreFocus=true
     await user.keyboard('{Escape}');
-    expect(props.onClose).toHaveBeenCalledWith(true);
+    expect(ctrl.closeContextMenu).toHaveBeenCalledWith(true);
 
     // Tab closes menu with restoreFocus=false
     await user.keyboard('{Tab}');
-    expect(props.onClose).toHaveBeenCalledWith(false);
+    expect(ctrl.closeContextMenu).toHaveBeenCalledWith(false);
   });
 
   it('triggers item menu callbacks for folder, multi-select, GDrive, and read-only states', async () => {
     const user = userEvent.setup();
 
     // Folder + GDrive + writable
-    const gdProps = createProps({
+    const gdCtrl = createController({
       ctxMenu: { x: 80, y: 100, kind: 'item', targetEntry: folderEntry },
       selectedItems: [folderEntry],
+      selectedIds: new Set([folderEntry.id]),
       isGdrive: true,
       readOnly: false,
       canTransferToPeer: true,
     });
-    const { rerender } = render(<FilePaneContextMenu {...gdProps} />);
+    const { rerender } = render(<FilePaneContextMenu ctrl={gdCtrl} />);
 
     let menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /打开文件夹/ })).toBeInTheDocument();
@@ -136,36 +139,41 @@ describe('FilePaneContextMenu', () => {
     expect(within(menu).getByRole('menuitem', { name: /移入回收站/ })).toBeInTheDocument();
 
     await user.click(within(menu).getByRole('menuitem', { name: /同步到本地/ }));
-    expect(gdProps.onClose).toHaveBeenCalledWith(false);
-    expect(gdProps.onOpenSyncModal).toHaveBeenCalledTimes(1);
+    expect(gdCtrl.closeContextMenu).toHaveBeenCalledWith(false);
+    expect(gdCtrl.setShowSyncModal).toHaveBeenCalledWith(true);
 
     // Multi-select hides single-item open/rename and shows batch header
-    const multiProps = createProps({
+    const multiCtrl = createController({
       ctxMenu: { x: 80, y: 100, kind: 'item', targetEntry: fileEntry },
       selectedItems: [fileEntry, folderEntry],
-      selectedCount: 2,
+      selectedIds: new Set([fileEntry.id, folderEntry.id]),
       isGdrive: false,
       readOnly: false,
     });
-    rerender(<FilePaneContextMenu {...multiProps} />);
+    rerender(<FilePaneContextMenu ctrl={multiCtrl} />);
     menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByText('已选 2 项批量操作')).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /预览 \/ 编辑/ })).not.toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /^重命名/ })).not.toBeInTheDocument();
 
     await user.click(within(menu).getByRole('menuitem', { name: /复制到对侧栏/ }));
-    expect(multiProps.onClose).toHaveBeenCalledWith(true);
-    expect(multiProps.onTransferToPeer).toHaveBeenCalledWith('copy', peerLocation);
+    expect(multiCtrl.closeContextMenu).toHaveBeenCalledWith(true);
+    expect(multiCtrl.handleTransferSelectedTo).toHaveBeenCalledWith('copy', {
+      medium: peerLocation.medium,
+      drive_id: peerLocation.driveId,
+      path: peerLocation.path,
+      folder_id: peerLocation.folderId,
+    });
 
     await user.click(within(menu).getByRole('menuitem', { name: /删除/ }));
-    expect(multiProps.onDelete).toHaveBeenCalledWith([fileEntry, folderEntry]);
+    expect(multiCtrl.handleDelete).toHaveBeenCalledWith([fileEntry, folderEntry]);
 
     // Read-only hides move, rename, batch rename, and delete
-    const roProps = createProps({
+    const roCtrl = createController({
       readOnly: true,
       canTransferToPeer: true,
     });
-    rerender(<FilePaneContextMenu {...roProps} />);
+    rerender(<FilePaneContextMenu ctrl={roCtrl} />);
     menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /复制到\.\.\./ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /移动到\.\.\./ })).not.toBeInTheDocument();
@@ -180,14 +188,13 @@ describe('FilePaneContextMenu', () => {
     const user = userEvent.setup();
     const blankCtx: ContextMenuState = { x: 40, y: 60, kind: 'blank' };
 
-    const localProps = createProps({
+    const localCtrl = createController({
       ctxMenu: blankCtx,
       isGdrive: false,
       readOnly: false,
-      selectedCount: 5,
-      displayedCount: 5,
+      selectedIds: new Set(['1', '2', '3', '4', '5']),
     });
-    const { rerender } = render(<FilePaneContextMenu {...localProps} />);
+    const { rerender } = render(<FilePaneContextMenu ctrl={localCtrl} />);
 
     let menu = await screen.findByRole('menu', { name: '目录操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /取消全选/ })).toBeInTheDocument();
@@ -200,28 +207,28 @@ describe('FilePaneContextMenu', () => {
     expect(axeResults.violations).toEqual([]);
 
     await user.click(within(menu).getByRole('menuitem', { name: /新建文件夹/ }));
-    expect(localProps.onOpenMkdir).toHaveBeenCalledTimes(1);
+    expect(localCtrl.setMkdirName).toHaveBeenCalledWith('');
+    expect(localCtrl.setShowMkdir).toHaveBeenCalledWith(true);
 
     await user.click(within(menu).getByRole('menuitem', { name: /本地目录整理/ }));
-    expect(localProps.onOpenLocalOrganize).toHaveBeenCalledTimes(1);
+    expect(localCtrl.setShowLocalOrganize).toHaveBeenCalledWith(true);
 
     // GDrive blank menu (partial selection, read-only)
-    const gdBlankProps = createProps({
+    const gdBlankCtrl = createController({
       ctxMenu: blankCtx,
       isGdrive: true,
       readOnly: true,
-      selectedCount: 0,
-      displayedCount: 5,
+      selectedIds: new Set(),
     });
-    rerender(<FilePaneContextMenu {...gdBlankProps} />);
+    rerender(<FilePaneContextMenu ctrl={gdBlankCtrl} />);
     menu = await screen.findByRole('menu', { name: '目录操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /全选当前列表/ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /新建文件夹/ })).not.toBeInTheDocument();
 
     await user.click(within(menu).getByRole('menuitem', { name: /实时刷新 \(API\)/ }));
-    expect(gdBlankProps.onRefresh).toHaveBeenCalledWith(true);
+    expect(gdBlankCtrl.refreshCurrent).toHaveBeenCalledWith(true);
 
     await user.click(within(menu).getByRole('menuitem', { name: /对照本地 STRM/ }));
-    expect(gdBlankProps.onOpenCompareStrm).toHaveBeenCalledTimes(1);
+    expect(gdBlankCtrl.setShowCompareStrm).toHaveBeenCalledWith(true);
   });
 });

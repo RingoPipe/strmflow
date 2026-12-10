@@ -59,6 +59,15 @@ impl Drop for AccountCallGuard {
     }
 }
 
+/// Borrowed scheduling context shared across pooled Google Drive operations.
+#[derive(Clone, Copy)]
+pub struct PoolCallCtx<'a> {
+    pub candidates: &'a [GoogleAccount],
+    pub pool_key: &'a str,
+    pub strategy: PoolScheduleStrategy,
+    pub cooldown_base_secs: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolErrorKind {
     RateLimited,
@@ -81,7 +90,6 @@ pub(super) struct PooledCallOptions<'a> {
     pub empty_pool_msg: &'a str,
     pub download_quota_file_id: Option<&'a str>,
 }
-
 
 impl GoogleDriveHub {
     pub fn classify_error(err_msg: &str) -> PoolErrorKind {
@@ -432,20 +440,17 @@ impl GoogleDriveHub {
 
     pub async fn list_live_folder_children_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         is_team_drive: bool,
         folder_id: &str,
     ) -> Result<Vec<CloudNode>> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 4,
                 require_writable: false,
@@ -463,20 +468,17 @@ impl GoogleDriveHub {
 
     pub async fn has_any_live_child_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         is_team_drive: bool,
         folder_id: &str,
     ) -> Result<bool> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 4,
                 require_writable: false,
@@ -521,20 +523,17 @@ impl GoogleDriveHub {
 
     pub async fn rename_file_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         file_id: &str,
         new_name: &str,
     ) -> Result<()> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
@@ -549,21 +548,18 @@ impl GoogleDriveHub {
 
     pub async fn move_file_parent_pooled(
         &self,
-        candidates: &[GoogleAccount],
-        pool_key: &str,
-        strategy: PoolScheduleStrategy,
-        cooldown_base_secs: u64,
+        ctx: PoolCallCtx<'_>,
         drive_id: &str,
         file_id: &str,
         old_parent_id: &str,
         new_parent_id: &str,
     ) -> Result<()> {
         self.execute_pooled(
-            candidates,
+            ctx.candidates,
             PooledCallOptions {
-                pool_key,
-                strategy,
-                cooldown_base_secs,
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
@@ -606,8 +602,15 @@ impl GoogleDriveHub {
                 download_quota_file_id: None,
             },
             |acc| async move {
-                self.upload_metadata_file(&acc, drive_id, parent_id, existing_file_id, file_name, bytes)
-                    .await
+                self.upload_metadata_file(
+                    &acc,
+                    drive_id,
+                    parent_id,
+                    existing_file_id,
+                    file_name,
+                    bytes,
+                )
+                .await
             },
         )
         .await
@@ -678,9 +681,7 @@ impl GoogleDriveHub {
                 empty_pool_msg: "无可用可写账号执行目录创建操作",
                 download_quota_file_id: None,
             },
-            |acc| async move {
-                self.create_folder(&acc, drive_id, parent_id, name).await
-            },
+            |acc| async move { self.create_folder(&acc, drive_id, parent_id, name).await },
         )
         .await
     }

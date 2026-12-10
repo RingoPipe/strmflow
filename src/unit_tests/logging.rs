@@ -139,9 +139,11 @@ fn test_parse_log_file_date_and_cleanup_handle_multibyte_utf8_filenames() {
 
 #[test]
 fn test_should_run_log_retention_cleanup_matches_and_dedups_minute() {
-    let mut cfg = LoggingConfig::default();
-    cfg.cleanup_enabled = true;
-    cfg.cleanup_cron = "30 3 * * *".to_string();
+    let mut cfg = LoggingConfig {
+        cleanup_enabled: true,
+        cleanup_cron: "30 3 * * *".to_string(),
+        ..Default::default()
+    };
 
     let dt_match = Local.with_ymd_and_hms(2026, 3, 20, 3, 30, 10).unwrap();
     let dt_same_min = Local.with_ymd_and_hms(2026, 3, 20, 3, 30, 45).unwrap();

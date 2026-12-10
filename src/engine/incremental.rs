@@ -715,7 +715,7 @@ impl SyncCoordinator {
                 } else {
                     let mut orphan_count = 0usize;
                     let mut resolved = Vec::with_capacity(staged_alive.len() + kept_deleted.len());
-                    for (sc, new_path) in staged_alive.into_iter().zip(final_paths.into_iter()) {
+                    for (sc, new_path) in staged_alive.into_iter().zip(final_paths) {
                         if new_path.is_none() && sc.entry.node.is_some() {
                             orphan_count += 1;
                         }

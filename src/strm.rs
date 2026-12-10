@@ -210,7 +210,11 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn verify_path_contained_in_root(base: &Path, resolved_base: &Path, candidate: &Path) -> Result<()> {
+fn verify_path_contained_in_root(
+    base: &Path,
+    resolved_base: &Path,
+    candidate: &Path,
+) -> Result<()> {
     if !candidate.starts_with(base) || candidate == base {
         bail!(
             "path '{}' escapes root '{}'",
@@ -262,7 +266,9 @@ pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
         match comp {
             Component::Prefix(_) => bail!("relative path contains prefix component: '{}'", rel),
             Component::RootDir => bail!("relative path contains root component: '{}'", rel),
-            Component::ParentDir => bail!("relative path contains parent traversal '..': '{}'", rel),
+            Component::ParentDir => {
+                bail!("relative path contains parent traversal '..': '{}'", rel)
+            }
             Component::CurDir => bail!("relative path contains current-dir '.': '{}'", rel),
             Component::Normal(_) => {}
         }
@@ -277,7 +283,11 @@ pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
         for comp in Path::new(seg).components() {
             match comp {
                 Component::Normal(_) => {}
-                _ => bail!("relative path contains invalid component '{}': '{}'", seg, rel),
+                _ => bail!(
+                    "relative path contains invalid component '{}': '{}'",
+                    seg,
+                    rel
+                ),
             }
         }
         segments.push(seg);

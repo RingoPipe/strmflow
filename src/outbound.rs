@@ -108,7 +108,10 @@ impl OutboundPolicy {
         } else {
             bail!("Outbound URL scheme is not allowed (only http:// and https:// are permitted)");
         };
-        if after_scheme.is_empty() || after_scheme.starts_with('/') || after_scheme.starts_with('\\') {
+        if after_scheme.is_empty()
+            || after_scheme.starts_with('/')
+            || after_scheme.starts_with('\\')
+        {
             bail!("Outbound URL is missing a valid host");
         }
 
@@ -186,7 +189,9 @@ impl OutboundPolicy {
                     "Proxy URL scheme is not allowed (only http, https, socks5, socks5h are permitted)"
                 )
             })?;
-        if after_scheme.is_empty() || after_scheme.starts_with('/') || after_scheme.starts_with('\\')
+        if after_scheme.is_empty()
+            || after_scheme.starts_with('/')
+            || after_scheme.starts_with('\\')
         {
             bail!("Proxy URL is missing a valid host");
         }
@@ -332,10 +337,10 @@ impl OutboundPolicy {
                         return true;
                     }
                 }
-                (AllowlistEntry::V6Cidr { network, mask }, IpAddr::V6(v6)) => {
-                    if (u128::from(v6) & *mask) == *network {
-                        return true;
-                    }
+                (AllowlistEntry::V6Cidr { network, mask }, IpAddr::V6(v6))
+                    if (u128::from(v6) & *mask) == *network =>
+                {
+                    return true;
                 }
                 _ => {}
             }
@@ -408,15 +413,16 @@ impl Resolve for ValidatingDnsResolver {
         let lookup = self.lookup.clone();
         Box::pin(async move {
             let host = name.as_str().to_string();
-            let addrs = (lookup)(host.clone()).await.map_err(|e| {
-                Box::new(e) as Box<dyn std::error::Error + Send + Sync>
-            })?;
+            let addrs = (lookup)(host.clone())
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
 
             if addrs.is_empty() {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::AddrNotAvailable,
                     format!("DNS resolution returned no addresses for '{}'", host),
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
 
             let guard = policy.read();
@@ -494,9 +500,7 @@ fn is_blocked_metadata_hostname(norm_host: &str) -> bool {
 }
 
 fn normalize_hostname(raw: &str) -> String {
-    raw.trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    raw.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
@@ -516,7 +520,9 @@ fn parse_allowlist_entry(raw: &str) -> Option<AllowlistEntry> {
                 if prefix_len == 0 || prefix_len > 32 {
                     return None;
                 }
-                let mask = u32::MAX.checked_shl(32 - u32::from(prefix_len)).unwrap_or(0);
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(prefix_len))
+                    .unwrap_or(0);
                 let network = u32::from(v4) & mask;
                 Some(AllowlistEntry::V4Cidr { network, mask })
             }
