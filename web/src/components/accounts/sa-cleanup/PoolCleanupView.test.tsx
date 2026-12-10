@@ -174,8 +174,8 @@ describe('PoolCleanupView', () => {
     const ctrl = makeController({ report: null });
     const { rerender } = render(<PoolCleanupView ctrl={ctrl} />);
 
-    const previewBtn = screen.getByRole('button', { name: /步骤 1 · Dry-Run 预览全部待清理项/ });
-    const executeBtn = screen.getByRole('button', { name: /步骤 2 · 确认执行清理 \(0\)/ });
+    const previewBtn = screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ });
+    const executeBtn = screen.getByRole('button', { name: /确认执行清理 \(0\)/ });
     expect(previewBtn).toBeEnabled();
     expect(executeBtn).toBeDisabled();
 
@@ -190,14 +190,14 @@ describe('PoolCleanupView', () => {
         })}
       />
     );
-    expect(screen.getByRole('button', { name: /步骤 2 · 确认执行清理 \(0\)/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /确认执行清理 \(0\)/ })).toBeDisabled();
 
     // Dry-run report with 3 matches -> execute enabled and calls handleConfirmPoolExecute
     const readyCtrl = makeController({
       report: makeReport({ dry_run: true, total_matched: 3 }),
     });
     rerender(<PoolCleanupView ctrl={readyCtrl} />);
-    const readyExecBtn = screen.getByRole('button', { name: /步骤 2 · 确认执行清理 \(3\)/ });
+    const readyExecBtn = screen.getByRole('button', { name: /确认执行清理 \(3\)/ });
     expect(readyExecBtn).toBeEnabled();
     await user.click(readyExecBtn);
     expect(readyCtrl.handleConfirmPoolExecute).toHaveBeenCalledTimes(1);
@@ -211,7 +211,7 @@ describe('PoolCleanupView', () => {
       />
     );
     expect(screen.getByText('本次清理已执行完毕 (3/3)')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /步骤 2 · 确认执行清理/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /确认执行清理/ })).not.toBeInTheDocument();
     expect(screen.getByText(/全链路清理完成！共执行 3 \/ 3 项/)).toBeInTheDocument();
   });
 

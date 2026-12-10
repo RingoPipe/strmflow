@@ -3,9 +3,9 @@ import type { FmBatchRenamePreviewRow, FmBatchRenameRule, FmEntry } from '../../
 import { api } from '../../../api';
 import { getErrorMessage } from '../../../utils/error';
 
-export type BatchRenameMode = 'replace' | 'episode' | 'affix' | 'sequence';
+type BatchRenameMode = 'replace' | 'episode' | 'affix' | 'sequence';
 
-export interface BatchRenameRuleState {
+interface BatchRenameRuleState {
   mode: BatchRenameMode;
   find: string;
   replace: string;

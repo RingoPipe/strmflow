@@ -34,7 +34,7 @@ export interface MediaActivityRecord {
   emby_web_url?: string | null;
 }
 
-export interface EmbyLibrarySummary {
+interface EmbyLibrarySummary {
   server_id: string;
   server_name: string;
   public_host: string;
@@ -45,7 +45,7 @@ export interface EmbyLibrarySummary {
   libraries: EmbyLibraryBrief[];
 }
 
-export interface EmbyPosterItem {
+interface EmbyPosterItem {
   server_id: string;
   server_name: string;
   emby_server_uid: string;

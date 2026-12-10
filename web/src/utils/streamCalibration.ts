@@ -63,7 +63,7 @@ export function resolveCarrierSummary(
   };
 }
 
-// 1. Tree-list streams (`files.list`)
+// Tree-list streams (`files.list`)
 export function recommendedTreeStreamCap(nAccounts: number, nProjects: number): number {
   const n = Math.max(1, nAccounts);
   const p = Math.max(1, nProjects);
@@ -75,7 +75,7 @@ export function hardTreeStreamCap(nAccounts: number): number {
   return nAccounts <= 1 ? 36 : 512;
 }
 
-// 2. Metadata download streams (`alt=media`)
+// Metadata download streams (`alt=media`)
 export function recommendedMetaDownloadStreamCap(nAccounts: number, nProjects: number): number {
   const n = Math.max(1, nAccounts);
   const p = Math.max(1, nProjects);
@@ -108,7 +108,7 @@ export function autoMetaDownloadStreams(
   return Math.max(1, Math.min(base, cap));
 }
 
-// 3. Cloud write / mutation streams (upload / dedupe / FM batch write)
+// Cloud write / mutation streams (upload / dedupe / FM batch write)
 export function recommendedCloudWriteStreamCap(nWritable: number): number {
   if (nWritable <= 1) return 6;
   return Math.min(12, 4 + nWritable * 2);

@@ -34,7 +34,7 @@ export function EditAccountFooter({
           disabled={isBusy}
           onClick={onSaveAndGenerateReauth}
           className={btnSecondaryCls}
-          title="沿用当前勾选权限生成 Google 重新授权链接（可用于刷新过期令牌）"
+          title="沿用当前权限生成重新授权链接"
         >
           <ExternalLink className="h-3.5 w-3.5" />
           {busy === 'edit_reauth' ? '生成中...' : '重新授权'}

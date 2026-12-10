@@ -1,6 +1,6 @@
 import type { AccountDriveRole } from '../../types';
 
-export type CanonicalDriveRole =
+type CanonicalDriveRole =
   | 'manager'
   | 'content_manager'
   | 'contributor'
@@ -172,7 +172,7 @@ export function DriveRoleBadge({
       </span>
       {cloudWritable && readOnlyLock ? (
         <span
-          title="云端已是内容管理员/管理员，但在 StrmFlow 开启了本地只读保护锁；如需参与云端去重或回传，请在账号管理关闭只读锁"
+          title="已开启本地只读锁，需写入请在账号管理关闭"
           className="inline-flex items-center rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
         >
           本地只读锁

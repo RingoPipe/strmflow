@@ -18,7 +18,8 @@ export function NetworkProxySection({
     <div className="max-w-2xl space-y-1">
       <FormRow
         label="代理服务器"
-        tip="支持 http:// 与 socks5h://，仅用于 Google API 与勾选代理的 Telegram；已保存的代理密码不会回显，未修改地址时将自动保留，清空则移除代理"
+        tip="仅用于 Google 与 Telegram 代理"
+        extra="支持 http:// 与 socks5h://，密码不回显；未修改地址时自动保留，清空则移除代理。"
       >
         <FieldInput
           value={draft.google.proxy_url}
@@ -76,7 +77,8 @@ export function NetworkProxySection({
       </FormRow>
       <FormRow
         label="严格出站防 SSRF"
-        tip="云元数据/链路本地/非 HTTP(S) 始终拦截；开启后将额外拦截内网、Docker、CGNAT 及回环地址（需配合下方白名单放行）"
+        tip="开启后额外拦截内网、Docker 与回环"
+        extra="云元数据、链路本地与非 HTTP(S) 始终拦截；严格模式下需配合下方白名单放行内网。"
       >
         <div className="pt-1">
           <Switch
@@ -94,7 +96,8 @@ export function NetworkProxySection({
       {draft.server.block_private_outbound && (
         <FormRow
           label="出站内网白名单"
-          tip="严格模式下允许访问的内网 IP、CIDR 或主机名（每行一条或逗号分隔，也支持环境变量 STRMFLOW_OUTBOUND_ALLOWLIST）"
+          tip="严格模式下放行的内网地址"
+          extra="支持 IP、CIDR 或主机名，每行一条或逗号分隔，也支持环境变量 STRMFLOW_OUTBOUND_ALLOWLIST。"
         >
           <FieldTextarea
             rows={3}

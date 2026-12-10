@@ -268,9 +268,9 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
 
     // Switch to Cleanup tab and run 6-stage dry-run preview
     await user.click(screen.getByRole('tab', { name: /全链路安全清理/ }));
-    expect(screen.getByText(/阶段 1 · 收回共享盘权限/)).toBeInTheDocument();
+    expect(screen.getByText('收回共享盘权限（直加 SA、域名群组与免费群组）')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Dry-Run 预览/ }));
+    await user.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
     await waitFor(() => {
       const cleanCall = calls.find((c) => c.url === '/api/sa-provision/cleanup');
       expect(cleanCall?.body).toMatchObject({

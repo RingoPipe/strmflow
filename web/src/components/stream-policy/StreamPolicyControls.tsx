@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { inputCls } from '../UiPrimitives';
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
@@ -46,9 +47,14 @@ export function StreamModeHeader({
         <button
           type="button"
           onClick={onToggleCap}
-          className="text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+          className="inline-flex items-center gap-0.5 text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
         >
-          高级上限 {capOpen ? '▾' : '▸'}
+          <span>高级上限</span>
+          {capOpen ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          )}
         </button>
       )}
     </div>

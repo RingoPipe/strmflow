@@ -1,6 +1,6 @@
 import { RefreshCw } from 'lucide-react';
 
-export interface InspectorHeaderProps {
+interface InspectorHeaderProps {
   rightMode: 'inspector' | 'runs';
   runCount: number;
   onSetRightMode: (mode: 'inspector' | 'runs') => void;

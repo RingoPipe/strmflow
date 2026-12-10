@@ -2,7 +2,7 @@ import type { SaProvisionAuthMode, SaProvisionRunReq } from '../../../types';
 import type { SaDriveRoleOption } from '../SaAuthModeConfigurator';
 
 export type SaProvisionSourceMode = 'generate' | 'existing_pool';
-export type SaProjectRiskLevel = 'safe' | 'medium' | 'high';
+type SaProjectRiskLevel = 'safe' | 'medium' | 'high';
 
 export const SA_COUNT_PRESETS = [10, 15, 20, 25, 30] as const;
 
@@ -31,7 +31,7 @@ export interface SaProvisionRequestInput extends SaProvisionValidationInput {
   driveRole: SaDriveRoleOption;
 }
 
-export interface RunButtonLabelParams {
+interface RunButtonLabelParams {
   running: boolean;
   sourceMode: SaProvisionSourceMode;
   saCount: number;

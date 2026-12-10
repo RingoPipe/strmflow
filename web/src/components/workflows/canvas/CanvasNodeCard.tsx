@@ -1,5 +1,5 @@
 import React from 'react';
-import { X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { getOutputPortOffset, summarizeNodeConfig } from '../../../utils/workflowHelpers';
 import { NODE_H, NODE_W, getNodeMeta, isTriggerNode } from './nodeCatalog';
@@ -160,10 +160,8 @@ export function CanvasNodeCard({
           : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
       } ${runRing}`}
     >
-      {/* Left color bar */}
       <div className={`absolute left-0 top-2 bottom-2 w-1 rounded-r ${meta.accent}`} />
 
-      {/* Input port (left) */}
       {!isTrigger && (
         <button
           type="button"
@@ -196,7 +194,6 @@ export function CanvasNodeCard({
         </button>
       )}
 
-      {/* Content */}
       <div className="h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -233,7 +230,7 @@ export function CanvasNodeCard({
           {run && (
             <span
               title={run.summary}
-              className={`shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
+              className={`inline-flex items-center gap-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
                 run.status === 'success'
                   ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                   : run.status === 'failed'
@@ -241,17 +238,24 @@ export function CanvasNodeCard({
                     : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
               }`}
             >
-              {run.status === 'success'
-                ? `✓ ${run.duration_ms}ms`
-                : run.status === 'failed'
-                  ? '✗ 失败'
-                  : '跳过'}
+              {run.status === 'success' ? (
+                <>
+                  <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>{run.duration_ms}ms</span>
+                </>
+              ) : run.status === 'failed' ? (
+                <>
+                  <X className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>失败</span>
+                </>
+              ) : (
+                '跳过'
+              )}
             </span>
           )}
         </div>
       </div>
 
-      {/* Output port(s) (right) */}
       {isCond ? (
         <>
           <button

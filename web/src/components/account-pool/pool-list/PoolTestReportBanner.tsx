@@ -1,7 +1,7 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
 import type { PoolTestReport } from './poolListHelpers';
 
-export interface PoolTestReportBannerProps {
+interface PoolTestReportBannerProps {
   report: PoolTestReport;
 }
 

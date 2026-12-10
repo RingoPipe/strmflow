@@ -13,7 +13,7 @@ import { PoolMemberTable } from './PoolMemberTable';
 import { PoolRoleSummaryBar } from './PoolRoleSummaryBar';
 import { PoolTestReportBanner } from './PoolTestReportBanner';
 
-export interface PoolCardProps {
+interface PoolCardProps {
   pool: AccountPool;
   ctrl: AccountPoolsController;
 }

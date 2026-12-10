@@ -2,7 +2,7 @@ import { Trash2 } from 'lucide-react';
 import type { AlistTarget } from '../../types';
 import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
 
-export interface AlistTargetsTabProps {
+interface AlistTargetsTabProps {
   targets: AlistTarget[];
   onToggle: (idx: number, enabled: boolean) => Promise<void>;
   onTest: (target: AlistTarget) => Promise<void>;

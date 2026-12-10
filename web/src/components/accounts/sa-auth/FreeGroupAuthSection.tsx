@@ -3,7 +3,7 @@ import { FieldInput, FormRow, btnSecondaryCls, inputCls } from '../../UiPrimitiv
 import { formatFreeGroupDriveLabel, type ParsedFreeGroupEmail } from './saAuthHelpers';
 import type { FreeGroupCandidate, SaAuthModeVariant } from './types';
 
-export interface FreeGroupAuthSectionProps {
+interface FreeGroupAuthSectionProps {
   variant: SaAuthModeVariant;
   groupEmail: string;
   onGroupEmailChange: (email: string) => void;
@@ -26,10 +26,7 @@ export function FreeGroupAuthSection({
 }: FreeGroupAuthSectionProps) {
   if (variant === 'pool_modal') {
     return (
-      <FormRow
-        label="免费群组邮箱 (选填)"
-        tip="可留空仅输出分批复制清单，或填入 @googlegroups.com 群组邮箱"
-      >
+      <FormRow label="免费群组邮箱 (选填)" tip="可留空生成清单，或填免费群邮箱">
         <FieldInput
           value={groupEmail}
           onChange={(e) => onGroupEmailChange(e.target.value)}
@@ -42,10 +39,7 @@ export function FreeGroupAuthSection({
 
   return (
     <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-slate-50/40 dark:bg-zinc-900/40">
-      <FormRow
-        label="已有 / 新建免费群邮箱 (选填)"
-        tip="可直接填 @googlegroups.com，或点右侧按钮反查/查看免费群"
-      >
+      <FormRow label="已有 / 新建免费群邮箱 (选填)" tip="填免费群邮箱，或点右侧反查">
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
             <FieldInput
@@ -58,9 +52,7 @@ export function FreeGroupAuthSection({
               type="button"
               disabled={loadingFreeGroups || !scanAdminId}
               title={
-                scanAdminId
-                  ? '通过 Google Drive API 反查已录入共享盘成员中的 @googlegroups.com 群组'
-                  : '请先在下方选择共享盘管理员账号或上方选择 Google 账号'
+                scanAdminId ? '反查共享盘成员中的免费群组' : '请先选择共享盘管理员或 Google 账号'
               }
               onClick={() => void onScanFreeGroups(scanAdminId, true)}
               className={btnSecondaryCls}

@@ -8,7 +8,7 @@ import {
   getOutgoingEdges,
 } from './inspectorHelpers';
 
-export interface NodeConnectionsSectionProps {
+interface NodeConnectionsSectionProps {
   draft: WorkflowDefinition;
   selectedNode: WorkflowNode;
   onConnectNodes: (source: string, sourcePort: string, target: string) => void;

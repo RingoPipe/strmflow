@@ -35,11 +35,7 @@ export function GcpProjectQuotaSection({
 
   return (
     <div className="space-y-1">
-      <FormRow
-        label="GCP 建号账号 (A)"
-        required
-        tip="用于创建 SA 的 GCP OAuth 账号（需含 cloud-platform 权限）"
-      >
+      <FormRow label="GCP 建号账号 (A)" required tip="需含 cloud-platform 权限">
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
             <FieldSelect
@@ -173,11 +169,7 @@ export function GcpProjectQuotaSection({
         </div>
       </FormRow>
 
-      <FormRow
-        label="签发数量与风控水位"
-        required
-        tip="单项目硬上限 100 个 SA，推荐 20～30 个，超 50 个建议分项目"
-      >
+      <FormRow label="签发数量与风控水位" required tip="单项目上限 100，推荐 20～30 个">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             {SA_COUNT_PRESETS.map((n) => (
@@ -208,28 +200,26 @@ export function GcpProjectQuotaSection({
           </div>
 
           {riskLevel === 'high' ? (
-            <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <div>
-                高风控预警：该项目签发后 SA 总数将达到 <b>{ctrl.projectedProjectSas} 个</b>（超过 50
-                个安全建议线），容易触发 GCP 滥用审查或项目冻结！强烈建议勾选上方「新建 GCP
-                项目」分摊。
-              </div>
+            <div className="inline-flex items-start gap-1.5 text-xs text-red-700 dark:text-red-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>
+                高风控预警：签发后将达 <b>{ctrl.projectedProjectSas} 个</b> SA（超 50
+                个建议线），易触发审查或冻结，建议新建 GCP 项目分摊。
+              </span>
             </div>
           ) : riskLevel === 'medium' ? (
-            <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <div>
-                中等水位提示：该项目签发后 SA 总数将达 <b>{ctrl.projectedProjectSas} 个</b>
-                （个人账号单项目推荐 20～30 个，如需继续扩容建议分项目创建）。
-              </div>
+            <div className="inline-flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>
+                中等水位提示：签发后将达 <b>{ctrl.projectedProjectSas} 个</b> SA（推荐 20～30
+                个，继续扩容建议分项目）。
+              </span>
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+            <div className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
               <Check className="h-3.5 w-3.5 shrink-0" />
               <span>
-                安全水位：该项目签发后预计 {ctrl.projectedProjectSas} 个 SA（位于 20～30
-                推荐甜蜜点内）。
+                安全水位：签发后预计 {ctrl.projectedProjectSas} 个 SA（位于 20～30 推荐区间内）。
               </span>
             </div>
           )}
@@ -269,7 +259,8 @@ export function GcpProjectQuotaSection({
 
       <FormRow
         label="本地只读安全锁"
-        tip="开启后本地拒绝写入与删除，需去重或回传元数据时可随时关闭"
+        tip="开启后本地拒绝写入与删除"
+        extra="需去重或回传元数据时可随时关闭。"
       >
         <div className="pt-1">
           <Switch
