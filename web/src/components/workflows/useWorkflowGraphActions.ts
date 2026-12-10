@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react';
 import type { DriveRecord, SyncTask, WorkflowDefinition, WorkflowNode } from '../../types';
 import { autoLayoutGraph } from '../../utils/workflowHelpers';
 import type { WorkflowRightMode } from './types';
+import type { CommitHistoryOptions } from './useWorkflowHistory';
 import {
   appendNodeToDraft,
   connectNodesInDraft,
@@ -17,8 +18,10 @@ interface UseWorkflowGraphActionsOptions {
   setSelectedNodeId: (id: string | null) => void;
   setSelectedEdgeId: (id: string | null) => void;
   setRightMode: (mode: WorkflowRightMode) => void;
-  commitHistory: (updater: (prev: WorkflowDefinition) => WorkflowDefinition) => void;
-  updatePresent: (updater: (prev: WorkflowDefinition) => WorkflowDefinition) => void;
+  commitHistory: (
+    updater: (prev: WorkflowDefinition) => WorkflowDefinition,
+    options?: CommitHistoryOptions
+  ) => void;
 }
 
 export function useWorkflowGraphActions({
@@ -31,7 +34,6 @@ export function useWorkflowGraphActions({
   setSelectedEdgeId,
   setRightMode,
   commitHistory,
-  updatePresent,
 }: UseWorkflowGraphActionsOptions) {
   // Clear selection if undo/redo removes the selected node or edge
   useEffect(() => {
@@ -56,28 +58,39 @@ export function useWorkflowGraphActions({
   );
 
   const updateSelectedNode = useCallback(
-    (patch: Partial<WorkflowNode>, pushHistory = false) => {
+    (patch: Partial<WorkflowNode>, options?: boolean | CommitHistoryOptions) => {
       if (!selectedNodeId) return;
-      const apply = pushHistory ? commitHistory : updatePresent;
-      apply((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)),
-      }));
+      const commitOptions = typeof options === 'object' && options !== null ? options : undefined;
+      commitHistory(
+        (prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)),
+        }),
+        commitOptions
+      );
     },
-    [selectedNodeId, commitHistory, updatePresent]
+    [selectedNodeId, commitHistory]
   );
 
   const updateSelectedNodeConfig = useCallback(
     (patch: Record<string, unknown>) => {
       if (!selectedNodeId) return;
-      updatePresent((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === selectedNodeId ? { ...n, config: { ...n.config, ...patch } } : n
-        ),
-      }));
+      const entries = Object.entries(patch);
+      const coalesceKey =
+        entries.length === 1 && typeof entries[0][1] === 'string'
+          ? `node:${selectedNodeId}:config:${entries[0][0]}`
+          : undefined;
+      commitHistory(
+        (prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) =>
+            n.id === selectedNodeId ? { ...n, config: { ...n.config, ...patch } } : n
+          ),
+        }),
+        coalesceKey ? { coalesceKey } : undefined
+      );
     },
-    [selectedNodeId, updatePresent]
+    [selectedNodeId, commitHistory]
   );
 
   const moveNode = useCallback(
