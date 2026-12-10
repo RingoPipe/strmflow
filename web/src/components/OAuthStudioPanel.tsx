@@ -138,30 +138,36 @@ export function OAuthStudioPanel({
       )}
 
       <OAuthStudioModals
-        config={config}
-        accounts={accounts}
-        pools={pools}
-        drives={drives}
-        accountDriveRoles={accountDriveRoles}
-        activeJobs={activeJobs}
-        onTriggerJobPoll={onTriggerJobPoll}
-        discovered={discovered}
-        editingAccount={editingAccount}
-        showAddModal={showAddModal}
-        addInitialScopeMode={addInitialScopeMode}
-        showAuditModal={showAuditModal}
-        directCleanupSas={directCleanupSas}
-        onCloseDiscovered={() => setDiscovered(null)}
-        onCloseEdit={() => setEditingAccount(null)}
-        onCloseAdd={() => setShowAddModal(false)}
-        onCloseAudit={() => setShowAuditModal(false)}
-        onCloseDirectCleanup={() => setDirectCleanupSas(null)}
-        onDirectCleanupCompleted={async () => {
-          listState.clearSaSelection();
-          await onRefreshAll();
+        domain={{
+          config,
+          accounts,
+          pools,
+          drives,
+          accountDriveRoles,
+          activeJobs,
         }}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
+        modalState={{
+          discovered,
+          editingAccount,
+          showAddModal,
+          addInitialScopeMode,
+          showAuditModal,
+          directCleanupSas,
+        }}
+        actions={{
+          onTriggerJobPoll,
+          onCloseDiscovered: () => setDiscovered(null),
+          onCloseEdit: () => setEditingAccount(null),
+          onCloseAdd: () => setShowAddModal(false),
+          onCloseAudit: () => setShowAuditModal(false),
+          onCloseDirectCleanup: () => setDirectCleanupSas(null),
+          onDirectCleanupCompleted: async () => {
+            listState.clearSaSelection();
+            await onRefreshAll();
+          },
+          onRefreshAll,
+          notify,
+        }}
       />
     </div>
   );

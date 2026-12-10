@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertCircle,
@@ -92,6 +92,51 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     deferredSearchInput,
     globalResults,
   ]);
+
+  const showGlobalPath = Boolean(globalResults);
+  const rowViewFlags = useMemo(
+    () => ({
+      compact,
+      readOnly,
+      isGdrive,
+      busyAction,
+      showGlobalPath,
+    }),
+    [compact, readOnly, isGdrive, busyAction, showGlobalPath]
+  );
+
+  const rowHandlers = useMemo(
+    () => ({
+      measureElement: rowVirtualizer.measureElement,
+      onRowSelect: handleRowSelect,
+      onOpenEntry: handleOpenEntry,
+      onStartRename: handleStartRename,
+      onDeleteEntry: handleDelete,
+      onOpenRowContextMenu: openRowContextMenu,
+      onOpenRowContextMenuFromElement: openRowContextMenuFromElement,
+      onCloseContextMenu: closeContextMenu,
+      onRowDragStart: handleRowDragStart,
+      onRowDragEnd: handleRowDragEnd,
+      onDragOverTarget: handleDragOverTarget,
+      onClearDropHighlight: clearDropHighlightForKey,
+      onDropOnTarget: handleDropOnTarget,
+    }),
+    [
+      rowVirtualizer.measureElement,
+      handleRowSelect,
+      handleOpenEntry,
+      handleStartRename,
+      handleDelete,
+      openRowContextMenu,
+      openRowContextMenuFromElement,
+      closeContextMenu,
+      handleRowDragStart,
+      handleRowDragEnd,
+      handleDragOverTarget,
+      clearDropHighlightForKey,
+      handleDropOnTarget,
+    ]
+  );
 
   const virtualItems = rowVirtualizer.getVirtualItems();
   const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
@@ -335,28 +380,12 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                         idx={idx}
                         entry={entry}
                         checked={selectedIds.has(entry.id)}
-                        compact={compact}
-                        readOnly={readOnly}
-                        isGdrive={isGdrive}
-                        busyAction={busyAction}
-                        showGlobalPath={Boolean(globalResults)}
                         isDropFolder={entry.is_dir && dropHighlight?.targetKey === rowKey}
                         isMenuOpen={
                           ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id
                         }
-                        measureElement={rowVirtualizer.measureElement}
-                        onRowSelect={handleRowSelect}
-                        onOpenEntry={handleOpenEntry}
-                        onStartRename={handleStartRename}
-                        onDeleteEntry={handleDelete}
-                        onOpenRowContextMenu={openRowContextMenu}
-                        onOpenRowContextMenuFromElement={openRowContextMenuFromElement}
-                        onCloseContextMenu={closeContextMenu}
-                        onRowDragStart={handleRowDragStart}
-                        onRowDragEnd={handleRowDragEnd}
-                        onDragOverTarget={handleDragOverTarget}
-                        onClearDropHighlight={clearDropHighlightForKey}
-                        onDropOnTarget={handleDropOnTarget}
+                        viewFlags={rowViewFlags}
+                        handlers={rowHandlers}
                       />
                     );
                   })}
