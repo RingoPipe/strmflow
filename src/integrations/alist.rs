@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use super::http::{clamp_timeout_secs, join_url};
-use super::mapping::{apply_combined_mappings, parent_dir_str};
+use super::mapping::{parent_dir_str, CompiledPathMappings};
 use super::IntegrationDispatcher;
 
 pub const MAX_ALIST_REFRESH_DIRS: usize = 40;
@@ -18,10 +18,10 @@ pub(super) fn plan_alist_refreshes(
     cloud_full_paths: &[(String, bool)],
 ) -> Vec<String> {
     let has_mapping_rules = !target.regex_mappings.is_empty() || !target.mappings.is_empty();
+    let compiled = CompiledPathMappings::compile(&target.regex_mappings, &target.mappings);
     let mut dirs = HashSet::new();
     for (cp, is_dir) in cloud_full_paths {
-        let (mapped, matched) =
-            apply_combined_mappings(cp, &[], &target.regex_mappings, &target.mappings);
+        let (mapped, matched) = compiled.apply(cp, &[]);
         if has_mapping_rules && !matched {
             continue;
         }

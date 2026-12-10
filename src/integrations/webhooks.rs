@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::events::optimize_downstream_events;
 use super::http::{attach_custom_headers, clamp_timeout_secs};
-use super::mapping::apply_combined_mappings;
+use super::mapping::CompiledPathMappings;
 use super::IntegrationDispatcher;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -49,19 +49,15 @@ pub(super) fn build_clouddrive2_compat_payload(
     }))
 }
 
-fn filter_webhook_events(
+pub(super) fn filter_webhook_events(
     hook: &OutboundWebhookConfig,
     optimized: &[DownstreamChangeEvent],
 ) -> Vec<DownstreamChangeEvent> {
     let has_rules = !hook.regex_mappings.is_empty() || !hook.path_mappings.is_empty();
+    let compiled = CompiledPathMappings::compile(&hook.regex_mappings, &hook.path_mappings);
     let mut filtered = Vec::new();
     for ev in optimized {
-        let (mapped_cp, matched) = apply_combined_mappings(
-            &ev.cloud_rel_path,
-            &[],
-            &hook.regex_mappings,
-            &hook.path_mappings,
-        );
+        let (mapped_cp, matched) = compiled.apply(&ev.cloud_rel_path, &[]);
         if has_rules && !matched && !hook.notify_unmatched {
             continue;
         }

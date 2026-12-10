@@ -6,7 +6,9 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 use super::http::{clamp_timeout_secs, join_url};
-use super::mapping::{apply_combined_mappings, parent_dir_str};
+use super::mapping::{
+    compile_regex_rules, parent_dir_str, CompiledPathMappings, CompiledRegexRule,
+};
 use super::IntegrationDispatcher;
 
 pub const MAX_RCLONE_REFRESH_DIRS: usize = 40;
@@ -24,17 +26,22 @@ pub(super) fn plan_rclone_refreshes(
     target: &RcloneTarget,
     hints: &[RcloneRefreshHint],
 ) -> Vec<(String, bool)> {
-    let has_mapping_rules = !shared_regex.is_empty()
-        || !target.regex_mappings.is_empty()
-        || !target.mappings.is_empty();
+    let compiled_shared = compile_regex_rules(shared_regex);
+    plan_rclone_refreshes_with_compiled(&compiled_shared, !shared_regex.is_empty(), target, hints)
+}
+
+fn plan_rclone_refreshes_with_compiled(
+    shared_regex: &[CompiledRegexRule],
+    has_shared_regex: bool,
+    target: &RcloneTarget,
+    hints: &[RcloneRefreshHint],
+) -> Vec<(String, bool)> {
+    let has_mapping_rules =
+        has_shared_regex || !target.regex_mappings.is_empty() || !target.mappings.is_empty();
+    let compiled_target = CompiledPathMappings::compile(&target.regex_mappings, &target.mappings);
     let mut by_dir: HashMap<String, bool> = HashMap::new();
     for h in hints {
-        let (mapped, matched) = apply_combined_mappings(
-            &h.path,
-            shared_regex,
-            &target.regex_mappings,
-            &target.mappings,
-        );
+        let (mapped, matched) = compiled_target.apply(&h.path, shared_regex);
         // Multi-drive safety: when mapping rules are configured on this Rclone target/shared set,
         // skip paths that did not match any mapping rule so foreign-drive paths are never refreshed.
         if has_mapping_rules && !matched {
@@ -145,11 +152,18 @@ pub(super) async fn notify_rclone(
     if hints.is_empty() {
         return Vec::new();
     }
+    let compiled_shared_regex = compile_regex_rules(shared_regex);
+    let has_shared_regex = !shared_regex.is_empty();
     let target_jobs: Vec<(RcloneTarget, Vec<(String, bool)>)> = targets
         .iter()
         .filter(|t| t.enabled && !t.host.trim().is_empty())
         .filter_map(|target| {
-            let planned = plan_rclone_refreshes(shared_regex, target, hints);
+            let planned = plan_rclone_refreshes_with_compiled(
+                &compiled_shared_regex,
+                has_shared_regex,
+                target,
+                hints,
+            );
             (!planned.is_empty()).then(|| (target.clone(), planned))
         })
         .collect();
