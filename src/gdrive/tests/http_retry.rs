@@ -1,0 +1,821 @@
+use super::helpers::*;
+use crate::gdrive::*;
+use serde_json::json;
+use std::sync::atomic::AtomicUsize;
+
+#[tokio::test]
+async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
+    let hub = GoogleDriveHub::new("", 0.2).unwrap();
+
+    // 1. Interruptible by JobControl::cancel()
+    let mut acc1 = make_acc("rate-acc-1", true);
+    acc1.qps_limit = Some(0.2); // 5s interval between slots
+    assert!(hub
+        .acquire_rate_slot_for_controlled(&acc1, None)
+        .await
+        .is_ok());
+
+    let ctrl = Arc::new(crate::job_control::JobControl::new());
+    let ctrl_trigger = ctrl.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        ctrl_trigger.cancel();
+    });
+    let started = Instant::now();
+    let res = hub
+        .acquire_rate_slot_for_controlled(&acc1, Some(RequestAbortCtx::from_control(Some(&ctrl))))
+        .await;
+    assert_eq!(res, Err(AbortReason::UserCancelled));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "rate-slot wait should abort promptly on JobControl::cancel()"
+    );
+
+    // 2. Interruptible by done_flag + done_notify
+    let mut acc2 = make_acc("rate-acc-2", true);
+    acc2.qps_limit = Some(0.2);
+    assert!(hub
+        .acquire_rate_slot_for_controlled(&acc2, None)
+        .await
+        .is_ok());
+
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let done_notify = Arc::new(tokio::sync::Notify::new());
+    let df_trigger = done_flag.clone();
+    let dn_trigger = done_notify.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        df_trigger.store(true, Ordering::SeqCst);
+        dn_trigger.notify_waiters();
+    });
+    let started2 = Instant::now();
+    let res2 = hub
+        .acquire_rate_slot_for_controlled(
+            &acc2,
+            Some(RequestAbortCtx::new(
+                None,
+                Some(&done_flag),
+                Some(&done_notify),
+            )),
+        )
+        .await;
+    assert_eq!(res2, Err(AbortReason::PeerAborted));
+    assert!(
+        started2.elapsed() < Duration::from_millis(500),
+        "rate-slot wait should abort promptly on done_flag"
+    );
+}
+
+#[tokio::test]
+async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
+    let base_url = spawn_mock_http_server(|_| {
+        (
+            429,
+            r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(),
+            0,
+        )
+    })
+    .await;
+    let url = format!("{}/drive/v3/files", base_url);
+
+    let hub = GoogleDriveHub::new("", 50.0).unwrap();
+    let mut acc = make_acc("retry-acc-1", true);
+    acc.qps_limit = Some(50.0);
+    hub.state.lock().tokens.insert(
+        acc.id.clone(),
+        CachedToken {
+            access_token: "cached_tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+
+    // 1. User cancel aborts during 429 retry backoff (>1.2s)
+    let ctrl = Arc::new(crate::job_control::JobControl::new());
+    let ctrl_trigger = ctrl.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        ctrl_trigger.cancel();
+    });
+    let started = Instant::now();
+    let outcome = hub
+        .get_json_with_retry_controlled(
+            &acc,
+            &url,
+            &[],
+            Some(RequestAbortCtx::from_control(Some(&ctrl))),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
+    ));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "retry backoff should abort promptly on JobControl::cancel()"
+    );
+
+    // 2. Sibling done_flag aborts during 429 retry backoff (>1.2s)
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let done_notify = Arc::new(tokio::sync::Notify::new());
+    let df_trigger = done_flag.clone();
+    let dn_trigger = done_notify.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        df_trigger.store(true, Ordering::SeqCst);
+        dn_trigger.notify_waiters();
+    });
+    let started2 = Instant::now();
+    let outcome2 = hub
+        .get_json_with_retry_controlled(
+            &acc,
+            &url,
+            &[],
+            Some(RequestAbortCtx::new(
+                None,
+                Some(&done_flag),
+                Some(&done_notify),
+            )),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome2,
+        ControlledJsonOutcome::Aborted(AbortReason::PeerAborted)
+    ));
+    assert!(
+        started2.elapsed() < Duration::from_millis(500),
+        "retry backoff should abort promptly on done_flag"
+    );
+}
+
+#[tokio::test]
+async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit() {
+    use axum::http::{HeaderMap, StatusCode as AxumStatus};
+    use axum::routing::{get, post};
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits_srv = token_hits.clone();
+    let api_hits = Arc::new(AtomicUsize::new(0));
+    let api_hits_srv = api_hits.clone();
+    let always_401_hits = Arc::new(AtomicUsize::new(0));
+    let always_401_srv = always_401_hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/token",
+            post(move || {
+                let c = token_hits_srv.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    (
+                        AxumStatus::OK,
+                        format!(r#"{{"access_token":"fresh_tok_{}"}}"#, n),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/resource",
+            get({
+                let c = api_hits_srv.clone();
+                move |headers: HeaderMap| {
+                    let c = c.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer stale_tok" {
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
+                        } else {
+                            (
+                                AxumStatus::OK,
+                                format!(r#"{{"ok":true,"auth":"{}"}}"#, auth),
+                            )
+                        }
+                    }
+                }
+            })
+            .patch({
+                let c = api_hits_srv.clone();
+                move |headers: HeaderMap| {
+                    let c = c.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer stale_tok" {
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
+                        } else {
+                            (AxumStatus::OK, r#"{"patched":true}"#.to_string())
+                        }
+                    }
+                }
+            })
+            .post({
+                let c = api_hits_srv.clone();
+                move |headers: HeaderMap| {
+                    let c = c.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer stale_tok" {
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
+                        } else {
+                            (AxumStatus::OK, r#"{"posted":true}"#.to_string())
+                        }
+                    }
+                }
+            })
+            .delete({
+                let c = api_hits_srv.clone();
+                move |headers: HeaderMap| {
+                    let c = c.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth == "Bearer stale_tok" {
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
+                        } else {
+                            (AxumStatus::NO_CONTENT, String::new())
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/always-401",
+            get(move || {
+                let c = always_401_srv.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (
+                        AxumStatus::UNAUTHORIZED,
+                        r#"{"error":"invalid_credentials"}"#,
+                    )
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    let acc = make_sa_account_with_token_uri("sa-401", false, String::new());
+    let url = format!("{}/api/resource", base_url);
+
+    // Seed stale token and verify GET refreshes on 401
+    hub.state.lock().tokens.insert(
+        acc.id.clone(),
+        CachedToken {
+            access_token: "stale_tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+    let get_val = hub.get_json_with_retry(&acc, &url, &[]).await.unwrap();
+    assert_eq!(get_val["ok"], true);
+    assert_eq!(get_val["auth"], "Bearer fresh_tok_1");
+
+    // Re-seed stale token and verify PATCH (drive), POST, generic PATCH, DELETE all refresh on 401
+    for op in ["patch", "post", "patch_generic", "delete"] {
+        hub.state.lock().tokens.insert(
+            acc.id.clone(),
+            CachedToken {
+                access_token: "stale_tok".into(),
+                obtained_at: Instant::now(),
+            },
+        );
+        match op {
+            "patch" => {
+                let v = hub
+                    .patch_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
+                    .await
+                    .unwrap();
+                assert_eq!(v["patched"], true);
+            }
+            "post" => {
+                let v = hub
+                    .post_json_with_retry(&acc, &url, &[], &json!({"name": "x"}))
+                    .await
+                    .unwrap();
+                assert_eq!(v["posted"], true);
+            }
+            "patch_generic" => {
+                let v = hub
+                    .patch_json_generic_with_retry(&acc, &url, &[], &json!({"role": "reader"}))
+                    .await
+                    .unwrap();
+                assert_eq!(v["patched"], true);
+            }
+            "delete" => {
+                hub.delete_generic_with_retry(&acc, &url, &[])
+                    .await
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(token_hits.load(Ordering::SeqCst), 5);
+    assert_eq!(api_hits.load(Ordering::SeqCst), 10);
+
+    // Persistent 401 must stop refreshing at attempt == 2 (3 total requests: attempts 0, 1, 2)
+    let err = hub
+        .get_json_with_retry(&acc, &format!("{}/api/always-401", base_url), &[])
+        .await
+        .expect_err("persistent 401 should fail with hard error");
+    assert!(err.to_string().contains("401"));
+    assert_eq!(always_401_hits.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn test_http_retry_429_and_5xx_recovery() {
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::get;
+
+    let rl_hits = Arc::new(AtomicUsize::new(0));
+    let rl_hits_srv = rl_hits.clone();
+    let err5xx_hits = Arc::new(AtomicUsize::new(0));
+    let err5xx_srv = err5xx_hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/rl",
+            get(move || {
+                let c = rl_hits_srv.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        (
+                            AxumStatus::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                    } else {
+                        (AxumStatus::OK, r#"{"recovered":"429"}"#)
+                    }
+                }
+            }),
+        )
+        .route(
+            "/503",
+            get(move || {
+                let c = err5xx_srv.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        (AxumStatus::SERVICE_UNAVAILABLE, "backend unavailable")
+                    } else {
+                        (AxumStatus::OK, r#"{"recovered":"503"}"#)
+                    }
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let mut acc = make_acc("retry-rec-1", false);
+    acc.qps_limit = Some(100.0);
+    hub.state.lock().tokens.insert(
+        acc.id.clone(),
+        CachedToken {
+            access_token: "tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+
+    let v429 = hub
+        .get_json_with_retry(&acc, &format!("{}/rl", base_url), &[])
+        .await
+        .unwrap();
+    assert_eq!(v429["recovered"], "429");
+    assert_eq!(rl_hits.load(Ordering::SeqCst), 2);
+
+    let v503 = hub
+        .get_json_with_retry(&acc, &format!("{}/503", base_url), &[])
+        .await
+        .unwrap();
+    assert_eq!(v503["recovered"], "503");
+    assert_eq!(err5xx_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::{delete, patch, post};
+
+    let router = axum::Router::new()
+        .route(
+            "/not-found",
+            delete(|| async { (AxumStatus::NOT_FOUND, "gone") }),
+        )
+        .route(
+            "/empty-patch",
+            patch(|| async { (AxumStatus::NO_CONTENT, "") }),
+        )
+        .route(
+            "/non-json-post",
+            post(|| async { (AxumStatus::OK, "plain text ok") }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+
+    let mut ro_acc = make_acc("ro-1", true);
+    ro_acc.qps_limit = Some(100.0);
+    hub.state.lock().tokens.insert(
+        ro_acc.id.clone(),
+        CachedToken {
+            access_token: "tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+
+    // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
+    let patch_err = hub
+        .patch_json_with_retry(
+            &ro_acc,
+            &format!("{}/empty-patch", base_url),
+            &[],
+            &json!({}),
+        )
+        .await
+        .expect_err("read_only_lock must block patch_json_with_retry");
+    assert!(patch_err.to_string().contains("只读保护"));
+    assert!(!patch_err.to_string().contains("read_only_lock"));
+
+    // 2. post_json_with_retry blocks Google Drive URLs when read_only_lock is true
+    let drive_post_err = hub
+        .post_json_with_retry(
+            &ro_acc,
+            "https://www.googleapis.com/drive/v3/files",
+            &[],
+            &json!({}),
+        )
+        .await
+        .expect_err("read_only_lock must block Drive POST");
+    assert!(drive_post_err.to_string().contains("只读保护"));
+
+    // 3. post_json_with_retry allows non-Drive endpoints (e.g. GCP IAM / loopback) even with read_only_lock
+    let non_json_val = hub
+        .post_json_with_retry(
+            &ro_acc,
+            &format!("{}/non-json-post", base_url),
+            &[],
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(non_json_val, json!({}));
+
+    // 4. Empty 204 body on PATCH falls back to {}
+    let mut rw_acc = make_acc("rw-1", false);
+    rw_acc.qps_limit = Some(100.0);
+    hub.state.lock().tokens.insert(
+        rw_acc.id.clone(),
+        CachedToken {
+            access_token: "tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+    let empty_patch_val = hub
+        .patch_json_with_retry(
+            &rw_acc,
+            &format!("{}/empty-patch", base_url),
+            &[],
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_patch_val, json!({}));
+
+    // 5. 404 Not Found on DELETE is treated as idempotent success
+    hub.delete_generic_with_retry(&rw_acc, &format!("{}/not-found", base_url), &[])
+        .await
+        .expect("404 DELETE should succeed idempotently");
+}
+
+#[test]
+fn test_format_google_api_hard_error_messages() {
+    let gcp_scope = GoogleDriveHub::format_google_api_hard_error(
+        "https://iam.googleapis.com/v1/projects/p1/serviceAccounts",
+        403,
+        "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+    );
+    assert!(gcp_scope.contains("cloud-platform"));
+
+    let org_scope = GoogleDriveHub::format_google_api_hard_error(
+        "https://admin.googleapis.com/admin/directory/v1/groups",
+        403,
+        "insufficient authentication scopes",
+    );
+    assert!(org_scope.contains("域名组织群组管理权限"));
+
+    let perm_scope = GoogleDriveHub::format_google_api_hard_error(
+        "https://www.googleapis.com/drive/v3/files/drv1/permissions",
+        403,
+        "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+    );
+    assert!(perm_scope.contains("共享盘管理员"));
+
+    let disabled_with_link = GoogleDriveHub::format_google_api_hard_error(
+        "https://cloudresourcemanager.googleapis.com/v1/projects",
+        403,
+        "SERVICE_DISABLED please enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview",
+    );
+    assert!(disabled_with_link
+        .contains("https://console.developers.google.com/apis/api/iam.googleapis.com/overview"));
+
+    let non_google = GoogleDriveHub::format_google_api_hard_error(
+        "https://www.googleapis.com/drive/v3/files/drv1/permissions",
+        400,
+        "cannotShareTeamDriveWithNonGoogleAccounts",
+    );
+    assert!(non_google.contains("找不到该账号/SA"));
+
+    let generic_drive = GoogleDriveHub::format_google_api_hard_error(
+        "https://www.googleapis.com/drive/v3/files/abc",
+        404,
+        "File not found",
+    );
+    assert!(generic_drive.starts_with("Google Drive API 返回错误 (HTTP 404)"));
+
+    let json_drive = GoogleDriveHub::format_google_api_hard_error(
+        "https://www.googleapis.com/drive/v3/files/abc",
+        403,
+        r#"{"error":{"code":403,"message":"The user does not have sufficient permissions.","errors":[{"reason":"insufficientFilePermissions"}]}}"#,
+    );
+    assert!(json_drive.starts_with("Google Drive API 返回错误 (HTTP 403)"));
+    assert!(json_drive.contains("insufficientFilePermissions"));
+    assert!(!json_drive.contains("{\"error\""));
+}
+
+#[tokio::test]
+async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::{get, patch};
+
+    let rl_hits = Arc::new(AtomicUsize::new(0));
+    let rl_srv = rl_hits.clone();
+    let err5xx_hits = Arc::new(AtomicUsize::new(0));
+    let err5xx_srv = err5xx_hits.clone();
+    let del_5xx_hits = Arc::new(AtomicUsize::new(0));
+    let del_5xx_srv = del_5xx_hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/always-429",
+            get(move || {
+                let c = rl_srv.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (
+                        AxumStatus::TOO_MANY_REQUESTS,
+                        r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/always-503",
+            get(move || {
+                let c = err5xx_srv.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (AxumStatus::SERVICE_UNAVAILABLE, "unavailable")
+                }
+            })
+            .delete(move || {
+                let c = del_5xx_srv.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (AxumStatus::BAD_GATEWAY, "bad gateway")
+                }
+            }),
+        )
+        .route(
+            "/patch-hard-err",
+            patch(|| async { (AxumStatus::FORBIDDEN, "insufficientFilePermissions") }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 500.0).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    let mut acc = make_acc("exh-1", false);
+    acc.qps_limit = Some(500.0);
+    hub.state.lock().tokens.insert(
+        acc.id.clone(),
+        CachedToken {
+            access_token: "tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+
+    // 1. GET 429 exhaustion after 7 attempts
+    let err_429 = hub
+        .get_json_with_retry(&acc, &format!("{}/always-429", base_url), &[])
+        .await
+        .expect_err("persistent 429 must exhaust retries");
+    assert!(err_429.to_string().contains("max retries exceeded"));
+    assert_eq!(rl_hits.load(Ordering::SeqCst), 7);
+
+    // 2. GET 503 exhaustion after 7 attempts
+    let err_503 = hub
+        .get_json_with_retry(&acc, &format!("{}/always-503", base_url), &[])
+        .await
+        .expect_err("persistent 503 must exhaust retries");
+    assert!(err_503.to_string().contains("max retries exceeded"));
+    assert_eq!(err5xx_hits.load(Ordering::SeqCst), 7);
+
+    // 3. DELETE 502 exhaustion after 6 attempts (generic retry cap preserved)
+    let err_del = hub
+        .delete_generic_with_retry(&acc, &format!("{}/always-503", base_url), &[])
+        .await
+        .expect_err("persistent DELETE 502 must exhaust retries");
+    assert!(err_del
+        .to_string()
+        .contains("Google API DELETE max retries exceeded"));
+    assert_eq!(del_5xx_hits.load(Ordering::SeqCst), 6);
+
+    // 4. patch_json_with_retry now uses unified format_google_api_hard_error
+    let err_patch = hub
+        .patch_json_with_retry(
+            &acc,
+            &format!("{}/patch-hard-err", base_url),
+            &[],
+            &json!({"name": "x"}),
+        )
+        .await
+        .expect_err("403 non-rate-limit PATCH should fail loudly");
+    assert!(
+        err_patch
+            .to_string()
+            .starts_with("Google Drive API 返回错误 (HTTP 403)"),
+        "unexpected patch hard error format: {}",
+        err_patch
+    );
+}
+
+#[test]
+fn test_injectable_base_urls_default_and_override() {
+    let default_hub = GoogleDriveHub::new("", 10.0).unwrap();
+    assert_eq!(
+        default_hub.api_url("/drive/v3/changes"),
+        "https://www.googleapis.com/drive/v3/changes"
+    );
+    assert_eq!(
+        default_hub.oauth_url("/token"),
+        "https://oauth2.googleapis.com/token"
+    );
+
+    let custom_hub = GoogleDriveHub::new_with_base_urls(
+        "",
+        10.0,
+        "http://127.0.0.1:9999/",
+        "http://127.0.0.1:8888/",
+    )
+    .unwrap();
+    assert_eq!(
+        custom_hub.api_url("/drive/v3/files"),
+        "http://127.0.0.1:9999/drive/v3/files"
+    );
+    assert_eq!(
+        custom_hub.oauth_url("/token"),
+        "http://127.0.0.1:8888/token"
+    );
+
+    // Empty overrides fall back to production defaults.
+    let fallback_hub = GoogleDriveHub::new_with_base_urls("", 10.0, "  ", "").unwrap();
+    assert_eq!(
+        fallback_hub.api_url("/drive/v3/changes"),
+        "https://www.googleapis.com/drive/v3/changes"
+    );
+    assert_eq!(
+        fallback_hub.oauth_url("/token"),
+        "https://oauth2.googleapis.com/token"
+    );
+}
+
+#[tokio::test]
+async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_auth_dead() {
+    // 1. Transport error against a closed loopback port preserves reqwest::Error source chain
+    //    and classifies as Transient rather than Fatal.
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+
+    let hub = GoogleDriveHub::new("", 50.0).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    let acc = make_acc("acc-net-err", true);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let net_err = hub
+        .download_file_stream_from_url(&acc, &format!("http://{}/file", closed_addr), "f-net")
+        .await
+        .expect_err("closed port must fail with transport error");
+    assert!(
+        net_err.source().is_some(),
+        "transport error must preserve underlying reqwest::Error source"
+    );
+    assert!(
+        net_err.chain().any(|cause| cause.is::<reqwest::Error>()),
+        "error chain must retain reqwest::Error"
+    );
+    let formatted = format!("{:#}", net_err);
+    assert_eq!(
+        GoogleDriveHub::classify_error(&formatted),
+        PoolErrorKind::Transient,
+        "transport error must classify as Transient, got: {}",
+        formatted
+    );
+
+    // 2. Final-attempt 401 (after 3 transient 503s) must return 401 -> AuthDead
+    //    instead of continuing past the loop to "max retries exceeded" -> Fatal.
+    let attempt_counter = Arc::new(AtomicUsize::new(0));
+    let attempt_counter_srv = attempt_counter.clone();
+    let base_url = spawn_mock_http_server(move |_| {
+        let n = attempt_counter_srv.fetch_add(1, Ordering::SeqCst);
+        if n < 3 {
+            (503, "service unavailable".to_string(), 0)
+        } else {
+            (401, r#"{"error":"unauthorized"}"#.to_string(), 0)
+        }
+    })
+    .await;
+
+    let auth_err = hub
+        .download_file_stream_from_url(&acc, &format!("{}/files/f-401", base_url), "f-401")
+        .await
+        .expect_err("final-attempt 401 must fail");
+    let auth_msg = format!("{:#}", auth_err);
+    assert!(
+        !auth_msg.contains("max retries exceeded"),
+        "final-attempt 401 must not fall through to max retries exceeded: {}",
+        auth_msg
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error(&auth_msg),
+        PoolErrorKind::AuthDead,
+        "final-attempt 401 must classify as AuthDead, got: {}",
+        auth_msg
+    );
+}
+
+#[test]
+fn test_gdrive_hub_enforces_outbound_policy_on_proxy_and_reconfigure() {
+    // Cloud metadata proxy is blocked unconditionally even in default mode
+    assert!(
+        GoogleDriveHub::new_with_policy("http://169.254.169.254:80", 4.0, false, &[],).is_err()
+    );
+    assert!(
+        GoogleDriveHub::new_with_policy("http://metadata.google.internal:80", 4.0, false, &[],)
+            .is_err()
+    );
+
+    // Loopback/private proxy is blocked in strict mode unless allowlisted
+    assert!(GoogleDriveHub::new_with_policy("http://127.0.0.1:7890", 4.0, true, &[],).is_err());
+    assert!(GoogleDriveHub::new_with_policy("http://10.0.0.1:7890", 4.0, true, &[],).is_err());
+    assert!(GoogleDriveHub::new_with_policy(
+        "http://10.0.0.1:7890",
+        4.0,
+        true,
+        &["10.0.0.1".to_string()],
+    )
+    .is_ok());
+
+    // reconfigure rejects disallowed proxy URLs without mutating existing state
+    let hub = GoogleDriveHub::new_with_policy("", 4.0, true, &[]).unwrap();
+    assert!(hub
+        .reconfigure("http://127.0.0.1:7890", 8.0, true, &[])
+        .is_err());
+    assert!(hub
+        .reconfigure("http://169.254.169.254:80", 8.0, false, &[])
+        .is_err());
+    assert!(hub
+        .reconfigure(
+            "http://192.168.1.5:7890",
+            8.0,
+            true,
+            &["192.168.1.5".to_string()]
+        )
+        .is_ok());
+}

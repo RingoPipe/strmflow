@@ -6,7 +6,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-pub(super) enum RetryResponseMode {
+pub(in crate::gdrive) enum RetryResponseMode {
     /// Expect HTTP 200 OK and strictly parse JSON body.
     StrictJsonOk,
     /// Accept any 2xx status; empty or non-JSON body falls back to `{}`.
@@ -15,7 +15,7 @@ pub(super) enum RetryResponseMode {
     EmptyOrNotFoundSuccess,
 }
 
-pub(super) struct RetryRequestSpec<'a> {
+pub(in crate::gdrive) struct RetryRequestSpec<'a> {
     pub method: Method,
     pub url: &'a str,
     pub query: &'a [(&'a str, String)],
@@ -27,11 +27,11 @@ pub(super) struct RetryRequestSpec<'a> {
 }
 
 impl GoogleDriveHub {
-    pub(super) async fn acquire_rate_slot_for(&self, acc: &GoogleAccount) {
+    pub(in crate::gdrive) async fn acquire_rate_slot_for(&self, acc: &GoogleAccount) {
         let _ = self.acquire_rate_slot_for_controlled(acc, None).await;
     }
 
-    pub(super) async fn acquire_rate_slot_for_controlled(
+    pub(in crate::gdrive) async fn acquire_rate_slot_for_controlled(
         &self,
         acc: &GoogleAccount,
         abort_ctx: Option<RequestAbortCtx<'_>>,
@@ -73,7 +73,7 @@ impl GoogleDriveHub {
         Ok(())
     }
 
-    pub(super) fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
+    pub(in crate::gdrive) fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
         #[cfg(test)]
         if let Some(override_ms) = self.state.lock().retry_backoff_override_ms {
             return Duration::from_millis(override_ms);
@@ -97,7 +97,7 @@ impl GoogleDriveHub {
     /// Unified HTTP retry engine for all Google Drive, GCP IAM, and Org Group JSON requests.
     /// Handles per-account rate-slot pacing, 401 token refresh (`attempt < 2`), 429/403 rate-limit
     /// and 5xx exponential backoff with jitter, transport error retries, and interruptible aborts.
-    pub(super) async fn execute_json_request_with_retry(
+    pub(in crate::gdrive) async fn execute_json_request_with_retry(
         &self,
         acc: &GoogleAccount,
         spec: RetryRequestSpec<'_>,
@@ -229,7 +229,7 @@ impl GoogleDriveHub {
         )
     }
 
-    pub(super) async fn get_json_with_retry(
+    pub(in crate::gdrive) async fn get_json_with_retry(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -244,7 +244,7 @@ impl GoogleDriveHub {
         }
     }
 
-    pub(super) async fn get_json_with_retry_controlled(
+    pub(in crate::gdrive) async fn get_json_with_retry_controlled(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -269,7 +269,7 @@ impl GoogleDriveHub {
 
     /// Guarded PATCH helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
     /// Strictly refuses execution when `acc.read_only_lock` is enabled.
-    pub(super) async fn patch_json_with_retry(
+    pub(in crate::gdrive) async fn patch_json_with_retry(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -306,7 +306,7 @@ impl GoogleDriveHub {
     }
 
     /// Guarded POST helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
-    pub(super) async fn post_json_with_retry(
+    pub(in crate::gdrive) async fn post_json_with_retry(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -343,7 +343,7 @@ impl GoogleDriveHub {
         }
     }
 
-    pub(super) async fn patch_json_generic_with_retry(
+    pub(in crate::gdrive) async fn patch_json_generic_with_retry(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -373,7 +373,7 @@ impl GoogleDriveHub {
         }
     }
 
-    pub(super) async fn delete_generic_with_retry(
+    pub(in crate::gdrive) async fn delete_generic_with_retry(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -402,7 +402,7 @@ impl GoogleDriveHub {
         }
     }
 
-    pub(super) fn extract_google_api_error_summary(err_text: &str) -> Option<String> {
+    pub(in crate::gdrive) fn extract_google_api_error_summary(err_text: &str) -> Option<String> {
         let trimmed = err_text.trim();
         if trimmed.is_empty() {
             return None;
