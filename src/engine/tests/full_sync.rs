@@ -1348,3 +1348,168 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         .unwrap()
         .is_none());
 }
+
+fn parse_prometheus_counter(snapshot: &str, metric_prefix: &str) -> u64 {
+    snapshot
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(metric_prefix)
+                .and_then(|rest| rest.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_run() {
+    let metrics_handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+    let tree_err_key = r#"strmflow_sync_runs_total{mode="full_tree",outcome="error"}"#;
+    let local_err_key = r#"strmflow_sync_runs_total{mode="full_local",outcome="error"}"#;
+    let local_cancel_key = r#"strmflow_sync_runs_total{mode="full_local",outcome="cancelled"}"#;
+    let local_ok_key = r#"strmflow_sync_runs_total{mode="full_local",outcome="success"}"#;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let db = Database::open(&tmp.path().join("full_sync_metrics.db")).unwrap();
+    let cfg = db.load_config().unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let acc = make_test_sa_account("acc_fsm", "proj-fsm", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_fsm".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "FullSyncMetricsDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_fsm".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    let task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
+    db.upsert_task(&task).await.unwrap();
+
+    // 1. Early bail! on total_nodes == 0 records full_tree outcome="error"
+    let tree_err_before = parse_prometheus_counter(&metrics_handle.render(), tree_err_key);
+    let zero_nodes_res = coord
+        .run_task_full_sync_body_inner(
+            task.clone(),
+            cfg.clone(),
+            SyncTriggerMode::FullTree,
+            false,
+            DuplicateStrmPolicy::Skip,
+            None,
+            false,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert!(zero_nodes_res.is_err());
+    assert_eq!(
+        parse_prometheus_counter(&metrics_handle.render(), tree_err_key),
+        tree_err_before + 1
+    );
+
+    // 2. Dry-run early bail! must NOT increment production counter
+    let tree_err_before_dry = parse_prometheus_counter(&metrics_handle.render(), tree_err_key);
+    let dry_res = coord
+        .run_task_full_sync_body_inner(
+            task.clone(),
+            cfg.clone(),
+            SyncTriggerMode::FullTree,
+            true,
+            DuplicateStrmPolicy::Skip,
+            None,
+            false,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert!(dry_res.is_err());
+    assert_eq!(
+        parse_prometheus_counter(&metrics_handle.render(), tree_err_key),
+        tree_err_before_dry
+    );
+
+    // 3. Early bail! on missing local_mount_root records full_local outcome="error"
+    let mut bad_local_task = task.clone();
+    bad_local_task.local_mount_root = tmp
+        .path()
+        .join("missing_mount_root")
+        .to_string_lossy()
+        .to_string();
+    let local_err_before = parse_prometheus_counter(&metrics_handle.render(), local_err_key);
+    let bad_local_res = coord
+        .run_task_full_sync_body_inner(
+            bad_local_task,
+            cfg.clone(),
+            SyncTriggerMode::FullLocal,
+            false,
+            DuplicateStrmPolicy::Skip,
+            None,
+            false,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert!(bad_local_res.is_err());
+    assert_eq!(
+        parse_prometheus_counter(&metrics_handle.render(), local_err_key),
+        local_err_before + 1
+    );
+
+    // 4. Cancelled run with no errors records outcome="cancelled" and never "success"
+    let ctrl = Arc::new(crate::job_control::JobControl::new());
+    ctrl.cancel();
+    let cancel_before = parse_prometheus_counter(&metrics_handle.render(), local_cancel_key);
+    let ok_before = parse_prometheus_counter(&metrics_handle.render(), local_ok_key);
+    let _ = coord
+        .run_task_full_sync_body_inner(
+            task,
+            cfg,
+            SyncTriggerMode::FullLocal,
+            false,
+            DuplicateStrmPolicy::Skip,
+            None,
+            false,
+            Some(("job_cancel_metric".into(), ctrl)),
+            None,
+            true,
+            None,
+        )
+        .await;
+    assert_eq!(
+        parse_prometheus_counter(&metrics_handle.render(), local_cancel_key),
+        cancel_before + 1
+    );
+    assert_eq!(
+        parse_prometheus_counter(&metrics_handle.render(), local_ok_key),
+        ok_before,
+        "cancelled full sync must never report success"
+    );
+}
