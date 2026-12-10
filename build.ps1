@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-Write-Host "==> [1/3] Building StrmFlow SaaS Web UI..." -ForegroundColor Cyan
+Write-Host "==> [1/3] Building & Testing StrmFlow SaaS Web UI..." -ForegroundColor Cyan
 Set-Location "$root\web"
 if (Get-Command corepack -ErrorAction SilentlyContinue) {
     try {
@@ -12,6 +12,8 @@ if (Get-Command corepack -ErrorAction SilentlyContinue) {
 }
 pnpm install --frozen-lockfile
 pnpm run build
+pnpm run typecheck:test
+pnpm test
 
 Write-Host "==> [2/3] Running Rust Unit Tests & Compiling Release Binary..." -ForegroundColor Cyan
 Set-Location $root
