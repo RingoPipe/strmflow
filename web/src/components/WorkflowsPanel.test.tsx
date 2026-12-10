@@ -430,7 +430,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     expect(screen.getByTestId('workflow-canvas-transform').style.transform).toBe(
       'translate(48px, 88px) scale(1.1)'
     );
-    expect(screen.getByText(/正在从「每晚定时」/)).toBeInTheDocument();
+    expect(screen.getByText(/正在从「每晚定时」连线/)).toBeInTheDocument();
 
     // Switch to Workflow B -> canvas remounts with clean viewport and no pending connection
     await user.click(screen.getByRole('button', { name: /Workflow B/ }));
@@ -440,7 +440,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'translate(48px, 48px) scale(1)'
     );
     expect(screen.getByText('100%')).toBeInTheDocument();
-    expect(screen.queryByText(/正在从「每晚定时」/)).not.toBeInTheDocument();
+    expect(screen.queryAllByText(/正在从「每晚定时」/)).toHaveLength(0);
   });
 
   it('tracks undo/redo for toolbar and inspector edits and clears dirty badge when undone to baseline', async () => {
