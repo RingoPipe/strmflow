@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import type React from 'react';
 import { MODAL_EXIT_DURATION_MS, useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 
@@ -26,6 +26,15 @@ export function LazyModalPresence<T>(
     ? (props.open ?? true) && rawData !== null && rawData !== undefined
     : props.open;
 
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+  const [sessionKey, setSessionKey] = useState(isOpen ? 1 : 0);
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen);
+    if (isOpen) {
+      setSessionKey((prev) => prev + 1);
+    }
+  }
+
   const { mounted } = useAnimatedPresence(isOpen, {
     exitDurationMs: props.exitDurationMs ?? MODAL_EXIT_DURATION_MS,
   });
@@ -49,8 +58,12 @@ export function LazyModalPresence<T>(
     if (activeData === null || activeData === undefined) {
       return null;
     }
-    return props.children(activeData, isOpen);
+    return <Fragment key={sessionKey}>{props.children(activeData, isOpen)}</Fragment>;
   }
 
-  return typeof props.children === 'function' ? props.children(isOpen) : props.children;
+  return (
+    <Fragment key={sessionKey}>
+      {typeof props.children === 'function' ? props.children(isOpen) : props.children}
+    </Fragment>
+  );
 }

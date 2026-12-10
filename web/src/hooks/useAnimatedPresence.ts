@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type React from 'react';
 
-export const MODAL_EXIT_DURATION_MS = 150;
+// 150ms CSS exit animation + 30ms buffer so the fallback timer does not clip the final frame.
+export const MODAL_EXIT_DURATION_MS = 180;
 
 export interface UseAnimatedPresenceOptions {
   exitDurationMs?: number;

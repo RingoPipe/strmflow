@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { LazyModalPresence } from './LazyModalPresence';
@@ -185,7 +185,7 @@ describe('LazyModalPresence', () => {
     fireEvent.change(input, { target: { value: 'edited' } });
     expect(input).toHaveValue('edited');
 
-    // Close modal: payload remains frozen and shell stays mounted for 150ms exit
+    // Close modal: payload remains frozen and shell stays mounted during exit
     rerender(<Harness item={null} />);
     const exitingShell = screen.getByTestId('modal-shell');
     expect(exitingShell).toHaveAttribute('data-open', 'false');
@@ -200,5 +200,103 @@ describe('LazyModalPresence', () => {
     rerender(<Harness item={{ name: '媒体库B' }} />);
     expect(screen.getByRole('dialog', { name: '弹窗 · 媒体库B' })).toBeInTheDocument();
     expect(screen.getByLabelText('草稿输入')).toHaveValue('initial');
+  });
+
+  it('remounts child and resets local state on rapid true -> false -> true reopen before MODAL_EXIT_DURATION_MS elapses', () => {
+    vi.useFakeTimers();
+    const onMountEffect = vi.fn();
+
+    function StatefulModalChild({
+      open,
+      initialValue,
+      onClose,
+    }: {
+      open: boolean;
+      initialValue: string;
+      onClose: () => void;
+    }) {
+      const [draft, setDraft] = useState(initialValue);
+      useEffect(() => {
+        onMountEffect(initialValue);
+      }, [initialValue]);
+
+      return (
+        <div data-testid="rapid-shell" data-open={String(open)}>
+          <Modal open={open} title="快速重开弹窗" onClose={onClose}>
+            <input aria-label="草稿内容" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          </Modal>
+        </div>
+      );
+    }
+
+    function BooleanHarness({ open, initialValue }: { open: boolean; initialValue: string }) {
+      return (
+        <LazyModalPresence open={open}>
+          {(isOpen) => (
+            <StatefulModalChild open={isOpen} initialValue={initialValue} onClose={vi.fn()} />
+          )}
+        </LazyModalPresence>
+      );
+    }
+
+    const { rerender, unmount } = render(<BooleanHarness open initialValue="oauth" />);
+    expect(onMountEffect).toHaveBeenCalledTimes(1);
+    expect(onMountEffect).toHaveBeenLastCalledWith('oauth');
+
+    fireEvent.change(screen.getByLabelText('草稿内容'), { target: { value: 'dirty-edit' } });
+    expect(screen.getByLabelText('草稿内容')).toHaveValue('dirty-edit');
+
+    // Close and advance less than MODAL_EXIT_DURATION_MS so mounted stays true
+    rerender(<BooleanHarness open={false} initialValue="oauth" />);
+    expect(screen.getByTestId('rapid-shell')).toHaveAttribute('data-open', 'false');
+    act(() => {
+      vi.advanceTimersByTime(Math.floor(MODAL_EXIT_DURATION_MS / 2));
+    });
+    expect(screen.getByTestId('rapid-shell')).toBeInTheDocument();
+
+    // Rapid reopen before exit finishes must remount child and reset state
+    rerender(<BooleanHarness open initialValue="sa" />);
+    expect(screen.getByTestId('rapid-shell')).toHaveAttribute('data-open', 'true');
+    expect(screen.getByLabelText('草稿内容')).toHaveValue('sa');
+    expect(onMountEffect).toHaveBeenCalledTimes(2);
+    expect(onMountEffect).toHaveBeenLastCalledWith('sa');
+
+    unmount();
+
+    // Also verify data-bound rapid reopen with the same payload resets state
+    const onDataMount = vi.fn();
+    function DataModalChild({ open, poolId }: { open: boolean; poolId: string }) {
+      const [draft, setDraft] = useState(`pool:${poolId}`);
+      useEffect(() => {
+        onDataMount(poolId);
+      }, [poolId]);
+
+      return (
+        <Modal open={open} title={`审计 · ${poolId}`} onClose={vi.fn()}>
+          <input aria-label="审计备注" value={draft} onChange={(e) => setDraft(e.target.value)} />
+        </Modal>
+      );
+    }
+
+    function DataHarness({ pool }: { pool: { id: string } | null }) {
+      return (
+        <LazyModalPresence data={pool}>
+          {(activePool, open) => <DataModalChild open={open} poolId={activePool.id} />}
+        </LazyModalPresence>
+      );
+    }
+
+    const dataView = render(<DataHarness pool={{ id: 'p1' }} />);
+    expect(onDataMount).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('审计备注'), { target: { value: 'unsaved' } });
+    expect(screen.getByLabelText('审计备注')).toHaveValue('unsaved');
+
+    dataView.rerender(<DataHarness pool={null} />);
+    act(() => {
+      vi.advanceTimersByTime(Math.floor(MODAL_EXIT_DURATION_MS / 2));
+    });
+    dataView.rerender(<DataHarness pool={{ id: 'p1' }} />);
+    expect(screen.getByLabelText('审计备注')).toHaveValue('pool:p1');
+    expect(onDataMount).toHaveBeenCalledTimes(2);
   });
 });
