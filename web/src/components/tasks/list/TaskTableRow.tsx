@@ -6,14 +6,15 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../../types';
-import { api } from '../../../api';
+import { tasksApi } from '../../../api/tasks';
+import { runMutation } from '../../../utils/runMutation';
 import { Switch, tableTdCls } from '../../UiPrimitives';
 import type { DryRunMenuState } from '../DryRunMenu';
 import { TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
 import { TaskSourceCell } from './TaskSourceCell';
 import { TaskStatusCell } from './TaskStatusCell';
-import { deriveTaskRowState } from './tasksListHelpers';
+import { deriveTaskRowState, type TaskListLookupIndexes } from './tasksListHelpers';
 
 export function TaskTableRow({
   task,
@@ -21,6 +22,7 @@ export function TaskTableRow({
   pools,
   accounts,
   activeJobs,
+  lookupIndexes,
   runningTaskId,
   runningLabel,
   dryRunMenu,
@@ -37,6 +39,7 @@ export function TaskTableRow({
   pools: AccountPool[];
   accounts: GoogleAccount[];
   activeJobs: ActiveJob[];
+  lookupIndexes?: TaskListLookupIndexes;
   runningTaskId: string;
   runningLabel: string;
   dryRunMenu: DryRunMenuState | null;
@@ -55,6 +58,7 @@ export function TaskTableRow({
     accounts,
     activeJobs,
     runningTaskId,
+    indexes: lookupIndexes,
   });
 
   return (
@@ -63,9 +67,11 @@ export function TaskTableRow({
         <Switch
           checked={task.enabled}
           ariaLabel={`启用任务 ${task.name}`}
-          onChange={async (v) => {
-            await api.updateTask(task.id, { ...task, enabled: v });
-            await onRefreshAll();
+          onChange={(v) => {
+            void runMutation(async () => {
+              await tasksApi.updateTask(task.id, { ...task, enabled: v });
+              await onRefreshAll();
+            }, notify);
           }}
         />
       </td>
@@ -95,6 +101,7 @@ export function TaskTableRow({
         onEditTask={onEditTask}
         onCloneTask={onCloneTask}
         onRefreshAll={onRefreshAll}
+        notify={notify}
       />
     </tr>
   );

@@ -77,7 +77,6 @@ export function WorkflowCanvas({
     zoomBy,
     fitView,
     scheduleFitViewAfterLayout,
-    handleWheel,
   } = useCanvasViewport({ nodes, onMoveNode, announce });
 
   const displayNodeById = useMemo(() => {
@@ -85,6 +84,27 @@ export function WorkflowCanvas({
     for (const n of displayNodes) m[n.id] = n;
     return m;
   }, [displayNodes]);
+
+  const displayNodeByIdRef = useRef(displayNodeById);
+  displayNodeByIdRef.current = displayNodeById;
+
+  const registerNodeRef = useCallback((id: string, el: HTMLDivElement | null) => {
+    nodeRefs.current[id] = el;
+  }, []);
+
+  const clearWiring = useCallback(() => {
+    setWiring(null);
+  }, [setWiring]);
+
+  const activeWireSourceId = wiring?.hasDragged ? wiring.sourceId : null;
+  const activeWireSourcePort = wiring?.hasDragged ? wiring.sourcePort : null;
+  const activeWire = useMemo(
+    () =>
+      activeWireSourceId && activeWireSourcePort
+        ? { sourceId: activeWireSourceId, sourcePort: activeWireSourcePort }
+        : null,
+    [activeWireSourceId, activeWireSourcePort]
+  );
 
   useEffect(() => {
     if (pendingConnection && !displayNodeById[pendingConnection.sourceId]) {
@@ -134,19 +154,19 @@ export function WorkflowCanvas({
         announce('该连线已存在');
         return false;
       }
-      const srcLabel = displayNodeById[sourceId]?.label || sourceId;
+      const srcLabel = displayNodeByIdRef.current[sourceId]?.label || sourceId;
       onConnect(sourceId, sourcePort, targetNode.id);
       setPendingConnection(null);
       announce(`已连接「${srcLabel}」到「${targetNode.label}」`);
       return true;
     },
-    [edges, displayNodeById, onConnect, announce]
+    [edges, onConnect, announce]
   );
 
   const handleDeleteNode = useCallback(
     (id: string) => {
       const idx = nodes.findIndex((n) => n.id === id);
-      const label = displayNodeById[id]?.label || id;
+      const label = displayNodeByIdRef.current[id]?.label || id;
       const nextFocusNode = nodes[idx + 1] || nodes[idx - 1] || null;
       if (pendingConnection?.sourceId === id) {
         setPendingConnection(null);
@@ -161,7 +181,7 @@ export function WorkflowCanvas({
         }
       });
     },
-    [nodes, displayNodeById, pendingConnection, onDeleteNode, announce, containerRef]
+    [nodes, pendingConnection, onDeleteNode, announce, containerRef]
   );
 
   const handleDeleteEdge = useCallback(
@@ -169,8 +189,8 @@ export function WorkflowCanvas({
       const idx = edges.findIndex((e) => e.id === id);
       const edge = edges[idx];
       const nextFocusEdge = edges[idx + 1] || edges[idx - 1] || null;
-      const srcLabel = edge ? displayNodeById[edge.source]?.label || edge.source : '';
-      const dstLabel = edge ? displayNodeById[edge.target]?.label || edge.target : '';
+      const srcLabel = edge ? displayNodeByIdRef.current[edge.source]?.label || edge.source : '';
+      const dstLabel = edge ? displayNodeByIdRef.current[edge.target]?.label || edge.target : '';
       onDeleteEdge(id);
       announce(
         srcLabel && dstLabel ? `已删除「${srcLabel}」到「${dstLabel}」的连线` : '已删除连线'
@@ -183,7 +203,7 @@ export function WorkflowCanvas({
         }
       });
     },
-    [edges, displayNodeById, onDeleteEdge, announce, containerRef]
+    [edges, onDeleteEdge, announce, containerRef]
   );
 
   const handleAutoLayout = useCallback(() => {
@@ -242,7 +262,6 @@ export function WorkflowCanvas({
           startPan(e.clientX, e.clientY);
         }
       }}
-      onWheel={handleWheel}
       className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset"
       style={{
         backgroundImage: 'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',
@@ -326,18 +345,16 @@ export function WorkflowCanvas({
             driveNameById={driveNameById}
             taskNameById={taskNameById}
             pendingConnection={pendingConnection}
-            wiring={wiring}
+            activeWire={activeWire}
             suppressNextPortClickRef={suppressNextPortClickRef}
-            nodeRef={(el) => {
-              nodeRefs.current[node.id] = el;
-            }}
+            nodeRef={registerNodeRef}
             onSelectNode={onSelectNode}
             onSelectEdge={onSelectEdge}
             onStartDrag={startNodeDrag}
             onMoveNode={onMoveNode}
             onDeleteNode={handleDeleteNode}
             onStartWiring={setWiring}
-            onClearWiring={() => setWiring(null)}
+            onClearWiring={clearWiring}
             onTogglePendingConnection={togglePendingConnection}
             onCompleteConnection={completeConnection}
             announce={announce}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppConfig, DriveRecord, ModuleTabKey, OverviewResp, SyncTask } from '../types';
-import { api } from '../api';
+import { integrationsApi } from '../api/integrations';
 import { useOverview } from '../stores/overviewStore';
 import { getErrorMessage } from '../utils/error';
 import { DashboardHeaderBar } from './dashboard/DashboardHeaderBar';
@@ -18,7 +18,6 @@ interface DashboardPanelProps {
   tasks: SyncTask[];
   onNavigate: (tab: ModuleTabKey) => void;
   onRefreshAll: () => Promise<void>;
-  onUnauthorized?: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
@@ -29,14 +28,13 @@ export function DashboardPanel({
   tasks,
   onNavigate,
   onRefreshAll,
-  onUnauthorized,
   notify,
 }: DashboardPanelProps) {
   const storeOverview = useOverview();
   const overview = overviewProp !== undefined ? overviewProp : storeOverview;
   const [busy, setBusy] = useState('');
   const postSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { mediaData, loadingMedia, triggerMediaPoll } = useDashboardMedia(onUnauthorized);
+  const { mediaData, loadingMedia, triggerMediaPoll } = useDashboardMedia();
 
   useEffect(() => {
     return () => {
@@ -60,7 +58,7 @@ export function DashboardPanel({
 
   const handleSyncAllIncremental = () => {
     void runQuick('inc', async () => {
-      const res = await api.actionSyncAllIncremental();
+      const res = await integrationsApi.actionSyncAllIncremental();
       notify('success', res.message);
       if (postSyncTimerRef.current !== null) {
         clearTimeout(postSyncTimerRef.current);
@@ -75,7 +73,7 @@ export function DashboardPanel({
 
   const handleRcloneFullRefresh = () => {
     void runQuick('rc', async () => {
-      const res = await api.actionRcloneFullRefresh();
+      const res = await integrationsApi.actionRcloneFullRefresh();
       notify('success', res.results.join(' | '));
     });
   };

@@ -74,9 +74,7 @@ export function useCanvasViewport({
 
   // Refs keeping mutable interaction state out of window listener dependencies
   const panRef = useRef(pan);
-  panRef.current = pan;
   const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
   const onMoveNodeRef = useRef(onMoveNode);
   onMoveNodeRef.current = onMoveNode;
   const nodesRef = useRef(nodes);
@@ -87,15 +85,65 @@ export function useCanvasViewport({
   const wiringRef = useRef<WiringState | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<ActivePinchState | null>(null);
+  const gestureRectRef = useRef<DOMRect | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingCommitRef = useRef({
+    pan: false,
+    zoom: false,
+    drag: false,
+    wiring: false,
+  });
   const lastFittedVersionRef = useRef(0);
 
+  const cancelScheduledFrame = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  const scheduleFrame = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      const pending = pendingCommitRef.current;
+      if (pending.zoom) {
+        pending.zoom = false;
+        setZoom(zoomRef.current);
+      }
+      if (pending.pan) {
+        pending.pan = false;
+        setPan(panRef.current);
+      }
+      if (pending.drag) {
+        pending.drag = false;
+        const activeDrag = draggingNodeRef.current;
+        if (activeDrag && activeDrag.hasMoved) {
+          setDragPreview({ id: activeDrag.id, x: activeDrag.lastX, y: activeDrag.lastY });
+        }
+      }
+      if (pending.wiring) {
+        pending.wiring = false;
+        if (wiringRef.current) {
+          setWiring(wiringRef.current);
+        }
+      }
+    });
+  }, []);
+
   const updateWiring = useCallback((next: WiringState | null) => {
+    pendingCommitRef.current.wiring = false;
+    if (next) {
+      gestureRectRef.current = containerRef.current?.getBoundingClientRect() ?? null;
+    } else if (!pinchRef.current) {
+      gestureRectRef.current = null;
+    }
     wiringRef.current = next;
     setWiring(next);
   }, []);
 
   const toCanvasCoords = useCallback((clientX: number, clientY: number) => {
-    const rect = containerRef.current?.getBoundingClientRect();
+    const rect = gestureRectRef.current ?? containerRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
     return {
       x: (clientX - rect.left - panRef.current.x) / zoomRef.current,
@@ -110,6 +158,7 @@ export function useCanvasViewport({
     const rect = containerRef.current?.getBoundingClientRect();
 
     if (!rect || nextZoom === curZoom) {
+      pendingCommitRef.current.zoom = false;
       zoomRef.current = nextZoom;
       setZoom(nextZoom);
       return nextZoom;
@@ -124,6 +173,8 @@ export function useCanvasViewport({
       y: py - worldY * nextZoom,
     };
 
+    pendingCommitRef.current.zoom = false;
+    pendingCommitRef.current.pan = false;
     zoomRef.current = nextZoom;
     panRef.current = nextPan;
     setZoom(nextZoom);
@@ -163,6 +214,7 @@ export function useCanvasViewport({
       // Transition into two-pointer pinch zoom; cancel single-pointer drag/pan
       if (draggingNodeRef.current) {
         draggingNodeRef.current = null;
+        pendingCommitRef.current.drag = false;
         setDragPreview(null);
       }
       panningRef.current = null;
@@ -170,6 +222,7 @@ export function useCanvasViewport({
       const pts = Array.from(pointers.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       if (dist > 0) {
+        gestureRectRef.current = containerRef.current?.getBoundingClientRect() ?? null;
         pinchRef.current = {
           startDist: dist,
           startZoom: zoomRef.current,
@@ -184,6 +237,8 @@ export function useCanvasViewport({
 
   // Single stable window listener pair for drag, pan, wiring, and pinch zoom
   useEffect(() => {
+    const pendingCommit = pendingCommitRef.current;
+
     const onMove = (e: PointerEvent) => {
       const pointers = activePointersRef.current;
       if (pointers.has(e.pointerId)) {
@@ -198,7 +253,7 @@ export function useCanvasViewport({
           const nextZoom = clampZoom(pinch.startZoom * (curDist / pinch.startDist));
           const curMidX = (pts[0].x + pts[1].x) / 2;
           const curMidY = (pts[0].y + pts[1].y) / 2;
-          const rect = containerRef.current?.getBoundingClientRect();
+          const rect = gestureRectRef.current ?? containerRef.current?.getBoundingClientRect();
           if (rect) {
             const sx = pinch.startMidX - rect.left;
             const sy = pinch.startMidY - rect.top;
@@ -212,11 +267,13 @@ export function useCanvasViewport({
             };
             zoomRef.current = nextZoom;
             panRef.current = nextPan;
-            setZoom(nextZoom);
-            setPan(nextPan);
+            pendingCommitRef.current.zoom = true;
+            pendingCommitRef.current.pan = true;
+            scheduleFrame();
           } else {
             zoomRef.current = nextZoom;
-            setZoom(nextZoom);
+            pendingCommitRef.current.zoom = true;
+            scheduleFrame();
           }
         }
         return;
@@ -232,7 +289,8 @@ export function useCanvasViewport({
           activeDrag.lastX = nx;
           activeDrag.lastY = ny;
           activeDrag.hasMoved = true;
-          setDragPreview({ id: activeDrag.id, x: nx, y: ny });
+          pendingCommitRef.current.drag = true;
+          scheduleFrame();
         }
         return;
       }
@@ -244,7 +302,8 @@ export function useCanvasViewport({
           y: activePan.origPanY + (e.clientY - activePan.startClientY),
         };
         panRef.current = nextPan;
-        setPan(nextPan);
+        pendingCommitRef.current.pan = true;
+        scheduleFrame();
         return;
       }
 
@@ -263,12 +322,49 @@ export function useCanvasViewport({
             hasDragged: true,
           };
           wiringRef.current = nextWire;
-          setWiring(nextWire);
+          if (!activeWire.hasDragged) {
+            pendingCommitRef.current.wiring = false;
+            setWiring(nextWire);
+          } else {
+            pendingCommitRef.current.wiring = true;
+            scheduleFrame();
+          }
         }
       }
     };
 
     const cleanupPointer = (e: PointerEvent, commitDrag: boolean) => {
+      cancelScheduledFrame();
+      const pending = pendingCommitRef.current;
+      pending.drag = false;
+      pending.wiring = false;
+
+      if (commitDrag) {
+        if (pending.zoom) {
+          pending.zoom = false;
+          setZoom(zoomRef.current);
+        }
+        if (pending.pan) {
+          pending.pan = false;
+          setPan(panRef.current);
+        }
+      } else {
+        if (pending.zoom) {
+          pending.zoom = false;
+          setZoom((prev) => {
+            zoomRef.current = prev;
+            return prev;
+          });
+        }
+        if (pending.pan) {
+          pending.pan = false;
+          setPan((prev) => {
+            panRef.current = prev;
+            return prev;
+          });
+        }
+      }
+
       const pointers = activePointersRef.current;
       pointers.delete(e.pointerId);
       if (pointers.size < 2) {
@@ -303,6 +399,10 @@ export function useCanvasViewport({
         wiringRef.current = null;
         setWiring(null);
       }
+
+      if (!pinchRef.current) {
+        gestureRectRef.current = null;
+      }
     };
 
     const onUp = (e: PointerEvent) => cleanupPointer(e, true);
@@ -312,15 +412,22 @@ export function useCanvasViewport({
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     return () => {
+      cancelScheduledFrame();
+      pendingCommit.pan = false;
+      pendingCommit.zoom = false;
+      pendingCommit.drag = false;
+      pendingCommit.wiring = false;
+      gestureRectRef.current = null;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
     };
-  }, [toCanvasCoords]);
+  }, [toCanvasCoords, scheduleFrame, cancelScheduledFrame]);
 
   const panBy = useCallback(
     (dx: number, dy: number, directionLabel: string) => {
       const next = { x: panRef.current.x + dx, y: panRef.current.y + dy };
+      pendingCommitRef.current.pan = false;
       panRef.current = next;
       setPan(next);
       announce(`${directionLabel}，当前偏移 (${Math.round(next.x)}, ${Math.round(next.y)})`);
@@ -331,6 +438,7 @@ export function useCanvasViewport({
   const zoomBy = useCallback(
     (delta: number) => {
       const next = clampZoom(zoomRef.current + delta);
+      pendingCommitRef.current.zoom = false;
       zoomRef.current = next;
       setZoom(next);
       announce(`画布缩放 ${Math.round(next * 100)}%`);
@@ -341,6 +449,8 @@ export function useCanvasViewport({
   const fitView = useCallback(() => {
     const currentNodes = nodesRef.current;
     const rect = containerRef.current?.getBoundingClientRect();
+    pendingCommitRef.current.pan = false;
+    pendingCommitRef.current.zoom = false;
     if (!rect || currentNodes.length === 0) {
       const resetPan = { x: 48, y: 48 };
       panRef.current = resetPan;
@@ -380,16 +490,23 @@ export function useCanvasViewport({
     }
   }, [pendingFitVersion, nodes, fitView]);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.08 : 0.92;
         zoomAtClientPoint(zoomRef.current * factor, e.clientX, e.clientY);
       }
-    },
-    [zoomAtClientPoint]
-  );
+    };
+
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', onWheel);
+    };
+  }, [zoomAtClientPoint]);
 
   const displayNodes = useMemo(() => {
     if (!dragPreview) return nodes;
@@ -413,6 +530,5 @@ export function useCanvasViewport({
     zoomBy,
     fitView,
     scheduleFitViewAfterLayout,
-    handleWheel,
   };
 }

@@ -38,9 +38,9 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
 
   const stateCls =
     status === 'copied'
-      ? 'border-emerald-500/80 dark:border-emerald-600/80 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+      ? 'border-border-success bg-surface-success text-ink-success'
       : status === 'error'
-        ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400'
+        ? 'border-border-danger bg-surface-danger text-ink-danger'
         : 'border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-600 dark:text-zinc-300';
 
   return (
@@ -50,9 +50,9 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
       className={`inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border px-2.5 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 shrink-0 ${stateCls}`}
     >
       {status === 'copied' ? (
-        <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        <Check className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" />
       ) : status === 'error' ? (
-        <AlertTriangle className="h-3.5 w-3.5 text-red-600 dark:text-red-400" aria-hidden="true" />
+        <AlertTriangle className="h-3.5 w-3.5 text-ink-danger" aria-hidden="true" />
       ) : (
         <Copy className="h-3.5 w-3.5" aria-hidden="true" />
       )}

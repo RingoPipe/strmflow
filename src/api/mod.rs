@@ -141,11 +141,23 @@ async fn fallback_router(
     req: Request<Body>,
 ) -> Response {
     let path = uri.path();
-    let cfg = st.coord.db.load_config().unwrap_or_default();
-    if req.method() == axum::http::Method::POST && path == cfg.server.gd_webhook_path {
-        return drives::handle_gd_webhook(State(st), headers)
-            .await
-            .into_response();
+    if req.method() == axum::http::Method::POST {
+        let cfg = match st.coord.db.load_config() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                tracing::error!(
+                    "Fallback router failed to load configuration; rejecting POST request fail-closed: {}",
+                    err
+                );
+                return err_resp(StatusCode::SERVICE_UNAVAILABLE, "Configuration unavailable")
+                    .into_response();
+            }
+        };
+        if path == cfg.server.gd_webhook_path {
+            return drives::handle_gd_webhook(State(st), headers)
+                .await
+                .into_response();
+        }
     }
 
     let rel = path.trim_start_matches('/');

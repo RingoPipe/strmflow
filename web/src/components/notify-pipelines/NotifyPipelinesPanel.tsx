@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
-import { api } from '../../api';
+import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
-import { UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { UnderlineTabs, btnPrimaryCls, btnSecondaryCls, useConfirm } from '../UiPrimitives';
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';
@@ -18,7 +18,20 @@ import type { NotifyChannel, NotifyPipelinesPanelProps, NotifyTab } from './type
 
 export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPipelinesPanelProps) {
   const [tab, setTab] = useState<NotifyTab>('telegram');
-  const { draft, setDraft, isDirty, reset, runSave } = useConfigDraft(config);
+  const confirmDialog = useConfirm();
+  const {
+    draft: channelDraft,
+    setDraft: setChannelDraft,
+    isDirty,
+    reset,
+    runSave,
+  } = useConfigDraft(config, {
+    select: (cfg) => ({
+      telegram: cfg.telegram,
+      wechat: cfg.wechat,
+      custom_notify: cfg.custom_notify,
+    }),
+  });
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
 
@@ -29,8 +42,8 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
     setEditing: setEditWh,
     save: saveWebhookModal,
   } = useConfigArrayModal<OutboundWebhookConfig>({
-    items: draft.outbound_webhooks,
-    onSaveList: (list) => runSave(() => onSaveConfig({ ...draft, outbound_webhooks: list })),
+    items: config.outbound_webhooks,
+    onSaveList: (list) => onSaveConfig({ ...config, outbound_webhooks: list }),
     onSuccess: (msg) => notify('success', msg),
     onError: (msg) => notify('error', msg),
     successMessage: '下游 Webhook 已保存',
@@ -39,10 +52,17 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const saveAll = async () => {
     setSaving(true);
     try {
-      await runSave(() => onSaveConfig(draft));
-      notify('success', '通知配置已保存');
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      await runMutation(async () => {
+        await runSave(() =>
+          onSaveConfig({
+            ...config,
+            telegram: channelDraft.telegram,
+            wechat: channelDraft.wechat,
+            custom_notify: channelDraft.custom_notify,
+          })
+        );
+        notify('success', '通知配置已保存');
+      }, notify);
     } finally {
       setSaving(false);
     }
@@ -51,10 +71,15 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const testChannel = async (ch: NotifyChannel) => {
     setTesting(ch);
     try {
-      const res = await api.testMessageNotify(ch, draft);
-      notify('success', res.message);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      await runMutation(async () => {
+        const res = await integrationsApi.testMessageNotify(ch, {
+          ...config,
+          telegram: channelDraft.telegram,
+          wechat: channelDraft.wechat,
+          custom_notify: channelDraft.custom_notify,
+        });
+        notify('success', res.message);
+      }, notify);
     } finally {
       setTesting('');
     }
@@ -70,7 +95,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
           {
             key: 'webhook',
             label: '下游业务 Webhook',
-            count: draft.outbound_webhooks.length,
+            count: config.outbound_webhooks.length,
           },
         ]}
         active={tab}
@@ -114,42 +139,59 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
 
       {tab === 'telegram' && (
         <TelegramChannelTab
-          value={draft.telegram}
-          onChange={(telegram) => setDraft({ ...draft, telegram })}
+          value={channelDraft.telegram}
+          onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
         />
       )}
 
       {tab === 'wechat' && (
         <WeChatChannelTab
-          value={draft.wechat}
-          onChange={(wechat) => setDraft({ ...draft, wechat })}
+          value={channelDraft.wechat}
+          onChange={(wechat) => setChannelDraft((prev) => ({ ...prev, wechat }))}
         />
       )}
 
       {tab === 'custom' && (
         <CustomNotifyTab
-          value={draft.custom_notify}
-          onChange={(custom_notify) => setDraft({ ...draft, custom_notify })}
+          value={channelDraft.custom_notify}
+          onChange={(custom_notify) => setChannelDraft((prev) => ({ ...prev, custom_notify }))}
         />
       )}
 
       {tab === 'webhook' && (
         <OutboundWebhooksTab
-          webhooks={draft.outbound_webhooks}
+          webhooks={config.outbound_webhooks}
           onToggleEnabled={async (idx, enabled) => {
-            const next = {
-              ...draft,
-              outbound_webhooks: toggleWebhookEnabledAt(draft.outbound_webhooks, idx, enabled),
-            };
-            await runSave(() => onSaveConfig(next));
+            await runMutation(
+              () =>
+                onSaveConfig({
+                  ...config,
+                  outbound_webhooks: toggleWebhookEnabledAt(config.outbound_webhooks, idx, enabled),
+                }),
+              notify
+            );
           }}
           onEdit={(idx, item) => setEditWh({ idx, item })}
           onDelete={async (idx) => {
-            const next = {
-              ...draft,
-              outbound_webhooks: removeWebhookAt(draft.outbound_webhooks, idx),
-            };
-            await runSave(() => onSaveConfig(next));
+            const target = config.outbound_webhooks[idx];
+            const label = target?.name ? `「${target.name}」` : '';
+            if (
+              !(await confirmDialog({
+                title: '删除下游 Webhook',
+                message: `删除下游 Webhook${label}？`,
+                confirmLabel: '确认删除',
+              }))
+            ) {
+              return;
+            }
+            await runMutation(
+              () =>
+                onSaveConfig({
+                  ...config,
+                  outbound_webhooks: removeWebhookAt(config.outbound_webhooks, idx),
+                }),
+              notify
+            );
           }}
         />
       )}

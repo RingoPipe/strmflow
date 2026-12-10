@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import type { GcpProjectBrief, SaProvisionRunReport } from '../../../types';
 import { useSaAutoProvision, type SaAutoProvisionTabProps } from './useSaAutoProvision';
@@ -144,7 +144,7 @@ describe('useSaAutoProvision', () => {
     ];
 
     const listSpy = vi
-      .spyOn(api, 'listGcpProjects')
+      .spyOn(accountsApi, 'listGcpProjects')
       .mockResolvedValueOnce(projectsInitial)
       .mockResolvedValueOnce(projectsInspected);
     const props = makeHookProps();
@@ -194,7 +194,7 @@ describe('useSaAutoProvision', () => {
     });
     expect(props.notify).toHaveBeenCalledWith('error', '请先选择一个 GCP OAuth 账号');
 
-    vi.spyOn(api, 'listGcpProjects').mockRejectedValueOnce(
+    vi.spyOn(accountsApi, 'listGcpProjects').mockRejectedValueOnce(
       new Error('SERVICE_DISABLED: Cloud Resource Manager API has not been used in project 123')
     );
 
@@ -215,7 +215,7 @@ describe('useSaAutoProvision', () => {
 
   it('loads and clears existing pool SA email previews and surfaces API errors', async () => {
     const emailSpy = vi
-      .spyOn(api, 'getPoolSaEmails')
+      .spyOn(accountsApi, 'getPoolSaEmails')
       .mockResolvedValueOnce({
         pool_id: 'pool-1',
         pool_name: 'Pool One',
@@ -253,7 +253,7 @@ describe('useSaAutoProvision', () => {
 
   it('validates before running, executes runSaProvision, refreshes, and handles report warnings/errors', async () => {
     const props = makeHookProps();
-    const runSpy = vi.spyOn(api, 'runSaProvision');
+    const runSpy = vi.spyOn(accountsApi, 'runSaProvision');
     const { result } = renderHook(() => useSaAutoProvision(props));
 
     // Invalid: generate mode with empty projectId and createNewProject=false

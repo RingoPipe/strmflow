@@ -2,6 +2,7 @@ use crate::models::{CloudStatusRule, PathRule, RegexMappingRule};
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +47,111 @@ impl Drop for InFlightLocalProbeGuard {
     }
 }
 
+pub(super) struct CompiledRegexRule {
+    regex: Regex,
+    replacement: String,
+}
+
+pub(super) struct CompiledPrefixRule {
+    from_prefix: String,
+    to_prefix: String,
+}
+
+pub(super) struct CompiledPathMappings {
+    regex_rules: Vec<CompiledRegexRule>,
+    prefix_rules: Vec<CompiledPrefixRule>,
+}
+
+pub(super) fn compile_regex_rules(rules: &[RegexMappingRule]) -> Vec<CompiledRegexRule> {
+    let mut compiled = Vec::with_capacity(rules.len());
+    for r in rules {
+        let pat = r.regex.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        if let Ok(regex) = Regex::new(pat) {
+            compiled.push(CompiledRegexRule {
+                regex,
+                replacement: r.replacement.clone(),
+            });
+        }
+    }
+    compiled
+}
+
+pub(super) fn compile_prefix_rules(rules: &[PathRule]) -> Vec<CompiledPrefixRule> {
+    let mut compiled = Vec::with_capacity(rules.len());
+    for r in rules {
+        let from_prefix = r.from_prefix.trim().replace('\\', "/");
+        if from_prefix.is_empty() {
+            continue;
+        }
+        let to_prefix = r
+            .to_prefix
+            .trim()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
+        compiled.push(CompiledPrefixRule {
+            from_prefix,
+            to_prefix,
+        });
+    }
+    compiled
+}
+
+fn apply_compiled_regex_rules_in_place(
+    cur: &mut String,
+    matched: &mut bool,
+    rules: &[CompiledRegexRule],
+) {
+    for rule in rules {
+        if let Cow::Owned(replaced) = rule.regex.replace_all(cur, rule.replacement.as_str()) {
+            *cur = replaced;
+            *matched = true;
+        }
+    }
+}
+
+impl CompiledPathMappings {
+    pub(super) fn compile(regex_rules: &[RegexMappingRule], prefix_rules: &[PathRule]) -> Self {
+        Self {
+            regex_rules: compile_regex_rules(regex_rules),
+            prefix_rules: compile_prefix_rules(prefix_rules),
+        }
+    }
+
+    pub(super) fn apply(&self, input: &str, shared_regex: &[CompiledRegexRule]) -> (String, bool) {
+        let mut cur = input.replace('\\', "/");
+        let mut matched = false;
+
+        apply_compiled_regex_rules_in_place(&mut cur, &mut matched, shared_regex);
+
+        if !self.regex_rules.is_empty() {
+            if cur.contains('\\') {
+                cur = cur.replace('\\', "/");
+            }
+            apply_compiled_regex_rules_in_place(&mut cur, &mut matched, &self.regex_rules);
+        }
+
+        // Normalize backslashes emitted by regex replacements before prefix matching.
+        if cur.contains('\\') {
+            cur = cur.replace('\\', "/");
+        }
+        for rule in &self.prefix_rules {
+            if cur.starts_with(&rule.from_prefix) {
+                let mapped = format!("{}{}", rule.to_prefix, &cur[rule.from_prefix.len()..]);
+                if mapped != cur {
+                    matched = true;
+                }
+                return (mapped, matched);
+            }
+        }
+
+        (cur, matched)
+    }
+}
+
 pub(super) fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
     let norm = input.replace('\\', "/");
     for r in rules {
@@ -67,8 +173,8 @@ pub(super) fn apply_regex_rules(input: &str, rules: &[RegexMappingRule]) -> (Str
             continue;
         }
         if let Ok(re) = Regex::new(pat) {
-            if re.is_match(&cur) {
-                cur = re.replace_all(&cur, r.replacement.as_str()).to_string();
+            if let Cow::Owned(replaced) = re.replace_all(&cur, r.replacement.as_str()) {
+                cur = replaced;
                 matched = true;
             }
         }
@@ -232,13 +338,10 @@ pub(super) async fn check_mount_rule_with_policy_and_timeout(
             .get(sign_url)
             .timeout(Duration::from_secs(12))
             .send()
-            .await?;
+            .await
+            .map_err(|e| e.without_url())?;
         if !resp.status().is_success() && !resp.status().is_redirection() {
-            bail!(
-                "远程标志 URL 探活失败 HTTP {} ({})",
-                resp.status(),
-                rule.sign_file_url
-            );
+            bail!("远程标志 URL 探活失败 HTTP {}", resp.status());
         }
         checks.push(format!("远程标志 URL 正常 (HTTP {})", resp.status()));
     }

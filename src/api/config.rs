@@ -496,7 +496,63 @@ fn validate_strm_base_url_optional(field: &str, raw: &str) -> Result<(), String>
     Ok(())
 }
 
+fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
+    if !raw.starts_with('/') {
+        return Err("server.gd_webhook_path must start with '/'".to_string());
+    }
+    if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+        return Err("server.gd_webhook_path contains invalid control characters".to_string());
+    }
+    if raw.chars().any(|c| c.is_whitespace()) {
+        return Err("server.gd_webhook_path must not contain whitespace".to_string());
+    }
+    if raw.contains('?') || raw.contains('#') {
+        return Err("server.gd_webhook_path must not contain '?' or '#'".to_string());
+    }
+    if raw.contains('\\') {
+        return Err("server.gd_webhook_path must not contain backslashes".to_string());
+    }
+    if raw.contains('%') {
+        return Err(
+            "server.gd_webhook_path must not contain percent-encoded sequences".to_string(),
+        );
+    }
+    let rest = &raw[1..];
+    if rest.is_empty() {
+        return Err("server.gd_webhook_path must contain at least one path segment".to_string());
+    }
+    let mut first_seg = None;
+    for seg in rest.split('/') {
+        if seg.is_empty() {
+            return Err("server.gd_webhook_path must not contain empty path segments".to_string());
+        }
+        if seg == "." || seg == ".." {
+            return Err(
+                "server.gd_webhook_path must not contain '.' or '..' path segments".to_string(),
+            );
+        }
+        if first_seg.is_none() {
+            first_seg = Some(seg);
+        }
+    }
+    const RESERVED_PREFIXES: &[&str] =
+        &["api", "healthz", "readyz", "metrics", "oauth", "webhooks"];
+    if let Some(first) = first_seg {
+        if RESERVED_PREFIXES
+            .iter()
+            .any(|prefix| first.eq_ignore_ascii_case(prefix))
+        {
+            return Err(format!(
+                "server.gd_webhook_path must not use reserved prefix '/{}'",
+                first.to_ascii_lowercase()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    validate_gd_webhook_path(&cfg.server.gd_webhook_path)?;
     if !cfg.google.qps_limit.is_finite()
         || cfg.google.qps_limit < 0.1
         || cfg.google.qps_limit > 1000.0
@@ -531,6 +587,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
+    crate::logging::try_env_filter_from_log_level(&cfg.logging.log_level)?;
     let cleanup_cron = cfg.logging.cleanup_cron.trim();
     if cfg.logging.cleanup_enabled || !cleanup_cron.is_empty() {
         crate::workflow::validate_cron_expr(cleanup_cron)

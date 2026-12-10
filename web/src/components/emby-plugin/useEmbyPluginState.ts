@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { EmbyServerConfig, EmbyTestResult } from '../../types';
-import { api } from '../../api';
+import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useConfirm } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
 import {
   buildEmbyWebhookUrl,
@@ -87,12 +88,12 @@ export function useEmbyPluginState({
   const toggleServerEnabled = async (idx: number, srv: EmbyServerConfig, enabled: boolean) => {
     const list = [...config.emby_servers];
     list[idx] = { ...srv, enabled };
-    await onSaveConfig({ ...config, emby_servers: list });
+    await runMutation(() => onSaveConfig({ ...config, emby_servers: list }), notify);
   };
 
   const testServerInline = async (srv: EmbyServerConfig) => {
     try {
-      const res = await api.testEmbyServer(srv);
+      const res = await integrationsApi.testEmbyServer(srv);
       notify('success', `${res.server_name} v${res.version} (${res.libraries.length} 个媒体库)`);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -102,7 +103,7 @@ export function useEmbyPluginState({
   const testEditingServer = async () => {
     if (!editSrv) return;
     try {
-      const res = await api.testEmbyServer(editSrv.item);
+      const res = await integrationsApi.testEmbyServer(editSrv.item);
       setTestInfo(res);
       notify('success', `连接成功: ${res.server_name} v${res.version}`);
     } catch (e: unknown) {
@@ -120,10 +121,14 @@ export function useEmbyPluginState({
     ) {
       return;
     }
-    await onSaveConfig({
-      ...config,
-      emby_servers: config.emby_servers.filter((_, i) => i !== idx),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          emby_servers: config.emby_servers.filter((_, i) => i !== idx),
+        }),
+      notify
+    );
   };
 
   const jumpToForceRefresh = (serverId: string, location: string) => {
@@ -141,7 +146,7 @@ export function useEmbyPluginState({
     }
     setForcing(true);
     try {
-      const res = await api.embyForceRefresh({
+      const res = await integrationsApi.embyForceRefresh({
         server_id: forceServerId || undefined,
         target_path: forcePath.trim(),
         replace_all_metadata: replaceAllMeta,

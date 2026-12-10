@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import type { FmLocalOrganizeResp } from '../../../types';
 import { LocalOrganizeModal } from './LocalOrganizeModal';
 
@@ -26,7 +26,7 @@ afterEach(() => {
 describe('LocalOrganizeModal', () => {
   it('renders accessible dialog, shows loading state, and renders empty state when directory is clean', async () => {
     let resolveScan!: (resp: FmLocalOrganizeResp) => void;
-    const organizeSpy = vi.spyOn(api, 'fmLocalOrganize').mockImplementationOnce(
+    const organizeSpy = vi.spyOn(fileManagerApi, 'fmLocalOrganize').mockImplementationOnce(
       () =>
         new Promise<FmLocalOrganizeResp>((resolve) => {
           resolveScan = resolve;
@@ -73,7 +73,7 @@ describe('LocalOrganizeModal', () => {
 
     let resolveLive!: (resp: FmLocalOrganizeResp) => void;
     const organizeSpy = vi
-      .spyOn(api, 'fmLocalOrganize')
+      .spyOn(fileManagerApi, 'fmLocalOrganize')
       .mockResolvedValueOnce(
         makeOrganizeResp({
           dry_run: true,
@@ -155,7 +155,7 @@ describe('LocalOrganizeModal', () => {
     const notify = vi.fn();
     const onDone = vi.fn();
 
-    vi.spyOn(api, 'fmLocalOrganize')
+    vi.spyOn(fileManagerApi, 'fmLocalOrganize')
       .mockRejectedValueOnce(new Error('目录无权限'))
       .mockResolvedValueOnce(
         makeOrganizeResp({

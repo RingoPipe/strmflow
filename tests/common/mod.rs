@@ -73,16 +73,27 @@ struct MockStateInner {
     default_start_page_token: String,
     files_call_count: usize,
     changes_call_count: usize,
+    file_by_id_call_count: usize,
     files_gate: Option<RequestGate>,
-    changes_gate: Option<RequestGate>,
+    changes_gates: Vec<RequestGate>,
+    file_by_id_gate: Option<RequestGate>,
+    sign_probe_status: Option<StatusCode>,
     on_stop_hook: Option<StopHook>,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Clone)]
 pub struct MockDriveServer {
     pub base_url: String,
     state: Arc<Mutex<MockStateInner>>,
-    _server_handle: Arc<tokio::task::JoinHandle<()>>,
+    _server_handle: Arc<AbortOnDrop>,
 }
 
 impl MockDriveServer {
@@ -101,6 +112,8 @@ impl MockDriveServer {
             .route("/drive/v3/files/:id", get(handle_file_by_id))
             .route("/emby/Library/Media/Updated", post(handle_emby_updated))
             .route("/vfs/refresh", post(handle_rclone_refresh))
+            .route("/probe/sign", get(handle_sign_probe))
+            .route("/webhook/outbound", post(handle_outbound_webhook))
             .with_state(state.clone());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -114,7 +127,7 @@ impl MockDriveServer {
         Self {
             base_url: format!("http://{}", addr),
             state,
-            _server_handle: Arc::new(handle),
+            _server_handle: Arc::new(AbortOnDrop(handle)),
         }
     }
 
@@ -163,12 +176,48 @@ impl MockDriveServer {
     pub fn set_changes_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
         let arrived = Arc::new(Notify::new());
         let proceed = Arc::new(Notify::new());
-        self.state.lock().changes_gate = Some(RequestGate {
+        self.state.lock().changes_gates = vec![RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        }];
+        (arrived, proceed)
+    }
+
+    pub fn add_changes_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        self.state.lock().changes_gates.push(RequestGate {
             trigger_on_call,
             arrived: arrived.clone(),
             proceed: proceed.clone(),
         });
         (arrived, proceed)
+    }
+
+    pub fn set_file_by_id_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        let mut s = self.state.lock();
+        s.file_by_id_call_count = 0;
+        s.file_by_id_gate = Some(RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        });
+        (arrived, proceed)
+    }
+
+    pub fn set_sign_probe_status(&self, status: StatusCode) {
+        self.state.lock().sign_probe_status = Some(status);
+    }
+
+    pub fn sign_probe_url(&self) -> String {
+        format!("{}/probe/sign", self.base_url)
+    }
+
+    pub fn outbound_webhook_url(&self) -> String {
+        format!("{}/webhook/outbound", self.base_url)
     }
 
     pub fn set_on_stop_hook<F, Fut>(&self, f: F)
@@ -226,9 +275,9 @@ async fn handle_changes(
             query,
             body: None,
         });
-        s.changes_gate
-            .as_ref()
-            .filter(|g| g.trigger_on_call == call_num)
+        s.changes_gates
+            .iter()
+            .find(|g| g.trigger_on_call == call_num)
             .cloned()
     };
 
@@ -311,7 +360,25 @@ async fn handle_file_by_id(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let path = format!("/drive/v3/files/{}", id);
-    record_req(&state, Method::GET, &path, query, None);
+    let gate = {
+        let mut s = state.lock();
+        s.file_by_id_call_count += 1;
+        let call_num = s.file_by_id_call_count;
+        s.requests.push(RecordedRequest {
+            method: "GET".to_string(),
+            path,
+            query,
+            body: None,
+        });
+        s.file_by_id_gate
+            .as_ref()
+            .filter(|g| g.trigger_on_call == call_num)
+            .cloned()
+    };
+    if let Some(g) = gate {
+        g.arrived.notify_one();
+        g.proceed.notified().await;
+    }
     let resp = {
         let s = state.lock();
         s.file_by_id.get(&id).cloned().unwrap_or_else(|| {
@@ -399,17 +466,42 @@ async fn handle_rclone_refresh(
     (StatusCode::OK, Json(json!({ "result": { "": "OK" } })))
 }
 
+async fn handle_sign_probe(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    record_req(&state, Method::GET, "/probe/sign", query, None);
+    let status = state.lock().sign_probe_status.unwrap_or(StatusCode::OK);
+    (status, "")
+}
+
+async fn handle_outbound_webhook(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let parsed: Option<Value> = serde_json::from_slice(&body).ok();
+    record_req(&state, Method::POST, "/webhook/outbound", query, parsed);
+    (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
 pub struct TestHarness {
-    pub temp_dir: TempDir,
+    pub db_path: PathBuf,
     pub strm_dir: PathBuf,
     pub db: Database,
     pub gdrive: GoogleDriveHub,
     pub coord: SyncCoordinator,
     pub mock: MockDriveServer,
+    // Keep last so SQLite/coordinator handles drop before TempDir cleanup on Windows.
+    pub temp_dir: TempDir,
 }
 
 impl TestHarness {
     pub async fn new() -> Self {
+        Self::new_with_allowed_local_roots(Vec::new()).await
+    }
+
+    pub async fn new_with_allowed_local_roots(allowed_local_roots: Vec<PathBuf>) -> Self {
         let temp_dir = TempDir::new().expect("create temp_dir");
         let db_path = temp_dir.path().join("strmflow_test.db");
         let strm_dir = temp_dir.path().join("strm_out");
@@ -420,17 +512,27 @@ impl TestHarness {
         let gdrive = GoogleDriveHub::new_with_base_urls("", 100.0, &mock.base_url, &mock.base_url)
             .expect("create GoogleDriveHub");
         let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
-        let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher)
+        let mut coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher)
             .with_internal_event_sink(strmflow::workflow_internal_event_sink());
+        if !allowed_local_roots.is_empty() {
+            coord = coord.with_allowed_local_roots(allowed_local_roots);
+        }
 
         Self {
-            temp_dir,
+            db_path,
             strm_dir,
             db,
             gdrive,
             coord,
             mock,
+            temp_dir,
         }
+    }
+
+    pub fn allow_local_root(&mut self, root: PathBuf) {
+        let mut roots = self.coord.allowed_local_roots.clone();
+        roots.push(root);
+        self.coord = self.coord.clone().with_allowed_local_roots(roots);
     }
 
     pub async fn seed_account(&self, id: &str) -> GoogleAccount {

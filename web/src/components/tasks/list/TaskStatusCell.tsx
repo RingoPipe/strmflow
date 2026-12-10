@@ -1,6 +1,6 @@
 import { Loader2, Square } from 'lucide-react';
 import type { ActiveJob, SyncTask } from '../../../types';
-import { api } from '../../../api';
+import { authApi } from '../../../api/auth';
 import { getErrorMessage } from '../../../utils/error';
 import { tableTdCls, useConfirm } from '../../UiPrimitives';
 
@@ -52,7 +52,7 @@ export function TaskStatusCell({
                   return;
                 }
                 try {
-                  await api.cancelJob(activeJob.id);
+                  await authApi.cancelJob(activeJob.id);
                   notify('info', `正在安全停止「${task.name}」...`);
                   onTriggerJobPoll();
                 } catch (e: unknown) {

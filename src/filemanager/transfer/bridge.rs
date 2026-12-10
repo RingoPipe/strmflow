@@ -1,5 +1,6 @@
 use super::super::security::{collect_allowed_local_roots, resolve_allowed_target_path_with_roots};
 use super::super::types::{FmOpResult, FmTransferReq};
+use super::super::{ensure_cloud_node_belongs_to_drive, validate_cloud_id};
 pub(super) use super::bridge_upload::transfer_local_to_cloud;
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
@@ -74,10 +75,12 @@ async fn load_cloud_download_items(
             let mut fetched = Vec::with_capacity(item_ids_q.len());
             let mut missing = 0usize;
             for id in &item_ids_q {
-                let Some(node) = db.get_node(id)? else {
+                let clean_id = validate_cloud_id(id, "云端节点 ID")?;
+                let Some(node) = db.get_node(&clean_id)? else {
                     missing += 1;
                     continue;
                 };
+                ensure_cloud_node_belongs_to_drive(&node, &src_drive.drive_id)?;
                 let sub = if node.is_dir {
                     db.list_subtree_files_with_rel_path(&src_drive.drive_id, &node.id)?
                 } else {

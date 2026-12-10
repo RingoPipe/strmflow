@@ -1,8 +1,10 @@
+import { useMemo } from 'react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
+import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
 import { Panel, stickyActionThCls, tableThCls } from '../../UiPrimitives';
 import { DriveListRow } from './DriveListRow';
-import { buildDriveRowViewModel } from './driveListHelpers';
-import type { DriveRowActionHandlers, PendingDriveJob } from './driveListTypes';
+import { buildDriveRowViewModel, resolveDriveCarrierMeta } from './driveListHelpers';
+import type { DriveCarrierMeta, DriveRowActionHandlers, PendingDriveJob } from './driveListTypes';
 
 export function DrivesListTable({
   drives,
@@ -21,6 +23,17 @@ export function DrivesListTable({
   jobsFetchedAt: number;
   actions: DriveRowActionHandlers;
 }) {
+  const carrierMetaByDriveId = useMemo(() => {
+    const carrierIndex = buildCarrierLookupIndex(pools, accounts);
+    const map = new Map<string, DriveCarrierMeta>();
+    for (const drive of drives) {
+      if (!map.has(drive.drive_id)) {
+        map.set(drive.drive_id, resolveDriveCarrierMeta(drive, accounts, pools, carrierIndex));
+      }
+    }
+    return map;
+  }, [drives, accounts, pools]);
+
   return (
     <Panel noPad>
       <div className="overflow-x-auto">
@@ -49,7 +62,8 @@ export function DrivesListTable({
                   accounts,
                   pools,
                   driveJobById,
-                  pendingJobs
+                  pendingJobs,
+                  carrierMetaByDriveId.get(drive.drive_id)
                 );
                 return (
                   <DriveListRow

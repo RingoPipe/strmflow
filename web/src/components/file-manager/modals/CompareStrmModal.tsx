@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import {
   Modal,
   UnderlineTabs,
@@ -42,7 +42,7 @@ export function CompareStrmModal({
   const runCompare = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.fmCompareStrm({
+      const res = await fileManagerApi.fmCompareStrm({
         drive_id: driveId,
         folder_id: folderId,
         task_id: taskId,
@@ -72,7 +72,7 @@ export function CompareStrmModal({
     if (!result || result.missing_local.length === 0) return;
     setFixing(true);
     try {
-      const res = await api.fmSync({
+      const res = await fileManagerApi.fmSync({
         drive_id: driveId,
         item_ids: result.missing_local.map((m) => m.node_id),
         task_id: taskId,
@@ -103,7 +103,7 @@ export function CompareStrmModal({
     }
     setFixing(true);
     try {
-      const res = await api.fmDelete({
+      const res = await fileManagerApi.fmDelete({
         medium: 'local',
         item_ids: result.orphan_local.map((o) => o.local_path),
       });

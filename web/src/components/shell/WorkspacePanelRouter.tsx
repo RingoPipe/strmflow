@@ -1,12 +1,4 @@
-import {
-  Suspense,
-  lazy,
-  memo,
-  useCallback,
-  useState,
-  type ComponentType,
-  type LazyExoticComponent,
-} from 'react';
+import { Suspense, memo, useCallback, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type {
   AccountDriveRole,
@@ -24,25 +16,7 @@ import { notify } from '../../stores/toastStore';
 import { Skeleton, btnPrimaryCls } from '../UiPrimitives';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 import { MODULE_TAB_LABELS } from './navConfig';
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export interface RetryableLazyComponent<T extends ComponentType<any>> {
-  getComponent: () => LazyExoticComponent<T>;
-  reset: () => void;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function createRetryableLazy<T extends ComponentType<any>>(
-  loader: () => Promise<{ default: T }>
-): RetryableLazyComponent<T> {
-  let Component = lazy(loader);
-  return {
-    getComponent: () => Component,
-    reset: () => {
-      Component = lazy(loader);
-    },
-  };
-}
+import { createRetryableLazy } from './retryableLazy';
 
 const dashboardPanelLoader = createRetryableLazy(() =>
   import('../DashboardPanel').then((m) => ({ default: m.DashboardPanel }))
@@ -155,7 +129,6 @@ interface WorkspacePresets {
 
 interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
-  onUnauthorized: () => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
   onTriggerJobPoll: () => void;
   onRefreshDashboard: () => Promise<void>;
@@ -194,7 +167,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
   const {
     onNavigate,
-    onUnauthorized,
     onSaveConfig,
     onTriggerJobPoll,
     onRefreshDashboard,
@@ -289,7 +261,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               tasks={tasks}
               onNavigate={onNavigate}
               onRefreshAll={onRefreshDashboard}
-              onUnauthorized={onUnauthorized}
               notify={notify}
             />
           )}

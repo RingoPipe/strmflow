@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { FmPreviewResp } from '../../../types';
 import { PreviewEditModal } from './PreviewEditModal';
@@ -31,7 +31,7 @@ describe('PreviewEditModal', () => {
     const notify = vi.fn();
 
     let resolvePreview!: (res: FmPreviewResp) => void;
-    vi.spyOn(api, 'fmPreview').mockImplementationOnce(
+    vi.spyOn(fileManagerApi, 'fmPreview').mockImplementationOnce(
       () =>
         new Promise<FmPreviewResp>((resolve) => {
           resolvePreview = resolve;
@@ -40,7 +40,7 @@ describe('PreviewEditModal', () => {
 
     let resolveSave!: (res: { ok: boolean }) => void;
     const saveSpy = vi
-      .spyOn(api, 'fmSaveContent')
+      .spyOn(fileManagerApi, 'fmSaveContent')
       .mockRejectedValueOnce(new Error('磁盘写入失败'))
       .mockImplementationOnce(
         () =>
@@ -116,7 +116,7 @@ describe('PreviewEditModal', () => {
   });
 
   it('renders error alert when preview request fails', async () => {
-    vi.spyOn(api, 'fmPreview').mockRejectedValueOnce(new Error('文件不存在'));
+    vi.spyOn(fileManagerApi, 'fmPreview').mockRejectedValueOnce(new Error('文件不存在'));
 
     render(
       <PreviewEditModal
@@ -135,7 +135,7 @@ describe('PreviewEditModal', () => {
   });
 
   it('renders .strm target status banners and respects read-only protection', async () => {
-    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(
       makePreviewResp({
         name: 'Show.strm',
         path: '/data/strm/Show.strm',
@@ -169,7 +169,7 @@ describe('PreviewEditModal', () => {
     unmount();
 
     // Missing STRM target with fallback note and non-editable file
-    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(
       makePreviewResp({
         name: 'Broken.strm',
         path: '/data/strm/Broken.strm',
@@ -200,7 +200,7 @@ describe('PreviewEditModal', () => {
   });
 
   it('renders image preview with raw URL and binary fallback card', async () => {
-    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(
       makePreviewResp({
         name: 'poster.jpg',
         path: '/data/strm/poster.jpg',
@@ -230,7 +230,7 @@ describe('PreviewEditModal', () => {
     expect(screen.getByText('大小：2.0 KB')).toBeInTheDocument();
     unmount();
 
-    vi.spyOn(api, 'fmPreview').mockResolvedValueOnce(
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(
       makePreviewResp({
         name: 'archive.bin',
         path: '/data/strm/archive.bin',

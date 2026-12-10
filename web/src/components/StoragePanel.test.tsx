@@ -254,9 +254,17 @@ describe('StoragePanel', () => {
     });
 
     await user.click(screen.getByRole('button', { name: '删除掉盘检测 Primary Mount' }));
+    expect(await screen.findByText('删除掉盘检测「Primary Mount」？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByText('Primary Mount')).toBeInTheDocument();
+    expect(onSaveConfig).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole('button', { name: '删除掉盘检测 Primary Mount' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(screen.getByText('暂无掉盘检测配置组')).toBeInTheDocument();
     });
+    expect(onSaveConfig).toHaveBeenCalledTimes(3);
   });
 
   it('renders populated Rclone and mount check rows with expected accessibility roles', () => {

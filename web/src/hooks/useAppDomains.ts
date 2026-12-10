@@ -1,5 +1,10 @@
 import { useCallback, useState } from 'react';
-import { api, isAbortError } from '../api';
+import { accountsApi } from '../api/accounts';
+import { authApi } from '../api/auth';
+import { isAbortError, isUnauthorizedError } from '../api/client';
+import { drivesApi } from '../api/drives';
+import { logsApi } from '../api/logs';
+import { tasksApi } from '../api/tasks';
 import { seedSseLogs } from '../stores/sseLogStore';
 import { setOverviewSnapshot } from '../stores/overviewStore';
 import type {
@@ -38,7 +43,7 @@ export function domainsForCompletedJobs(jobKinds: Iterable<string>): AppDomainKe
   return Array.from(domains);
 }
 
-export function useAppDomains(onUnauthorized: () => void) {
+export function useAppDomains() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
   const [pools, setPools] = useState<AccountPool[]>([]);
@@ -50,20 +55,14 @@ export function useAppDomains(onUnauthorized: () => void) {
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [bootstrapping, setBootstrapping] = useState<boolean>(false);
 
-  const handleDomainError = useCallback(
-    (e: unknown) => {
-      if (isAbortError(e)) return;
-      if ((e as { message?: string })?.message === 'UNAUTHORIZED') {
-        onUnauthorized();
-      }
-    },
-    [onUnauthorized]
-  );
+  const handleDomainError = useCallback((e: unknown) => {
+    if (isAbortError(e) || isUnauthorizedError(e)) return;
+  }, []);
 
   const refreshOverview = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const ov = await api.getOverview({ signal });
+        const ov = await authApi.getOverview({ signal });
         setOverviewSnapshot(ov);
       } catch (e: unknown) {
         handleDomainError(e);
@@ -74,7 +73,7 @@ export function useAppDomains(onUnauthorized: () => void) {
 
   const refreshConfig = useCallback(async () => {
     try {
-      const cfg = await api.getConfig();
+      const cfg = await authApi.getConfig();
       setConfig(cfg);
     } catch (e: unknown) {
       handleDomainError(e);
@@ -83,7 +82,10 @@ export function useAppDomains(onUnauthorized: () => void) {
 
   const refreshAccountsAndPools = useCallback(async () => {
     try {
-      const [accs, poolRes] = await Promise.all([api.listAccounts(), api.listPools()]);
+      const [accs, poolRes] = await Promise.all([
+        accountsApi.listAccounts(),
+        accountsApi.listPools(),
+      ]);
       setAccounts(accs);
       setPools(poolRes.pools || []);
       setAccountHealth(poolRes.health || []);
@@ -95,7 +97,7 @@ export function useAppDomains(onUnauthorized: () => void) {
 
   const refreshDrives = useCallback(async () => {
     try {
-      const drvs = await api.listDrives();
+      const drvs = await drivesApi.listDrives();
       setDrives(drvs);
     } catch (e: unknown) {
       handleDomainError(e);
@@ -104,7 +106,7 @@ export function useAppDomains(onUnauthorized: () => void) {
 
   const refreshTasks = useCallback(async () => {
     try {
-      const tsks = await api.listTasks();
+      const tsks = await tasksApi.listTasks();
       setTasks(tsks);
     } catch (e: unknown) {
       handleDomainError(e);
@@ -113,7 +115,7 @@ export function useAppDomains(onUnauthorized: () => void) {
 
   const refreshApprovals = useCallback(async () => {
     try {
-      const apps = await api.listApprovals();
+      const apps = await tasksApi.listApprovals();
       setApprovals(apps);
     } catch (e: unknown) {
       handleDomainError(e);
@@ -144,52 +146,48 @@ export function useAppDomains(onUnauthorized: () => void) {
     ]
   );
 
-  const bootstrapAll = useCallback(
-    async (signal?: AbortSignal): Promise<boolean> => {
-      setBootstrapping(true);
+  const bootstrapAll = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
+    setBootstrapping(true);
+    setBootstrapError(null);
+    try {
+      const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
+        authApi.getOverview({ signal }),
+        authApi.getConfig({ signal }),
+        accountsApi.listAccounts({ signal }),
+        accountsApi.listPools({ signal }),
+        drivesApi.listDrives({ signal }),
+        tasksApi.listTasks({ signal }),
+        tasksApi.listApprovals({ signal }),
+        logsApi.getLogs({ signal }),
+      ]);
+      setOverviewSnapshot(ov);
+      setConfig(cfg);
+      setAccounts(accs);
+      setPools(poolRes.pools || []);
+      setAccountHealth(poolRes.health || []);
+      setAccountDriveRoles(poolRes.drive_roles || []);
+      setDrives(drvs);
+      setTasks(tsks);
+      setApprovals(apps);
+      seedSseLogs(initLogs);
       setBootstrapError(null);
-      try {
-        const [ov, cfg, accs, poolRes, drvs, tsks, apps, initLogs] = await Promise.all([
-          api.getOverview({ signal }),
-          api.getConfig({ signal }),
-          api.listAccounts({ signal }),
-          api.listPools({ signal }),
-          api.listDrives({ signal }),
-          api.listTasks({ signal }),
-          api.listApprovals({ signal }),
-          api.getLogs({ signal }),
-        ]);
-        setOverviewSnapshot(ov);
-        setConfig(cfg);
-        setAccounts(accs);
-        setPools(poolRes.pools || []);
-        setAccountHealth(poolRes.health || []);
-        setAccountDriveRoles(poolRes.drive_roles || []);
-        setDrives(drvs);
-        setTasks(tsks);
-        setApprovals(apps);
-        seedSseLogs(initLogs);
-        setBootstrapError(null);
-        return true;
-      } catch (e: unknown) {
-        if (isAbortError(e)) {
-          return false;
-        }
-        if ((e as { message?: string })?.message === 'UNAUTHORIZED') {
-          setBootstrapError(null);
-          onUnauthorized();
-          return false;
-        }
-        const msg =
-          e instanceof Error && e.message ? e.message : '无法连接到后端服务，请检查服务状态后重试';
-        setBootstrapError(msg);
+      return true;
+    } catch (e: unknown) {
+      if (isAbortError(e)) {
         return false;
-      } finally {
-        setBootstrapping(false);
       }
-    },
-    [onUnauthorized]
-  );
+      if (isUnauthorizedError(e)) {
+        setBootstrapError(null);
+        return false;
+      }
+      const msg =
+        e instanceof Error && e.message ? e.message : '无法连接到后端服务，请检查服务状态后重试';
+      setBootstrapError(msg);
+      return false;
+    } finally {
+      setBootstrapping(false);
+    }
+  }, []);
 
   return {
     config,

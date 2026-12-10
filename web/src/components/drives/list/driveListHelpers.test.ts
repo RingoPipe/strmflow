@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ActiveJob } from '../../../types';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
+import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
 import {
   buildDriveRowViewModel,
   computeDriveJobProgress,
@@ -204,5 +205,48 @@ describe('driveListHelpers', () => {
     expect(pendingRow.isBusy).toBe(true);
     expect(pendingRow.busyLabel).toBe('增量同步');
     expect(pendingRow.progress).toEqual({ hasTotal: false, percent: null });
+
+    const precomputed = resolveDriveCarrierMeta(drive, [makeAccount()], []);
+    const reusedRow = buildDriveRowViewModel(drive, [], [], new Map(), {}, precomputed);
+    expect(reusedRow.carrierMeta).toBe(precomputed);
+  });
+
+  it('matches unindexed resolveDriveCarrierMeta with CarrierLookupIndex across 200 drives', () => {
+    const accounts = Array.from({ length: 500 }, (_, i) =>
+      makeAccount({
+        id: `acc-${i}`,
+        name: `Account ${i}`,
+        auth_type: i % 2 === 0 ? 'service_account' : 'oauth',
+        sa_project_id: `proj-${i % 20}`,
+      })
+    );
+    const pools = Array.from({ length: 50 }, (_, p) =>
+      makePool({
+        id: `pool-${p}`,
+        name: `Pool ${p}`,
+        account_ids: Array.from({ length: 30 }, (_, m) => `acc-${(p * 10 + m) % 500}`),
+      })
+    );
+    const drives = Array.from({ length: 200 }, (_, d) =>
+      makeDrive({
+        drive_id: `drv-${d}`,
+        account_id: `acc-${d % 500}`,
+        watch_account_id: d % 4 === 0 ? `acc-${(d + 1) % 500}` : '',
+        pool_id: d % 3 === 0 ? '' : `pool-${d % 50}`,
+        is_team_drive: d % 5 !== 0,
+      })
+    );
+
+    const t0Unindexed = performance.now();
+    const unindexed = drives.map((d) => resolveDriveCarrierMeta(d, accounts, pools));
+    const unindexedMs = performance.now() - t0Unindexed;
+
+    const t0Indexed = performance.now();
+    const index = buildCarrierLookupIndex(pools, accounts);
+    const indexed = drives.map((d) => resolveDriveCarrierMeta(d, accounts, pools, index));
+    const indexedMs = performance.now() - t0Indexed;
+
+    expect(indexed).toEqual(unindexed);
+    expect(indexedMs).toBeLessThan(unindexedMs);
   });
 });

@@ -122,7 +122,7 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let resp = req.send().await?;
+        let resp = req.send().await.map_err(|e| e.without_url())?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         Ok((status, text))

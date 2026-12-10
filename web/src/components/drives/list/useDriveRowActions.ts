@@ -1,6 +1,7 @@
-import { api } from '../../../api';
+import { drivesApi } from '../../../api/drives';
 import type { DriveRecord } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
+import { runMutation } from '../../../utils/runMutation';
 import { useConfirm } from '../../UiPrimitives';
 import type { DriveTreeController } from '../useDriveTree';
 import type { DriveRowActionHandlers } from './driveListTypes';
@@ -32,7 +33,7 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
     }));
     scheduleJobPoll(150);
     try {
-      const res = await api.runDriveIncremental(drive.drive_id, false);
+      const res = await drivesApi.runDriveIncremental(drive.drive_id, false);
       notify('success', `增量完成，触发 ${res.length} 个任务`);
       await onRefreshAll(['tasks', 'approvals']);
     } catch (e: unknown) {
@@ -63,7 +64,7 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
       [drive.drive_id]: { label: '全量拉取目录树', startedAt: Date.now() },
     }));
     try {
-      const res = await api.pullTree(drive.drive_id);
+      const res = await drivesApi.pullTree(drive.drive_id);
       notify('info', res.message);
       scheduleJobPoll(150, 800);
     } catch (e: unknown) {
@@ -79,10 +80,10 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
   const onToggleWatch = async (drive: DriveRecord, hasWatch: boolean) => {
     try {
       if (hasWatch) {
-        await api.stopWatch(drive.drive_id);
+        await drivesApi.stopWatch(drive.drive_id);
         notify('info', '已停用 Push');
       } else {
-        await api.registerWatch(drive.drive_id);
+        await drivesApi.registerWatch(drive.drive_id);
         notify('success', '已注册 Push');
       }
       await onRefreshAll();
@@ -101,8 +102,10 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
     ) {
       return;
     }
-    await api.deleteDrive(drive.drive_id);
-    await onRefreshAll(['accounts']);
+    await runMutation(async () => {
+      await drivesApi.deleteDrive(drive.drive_id);
+      await onRefreshAll(['accounts']);
+    }, notify);
   };
 
   return {

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunRecord } from '../../types';
-import { api, isAbortError } from '../../api';
+import { isAbortError } from '../../api/client';
+import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import { useConfirm } from '../UiPrimitives';
 import type { WorkflowNotifyFn } from './types';
 import { useWorkflowHistory } from './useWorkflowHistory';
@@ -67,7 +69,7 @@ export function useWorkflowsPersistence({
     const ctrl = new AbortController();
     runsAbortRef.current = ctrl;
     try {
-      const list = await api.listWorkflowRuns(wfId, { signal: ctrl.signal });
+      const list = await workflowsApi.listWorkflowRuns(wfId, { signal: ctrl.signal });
       if (runsAbortRef.current !== ctrl) return;
       setRuns(list);
       setActiveRunId(list[0]?.id || '');
@@ -85,7 +87,7 @@ export function useWorkflowsPersistence({
       const ctrl = new AbortController();
       workflowsAbortRef.current = ctrl;
       try {
-        const list = await api.listWorkflows({ signal: ctrl.signal });
+        const list = await workflowsApi.listWorkflows({ signal: ctrl.signal });
         if (workflowsAbortRef.current !== ctrl) return;
         setWorkflows(list);
         const target = list.find((w) => w.id === (preferId || activeId)) || list[0] || null;
@@ -148,9 +150,19 @@ export function useWorkflowsPersistence({
   };
 
   const createNewWorkflow = async (template?: Partial<WorkflowDefinition>) => {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        title: '新建工作流',
+        message: '当前工作流有未保存修改，确认放弃修改并新建吗？',
+        confirmLabel: '放弃修改并新建',
+      }))
+    ) {
+      return;
+    }
     const payload = template || buildBlankWorkflowPayload(workflows.length);
     try {
-      const created = await api.createWorkflow({
+      const created = await workflowsApi.createWorkflow({
         id: '',
         webhook_token: '',
         description: '',
@@ -160,6 +172,7 @@ export function useWorkflowsPersistence({
         ...payload,
       });
       onWorkflowCreated();
+      onResetSelection();
       if (created.webhook_token) {
         setRevealedTokens((prev) => ({ ...prev, [created.id]: created.webhook_token }));
         notify(
@@ -175,16 +188,18 @@ export function useWorkflowsPersistence({
     }
   };
 
-  const saveDraft = async () => {
-    if (!draft) return;
+  const saveDraft = async (): Promise<boolean> => {
+    if (!draft) return false;
     setSaving(true);
     try {
-      const saved = await api.updateWorkflow(draft.id, draft);
+      const saved = await workflowsApi.updateWorkflow(draft.id, draft);
       markSaved(saved);
       setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
       notify('success', '工作流已保存');
+      return true;
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -193,12 +208,13 @@ export function useWorkflowsPersistence({
   const runCurrentWorkflow = async () => {
     if (!draft) return;
     if (dirty) {
-      await saveDraft();
+      const ok = await saveDraft();
+      if (!ok) return;
     }
     setRunning(true);
     setTimeout(onTriggerJobPoll, 250);
     try {
-      const rec = await api.runWorkflow(draft.id);
+      const rec = await workflowsApi.runWorkflow(draft.id);
       notify(
         rec.status === 'success' ? 'success' : 'info',
         `工作流「${draft.name}」运行完成：${rec.summary}`
@@ -206,7 +222,7 @@ export function useWorkflowsPersistence({
       await loadRuns(draft.id);
       setActiveRunId(rec.id);
       onShowRuns();
-      const list = await api.listWorkflows();
+      const list = await workflowsApi.listWorkflows();
       setWorkflows(list);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -229,7 +245,7 @@ export function useWorkflowsPersistence({
     }
     setRotatingToken(true);
     try {
-      const updated = await api.rotateWorkflowToken(draft.id);
+      const updated = await workflowsApi.rotateWorkflowToken(draft.id);
       if (updated.webhook_token) {
         setRevealedTokens((prev) => ({ ...prev, [draft.id]: updated.webhook_token }));
       }
@@ -252,9 +268,11 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
-    await api.deleteWorkflow(draft.id);
-    notify('info', '已删除工作流');
-    await loadWorkflows();
+    await runMutation(async () => {
+      await workflowsApi.deleteWorkflow(draft.id);
+      notify('info', '已删除工作流');
+      await loadWorkflows();
+    }, notify);
   };
 
   return {

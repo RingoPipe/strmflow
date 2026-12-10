@@ -1736,3 +1736,428 @@ async fn test_auth_login_saturated_concurrency_returns_429_without_blocking() {
     let retry_resp = app.oneshot(retry_req).await.unwrap();
     assert_eq!(retry_resp.status(), StatusCode::OK);
 }
+
+#[test]
+fn test_auth_session_is_expired_unit() {
+    let now = Utc::now();
+    let session = AuthSession {
+        auth_fingerprint: [7u8; 32],
+        created_at: now - chrono::Duration::seconds(60),
+        expires_at: now + chrono::Duration::seconds(60),
+    };
+    assert!(!session.is_expired(now));
+    assert!(!session.is_expired(now + chrono::Duration::seconds(59)));
+    assert!(session.is_expired(now + chrono::Duration::seconds(60)));
+    assert!(session.is_expired(now + chrono::Duration::seconds(61)));
+}
+
+#[tokio::test]
+async fn test_expired_session_cookie_is_rejected_and_removed_on_verification() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.username = "admin".to_string();
+    cfg.auth.password = hash_password("ExpiredSessPass-001!");
+    cfg.auth.api_token = "expired-sess-token-001".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let now = Utc::now();
+    let expired_token = "expired-session-token-abc".to_string();
+    state.auth_sessions.lock().insert(
+        expired_token.clone(),
+        AuthSession {
+            auth_fingerprint: auth_credentials_fingerprint(&cfg.auth),
+            created_at: now - chrono::Duration::seconds(3600),
+            expires_at: now - chrono::Duration::seconds(1),
+        },
+    );
+    assert!(state.auth_sessions.lock().contains_key(&expired_token));
+
+    let app = build_router(state.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(
+                    header::COOKIE,
+                    format!("{}={}", SESSION_COOKIE_NAME, expired_token),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        !state.auth_sessions.lock().contains_key(&expired_token),
+        "expired session must be evicted from auth_sessions on verification"
+    );
+}
+
+#[tokio::test]
+async fn test_auth_login_evicts_oldest_session_when_exceeding_max_active_sessions() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.username = "admin".to_string();
+    cfg.auth.password = hash_password("EvictSessPass-128!");
+    cfg.auth.api_token = "evict-sess-token-128".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let fp = auth_credentials_fingerprint(&cfg.auth);
+    let now = Utc::now();
+    {
+        let mut sessions = state.auth_sessions.lock();
+        for i in 0..MAX_ACTIVE_SESSIONS {
+            let created_at = now - chrono::Duration::seconds((MAX_ACTIVE_SESSIONS - i) as i64 * 10);
+            sessions.insert(
+                format!("seed-session-{:03}", i),
+                AuthSession {
+                    auth_fingerprint: fp,
+                    created_at,
+                    expires_at: now + chrono::Duration::seconds(SESSION_TTL_SECS),
+                },
+            );
+        }
+        assert_eq!(sessions.len(), MAX_ACTIVE_SESSIONS);
+    }
+
+    let app = build_router(state.clone());
+    // Login #129 must evict seed-session-000 (earliest created_at) and keep total == 128.
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"admin","password":"EvictSessPass-128!"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let new_cookie = login_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    {
+        let sessions = state.auth_sessions.lock();
+        assert_eq!(sessions.len(), MAX_ACTIVE_SESSIONS);
+        assert!(
+            !sessions.contains_key("seed-session-000"),
+            "earliest created_at session must be evicted on login #129"
+        );
+        assert!(
+            sessions.contains_key("seed-session-001"),
+            "second-oldest session must remain active"
+        );
+    }
+
+    // Evicted oldest session returns 401
+    let oldest_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(
+                    header::COOKIE,
+                    format!("{}=seed-session-000", SESSION_COOKIE_NAME),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oldest_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Remaining older session and newly minted session return 200
+    let second_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(
+                    header::COOKIE,
+                    format!("{}=seed-session-001", SESSION_COOKIE_NAME),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second_resp.status(), StatusCode::OK);
+
+    let new_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview")
+                .header(header::COOKIE, &new_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_csrf_put_delete_same_site_null_origin_and_x_forwarded_host() {
+    use tower::ServiceExt;
+
+    // Unit checks on validate_csrf_same_origin
+    let uri: Uri = "/api/tasks/t1".parse().unwrap();
+
+    let mut same_site_hdrs = HeaderMap::new();
+    same_site_hdrs.insert(header::HOST, "app.example".parse().unwrap());
+    same_site_hdrs.insert("sec-fetch-site", "same-site".parse().unwrap());
+    assert!(!validate_csrf_same_origin(&same_site_hdrs, &uri));
+
+    let mut null_origin_hdrs = HeaderMap::new();
+    null_origin_hdrs.insert(header::HOST, "app.example".parse().unwrap());
+    null_origin_hdrs.insert(header::ORIGIN, "null".parse().unwrap());
+    assert!(!validate_csrf_same_origin(&null_origin_hdrs, &uri));
+
+    let mut xfh_match_hdrs = HeaderMap::new();
+    xfh_match_hdrs.insert(header::HOST, "127.0.0.1:8686".parse().unwrap());
+    xfh_match_hdrs.insert(
+        "x-forwarded-host",
+        "proxy.example, internal.local".parse().unwrap(),
+    );
+    xfh_match_hdrs.insert(header::ORIGIN, "http://proxy.example".parse().unwrap());
+    assert!(validate_csrf_same_origin(&xfh_match_hdrs, &uri));
+
+    let mut xfh_mismatch_hdrs = HeaderMap::new();
+    xfh_mismatch_hdrs.insert(header::HOST, "127.0.0.1:8686".parse().unwrap());
+    xfh_mismatch_hdrs.insert("x-forwarded-host", "proxy.example".parse().unwrap());
+    xfh_mismatch_hdrs.insert(header::ORIGIN, "http://127.0.0.1:8686".parse().unwrap());
+    assert!(!validate_csrf_same_origin(&xfh_mismatch_hdrs, &uri));
+
+    // HTTP-layer checks across PUT, DELETE, Sec-Fetch-Site: same-site, Origin: null, X-Forwarded-Host
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = true;
+    cfg.auth.password = hash_password("CsrfExpandedPass-002!");
+    cfg.auth.api_token = "csrf-expanded-token-002".to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"admin","password":"CsrfExpandedPass-002!"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie_pair = login_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Cookie-authenticated PUT: cross-origin rejected with 403
+    let cross_origin_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/nonexistent")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_put.status(), StatusCode::FORBIDDEN);
+
+    // Cookie-authenticated PUT: same-origin passes CSRF guard (reaches extractor/handler, not 403)
+    let same_origin_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/nonexistent")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(same_origin_put.status(), StatusCode::FORBIDDEN);
+    assert_ne!(same_origin_put.status(), StatusCode::UNAUTHORIZED);
+
+    // Cookie-authenticated DELETE: cross-origin rejected with 403
+    let cross_origin_delete = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/tasks/nonexistent")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_delete.status(), StatusCode::FORBIDDEN);
+
+    // Cookie-authenticated DELETE: same-origin succeeds with 200 OK
+    let same_origin_delete = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/tasks/nonexistent")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_origin_delete.status(), StatusCode::OK);
+
+    // Sec-Fetch-Site: same-site -> 403 Forbidden
+    let same_site_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "app.example")
+                .header("sec-fetch-site", "same-site")
+                .header(header::ORIGIN, "http://sub.app.example")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_site_resp.status(), StatusCode::FORBIDDEN);
+
+    // Origin: null -> 403 Forbidden (even with Sec-Fetch-Site: same-origin)
+    let null_origin_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "null")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(null_origin_resp.status(), StatusCode::FORBIDDEN);
+
+    // Mismatched X-Forwarded-Host -> 403 Forbidden
+    let mismatched_xfh_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header("x-forwarded-host", "proxy.example")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mismatched_xfh_resp.status(), StatusCode::FORBIDDEN);
+
+    // Matching X-Forwarded-Host -> 200 OK
+    let matching_xfh_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-mem")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header("x-forwarded-host", "proxy.example")
+                .header(header::ORIGIN, "http://proxy.example")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(matching_xfh_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_fallback_router_returns_503_on_post_when_config_load_fails() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    db.corrupt_kv_for_test("config", "{corrupt-json").unwrap();
+
+    // POST routed to fallback_router must fail closed with 503 when load_config() errors.
+    let post_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/custom-gd-webhook")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Non-POST request to fallback_router preserves static asset serving (not 503).
+    let get_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/some-spa-route")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(get_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

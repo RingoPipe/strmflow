@@ -7,7 +7,8 @@ import type { ModuleTabKey } from '../../types';
 import { notify } from '../../stores/toastStore';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../../test/fixtures';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
-import { ViewSkeleton, WorkspacePanelRouter, createRetryableLazy } from './WorkspacePanelRouter';
+import { ViewSkeleton, WorkspacePanelRouter } from './WorkspacePanelRouter';
+import { createRetryableLazy } from './retryableLazy';
 
 const panelState = vi.hoisted(() => ({
   throwOnTasks: false,
@@ -131,7 +132,6 @@ function makeRouterProps(
     },
     actions: {
       onNavigate: vi.fn(),
-      onUnauthorized: vi.fn(),
       onSaveConfig: vi.fn().mockResolvedValue(undefined),
       onTriggerJobPoll: vi.fn(),
       onRefreshDashboard: vi.fn().mockResolvedValue(undefined),
@@ -243,7 +243,6 @@ describe('WorkspacePanelRouter', () => {
           tasks: baseProps.domainData.tasks,
           onNavigate: baseProps.actions.onNavigate,
           onRefreshAll: baseProps.actions.onRefreshDashboard,
-          onUnauthorized: baseProps.actions.onUnauthorized,
           notify,
         },
       },

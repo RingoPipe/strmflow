@@ -5,12 +5,14 @@ import type { ActiveJob } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
 import {
   installFetchRouter,
+  jsonResponse,
   makeAccount,
   makeDrive,
   makePool,
   makeTask,
 } from '../../../test/fixtures';
 import { TasksListTable } from '../TasksListTable';
+import * as tasksListHelpers from './tasksListHelpers';
 import type { TasksListTableProps } from './tasksListTypes';
 
 function renderTable(overrides: Partial<TasksListTableProps> = {}) {
@@ -261,5 +263,79 @@ describe('TasksListTable', () => {
 
     expect(screen.getByText('停止中')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /停止/ })).not.toBeInTheDocument();
+  });
+
+  it('memoizes static lookup indexes across activeJobs poll re-renders', () => {
+    const task = makeTask({ id: 'task-poll', name: 'Polling Task', drive_id: 'drv-1' });
+    const drives = [makeDrive({ drive_id: 'drv-1', pool_id: 'pool-1' })];
+    const pools = [makePool({ id: 'pool-1', name: 'Fast Pool', account_ids: ['acc-1'] })];
+    const accounts = [makeAccount({ id: 'acc-1' })];
+
+    const staticSpy = vi.spyOn(tasksListHelpers, 'buildTaskListStaticIndexes');
+    const jobSpy = vi.spyOn(tasksListHelpers, 'buildTaskListJobIndexes');
+
+    try {
+      const jobTick1: ActiveJob = {
+        id: 'job-poll',
+        kind: 'task_sync',
+        target_id: 'task-poll',
+        target_name: 'Polling Task',
+        action_label: '树同步',
+        phase: '阶段一',
+        processed: 10,
+        total: 100,
+        started_at: '2026-01-01T00:00:00Z',
+        state: 'running',
+        can_cancel: true,
+      };
+      const jobTick2: ActiveJob = { ...jobTick1, phase: '阶段二', processed: 60 };
+
+      const { rerender, props } = renderTable({
+        tasks: [task],
+        filtered: [task],
+        drives,
+        pools,
+        accounts,
+        activeJobs: [jobTick1],
+      });
+
+      expect(staticSpy).toHaveBeenCalledTimes(1);
+      expect(jobSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/阶段一/)).toBeInTheDocument();
+
+      rerender(
+        <ConfirmProvider>
+          <TasksListTable {...props} activeJobs={[jobTick2]} />
+        </ConfirmProvider>
+      );
+
+      expect(staticSpy).toHaveBeenCalledTimes(1);
+      expect(jobSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/阶段二/)).toBeInTheDocument();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('catches toggle and delete API failures and reports error toasts via notify', async () => {
+    const user = userEvent.setup();
+    const task = makeTask({ id: 'task-err', name: 'Failing Task', enabled: true });
+    installFetchRouter({
+      'PUT /api/tasks/task-err': () => jsonResponse({ error: '更新任务状态失败' }, 500),
+      'DELETE /api/tasks/task-err': () => jsonResponse({ error: '删除任务失败' }, 500),
+    });
+
+    const { props } = renderTable({ tasks: [task], filtered: [task] });
+
+    await user.click(screen.getByRole('switch', { name: '启用任务 Failing Task' }));
+    await waitFor(() => {
+      expect(props.notify).toHaveBeenCalledWith('error', '更新任务状态失败');
+    });
+
+    await user.click(screen.getByRole('button', { name: '删除任务 Failing Task' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(props.notify).toHaveBeenCalledWith('error', '删除任务失败');
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import {
   FieldInput,
   FieldSelect,
@@ -33,7 +33,7 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             type="button"
             onClick={async () => {
               try {
-                await api.saveDrive(newDrive);
+                await drivesApi.saveDrive(newDrive);
                 setShowAddModal(false);
                 notify('success', '已添加网盘');
                 await onRefreshAll();

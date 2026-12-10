@@ -13,6 +13,7 @@ import type {
 } from '../../types';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
+import * as dedupeWriteAccess from './dedupeWriteAccess';
 import type { DriveTreeController } from './useDriveTree';
 import { DriveDedupeModal } from './DriveDedupeModal';
 
@@ -226,5 +227,59 @@ describe('DriveDedupeModal', () => {
     expect(within(dialog).getByRole('button', { name: /计算中.../ })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: /启动中.../ })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: '后台运行并关闭' })).toBeEnabled();
+  });
+
+  it('skips write-access recomputation when closed and across activeJobs poll ticks while open', () => {
+    const drives = [makeDrive({ drive_id: 'drv-1' })];
+    const accounts = [makeAccount({ id: 'acc-1' })];
+    const pools = [makePool({ id: 'pool-1', name: 'Write Pool', account_ids: ['acc-1'] })];
+    const accountDriveRoles: AccountDriveRole[] = [];
+
+    const writeAccessSpy = vi.spyOn(dedupeWriteAccess, 'resolveDedupeWriteAccess');
+
+    const makeCtrl = (showDedupeModal: boolean, activeJobs: ActiveJob[]) =>
+      ({
+        drives,
+        accounts,
+        pools,
+        accountDriveRoles,
+        activeJobs,
+        dupDriveId: 'drv-1',
+        showDedupeModal,
+        setShowDedupeModal: vi.fn(),
+        dedupeOpts: DEFAULT_DEDUPE_OPTS,
+        setDedupeOpts: vi.fn(),
+        runningDedupe: false,
+        dedupeReport: null,
+        setDedupeReport: vi.fn(),
+        openEditDriveModal: vi.fn(),
+        controlDriveJob: vi.fn().mockResolvedValue(undefined),
+        runDedupeAction: vi.fn().mockResolvedValue(undefined),
+      }) as unknown as DriveTreeController;
+
+    try {
+      const { rerender } = render(<DriveDedupeModal ctrl={makeCtrl(false, [])} />);
+      expect(writeAccessSpy).toHaveBeenCalledTimes(0);
+
+      rerender(
+        <DriveDedupeModal ctrl={makeCtrl(true, [makeDedupeJob({ processed: 40, total: 100 })])} />
+      );
+      expect(writeAccessSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/进度 40% · 40\/100/)).toBeInTheDocument();
+
+      rerender(
+        <DriveDedupeModal ctrl={makeCtrl(true, [makeDedupeJob({ processed: 75, total: 100 })])} />
+      );
+      expect(writeAccessSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/进度 75% · 75\/100/)).toBeInTheDocument();
+
+      rerender(
+        <DriveDedupeModal ctrl={makeCtrl(false, [makeDedupeJob({ processed: 90, total: 100 })])} />
+      );
+      expect(writeAccessSpy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
