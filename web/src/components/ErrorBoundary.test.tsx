@@ -143,4 +143,28 @@ describe('ErrorBoundary', () => {
       });
     }
   });
+
+  it('renders panel-scoped fallback card without min-h-dvh and resets when resetKey changes', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { rerender } = render(
+      <ErrorBoundary scope="panel" resetKey="tasks">
+        <ThrowingChild error={new Error('任务面板渲染异常')} />
+      </ErrorBoundary>
+    );
+
+    const alertBox = screen.getByRole('alert');
+    expect(alertBox.className).not.toContain('min-h-dvh');
+    expect(screen.getByRole('heading', { level: 2, name: '当前面板加载或渲染失败' })).toBeVisible();
+    expect(screen.getByText('任务面板渲染异常')).toBeInTheDocument();
+
+    rerender(
+      <ErrorBoundary scope="panel" resetKey="dashboard">
+        <div data-testid="recovered-panel">仪表盘内容</div>
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByTestId('recovered-panel')).toHaveTextContent('仪表盘内容');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

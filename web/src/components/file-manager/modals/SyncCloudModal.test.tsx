@@ -137,7 +137,7 @@ describe('SyncCloudModal', () => {
 
     // Dry-run
     await user.click(screen.getByRole('button', { name: /先预演/ }));
-    expect(await screen.findByText(/预演结果（未写入磁盘）/)).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent(/预演结果（未写入磁盘）/);
     expect(screen.getByText('[STRM] Movie.strm')).toBeInTheDocument();
     expect(screen.getByText('-> http://127.0.0.1:19798/Movie.mkv')).toBeInTheDocument();
     expect(onDone).not.toHaveBeenCalled();
@@ -145,7 +145,8 @@ describe('SyncCloudModal', () => {
     // Live sync with partial failure
     await user.click(screen.getByRole('button', { name: /开始同步/ }));
     expect(await screen.findByText(/同步执行完成/)).toBeInTheDocument();
-    expect(screen.getByText('[失败] Failed to download poster.jpg')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/同步执行完成/);
+    expect(screen.getByRole('alert')).toHaveTextContent('[失败] Failed to download poster.jpg');
     expect(calls).toHaveLength(2);
     expect(calls[1].body).toMatchObject({
       drive_id: 'drv-1',

@@ -204,6 +204,12 @@ async fn trigger_workflow_webhook(
     headers: HeaderMap,
     raw_body: axum::body::Bytes,
 ) -> ApiResult<serde_json::Value> {
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
     let wf = st
         .coord
         .db
@@ -248,6 +254,12 @@ async fn trigger_workflow_webhook(
         .collect();
 
     if q.r#async {
+        if st.is_shutting_down() {
+            return Err(err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server is shutting down",
+            ));
+        }
         let permit = Arc::clone(&st.workflow_webhook_semaphore)
             .try_acquire_owned()
             .map_err(|_| {
@@ -257,12 +269,22 @@ async fn trigger_workflow_webhook(
                 )
             })?;
         let coord = st.coord.clone();
-        tokio::spawn(async move {
+        let shutdown_rx = st.shutdown_rx.clone();
+        let spawned = st.spawn_background_task(async move {
             let _permit = permit;
+            if *shutdown_rx.borrow() || coord.is_shutting_down() {
+                return;
+            }
             let _ =
                 crate::workflow::execute_workflow(&coord, &wf, "WebhookAPI", entry_nodes, payload)
                     .await;
         });
+        if !spawned {
+            return Err(err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server is shutting down",
+            ));
+        }
         return Ok(Json(json!({ "accepted": true, "mode": "async" })));
     }
 

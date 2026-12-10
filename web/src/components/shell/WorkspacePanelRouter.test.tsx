@@ -418,7 +418,21 @@ describe('WorkspacePanelRouter', () => {
     await user.click(screen.getByRole('button', { name: '返回仪表盘' }));
     expect(onNavigate).toHaveBeenCalledWith('dashboard');
 
+    // Retry recovers the same panel once the error condition clears
+    panelState.throwOnTasks = false;
+    await user.click(screen.getByRole('button', { name: '重试加载' }));
+    expect(await screen.findByTestId('panel-tasks')).toBeInTheDocument();
+
     // Switching activeTab clears the error boundary automatically
+    panelState.throwOnTasks = true;
+    rerender(<WorkspacePanelRouter {...props} activeTab="dashboard" />);
+    expect(await screen.findByTestId('panel-dashboard')).toBeInTheDocument();
+
+    rerender(<WorkspacePanelRouter {...props} activeTab="tasks" />);
+    expect(
+      await screen.findByRole('heading', { level: 2, name: '同步任务 加载失败' })
+    ).toBeInTheDocument();
+
     rerender(<WorkspacePanelRouter {...props} activeTab="dashboard" />);
     expect(await screen.findByTestId('panel-dashboard')).toBeInTheDocument();
     expect(
@@ -479,5 +493,53 @@ describe('WorkspacePanelRouter', () => {
     await user.click(screen.getByRole('button', { name: '重试加载' }));
     expect(await screen.findByTestId('recovered-lazy-panel')).toBeInTheDocument();
     expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('catches lazy-chunk load rejections in PanelErrorBoundary and recovers when switching tabs', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      vi.resetModules();
+      vi.doMock('../StoragePanel', () => ({
+        get StoragePanel() {
+          throw new TypeError('Failed to fetch dynamically imported module: StoragePanel-chunk.js');
+        },
+      }));
+      vi.doMock('../DashboardPanel', () => ({
+        DashboardPanel: () => <div data-testid="isolated-dashboard">DashboardOK</div>,
+      }));
+
+      const { WorkspacePanelRouter: FreshRouter } = await import('./WorkspacePanelRouter');
+      const baseProps = makeRouterProps();
+
+      const { rerender } = render(
+        <div>
+          <header>顶部导航</header>
+          <FreshRouter {...baseProps} activeTab="storage" />
+        </div>
+      );
+
+      expect(
+        await screen.findByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/Failed to fetch dynamically imported module: StoragePanel-chunk\.js/)
+      ).toBeInTheDocument();
+      expect(screen.getByText('顶部导航')).toBeInTheDocument();
+
+      rerender(
+        <div>
+          <header>顶部导航</header>
+          <FreshRouter {...baseProps} activeTab="dashboard" />
+        </div>
+      );
+      expect(await screen.findByTestId('isolated-dashboard')).toBeInTheDocument();
+      expect(screen.queryByText('挂载与缓存 加载失败')).not.toBeInTheDocument();
+    } finally {
+      vi.doUnmock('../StoragePanel');
+      vi.doUnmock('../DashboardPanel');
+      vi.resetModules();
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

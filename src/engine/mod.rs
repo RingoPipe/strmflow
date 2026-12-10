@@ -79,8 +79,23 @@ pub struct SyncCoordinator {
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
+    _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
+}
+
+/// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
+/// this pends indefinitely so test harnesses that drop `_shutdown_tx` do not spuriously
+/// trigger shutdown.
+pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    if rx.wait_for(|&shutting_down| shutting_down).await.is_err() && !*rx.borrow() {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl SyncCoordinator {
@@ -88,6 +103,7 @@ impl SyncCoordinator {
         let (log_tx, _) = broadcast::channel(512);
         let initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
+        let (default_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let coord = Self {
             db,
             gdrive,
@@ -113,11 +129,41 @@ impl SyncCoordinator {
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
+            _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
+            shutdown_rx,
+            background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
             allowed_local_roots: Vec::new(),
         };
         coord.refresh_validated_log_dir();
         coord
+    }
+
+    pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self._default_shutdown_tx = None;
+        self.shutdown_rx = shutdown_rx;
+        self
+    }
+
+    pub fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown_rx.clone()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        *self.shutdown_rx.borrow()
+    }
+
+    pub fn spawn_background_task<F>(&self, fut: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut tasks = self.background_tasks.lock();
+        if self.is_shutting_down() {
+            return false;
+        }
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(fut);
+        true
     }
 
     pub fn with_internal_event_sink(mut self, sink: InternalEventSink) -> Self {

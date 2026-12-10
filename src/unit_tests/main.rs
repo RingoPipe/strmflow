@@ -271,7 +271,7 @@ async fn test_spawn_background_schedulers_exits_on_shutdown_signal() {
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
-    let handle = spawn_background_schedulers(coord, shutdown_rx);
+    let handle = spawn_background_schedulers(coord, shutdown_rx, Duration::from_secs(5));
     tokio::task::yield_now().await;
     shutdown_tx.send(true).unwrap();
 
@@ -281,8 +281,315 @@ async fn test_spawn_background_schedulers_exits_on_shutdown_signal() {
         .expect("background scheduler task should not panic");
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Clone, Default)]
+struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+    type Writer = CaptureWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
 #[tokio::test]
-async fn test_run_shutdown_sequence_stalled_scheduler_does_not_starve_downstream_drains() {
+async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wal_checkpoint() {
+    use axum::{routing::get, Router};
+    use std::sync::atomic::AtomicBool;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("http_cap.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+
+    let request_entered = Arc::new(Notify::new());
+    let release_stall = Arc::new(Notify::new());
+    let entered_c = Arc::clone(&request_entered);
+    let release_c = Arc::clone(&release_stall);
+
+    let app = Router::new().route(
+        "/stall",
+        get(move || {
+            let entered = Arc::clone(&entered_c);
+            let release = Arc::clone(&release_c);
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                "done"
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
+    let shutdown_tx_sig = shutdown_tx.clone();
+    let budgets = ShutdownBudgets {
+        total: Duration::from_millis(900),
+        http_drain_cap: Duration::from_millis(150),
+        log_flush_timeout: Duration::from_millis(200),
+        wal_checkpoint_timeout: Duration::from_millis(200),
+    };
+
+    let bg_completed = Arc::new(AtomicBool::new(false));
+    let bg_completed_c = Arc::clone(&bg_completed);
+    let mut bg_rx = shutdown_rx.clone();
+    assert!(coord.spawn_background_task(async move {
+        let _ = bg_rx.wait_for(|&v| v).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        bg_completed_c.store(true, Ordering::SeqCst);
+    }));
+
+    let scheduler_handle = spawn_background_schedulers(
+        coord.clone(),
+        shutdown_rx.clone(),
+        budgets.background_drain_budget(),
+    );
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+
+    let server_fut = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let _ = trigger_rx.await;
+        let _ = shutdown_tx_sig.send(true);
+        let _ = signal_fired_tx.send(());
+    });
+
+    let _client_guard = AbortOnDrop(tokio::spawn(async move {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let _ = client.get(format!("http://{}/stall", addr)).send().await;
+    }));
+
+    let serve_task = tokio::spawn(serve_with_bounded_shutdown(
+        server_fut,
+        signal_fired_rx,
+        budgets.http_drain_cap,
+    ));
+
+    tokio::time::timeout(Duration::from_secs(2), request_entered.notified())
+        .await
+        .expect("stalled HTTP request should enter handler");
+
+    let shutdown_started_at = Instant::now();
+    let _ = trigger_tx.send(());
+
+    let drained_cleanly = tokio::time::timeout(Duration::from_secs(2), serve_task)
+        .await
+        .expect("bounded HTTP shutdown should return promptly at HTTP cap")
+        .expect("serve task should not panic")
+        .expect("serve_with_bounded_shutdown should succeed");
+    let http_elapsed = shutdown_started_at.elapsed();
+
+    assert!(
+        !drained_cleanly,
+        "stalled HTTP connection should hit the HTTP drain cap"
+    );
+    assert!(
+        http_elapsed >= Duration::from_millis(100) && http_elapsed < Duration::from_millis(800),
+        "expected HTTP drain to exit near 150ms cap, got {:?}",
+        http_elapsed
+    );
+
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord,
+        db,
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(shutdown_started_at),
+        budgets,
+    })
+    .await;
+
+    release_stall.notify_waiters();
+
+    assert!(bg_completed.load(Ordering::SeqCst));
+    assert!(report.scheduler_drained);
+    assert!(report.webhooks_drained);
+    assert!(report.background_tasks_drained);
+    assert!(report.coord_drained);
+    assert!(report.log_writer_drained);
+    assert!(report.wal_checkpoint_ok);
+}
+
+#[tokio::test]
+async fn test_parallel_background_drain_with_slow_scheduler_completes_within_budget() {
+    use std::sync::atomic::AtomicBool;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("parallel_drain.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+
+    // Background budget is 1000ms - (200ms + 200ms) = 600ms.
+    // Four tasks each taking 200ms would take 800ms sequentially (exceeding 600ms),
+    // but complete in ~200ms when drained concurrently.
+    let budgets = ShutdownBudgets {
+        total: Duration::from_millis(1000),
+        http_drain_cap: Duration::from_millis(100),
+        log_flush_timeout: Duration::from_millis(200),
+        wal_checkpoint_timeout: Duration::from_millis(200),
+    };
+
+    let webhook_done = Arc::new(AtomicBool::new(false));
+    let bg_done = Arc::new(AtomicBool::new(false));
+    let job_done = Arc::new(AtomicBool::new(false));
+
+    let scheduler_handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    });
+
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+    {
+        let webhook_done_c = Arc::clone(&webhook_done);
+        webhook_tasks.lock().spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            webhook_done_c.store(true, Ordering::SeqCst);
+        });
+    }
+
+    {
+        let bg_done_c = Arc::clone(&bg_done);
+        assert!(coord.spawn_background_task(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            bg_done_c.store(true, Ordering::SeqCst);
+        }));
+    }
+
+    let job_guard = coord.begin_job(
+        "task_sync",
+        "drv-parallel",
+        "Parallel Drain Job",
+        "sync",
+        "syncing",
+    );
+    let job_done_c = Arc::clone(&job_done);
+    let _job_task = AbortOnDrop(tokio::spawn(async move {
+        let _guard = job_guard;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        job_done_c.store(true, Ordering::SeqCst);
+    }));
+
+    shutdown_tx.send(true).unwrap();
+    let started_at = Instant::now();
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord,
+        db,
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(started_at),
+        budgets,
+    })
+    .await;
+    let elapsed = started_at.elapsed();
+
+    assert!(webhook_done.load(Ordering::SeqCst));
+    assert!(bg_done.load(Ordering::SeqCst));
+    assert!(job_done.load(Ordering::SeqCst));
+    assert!(report.scheduler_drained);
+    assert!(report.webhooks_drained);
+    assert!(report.background_tasks_drained);
+    assert!(report.coord_drained);
+    assert!(report.log_writer_drained);
+    assert!(report.wal_checkpoint_ok);
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "concurrent background drain should finish well under 600ms budget, took {:?}",
+        elapsed
+    );
+}
+
+#[tokio::test]
+async fn test_checkpoint_wal_for_shutdown_respects_timeout_and_logs_warning() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("wal_timeout.db")).unwrap();
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let db_holder = db.clone();
+    let holder = tokio::spawn(async move {
+        let _ = db_holder
+            .run_blocking_write(move |_wdb| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), entered_rx)
+        .await
+        .expect("writer holder should acquire SQLite writer lock")
+        .unwrap();
+
+    let buf = CaptureWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(tracing_subscriber::fmt::layer().with_writer(buf.clone()));
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let started = Instant::now();
+    let (ok, wal_res) = checkpoint_wal_for_shutdown(&db, Duration::from_millis(150)).await;
+    let elapsed = started.elapsed();
+
+    assert!(!ok, "WAL checkpoint should fail when writer lock stalls");
+    assert!(wal_res.is_none());
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "WAL checkpoint timeout should bound wait, took {:?}",
+        elapsed
+    );
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.contains("SQLite WAL checkpoint failed during shutdown") && logs.contains("timed out"),
+        "expected warning log on WAL checkpoint timeout, got: {}",
+        logs
+    );
+
+    let _ = release_tx.send(());
+    holder.await.unwrap();
+
+    let (ok_after, wal_res_after) = checkpoint_wal_for_shutdown(&db, Duration::from_secs(2)).await;
+    assert!(
+        ok_after && matches!(wal_res_after, Some((0, _, _))),
+        "WAL checkpoint should succeed once writer lock is released: {:?}",
+        wal_res_after
+    );
+}
+
+#[tokio::test]
+async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream_drains() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("shutdown_budget.db");
     let db = Database::open(&db_path).unwrap();
@@ -290,13 +597,14 @@ async fn test_run_shutdown_sequence_stalled_scheduler_does_not_starve_downstream
         .await
         .unwrap();
 
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let coord = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
-    );
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
 
-    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
 
     // Simulate a stalled background scheduler task that never exits on its own.
@@ -323,55 +631,61 @@ async fn test_run_shutdown_sequence_stalled_scheduler_does_not_starve_downstream
     });
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(800),
-        scheduler_max: Duration::from_millis(80),
-        webhook_max: Duration::from_millis(150),
+        total: Duration::from_millis(600),
+        http_drain_cap: Duration::from_millis(100),
+        log_flush_timeout: Duration::from_millis(200),
+        wal_checkpoint_timeout: Duration::from_millis(200),
     };
     let started = Instant::now();
-    let report = run_shutdown_sequence(
-        &shutdown_tx,
-        Some(started),
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord: coord.clone(),
+        db,
         scheduler_handle,
-        &webhook_tasks,
-        &coord,
-        &db,
+        webhook_tasks,
+        shutdown_started_at: Some(started),
         budgets,
-    )
+    })
     .await;
     let elapsed = started.elapsed();
 
     job_handle.await.unwrap();
 
     assert!(
-        report.scheduler_timed_out,
+        !report.scheduler_drained,
         "stalled scheduler must hit its bounded budget and be aborted"
     );
     assert!(
-        !report.webhook_timed_out,
-        "webhook tasks must still drain cleanly after scheduler timeout"
+        report.webhooks_drained,
+        "webhook tasks must still drain cleanly despite stalled scheduler"
     );
     assert!(
         report.coord_drained,
-        "coordinator active jobs must still drain after scheduler timeout"
+        "coordinator active jobs must still drain despite stalled scheduler"
     );
     assert!(
-        matches!(report.wal_checkpoint, Some((0, _, _))),
+        report.log_writer_drained,
+        "log writer must still flush within reserved finalization budget"
+    );
+    assert!(
+        report.wal_checkpoint_ok && matches!(report.wal_checkpoint, Some((0, _, _))),
         "WAL checkpoint must succeed cleanly: {:?}",
         report.wal_checkpoint
     );
     assert!(
         elapsed < Duration::from_millis(750),
-        "shutdown sequence should complete quickly within bounded budgets, took {:?}",
+        "shutdown teardown should complete quickly within bounded budgets, took {:?}",
         elapsed
     );
 
     let recorded = events.lock().clone();
-    assert_eq!(recorded, vec!["webhook_drained", "coord_job_cancelled"]);
+    assert!(recorded.contains(&"webhook_drained"));
+    assert!(recorded.contains(&"coord_job_cancelled"));
     assert!(!coord.has_active_work());
 }
 
 #[tokio::test]
-async fn test_run_shutdown_sequence_flushes_logs_before_wal_checkpoint_truncates() {
+async fn test_run_shutdown_teardown_flushes_logs_before_wal_checkpoint_truncates() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("shutdown_order.db");
     let db = Database::open(&db_path).unwrap();
@@ -379,42 +693,50 @@ async fn test_run_shutdown_sequence_flushes_logs_before_wal_checkpoint_truncates
 
     let log_dir = tmp.path().join("logs");
     std::fs::create_dir_all(&log_dir).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let coord = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     )
-    .with_allowed_local_roots(vec![tmp.path().to_path_buf()]);
+    .with_allowed_local_roots(vec![tmp.path().to_path_buf()])
+    .with_shutdown_rx(shutdown_rx.clone());
     let mut log_cfg = coord.logging_config();
     log_cfg.log_dir = log_dir.to_string_lossy().to_string();
     coord.update_logging_config(log_cfg);
     coord.emit_log("INFO", "ShutdownTest", "buffered log before shutdown");
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let scheduler_handle = spawn_background_schedulers(coord.clone(), shutdown_rx);
-    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
-
     let budgets = ShutdownBudgets {
         total: Duration::from_secs(2),
-        scheduler_max: Duration::from_millis(500),
-        webhook_max: Duration::from_millis(500),
+        http_drain_cap: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(500),
+        wal_checkpoint_timeout: Duration::from_millis(500),
     };
-    let report = run_shutdown_sequence(
-        &shutdown_tx,
-        Some(Instant::now()),
+    let scheduler_handle = spawn_background_schedulers(
+        coord.clone(),
+        shutdown_rx,
+        budgets.background_drain_budget(),
+    );
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord,
+        db,
         scheduler_handle,
-        &webhook_tasks,
-        &coord,
-        &db,
+        webhook_tasks,
+        shutdown_started_at: Some(Instant::now()),
         budgets,
-    )
+    })
     .await;
 
-    assert!(!report.scheduler_timed_out);
-    assert!(!report.webhook_timed_out);
+    assert!(report.scheduler_drained);
+    assert!(report.webhooks_drained);
+    assert!(report.background_tasks_drained);
     assert!(report.coord_drained);
+    assert!(report.log_writer_drained);
     assert!(
-        matches!(report.wal_checkpoint, Some((0, _, _))),
+        report.wal_checkpoint_ok && matches!(report.wal_checkpoint, Some((0, _, _))),
         "idle WAL checkpoint must report busy=0: {:?}",
         report.wal_checkpoint
     );
