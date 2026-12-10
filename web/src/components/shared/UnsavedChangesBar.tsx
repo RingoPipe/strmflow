@@ -29,7 +29,12 @@ export function UnsavedChangesBar({
       className="sticky bottom-0 z-20 mt-6 pointer-events-none"
     >
       <div className="pointer-events-auto w-full rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 text-[13px] font-medium text-slate-700 dark:text-zinc-200 min-w-0">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="flex items-center gap-2.5 text-[13px] font-medium text-slate-700 dark:text-zinc-200 min-w-0"
+        >
           <span
             aria-hidden="true"
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200/70 dark:border-amber-800/70 text-amber-600 dark:text-amber-400"
@@ -37,6 +42,7 @@ export function UnsavedChangesBar({
             <AlertTriangle className="h-4 w-4" />
           </span>
           <span className="truncate">{message}</span>
+          {saving && <span className="sr-only">，正在保存中</span>}
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
           <button type="button" disabled={saving} onClick={onDiscard} className={btnSecondaryCls}>

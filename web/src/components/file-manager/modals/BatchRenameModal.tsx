@@ -335,7 +335,10 @@ export function BatchRenameModal({
         )}
 
         {previewErr && (
-          <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+          <div
+            role="alert"
+            className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300"
+          >
             {previewErr}
           </div>
         )}
@@ -343,7 +346,12 @@ export function BatchRenameModal({
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
           <div className="flex items-center justify-between bg-slate-50 dark:bg-zinc-900/90 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-400">
             <span>重命名预览</span>
-            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />}
+            {loading && (
+              <span role="status" aria-live="polite" className="inline-flex items-center">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" aria-hidden="true" />
+                <span className="sr-only">正在生成重命名预览</span>
+              </span>
+            )}
           </div>
           <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
             {rows.map((r) => (

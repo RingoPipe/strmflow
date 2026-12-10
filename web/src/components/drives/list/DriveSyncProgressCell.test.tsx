@@ -53,7 +53,9 @@ describe('DriveSyncProgressCell', () => {
       jobsFetchedAt: Date.now(),
     });
 
-    expect(screen.getByText('正在启动增量同步...')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveTextContent('正在启动增量同步...');
   });
 
   it('renders active job with determinate progress bar, total estimate, clock, and phase title', () => {
@@ -70,6 +72,12 @@ describe('DriveSyncProgressCell', () => {
     expect(screen.getByText('00:15')).toBeInTheDocument();
     const phase = screen.getByText('分页遍历中');
     expect(phase).toHaveAttribute('title', '分页遍历中');
+
+    const progressbar = screen.getByRole('progressbar', { name: '全量拉取目录树' });
+    expect(progressbar).toHaveAttribute('aria-valuemin', '0');
+    expect(progressbar).toHaveAttribute('aria-valuemax', '100');
+    expect(progressbar).toHaveAttribute('aria-valuenow', '25');
+    expect(progressbar).toHaveAttribute('aria-valuetext', '25% - 分页遍历中');
 
     const progressBar = container.querySelector('[style*="width: 25%"]');
     expect(progressBar).toBeInTheDocument();
@@ -96,6 +104,9 @@ describe('DriveSyncProgressCell', () => {
 
     expect(screen.getByText('42')).toBeInTheDocument();
     expect(screen.queryByText(/\/ ~/)).not.toBeInTheDocument();
+    const indeterminateBar = screen.getByRole('progressbar', { name: '全量拉取目录树' });
+    expect(indeterminateBar).not.toHaveAttribute('aria-valuenow');
+    expect(indeterminateBar).toHaveAttribute('aria-valuetext', '拉取目录节点中');
     expect(indeterminate.container.querySelector('.animate-pulse')).toBeInTheDocument();
   });
 });
