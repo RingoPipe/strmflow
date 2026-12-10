@@ -1,0 +1,106 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  GCP_REQUIRED_APIS,
+  GcpApiEnableCard,
+  extractDisabledApiFromError,
+  extractGcpProjectFromClientOrError,
+  isGcpApiDisabledError,
+} from './GcpApiEnableCard';
+
+describe('GcpApiEnableCard helpers and component', () => {
+  it('extracts GCP project numbers, disabled APIs, and classifies disabled API errors', () => {
+    expect(
+      extractGcpProjectFromClientOrError(
+        'Visit https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=123456789',
+        '999999-abc.apps.googleusercontent.com'
+      )
+    ).toBe('123456789');
+    expect(
+      extractGcpProjectFromClientOrError(
+        'no project in error',
+        '  987654321-xyz_1.apps.googleusercontent.com '
+      )
+    ).toBe('987654321');
+    expect(extractGcpProjectFromClientOrError('plain error', 'invalid-client')).toBe('');
+
+    expect(
+      extractDisabledApiFromError(
+        'https://console.developers.google.com/apis/api/IAM.GoogleApis.com/overview?project=123'
+      )
+    ).toBe('iam.googleapis.com');
+    expect(extractDisabledApiFromError('no api path')).toBe('');
+
+    expect(isGcpApiDisabledError('Error: SERVICE_DISABLED')).toBe(true);
+    expect(isGcpApiDisabledError('尚未启用该 Google Cloud API')).toBe(true);
+    expect(
+      isGcpApiDisabledError(
+        'See https://console.developers.google.com/apis/api/drive.googleapis.com'
+      )
+    ).toBe(true);
+    expect(isGcpApiDisabledError('API has not been used in project 123 before')).toBe(true);
+    expect(isGcpApiDisabledError('network timeout')).toBe(false);
+  });
+
+  it('starts collapsed in proactive mode, toggles expansion, and falls back to library URLs', async () => {
+    const user = userEvent.setup();
+    render(<GcpApiEnableCard mode="proactive" highlightOrgGroup={false} />);
+
+    expect(screen.getByText('宿主 GCP 项目 API 检查')).toBeInTheDocument();
+    expect(screen.queryByText('IAM API')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /宿主 GCP 项目 API 检查/ }));
+
+    expect(screen.getByText('IAM API')).toBeInTheDocument();
+    expect(screen.getByText('群组可选')).toBeInTheDocument();
+    expect(screen.getAllByRole('link')).toHaveLength(GCP_REQUIRED_APIS.length);
+
+    const iamLink = screen.getByRole('link', { name: /IAM API/ });
+    expect(iamLink).toHaveAttribute(
+      'href',
+      'https://console.developers.google.com/apis/library/iam.googleapis.com'
+    );
+  });
+
+  it('renders expanded in error mode with project-scoped links, failed API badge, dismiss, and retry', async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const onDismiss = vi.fn();
+    const errorText =
+      'SERVICE_DISABLED: https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=555666777';
+
+    const { rerender } = render(
+      <GcpApiEnableCard
+        mode="error"
+        errorText={errorText}
+        highlightOrgGroup={true}
+        onRetry={onRetry}
+        retrying={false}
+        onDismiss={onDismiss}
+      />
+    );
+
+    expect(screen.getByText('宿主 GCP 项目（555666777）尚未启用所需 API')).toBeInTheDocument();
+    expect(screen.getByText('本次缺失')).toBeInTheDocument();
+    expect(screen.getByText('群组必开')).toBeInTheDocument();
+
+    const iamLink = screen.getByRole('link', { name: /IAM API/ });
+    expect(iamLink).toHaveAttribute(
+      'href',
+      'https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=555666777'
+    );
+
+    await user.click(screen.getByRole('button', { name: '收起' }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    const retryBtn = screen.getByRole('button', { name: /我已开启，重新读取 GCP 项目/ });
+    await user.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <GcpApiEnableCard mode="error" errorText={errorText} onRetry={onRetry} retrying={true} />
+    );
+    expect(screen.getByRole('button', { name: /我已开启，重新读取 GCP 项目/ })).toBeDisabled();
+  });
+});
