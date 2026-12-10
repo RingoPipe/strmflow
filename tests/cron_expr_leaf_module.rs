@@ -1,0 +1,119 @@
+use chrono::{Local, TimeZone};
+use std::path::Path;
+
+#[test]
+fn cron_expr_leaf_module_validates_and_matches_expressions() {
+    let valid = [
+        "0 3 * * *",
+        "*/15 0-6 * * 1-5",
+        "5/20 10 * * *",
+        "0,30 8-18/2 1,15 1-12 0,7",
+        "0 0 1 1 1-7",
+    ];
+    for expr in valid {
+        assert!(
+            strmflow::cron_expr::validate_cron_expr(expr).is_ok(),
+            "expected valid cron expression: {expr}"
+        );
+        assert!(
+            strmflow::workflow::validate_cron_expr(expr).is_ok(),
+            "expected compatibility re-export to accept valid cron expression: {expr}"
+        );
+    }
+
+    let invalid = [
+        ("", "5 段"),
+        ("0 3 * *", "5 段"),
+        ("0 3 * * * *", "5 段"),
+        ("*/0 * * * *", "Cron 步长不能为 0"),
+        ("*/abc * * * *", "Cron 步长格式无效"),
+        ("61 * * * *", "Cron 数值超出允许区间"),
+        ("0 24 * * *", "Cron 数值超出允许区间"),
+        ("0 0 0 * *", "Cron 数值超出允许区间"),
+        ("0 0 * 13 *", "Cron 数值超出允许区间"),
+        ("10-5 * * * *", "Cron 范围超出允许区间"),
+        ("0,,5 * * * *", "Cron 字段存在空项"),
+    ];
+    for (expr, expected_substr) in invalid {
+        let leaf_err = strmflow::cron_expr::validate_cron_expr(expr)
+            .expect_err(&format!("expected invalid cron expression: {expr}"))
+            .to_string();
+        let compat_err = strmflow::workflow::validate_cron_expr(expr)
+            .expect_err(&format!(
+                "expected compatibility re-export to reject invalid cron expression: {expr}"
+            ))
+            .to_string();
+        assert!(
+            leaf_err.contains(expected_substr),
+            "unexpected error for {expr:?}: {leaf_err}"
+        );
+        assert_eq!(leaf_err, compat_err);
+    }
+
+    // Sunday 2026-12-06 03:00 local time
+    let sunday = Local.with_ymd_and_hms(2026, 12, 6, 3, 0, 0).unwrap();
+    // Monday 2026-12-07 09:15 local time
+    let monday = Local.with_ymd_and_hms(2026, 12, 7, 9, 15, 0).unwrap();
+
+    let cases = [
+        ("0 3 * * *", &sunday, true),
+        ("0 3 * * 0", &sunday, true),
+        ("0 3 * * 7", &sunday, true),
+        ("0 4 * * *", &sunday, false),
+        ("0 3 * * 1-5", &sunday, false),
+        ("*/15 9 * * 1-5", &monday, true),
+        ("15 9 7 12 1", &monday, true),
+        ("15 9 7 12 0", &monday, false),
+    ];
+
+    for (expr, dt, expected) in cases {
+        let leaf_res = strmflow::cron_expr::cron_matches_local(expr, dt).unwrap();
+        let compat_res = strmflow::workflow::cron_matches_local(expr, dt).unwrap();
+        assert_eq!(leaf_res, expected, "mismatch for {expr:?} at {dt}");
+        assert_eq!(leaf_res, compat_res);
+    }
+}
+
+#[test]
+fn cron_expr_module_has_zero_internal_crate_dependencies() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(manifest_dir.join("src/cron_expr.rs"))
+        .expect("failed to read src/cron_expr.rs");
+
+    let crate_refs: Vec<(usize, &str)> = src
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("crate::"))
+        .map(|(idx, line)| (idx + 1, line))
+        .collect();
+
+    assert!(
+        crate_refs.is_empty(),
+        "src/cron_expr.rs must be a zero-dependency leaf module with no `crate::` references, found: {crate_refs:?}"
+    );
+}
+
+#[test]
+fn logging_production_code_has_no_workflow_dependency() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(manifest_dir.join("src/logging.rs"))
+        .expect("failed to read src/logging.rs");
+
+    // Inspect production code before the bottom `#[cfg(test)] mod tests` block.
+    let prod_src = src
+        .split_once("#[cfg(test)]\nmod tests")
+        .map(|(prod, _)| prod)
+        .unwrap_or(&src);
+
+    let workflow_refs: Vec<(usize, &str)> = prod_src
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("crate::workflow"))
+        .map(|(idx, line)| (idx + 1, line))
+        .collect();
+
+    assert!(
+        workflow_refs.is_empty(),
+        "src/logging.rs production code must not depend on `crate::workflow`, found: {workflow_refs:?}"
+    );
+}
