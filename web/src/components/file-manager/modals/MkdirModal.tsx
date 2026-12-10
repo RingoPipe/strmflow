@@ -2,7 +2,7 @@ import React from 'react';
 import { Loader2 } from 'lucide-react';
 import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 
-export interface MkdirModalProps {
+interface MkdirModalProps {
   name: string;
   busy: boolean;
   onNameChange: (value: string) => void;

@@ -2,7 +2,7 @@ import type { CloudStatusRule } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FormRow, Modal, btnPrimaryCls, inputCls } from '../UiPrimitives';
 
-export interface MountCheckModalProps {
+interface MountCheckModalProps {
   editing: ConfigArrayModalState<CloudStatusRule>;
   onChange: (next: ConfigArrayModalState<CloudStatusRule>) => void;
   onClose: () => void;

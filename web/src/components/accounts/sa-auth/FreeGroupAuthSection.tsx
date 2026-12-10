@@ -3,7 +3,7 @@ import { FieldInput, FormRow, btnSecondaryCls, inputCls } from '../../UiPrimitiv
 import { formatFreeGroupDriveLabel, type ParsedFreeGroupEmail } from './saAuthHelpers';
 import type { FreeGroupCandidate, SaAuthModeVariant } from './types';
 
-export interface FreeGroupAuthSectionProps {
+interface FreeGroupAuthSectionProps {
   variant: SaAuthModeVariant;
   groupEmail: string;
   onGroupEmailChange: (email: string) => void;

@@ -109,7 +109,7 @@ export interface EmbyServerConfig {
   path_mappings: PathRule[];
 }
 
-export interface EmbyWebhookPluginConfig {
+interface EmbyWebhookPluginConfig {
   callback_secret: string;
   push_library_new_to_notify: boolean;
   sync_delete_enabled: boolean;

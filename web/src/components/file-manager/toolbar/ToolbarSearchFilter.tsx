@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { FilterSelect, SearchField, btnGhostCls } from '../../UiPrimitives';
 import { KIND_FILTER_OPTIONS, getSearchFieldConfig } from './toolbarHelpers';
 
-export interface ToolbarSearchFilterProps {
+interface ToolbarSearchFilterProps {
   isGdrive: boolean;
   searchMode: 'local' | 'global';
   searchInput: string;

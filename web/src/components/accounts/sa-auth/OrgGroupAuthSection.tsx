@@ -12,7 +12,7 @@ import {
 import { formatOAuthAccountOptionLabel } from './saAuthHelpers';
 import type { SaAuthModeVariant } from './types';
 
-export interface OrgGroupAuthSectionProps {
+interface OrgGroupAuthSectionProps {
   variant: SaAuthModeVariant;
   oauthAccounts: GoogleAccount[];
   orgGroupAccountId: string;

@@ -1,10 +1,10 @@
-export interface DropActionSource {
+interface DropActionSource {
   srcMedium: 'local' | 'gdrive';
   srcDriveId: string;
   srcReadOnly: boolean;
 }
 
-export interface DropActionModifiers {
+interface DropActionModifiers {
   ctrlKey: boolean;
   altKey: boolean;
   metaKey: boolean;

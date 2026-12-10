@@ -3,7 +3,7 @@ import type { DriveRecord, SyncTask, WorkflowNode } from '../../../types';
 import { btnGhostCls, inputCls, selectCls } from '../../UiPrimitives';
 import { CRON_PRESETS } from './inspectorHelpers';
 
-export interface TriggerConfigEditorProps {
+interface TriggerConfigEditorProps {
   selectedNode: WorkflowNode;
   drives: DriveRecord[];
   tasks: SyncTask[];

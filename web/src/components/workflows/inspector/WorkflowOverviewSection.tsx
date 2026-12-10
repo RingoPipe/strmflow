@@ -1,7 +1,7 @@
 import { Copy, RefreshCw } from 'lucide-react';
 import { btnGhostCls, inputCls, textareaCls } from '../../UiPrimitives';
 
-export interface WorkflowOverviewSectionProps {
+interface WorkflowOverviewSectionProps {
   description: string;
   webhookUrl: string;
   visibleWebhookToken: string;

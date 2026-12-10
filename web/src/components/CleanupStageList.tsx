@@ -1,7 +1,7 @@
 import React from 'react';
 import { Check, X } from 'lucide-react';
 
-export interface CleanupStageItem {
+interface CleanupStageItem {
   id: string;
   title: string;
   description?: string;

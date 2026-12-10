@@ -15,7 +15,7 @@ import {
 } from './saAuthHelpers';
 import type { SaAuthModeVariant, SaDriveRoleOption } from './types';
 
-export interface DriveAuthorizationSectionProps {
+interface DriveAuthorizationSectionProps {
   variant: SaAuthModeVariant;
   authMode: SaProvisionAuthMode;
   oauthAccounts: GoogleAccount[];

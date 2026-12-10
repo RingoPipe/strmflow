@@ -4,7 +4,7 @@ import { btnGhostCls, inputCls } from '../../UiPrimitives';
 import { getNodeMeta } from '../canvas/nodeCatalog';
 import { nudgeCoordinate, parseNodeCoordinate } from './inspectorHelpers';
 
-export interface NodePositionSectionProps {
+interface NodePositionSectionProps {
   selectedNode: WorkflowNode;
   onUpdateSelectedNode: (patch: Partial<WorkflowNode>, commitHistory?: boolean) => void;
 }
