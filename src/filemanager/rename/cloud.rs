@@ -1,7 +1,7 @@
 use super::super::security::validate_single_name;
 use super::super::types::{FmBatchRenamePreviewRow, FmOpResult};
 use super::super::{
-    ensure_cloud_node_belongs_to_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
+    ensure_cloud_item_mutable_in_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
 };
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
@@ -23,8 +23,8 @@ pub(super) async fn rename_cloud_item(
     new_name: String,
 ) -> Result<()> {
     let drive_id_q = drive_id.trim().to_string();
-    let item_id_q = item_id.trim().to_string();
-    let (drive, acc, is_dir, old_path) = coord
+    let item_id_q = item_id.to_string();
+    let (drive, acc, node_id, is_dir, old_path) = coord
         .db
         .run_blocking(move |db| {
             let drive = db
@@ -33,13 +33,10 @@ pub(super) async fn rename_cloud_item(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-            let node = db.get_node(&item_id_q)?;
-            if let Some(ref n) = node {
-                ensure_cloud_node_belongs_to_drive(n, &drive.drive_id)?;
-            }
-            let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
-            let old_path = db.resolve_node_path(&item_id_q).ok().flatten();
-            Ok((drive, acc, is_dir, old_path))
+            let node = ensure_cloud_item_mutable_in_drive(&db, &item_id_q, &drive.drive_id)?;
+            let is_dir = node.is_dir;
+            let old_path = db.resolve_node_path(&node.id).ok().flatten();
+            Ok((drive, acc, node.id, is_dir, old_path))
         })
         .await?;
     let (write_accts, _, _, _) =
@@ -48,9 +45,9 @@ pub(super) async fn rename_cloud_item(
 
     coord
         .gdrive
-        .rename_file(write_acc, item_id.trim(), &new_name)
+        .rename_file(write_acc, &node_id, &new_name)
         .await?;
-    let item_id_w = item_id.trim().to_string();
+    let item_id_w = node_id;
     let new_name_w = new_name.clone();
     let new_path = coord
         .db
@@ -124,7 +121,12 @@ async fn prepare_cloud_batch_items(
             out.errors.push(format!("非法文件名 '{}'", row.new_name));
             continue;
         };
-        valid_rows.push((idx, row.id.clone(), row.old_name.clone(), clean_new));
+        valid_rows.push((
+            idx,
+            row.id.trim().to_string(),
+            row.old_name.clone(),
+            clean_new,
+        ));
     }
     coord
         .db
@@ -224,9 +226,7 @@ pub(super) async fn execute_cloud_batch_rename(
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
             for id in &active_ids {
-                if let Some(node) = db.get_node(id)? {
-                    ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
-                }
+                let _ = ensure_cloud_item_mutable_in_drive(&db, id, &drive.drive_id)?;
             }
             Ok((drive, acc))
         })

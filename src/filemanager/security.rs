@@ -60,24 +60,27 @@ fn lexical_normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Strips Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`)
+/// Strips Windows extended-length verbatim and Win32 device prefixes
+/// (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`, `\\.\`, `\\.\UNC\`, `//./`, `//./UNC/`)
 /// so canonicalized paths work consistently in protected-path checks, breadcrumbs, and JSON output.
 pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
-    if let Some(rest) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case(r"\\.\UNC\"))
     {
-        return format!(r"\\{}", rest);
+        return format!(r"\\{}", &raw[8..]);
     }
-    if let Some(rest) = raw
-        .strip_prefix("//?/UNC/")
-        .or_else(|| raw.strip_prefix("//?/unc/"))
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC/") || p.eq_ignore_ascii_case("//./UNC/"))
     {
-        return format!("//{}", rest);
+        return format!("//{}", &raw[8..]);
     }
     if let Some(rest) = raw
         .strip_prefix(r"\\?\")
         .or_else(|| raw.strip_prefix("//?/"))
+        .or_else(|| raw.strip_prefix(r"\\.\"))
+        .or_else(|| raw.strip_prefix("//./"))
     {
         return rest.to_string();
     }
@@ -135,7 +138,7 @@ fn is_protected_windows_path_str(display_slash: &str) -> bool {
         let Some(first) = segs.first() else {
             return true;
         };
-        let first_lower = first.to_ascii_lowercase();
+        let first_lower = first.trim_end_matches(['.', ' ']).to_ascii_lowercase();
         return PROTECTED_WINDOWS_TOP_DIRS.contains(&first_lower.as_str());
     }
 
@@ -964,9 +967,9 @@ pub(super) fn resolve_allowed_existing_strict_descendant_with_roots_for_data_dir
 ) -> Result<PathBuf> {
     let canon =
         resolve_allowed_existing_path_with_roots_for_data_dir(data_dir, raw_path, allowed_roots)?;
-    if allowed_roots.contains(&canon) {
+    if allowed_roots.iter().any(|root| root.starts_with(&canon)) {
         bail!(
-            "{}禁止删除、重命名或移动已配置的本地根目录 '{}'",
+            "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",
             ACCESS_DENIED_PREFIX,
             raw_path.trim()
         );
@@ -1136,6 +1139,11 @@ mod tests {
             r"C:\Windows\System32",
             r"c:/windows/win.ini",
             r"\\?\C:\Windows\System32",
+            r"\\.\C:\Windows\System32",
+            "//./C:/Windows/System32",
+            r"C:\Windows.\System32",
+            r"C:\Windows \System32",
+            r"C:\Program Files . \App",
             r"D:\Program Files",
             r"D:\Program Files\App",
             r"C:\Program Files (x86)\Legacy",
@@ -1147,6 +1155,8 @@ mod tests {
             r"\\server\share",
             r"\\server\share\",
             r"\\?\UNC\server\share",
+            r"\\.\UNC\server\share",
+            "//./UNC/server/share",
             "//nas/media",
             r"\\nas\media\strm\..",
             "C:foo",
@@ -1165,14 +1175,12 @@ mod tests {
             );
         }
 
-        // Normal Windows and UNC media subdirectories remain allowed
+        // Normal Windows media subdirectories remain allowed
         for allowed in [
             r"C:\Media\strm",
             r"D:\WindowsMedia\movies",
             r"\\?\C:\Media\strm\Anime",
-            r"\\nas\media\strm\movies",
-            r"\\?\UNC\nas\media\strm\movies",
-            "//nas/media/strm/movies",
+            r"\\.\C:\Media\strm\Anime",
         ] {
             assert!(
                 !is_protected_system_path(Path::new(allowed)),
@@ -1186,9 +1194,33 @@ mod tests {
             );
         }
 
-        // Windows verbatim prefix stripping & breadcrumbs normalization
+        // Test fake UNC allowed paths lexically so Windows CI does not trigger live SMB/DNS lookups
+        for allowed_unc in [
+            r"\\nas\media\strm\movies",
+            r"\\?\UNC\nas\media\strm\movies",
+            r"\\.\UNC\nas\media\strm\movies",
+            "//nas/media/strm/movies",
+        ] {
+            assert!(
+                !is_protected_system_path_lexical(Path::new(allowed_unc)),
+                "is_protected_system_path_lexical must allow '{}'",
+                allowed_unc
+            );
+            #[cfg(not(windows))]
+            assert!(
+                !is_protected_system_path(Path::new(allowed_unc)),
+                "is_protected_system_path must allow '{}'",
+                allowed_unc
+            );
+        }
+
+        // Windows verbatim and Win32 device prefix stripping & breadcrumbs normalization
         assert_eq!(
             strip_windows_verbatim_prefix_str(r"\\?\C:\Media\strm"),
+            r"C:\Media\strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\.\C:\Media\strm"),
             r"C:\Media\strm"
         );
         assert_eq!(
@@ -1196,7 +1228,15 @@ mod tests {
             r"\\nas\media\strm"
         );
         assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\.\UNC\nas\media\strm"),
+            r"\\nas\media\strm"
+        );
+        assert_eq!(
             strip_windows_verbatim_prefix_str("//?/C:/Media/strm"),
+            "C:/Media/strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str("//./C:/Media/strm"),
             "C:/Media/strm"
         );
         let crumbs = super::super::browse::build_local_breadcrumbs(Path::new(r"\\?\C:\Media\strm"));
