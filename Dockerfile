@@ -49,7 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 strmflow \
     && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /app --shell /usr/sbin/nologin strmflow \
-    && mkdir -p /app/data /Media \
+    && mkdir -p /app/data /app/logs /Media \
     && chown -R strmflow:strmflow /app /Media
 
 # Optional: set STRMFLOW_ALLOWED_LOCAL_ROOTS (comma-separated, e.g. /Media,/mnt/rclone)

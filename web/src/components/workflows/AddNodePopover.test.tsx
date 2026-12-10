@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { AddNodePopover } from './AddNodePopover';
 import { WORKFLOW_NODE_CATALOG } from './canvas/nodeCatalog';
@@ -48,21 +49,25 @@ describe('AddNodePopover', () => {
     expect(within(menu).getByText('未找到匹配的节点')).toBeInTheDocument();
   });
 
-  it('calls onAddNode and closes menu (clearing search query) when a node item is selected', async () => {
+  it('calls onAddNode, clears search query, closes menu, and restores focus to trigger when a node item is selected', async () => {
     const user = userEvent.setup();
     const onAddNode = vi.fn();
 
     render(<AddNodePopover onAddNode={onAddNode} />);
 
-    await user.click(screen.getByRole('button', { name: /添加节点/ }));
+    const trigger = screen.getByRole('button', { name: /添加节点/ });
+    await user.click(trigger);
     await user.type(screen.getByLabelText('搜索节点'), 'Cron');
     await user.click(screen.getByRole('menuitem', { name: /定时触发/ }));
 
     expect(onAddNode).toHaveBeenCalledWith('trigger_cron');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
 
     // Reopening starts with empty query
-    await user.click(screen.getByRole('button', { name: /添加节点/ }));
+    await user.click(trigger);
     expect(screen.getByLabelText('搜索节点')).toHaveValue('');
   });
 
@@ -109,9 +114,49 @@ describe('AddNodePopover', () => {
     fireEvent.keyDown(menu, { key: 'Home' });
     expect(document.activeElement).toBe(items[0]);
 
-    // Escape closes the menu
+    // Escape closes the menu and restores focus to trigger
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
+  });
+
+  it('navigates across the 3-item control group with ArrowDown/ArrowUp without skipping items and passes axe', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<AddNodePopover onAddNode={vi.fn()} />);
+
+    await user.click(screen.getByRole('button', { name: /添加节点/ }));
+
+    const menu = screen.getByRole('menu', { name: '添加节点菜单' });
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    const delayItem = within(menu).getByRole('menuitem', { name: /延时等待/ });
+    const mergeItem = within(menu).getByRole('menuitem', { name: /多路汇合/ });
+    const pullTreeItem = within(menu).getByRole('menuitem', { name: /全量拉取目录树/ });
+    const incrementalItem = within(menu).getByRole('menuitem', { name: /网盘增量同步/ });
+    const conditionItem = within(menu).getByRole('menuitem', { name: /条件分支/ });
+
+    // From right column of row 0 in control group (delay), ArrowDown clamps to row 1 col 0 (merge)
+    delayItem.focus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(mergeItem).toHaveFocus();
+
+    // From merge (row 1 col 0 of control), ArrowDown lands on first item of core group (pullTree)
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(pullTreeItem).toHaveFocus();
+
+    // From right column of core row 0 (incremental), ArrowUp clamps back to merge
+    incrementalItem.focus();
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(mergeItem).toHaveFocus();
+
+    // From merge, ArrowUp moves to condition (row 0 col 0 of control)
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(conditionItem).toHaveFocus();
   });
 
   it('dismisses popover on outside pointerdown and aligns left when near left viewport edge', async () => {
@@ -138,7 +183,7 @@ describe('AddNodePopover', () => {
 
     await user.click(trigger);
     const menu = screen.getByRole('menu', { name: '添加节点菜单' });
-    expect(menu.className).toContain('left-0');
+    expect(menu.parentElement?.className).toContain('left-0');
 
     // Outside pointerdown closes menu
     const outsideBtn = screen.getByRole('button', { name: 'Outside Button' });

@@ -77,9 +77,12 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(dead_code)]
     pub fn dropped_log_events(&self) -> u64 {
         self.log_writer.dropped_count()
+    }
+
+    pub fn disk_log_write_errors(&self) -> u64 {
+        self.log_writer.write_error_count()
     }
 
     pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
