@@ -5,7 +5,7 @@ pub(super) use super::bridge_upload::transfer_local_to_cloud;
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount};
-use crate::strm::safe_join_under_root;
+use crate::strm::ScopedRootValidator;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,17 +29,13 @@ struct DownloadPlan {
 type FetchedCloudItem = (CloudNode, Vec<(CloudNode, String)>);
 
 fn resolve_safe_download_target(
-    coord: &SyncCoordinator,
-    root: &Path,
+    validator: &mut ScopedRootValidator,
     rel: &str,
-    allowed_roots: &[PathBuf],
     label: &str,
     node_id: &str,
     plan: &mut DownloadPlan,
 ) -> Option<PathBuf> {
-    match safe_join_under_root(root, rel).and_then(|p| {
-        resolve_allowed_target_path_with_roots(coord, &p.to_string_lossy(), allowed_roots)
-    }) {
+    match validator.safe_join(rel) {
         Ok(p) => Some(p),
         Err(e) => {
             tracing::warn!(
@@ -94,26 +90,25 @@ async fn load_cloud_download_items(
 }
 
 fn plan_folder_download_jobs(
-    coord: &SyncCoordinator,
-    dst_dir: &Path,
+    dst_validator: &mut ScopedRootValidator,
+    data_dir: Option<&Path>,
     node: CloudNode,
     sub: Vec<(CloudNode, String)>,
     allowed_roots: &[PathBuf],
     plan: &mut DownloadPlan,
 ) -> Result<()> {
     let folder_seg = Database::sanitize_drive_segment(&node.name);
-    let Some(folder_dst) = resolve_safe_download_target(
-        coord,
-        dst_dir,
-        &folder_seg,
-        allowed_roots,
-        "目录",
-        &node.id,
-        plan,
-    ) else {
+    let Some(folder_dst) =
+        resolve_safe_download_target(dst_validator, &folder_seg, "目录", &node.id, plan)
+    else {
         return Ok(());
     };
     std::fs::create_dir_all(&folder_dst)?;
+    let mut folder_validator = ScopedRootValidator::with_guards(
+        &folder_dst,
+        Some(allowed_roots.to_vec()),
+        data_dir.map(Path::to_path_buf),
+    )?;
     let d_idx = plan.dir_summaries.len();
     plan.dir_summaries.push((node.name.clone(), 0));
     let mut added = 0usize;
@@ -126,15 +121,9 @@ fn plan_folder_download_jobs(
                 .push("单次目录下载上限 200 个文件，已截断".into());
             break;
         }
-        let Some(target) = resolve_safe_download_target(
-            coord,
-            &folder_dst,
-            &rel,
-            allowed_roots,
-            "文件",
-            &child.id,
-            plan,
-        ) else {
+        let Some(target) =
+            resolve_safe_download_target(&mut folder_validator, &rel, "文件", &child.id, plan)
+        else {
             continue;
         };
         if let Some(p) = target.parent() {
@@ -167,6 +156,12 @@ async fn plan_cloud_download_jobs(
             &allowed_roots,
         )?;
         std::fs::create_dir_all(&dst_dir)?;
+        let data_dir = coord_plan.db.data_dir().map(Path::to_path_buf);
+        let mut dst_validator = ScopedRootValidator::with_guards(
+            &dst_dir,
+            Some(allowed_roots.clone()),
+            data_dir.clone(),
+        )?;
 
         let mut plan = DownloadPlan {
             dir_summaries: Vec::new(),
@@ -178,8 +173,8 @@ async fn plan_cloud_download_jobs(
         for (node, sub) in fetched_items {
             if node.is_dir {
                 plan_folder_download_jobs(
-                    &coord_plan,
-                    &dst_dir,
+                    &mut dst_validator,
+                    data_dir.as_deref(),
                     node,
                     sub,
                     &allowed_roots,
@@ -189,10 +184,8 @@ async fn plan_cloud_download_jobs(
             }
             let file_seg = Database::sanitize_drive_segment(&node.name);
             let Some(target) = resolve_safe_download_target(
-                &coord_plan,
-                &dst_dir,
+                &mut dst_validator,
                 &file_seg,
-                &allowed_roots,
                 "文件",
                 &node.id,
                 &mut plan,

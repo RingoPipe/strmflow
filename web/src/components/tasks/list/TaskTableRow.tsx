@@ -9,7 +9,6 @@ import type {
 import { tasksApi } from '../../../api/tasks';
 import { runMutation } from '../../../utils/runMutation';
 import { Switch, tableTdCls } from '../../UiPrimitives';
-import type { DryRunMenuState } from '../DryRunMenu';
 import { TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
 import { TaskSourceCell } from './TaskSourceCell';
@@ -25,11 +24,9 @@ export function TaskTableRow({
   lookupIndexes,
   runningTaskId,
   runningLabel,
-  dryRunMenu,
   onEditTask,
   onCloneTask,
   onRunTask,
-  onToggleDryRunMenu,
   onRefreshAll,
   onTriggerJobPoll,
   notify,
@@ -42,11 +39,9 @@ export function TaskTableRow({
   lookupIndexes?: TaskListLookupIndexes;
   runningTaskId: string;
   runningLabel: string;
-  dryRunMenu: DryRunMenuState | null;
   onEditTask: (task: SyncTask) => void;
   onCloneTask: (task: SyncTask) => void;
   onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onToggleDryRunMenu: (next: DryRunMenuState | null) => void;
   onRefreshAll: () => Promise<void>;
   onTriggerJobPoll: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
@@ -95,9 +90,7 @@ export function TaskTableRow({
       <TaskActionsCell
         task={task}
         isTaskBusy={derived.isTaskBusy}
-        dryRunMenu={dryRunMenu}
         onRunTask={onRunTask}
-        onToggleDryRunMenu={onToggleDryRunMenu}
         onEditTask={onEditTask}
         onCloneTask={onCloneTask}
         onRefreshAll={onRefreshAll}

@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { FolderPlus, Loader2 } from 'lucide-react';
 import { fileManagerApi } from '../../../api/filemanager';
-import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
+import {
+  FieldInput,
+  FormField,
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({
@@ -63,31 +70,25 @@ export function AddCustomRootModal({
       }
     >
       <form onSubmit={(e) => void handleAdd(e)} className="space-y-3.5">
-        <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-            显示名称（选填）
-          </label>
-          <input
+        <FormField label="显示名称（选填）">
+          <FieldInput
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="例如：下载目录 / 媒体库"
             className={inputCls}
           />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-            容器内绝对路径
-          </label>
-          <input
+        </FormField>
+        <FormField
+          label="容器内绝对路径"
+          extra="系统目录（如 `/`、`/etc`、`/usr`）仅可浏览，禁止删除或移动。"
+        >
+          <FieldInput
             value={path}
             onChange={(e) => setPath(e.target.value)}
             placeholder="/Media 或 /data"
             className={`${inputCls} font-mono`}
           />
-          <p className="mt-1.5 text-[11px] text-ink-muted">
-            系统目录（如 `/`、`/etc`、`/usr`）仅可浏览，禁止删除或移动。
-          </p>
-        </div>
+        </FormField>
       </form>
     </Modal>
   );

@@ -143,6 +143,7 @@ export function EmbyServerModal({
           {tasks.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_150px_auto] gap-1.5 items-center pt-1">
               <select
+                aria-label="选择用于生成路径映射的同步任务"
                 value={helperTaskId}
                 onChange={(e) => setHelperTaskId(e.target.value)}
                 className={`${selectCls} text-xs min-w-0`}
@@ -154,6 +155,7 @@ export function EmbyServerModal({
                 ))}
               </select>
               <input
+                aria-label="Emby 容器目标目录"
                 value={helperEmbyDir}
                 onChange={(e) => setHelperEmbyDir(e.target.value)}
                 placeholder="Emby 目录"

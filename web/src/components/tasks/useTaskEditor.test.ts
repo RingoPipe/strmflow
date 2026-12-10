@@ -310,15 +310,11 @@ describe('useTaskEditor', () => {
     act(() => result.current.setPickerDriveId(null));
     expect(result.current.pickerDrive).toBeUndefined();
 
-    // Open dryRunMenu then runTask clears it, stores report, and notifies info when duplicates skipped
-    act(() => {
-      result.current.setDryRunMenu({ task, top: 10, left: 20 });
-    });
+    // runTask stores report and notifies info when duplicates skipped
     await act(async () => {
       await result.current.runTask(task, 'full_tree', true, 'skip');
     });
 
-    expect(result.current.dryRunMenu).toBeNull();
     expect(result.current.runningTaskId).toBe('');
     expect(result.current.runningLabel).toBe('');
     expect(result.current.report?.dry_run).toBe(true);

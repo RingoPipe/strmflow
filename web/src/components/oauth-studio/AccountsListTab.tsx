@@ -210,6 +210,7 @@ export function AccountsListTab({
                 <th className={`${tableThCls} w-9`}>
                   <input
                     type="checkbox"
+                    aria-label="全选本页 SA"
                     disabled={listState.pagedSaIds.length === 0}
                     checked={listState.allPagedSasChecked}
                     title={
