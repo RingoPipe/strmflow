@@ -62,6 +62,12 @@ ENV TZ=Asia/Shanghai \
 # STRMFLOW_LOG_LEVEL (trace | debug | info | warn | error | quiet)
 # Optional Prometheus /metrics runtime overrides (unset by default so persisted ServerConfig takes effect):
 # STRMFLOW_METRICS_ENABLED, STRMFLOW_METRICS_LOOPBACK_ONLY, STRMFLOW_METRICS_TOKEN
+# Optional first-run admin password (unset by default so a random password is generated and logged once on initial DB setup):
+# STRMFLOW_ADMIN_PASSWORD
+# Optional outbound SSRF protection overrides (unset by default so persisted ServerConfig takes effect):
+# STRMFLOW_BLOCK_PRIVATE_OUTBOUND, STRMFLOW_OUTBOUND_ALLOWLIST
+# Optional container runtime user/group IDs handled by docker-entrypoint.sh (unset by default to auto-drop to 1000:1000 when mounts are writable):
+# PUID, PGID
 
 WORKDIR /app
 COPY --from=rust-builder /build/strmflow /usr/local/bin/strmflow
