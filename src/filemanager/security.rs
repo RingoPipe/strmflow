@@ -60,46 +60,9 @@ fn lexical_normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Strips Windows extended-length verbatim and Win32 device prefixes
-/// (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`, `\\.\`, `\\.\UNC\`, `//./`, `//./UNC/`)
-/// so canonicalized paths work consistently in protected-path checks, breadcrumbs, and JSON output.
-pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
-    if raw
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case(r"\\.\UNC\"))
-    {
-        return format!(r"\\{}", &raw[8..]);
-    }
-    if raw
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC/") || p.eq_ignore_ascii_case("//./UNC/"))
-    {
-        return format!("//{}", &raw[8..]);
-    }
-    if let Some(rest) = raw
-        .strip_prefix(r"\\?\")
-        .or_else(|| raw.strip_prefix("//?/"))
-        .or_else(|| raw.strip_prefix(r"\\.\"))
-        .or_else(|| raw.strip_prefix("//./"))
-    {
-        return rest.to_string();
-    }
-    raw.to_string()
-}
-
-pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    let stripped = strip_windows_verbatim_prefix_str(&s);
-    if stripped.len() == s.len() {
-        p.to_path_buf()
-    } else {
-        PathBuf::from(stripped)
-    }
-}
-
-pub fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(p).map(|c| strip_windows_verbatim_prefix(&c))
-}
+pub use crate::path_utils::{
+    canonicalize_clean, strip_windows_verbatim_prefix, strip_windows_verbatim_prefix_str,
+};
 
 pub fn path_to_display_slash(p: &Path) -> String {
     strip_windows_verbatim_prefix_str(&p.to_string_lossy()).replace('\\', "/")
@@ -1883,6 +1846,61 @@ mod tests {
                     err
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_scoped_root_validator_enforces_allowed_roots_and_data_dir_exclusion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed_root = tmp.path().join("allowed_media");
+        let outside_root = tmp.path().join("outside_media");
+        let nested_data_dir = allowed_root.join("app_data");
+        std::fs::create_dir_all(&nested_data_dir).unwrap();
+        std::fs::create_dir_all(&outside_root).unwrap();
+
+        let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
+        let canon_data = canonicalize_clean(&nested_data_dir).unwrap();
+
+        // Root outside allowed_roots must be denied at creation.
+        let err_outside = crate::strm::ScopedRootValidator::with_guards(
+            &outside_root,
+            Some(vec![canon_allowed.clone()]),
+            Some(canon_data.clone()),
+        )
+        .unwrap_err();
+        assert!(is_access_denied_error(&err_outside.to_string()));
+
+        // Root inside data_dir must be denied at creation even when data_dir is nested under allowed_root.
+        let err_data_root = crate::strm::ScopedRootValidator::with_guards(
+            &nested_data_dir,
+            Some(vec![canon_allowed.clone()]),
+            Some(canon_data.clone()),
+        )
+        .unwrap_err();
+        assert!(is_access_denied_error(&err_data_root.to_string()));
+
+        // Valid allowed root accepts normal media paths and rejects paths descending into nested data_dir.
+        let mut validator = crate::strm::ScopedRootValidator::with_guards(
+            &allowed_root,
+            Some(vec![canon_allowed.clone()]),
+            Some(canon_data.clone()),
+        )
+        .unwrap();
+        let ok = validator.target_strm_path("Anime/S01E01.mkv").unwrap();
+        assert_eq!(ok, allowed_root.join("Anime").join("S01E01.strm"));
+
+        let err_nested_data = validator.safe_join("app_data/strmflow.db").unwrap_err();
+        assert!(is_access_denied_error(&err_nested_data.to_string()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_to_data = allowed_root.join("sneaky_data_link");
+            symlink(&nested_data_dir, &link_to_data).unwrap();
+            let err_symlink_data = validator
+                .safe_join("sneaky_data_link/strmflow.db")
+                .unwrap_err();
+            assert!(is_access_denied_error(&err_symlink_data.to_string()));
         }
     }
 }

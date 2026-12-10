@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Panel, ScrollableTable, stickyActionThCls, tableThCls } from '../UiPrimitives';
+import { stickyActionScrollCls } from '../ui/styles';
 import { TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
 import { TasksTableEmptyRow } from './list/TasksTableEmptyRow';
@@ -22,7 +23,6 @@ export function TasksListTable({
   driveFilter,
   runningTaskId,
   runningLabel,
-  dryRunMenu,
   onKwChange,
   onStatusFilterChange,
   onDriveFilterChange,
@@ -30,7 +30,6 @@ export function TasksListTable({
   onEditTask,
   onCloneTask,
   onRunTask,
-  onToggleDryRunMenu,
   onRefreshAll,
   onTriggerJobPoll,
   notify,
@@ -63,7 +62,7 @@ export function TasksListTable({
       />
 
       <Panel noPad>
-        <ScrollableTable label="同步任务列表">
+        <ScrollableTable label="同步任务列表" className={stickyActionScrollCls}>
           <thead>
             <tr>
               <th scope="col" className={`${tableThCls} w-14`}>
@@ -101,11 +100,9 @@ export function TasksListTable({
                   lookupIndexes={lookupIndexes}
                   runningTaskId={runningTaskId}
                   runningLabel={runningLabel}
-                  dryRunMenu={dryRunMenu}
                   onEditTask={onEditTask}
                   onCloneTask={onCloneTask}
                   onRunTask={onRunTask}
-                  onToggleDryRunMenu={onToggleDryRunMenu}
                   onRefreshAll={onRefreshAll}
                   onTriggerJobPoll={onTriggerJobPoll}
                   notify={notify}

@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ScrollableTable, Skeleton, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { stickyHeaderScrollCls } from '../ui/styles';
 import { FilePaneRow } from './FilePaneRow';
 import { FilePaneSelectionBar } from './FilePaneSelectionBar';
 import type { FilePaneController } from './hooks/useFilePaneState';
@@ -186,7 +187,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
               handleDropOnTarget(e, listing.current_path, listing.current_id);
             }
           }}
-          className="max-h-[62vh] min-h-[260px] overflow-y-auto select-none"
+          className={`max-h-[62vh] min-h-[260px] overflow-y-auto select-none ${stickyHeaderScrollCls}`}
         >
           <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-zinc-900/95 border-b border-slate-200 dark:border-zinc-800">
             <tr className="text-[11px] font-semibold text-ink-muted">

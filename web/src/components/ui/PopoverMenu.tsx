@@ -1,133 +1,181 @@
-import React, { useCallback, useEffect, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useRef, useState } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 
-function getPopoverMenuItems(menuEl: HTMLElement | null): HTMLElement[] {
-  if (!menuEl) return [];
-  const roleItems = Array.from(
-    menuEl.querySelectorAll<HTMLElement>(
-      '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])'
-    )
+export interface PopoverMenuProps {
+  trigger: React.ReactElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  disabled?: boolean;
+  ariaLabel?: string;
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  align?: 'start' | 'center' | 'end';
+  sideOffset?: number;
+  collisionPadding?: number;
+  className?: string;
+  children: React.ReactNode;
+}
+
+const TABBABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'iframe',
+  'summary',
+  '[tabindex]:not([tabindex="-1"])',
+  '[contenteditable]:not([contenteditable="false"])',
+].join(', ');
+
+type DropdownMenuContentPropsWithOpenAutoFocus = DropdownMenu.DropdownMenuContentProps & {
+  onOpenAutoFocus?: (event: Event) => void;
+};
+
+const DropdownMenuContent = DropdownMenu.Content as React.ForwardRefExoticComponent<
+  DropdownMenuContentPropsWithOpenAutoFocus & React.RefAttributes<HTMLDivElement>
+>;
+
+function isTabbable(el: HTMLElement, excludeRoot: HTMLElement | null): boolean {
+  if (excludeRoot?.contains(el)) return false;
+  if (el.tabIndex < 0) return false;
+  if (el.matches(':disabled')) return false;
+  if (window.getComputedStyle(el).visibility === 'hidden') return false;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    if (
+      cur.hidden ||
+      cur.hasAttribute('inert') ||
+      cur.getAttribute('aria-hidden') === 'true' ||
+      window.getComputedStyle(cur).display === 'none'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findAdjacentTabbable(
+  triggerEl: HTMLElement | null,
+  direction: 1 | -1,
+  excludeRoot: HTMLElement | null
+): HTMLElement | null {
+  if (!triggerEl) return null;
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter(
+    (el) => el === triggerEl || isTabbable(el, excludeRoot)
   );
-  if (roleItems.length > 0) return roleItems;
-  return Array.from(
-    menuEl.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-    )
-  );
+  const idx = candidates.indexOf(triggerEl);
+  if (idx === -1) return null;
+  return candidates[idx + direction] ?? null;
 }
 
 export function PopoverMenu({
+  trigger,
   open,
-  onClose,
-  top,
-  left,
-  triggerRef,
-  triggerEl,
+  onOpenChange,
+  disabled,
   ariaLabel,
+  side = 'bottom',
+  align = 'end',
+  sideOffset = 4,
+  collisionPadding = 8,
   className = '',
   children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  top: number;
-  left: number;
-  triggerRef?: React.RefObject<HTMLElement | null>;
-  triggerEl?: HTMLElement | null;
-  ariaLabel?: string;
+}: PopoverMenuProps) {
+  const isControlled = open !== undefined;
+  const [internalOpen, setInternalOpen] = useState(false);
+  const resolvedOpen = isControlled ? open : internalOpen;
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const tabDirectionRef = useRef<1 | -1 | null>(null);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        tabDirectionRef.current = null;
+      }
+      if (!isControlled) {
+        setInternalOpen(nextOpen);
+      }
+      onOpenChange?.(nextOpen);
+    },
+    [isControlled, onOpenChange]
+  );
+
+  return (
+    <DropdownMenu.Root open={resolvedOpen} onOpenChange={handleOpenChange} modal={false}>
+      <DropdownMenu.Trigger ref={triggerRef} disabled={disabled} asChild>
+        {trigger}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenuContent
+          ref={contentRef}
+          side={side}
+          align={align}
+          sideOffset={sideOffset}
+          collisionPadding={collisionPadding}
+          loop
+          {...(ariaLabel ? { 'aria-label': ariaLabel, 'aria-labelledby': undefined } : {})}
+          onOpenAutoFocus={(e) => {
+            const firstItem = contentRef.current?.querySelector<HTMLElement>(
+              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+            );
+            if (firstItem) {
+              e.preventDefault();
+              firstItem.focus({ preventScroll: true });
+            }
+          }}
+          onCloseAutoFocus={(e) => {
+            const direction = tabDirectionRef.current;
+            tabDirectionRef.current = null;
+            if (direction !== null) {
+              const target = findAdjacentTabbable(
+                triggerRef.current,
+                direction,
+                contentRef.current
+              );
+              if (target) {
+                target.focus();
+                if (document.activeElement === target) {
+                  e.preventDefault();
+                }
+              }
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+              tabDirectionRef.current = e.shiftKey ? -1 : 1;
+              handleOpenChange(false);
+            }
+          }}
+          className={`z-[80] focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out ${className}`}
+        >
+          {children}
+        </DropdownMenuContent>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+export interface PopoverMenuItemProps {
+  onSelect?: (event: Event) => void;
+  disabled?: boolean;
   className?: string;
   children: React.ReactNode;
-}) {
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const triggerRefLatest = useRef(triggerRef);
-  triggerRefLatest.current = triggerRef;
-  const triggerElLatest = useRef(triggerEl);
-  triggerElLatest.current = triggerEl;
+}
 
-  const closeAndRestoreFocus = useCallback(() => {
-    const target = triggerRefLatest.current?.current ?? triggerElLatest.current ?? null;
-    onCloseRef.current();
-    if (target && target.isConnected) {
-      target.focus();
-    }
-  }, []);
-
-  // Move focus into the menu only when transitioning to open so parent re-renders
-  // (e.g. polling with fresh inline onClose callbacks) never yank focus back to item 1.
-  useEffect(() => {
-    if (!open) return;
-    const menuEl = menuRef.current;
-    if (!menuEl) return;
-    const items = getPopoverMenuItems(menuEl);
-    (items[0] ?? menuEl).focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const menuEl = menuRef.current;
-      if (e.key === 'Escape' || e.key === 'Tab') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeAndRestoreFocus();
-        return;
-      }
-
-      if (!menuEl) return;
-      const items = getPopoverMenuItems(menuEl);
-      if (items.length === 0) return;
-
-      const activeIdx = items.indexOf(document.activeElement as HTMLElement);
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        e.stopPropagation();
-        const nextIdx = activeIdx < 0 ? 0 : (activeIdx + 1) % items.length;
-        items[nextIdx].focus();
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        e.stopPropagation();
-        const prevIdx =
-          activeIdx < 0 ? items.length - 1 : (activeIdx - 1 + items.length) % items.length;
-        items[prevIdx].focus();
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        e.stopPropagation();
-        items[0].focus();
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        e.stopPropagation();
-        items[items.length - 1].focus();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, closeAndRestoreFocus]);
-
-  if (!open) return null;
-
-  return createPortal(
-    <>
-      <div
-        aria-hidden="true"
-        className="fixed inset-0 z-[75]"
-        onClick={closeAndRestoreFocus}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          closeAndRestoreFocus();
-        }}
-      />
-      <div
-        ref={menuRef}
-        role="menu"
-        aria-label={ariaLabel}
-        tabIndex={-1}
-        style={{ top, left }}
-        className={`fixed z-[80] focus:outline-none ${className}`}
-      >
-        {children}
-      </div>
-    </>,
-    document.body
+export function PopoverMenuItem({
+  onSelect,
+  disabled,
+  className = '',
+  children,
+}: PopoverMenuItemProps) {
+  return (
+    <DropdownMenu.Item disabled={disabled} onSelect={onSelect} className={className}>
+      {children}
+    </DropdownMenu.Item>
   );
+}
+
+export function PopoverMenuSeparator({ className = '' }: { className?: string }) {
+  return <DropdownMenu.Separator className={className} />;
 }

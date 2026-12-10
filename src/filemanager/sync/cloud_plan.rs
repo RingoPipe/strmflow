@@ -1,4 +1,4 @@
-use super::super::security::{path_to_display_slash, resolve_allowed_target_path_with_roots};
+use super::super::security::path_to_display_slash;
 use super::super::types::FmSyncSelectedResp;
 use crate::engine::SyncCoordinator;
 use crate::metadata::{
@@ -7,10 +7,9 @@ use crate::metadata::{
 };
 use crate::metadata_transfer::{MetaDownloadItem, MetaUploadItem};
 use crate::models::{CloudNode, DownstreamChangeEvent, MetaDownloadSource, SyncTask};
-use crate::path_utils::join_rel_path;
 use crate::strm::{
     build_strm_content, file_ext_lower, is_bdmv_or_dvd_fragment, is_excluded_by_keywords,
-    parse_ext_set, parse_keywords, target_strm_file_path, write_strm_if_changed, StrmWriteOutcome,
+    parse_ext_set, parse_keywords, write_strm_if_changed, ScopedRootValidator, StrmWriteOutcome,
 };
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
@@ -45,8 +44,10 @@ struct SyncFilterSets {
     min_bytes: i64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_strm_candidate(
     input: &SyncPlanInput,
+    validator: &mut ScopedRootValidator,
     min_bytes: i64,
     node: CloudNode,
     full_cp: String,
@@ -58,13 +59,7 @@ fn process_strm_candidate(
         out.skipped += 1;
         return;
     }
-    let sp = match target_strm_file_path(&input.out_root, rel).and_then(|p| {
-        resolve_allowed_target_path_with_roots(
-            &input.coord,
-            &p.to_string_lossy(),
-            &input.allowed_roots,
-        )
-    }) {
+    let sp = match validator.target_strm_path(rel) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(
@@ -131,7 +126,7 @@ fn process_strm_candidate(
     }
 }
 
-fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> bool {
+pub(super) fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> bool {
     if !dst.exists() {
         return false;
     }
@@ -143,8 +138,10 @@ fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> bool {
     dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == node.size
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_meta_candidate(
     input: &SyncPlanInput,
+    validator: &mut ScopedRootValidator,
     upload_exts: &HashSet<String>,
     ext: &str,
     node: CloudNode,
@@ -155,13 +152,7 @@ fn process_meta_candidate(
     let out = &mut plan_out.out;
     let pending_dls = &mut plan_out.pending_dls;
     let pending_ups = &mut plan_out.pending_ups;
-    let dst = match join_rel_path(&input.out_root, &rel).and_then(|p| {
-        resolve_allowed_target_path_with_roots(
-            &input.coord,
-            &p.to_string_lossy(),
-            &input.allowed_roots,
-        )
-    }) {
+    let dst = match validator.safe_join(&rel) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(
@@ -255,6 +246,19 @@ fn process_meta_candidate(
     }
 }
 
+pub(super) fn resolve_candidate_rel_path(
+    full_cp: &str,
+    monitor_prefix: &str,
+    drive_name: &str,
+) -> String {
+    SyncCoordinator::strip_monitor_scope(full_cp, monitor_prefix).unwrap_or_else(|| {
+        full_cp
+            .trim_start_matches(&format!("/{}/", drive_name))
+            .trim_start_matches('/')
+            .to_string()
+    })
+}
+
 pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<SyncPlanOutput> {
     tokio::task::spawn_blocking(move || -> Result<SyncPlanOutput> {
         let filters = SyncFilterSets {
@@ -288,15 +292,18 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
             candidates: Vec::new(),
             ..input
         };
+        let mut validator = ScopedRootValidator::with_guards(
+            &plan_ref.out_root,
+            Some((*plan_ref.allowed_roots).clone()),
+            plan_ref.coord.db.data_dir().map(Path::to_path_buf),
+        )?;
 
         for (node, full_cp) in candidates {
-            let rel = SyncCoordinator::strip_monitor_scope(&full_cp, &plan_ref.monitor_prefix)
-                .unwrap_or_else(|| {
-                    full_cp
-                        .trim_start_matches(&format!("/{}/", plan_ref.drive_name))
-                        .trim_start_matches('/')
-                        .to_string()
-                });
+            let rel = resolve_candidate_rel_path(
+                &full_cp,
+                &plan_ref.monitor_prefix,
+                &plan_ref.drive_name,
+            );
             if is_excluded_by_keywords(&rel, &filters.exclude_kw)
                 || (plan_ref.base_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel))
             {
@@ -307,6 +314,7 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
             if filters.strm_exts.contains(&ext) {
                 process_strm_candidate(
                     &plan_ref,
+                    &mut validator,
                     filters.min_bytes,
                     node,
                     full_cp,
@@ -317,6 +325,7 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
             } else if filters.meta_exts.contains(&ext) {
                 process_meta_candidate(
                     &plan_ref,
+                    &mut validator,
                     &filters.upload_exts,
                     &ext,
                     node,

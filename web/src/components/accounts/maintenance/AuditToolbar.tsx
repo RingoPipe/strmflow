@@ -69,6 +69,7 @@ export function AuditToolbar({
         <div className="inline-flex items-center gap-2">
           <span className="text-ink-muted">清理方式：</span>
           <select
+            aria-label="清理方式"
             value={cleanupMode}
             onChange={(e) => onCleanupModeChange(e.target.value as AuditCleanupMode)}
             className="h-7 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"

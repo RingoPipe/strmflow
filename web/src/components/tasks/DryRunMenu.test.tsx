@@ -1,19 +1,13 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeTask } from '../../test/fixtures';
 import { DryRunMenu } from './DryRunMenu';
 
 describe('DryRunMenu', () => {
-  it('renders nothing when menu is null', () => {
-    render(<DryRunMenu menu={null} onClose={vi.fn()} onRunDryRun={vi.fn()} />);
-
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-  });
-
-  it('renders cloud and local dry-run options and fires callbacks on selection', async () => {
+  it('renders trigger closed by default, opens via keyboard, runs selected mode, and restores focus to trigger', async () => {
     const user = userEvent.setup();
-    const onClose = vi.fn();
     const onRunDryRun = vi.fn();
     const task = makeTask({
       id: 'task-1',
@@ -22,46 +16,62 @@ describe('DryRunMenu', () => {
       local_mount_root: '/mnt/gd/Movies',
     });
 
-    render(
-      <DryRunMenu
-        menu={{ task, top: 100, left: 200 }}
-        onClose={onClose}
-        onRunDryRun={onRunDryRun}
-      />
-    );
+    render(<DryRunMenu task={task} onRunDryRun={onRunDryRun} />);
+
+    const trigger = screen.getByRole('button', { name: /演练/ });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    // Open with keyboard and verify initial focus + axe compliance
+    trigger.focus();
+    await user.keyboard('{Enter}');
 
     const menu = screen.getByRole('menu', { name: 'Movies Sync 演练选项' });
     expect(menu).toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('menuitem', { name: '演练 · 树同步' })).toHaveFocus();
 
-    const fullTreeBtn = screen.getByRole('menuitem', { name: '演练 · 树同步' });
-    const incrementalBtn = screen.getByRole('menuitem', { name: '演练 · 增量变更' });
-    const localBtn = screen.getByRole('menuitem', { name: '演练 · 扫本地挂载' });
+    const results = await axe.run(menu, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
 
-    await user.click(fullTreeBtn);
+    // Activate first mode via Enter -> closes menu and restores focus to trigger
+    await user.keyboard('{Enter}');
     expect(onRunDryRun).toHaveBeenLastCalledWith(task, 'full_tree');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
 
-    await user.click(incrementalBtn);
+    // Open again and select incremental mode
+    await user.click(trigger);
+    await user.click(screen.getByRole('menuitem', { name: '演练 · 增量变更' }));
     expect(onRunDryRun).toHaveBeenLastCalledWith(task, 'incremental_api');
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
 
-    await user.click(localBtn);
+    // Open again and select local mode
+    await user.click(trigger);
+    await user.click(screen.getByRole('menuitem', { name: '演练 · 扫本地挂载' }));
     expect(onRunDryRun).toHaveBeenLastCalledWith(task, 'full_local');
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+    });
   });
 
-  it('hides cloud options for local-only tasks and hides local option when local_mount_root is empty', () => {
+  it('hides cloud options for local-only tasks and hides local option when local_mount_root is empty', async () => {
+    const user = userEvent.setup();
     const localOnlyTask = makeTask({
       name: 'Local Only',
       drive_id: '',
       local_mount_root: '/mnt/local',
     });
 
-    const { rerender } = render(
-      <DryRunMenu
-        menu={{ task: localOnlyTask, top: 10, left: 20 }}
-        onClose={vi.fn()}
-        onRunDryRun={vi.fn()}
-      />
-    );
+    const { rerender } = render(<DryRunMenu task={localOnlyTask} onRunDryRun={vi.fn()} />);
 
+    await user.click(screen.getByRole('button', { name: /演练/ }));
     expect(screen.queryByRole('menuitem', { name: '演练 · 树同步' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '演练 · 增量变更' })).not.toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: '演练 · 扫本地挂载' })).toBeInTheDocument();
@@ -72,29 +82,63 @@ describe('DryRunMenu', () => {
       local_mount_root: '',
     });
 
-    rerender(
-      <DryRunMenu
-        menu={{ task: cloudOnlyTask, top: 10, left: 20 }}
-        onClose={vi.fn()}
-        onRunDryRun={vi.fn()}
-      />
-    );
+    rerender(<DryRunMenu task={cloudOnlyTask} onRunDryRun={vi.fn()} />);
 
     expect(screen.getByRole('menuitem', { name: '演练 · 树同步' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: '演练 · 增量变更' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '演练 · 扫本地挂载' })).not.toBeInTheDocument();
   });
 
-  it('invokes onClose when Escape is pressed', async () => {
+  it('restores focus to trigger on Escape and moves focus to adjacent controls on Tab/Shift+Tab', async () => {
     const user = userEvent.setup();
-    const onClose = vi.fn();
     const task = makeTask({ drive_id: 'drv-1' });
 
     render(
-      <DryRunMenu menu={{ task, top: 10, left: 20 }} onClose={onClose} onRunDryRun={vi.fn()} />
+      <div>
+        <button type="button">前置按钮</button>
+        <DryRunMenu task={task} onRunDryRun={vi.fn()} />
+        <button type="button">后续按钮</button>
+      </div>
     );
 
+    const prevButton = screen.getByRole('button', { name: '前置按钮' });
+    const trigger = screen.getByRole('button', { name: /演练/ });
+    const nextButton = screen.getByRole('button', { name: '后续按钮' });
+
+    // Escape restores focus to trigger
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
     await user.keyboard('{Escape}');
-    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+
+    // Tab closes menu and moves focus to the next tabbable button (never document.body)
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Tab}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(nextButton).toHaveFocus();
+    });
+
+    // Shift+Tab closes menu and moves focus to the previous tabbable button
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(prevButton).toHaveFocus();
+    });
+  });
+
+  it('forwards disabled state to Radix DropdownMenu.Trigger so data-disabled is emitted', () => {
+    const task = makeTask({ drive_id: 'drv-1' });
+    render(<DryRunMenu task={task} disabled onRunDryRun={vi.fn()} />);
+
+    const trigger = screen.getByRole('button', { name: /演练/ });
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute('data-disabled', '');
   });
 });

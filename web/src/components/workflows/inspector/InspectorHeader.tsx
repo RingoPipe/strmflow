@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { RefreshCw } from 'lucide-react';
+import { IconButton } from '../../UiPrimitives';
 
 interface InspectorHeaderProps {
   rightMode: 'inspector' | 'runs';
@@ -73,15 +74,13 @@ export function InspectorHeader({
         </Tabs.Trigger>
       </Tabs.List>
       {rightMode === 'runs' && (
-        <button
-          type="button"
+        <IconButton
+          label="刷新运行记录"
           onClick={onRefreshRuns}
-          className="p-1 text-ink-muted hover:text-slate-600 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
-          title="刷新运行记录"
-          aria-label="刷新运行记录"
+          className="p-1 text-ink-muted hover:text-slate-600"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+        </IconButton>
       )}
     </Tabs.Root>
   );

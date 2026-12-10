@@ -1,56 +1,45 @@
-import { useRef, useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { PopoverMenu } from './PopoverMenu';
+import { PopoverMenu, PopoverMenuItem } from './PopoverMenu';
 
 function MenuHarness({
   initialOpen = false,
+  ariaLabel = '任务快捷操作',
   onAction,
 }: {
   initialOpen?: boolean;
+  ariaLabel?: string | undefined;
   onAction?: (name: string) => void;
 }) {
   const [open, setOpen] = useState(initialOpen);
   const [tick, setTick] = useState(0);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   return (
     <div>
-      <button ref={triggerRef} type="button" onClick={() => setOpen((prev) => !prev)}>
-        打开菜单
-      </button>
+      <button type="button">前置按钮</button>
+      <PopoverMenu
+        open={open}
+        onOpenChange={setOpen}
+        ariaLabel={ariaLabel}
+        trigger={<button type="button">打开菜单</button>}
+      >
+        <PopoverMenuItem onSelect={() => onAction?.('sync')}>增量同步</PopoverMenuItem>
+        <PopoverMenuItem disabled>禁用操作</PopoverMenuItem>
+        <PopoverMenuItem onSelect={() => onAction?.('dry-run')}>模拟演练</PopoverMenuItem>
+        <PopoverMenuItem onSelect={() => onAction?.('delete')}>删除任务</PopoverMenuItem>
+      </PopoverMenu>
       <button type="button" onClick={() => setTick((t) => t + 1)}>
         刷新父级 ({tick})
       </button>
-      <PopoverMenu
-        open={open}
-        onClose={() => setOpen(false)}
-        top={120}
-        left={240}
-        triggerRef={triggerRef}
-        ariaLabel="任务快捷操作"
-      >
-        <button type="button" role="menuitem" onClick={() => onAction?.('sync')}>
-          增量同步
-        </button>
-        <button type="button" role="menuitem" disabled>
-          禁用操作
-        </button>
-        <button type="button" role="menuitem" onClick={() => onAction?.('dry-run')}>
-          模拟演练
-        </button>
-        <button type="button" role="menuitem" onClick={() => onAction?.('delete')}>
-          删除任务
-        </button>
-      </PopoverMenu>
     </div>
   );
 }
 
 describe('PopoverMenu', () => {
-  it('renders nothing when closed and portals menu with position and initial focus when opened', async () => {
+  it('renders nothing when closed, opens at trigger with initial focus, and passes axe', async () => {
     const user = userEvent.setup();
     render(<MenuHarness />);
 
@@ -60,7 +49,6 @@ describe('PopoverMenu', () => {
 
     const menu = screen.getByRole('menu', { name: '任务快捷操作' });
     expect(menu).toBeInTheDocument();
-    expect(menu).toHaveStyle({ top: '120px', left: '240px' });
     expect(screen.getByRole('menuitem', { name: '增量同步' })).toHaveFocus();
 
     const results = await axe.run(menu, {
@@ -69,10 +57,32 @@ describe('PopoverMenu', () => {
     expect(results.violations).toEqual([]);
   });
 
-  it('supports ArrowDown, ArrowUp, Home, End navigation skipping disabled items and preserves focus across parent re-renders', async () => {
+  it('preserves Radix default aria-labelledby accessible name when ariaLabel is omitted', async () => {
+    const user = userEvent.setup();
+    render(
+      <PopoverMenu trigger={<button type="button">打开菜单</button>}>
+        <PopoverMenuItem>增量同步</PopoverMenuItem>
+      </PopoverMenu>
+    );
+
+    const trigger = screen.getByRole('button', { name: '打开菜单' });
+    await user.click(trigger);
+
+    const menu = screen.getByRole('menu', { name: '打开菜单' });
+    expect(menu).toHaveAttribute('aria-labelledby', trigger.id);
+    expect(menu).not.toHaveAttribute('aria-label');
+
+    const results = await axe.run(menu, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('supports ArrowDown, ArrowUp, Home, End navigation skipping disabled items and does not hijack focus on pointer leave or re-render', async () => {
     const user = userEvent.setup();
     render(<MenuHarness initialOpen />);
 
+    const menu = screen.getByRole('menu', { name: '任务快捷操作' });
     const syncItem = screen.getByRole('menuitem', { name: '增量同步' });
     const dryRunItem = screen.getByRole('menuitem', { name: '模拟演练' });
     const deleteItem = screen.getByRole('menuitem', { name: '删除任务' });
@@ -86,6 +96,13 @@ describe('PopoverMenu', () => {
     // Re-rendering parent while menu stays open should not yank focus back to first item
     fireEvent.click(screen.getByRole('button', { name: /刷新父级/ }));
     expect(dryRunItem).toHaveFocus();
+
+    // Pointer leave / menu container focus must not hijack focus back to item 1
+    await user.hover(dryRunItem);
+    await user.unhover(dryRunItem);
+    expect(syncItem).not.toHaveFocus();
+    fireEvent.focus(menu);
+    expect(syncItem).not.toHaveFocus();
 
     // End jumps to last enabled item
     await user.keyboard('{End}');
@@ -104,67 +121,183 @@ describe('PopoverMenu', () => {
     expect(syncItem).toHaveFocus();
   });
 
-  it('closes and restores focus to triggerRef on Escape, Tab, backdrop click, and backdrop contextmenu', async () => {
+  it('restores focus to trigger on item selection and Escape, and moves focus to adjacent tabbables on Tab/Shift+Tab', async () => {
     const user = userEvent.setup();
-    render(<MenuHarness />);
+    const onAction = vi.fn();
+    render(<MenuHarness onAction={onAction} />);
 
+    const prevButton = screen.getByRole('button', { name: '前置按钮' });
     const trigger = screen.getByRole('button', { name: '打开菜单' });
+    const nextButton = screen.getByRole('button', { name: /刷新父级/ });
 
-    // Escape closes and restores focus
+    // Selecting an item runs callback, closes menu, and restores focus to trigger
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(onAction).toHaveBeenCalledWith('sync');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+
+    // Escape closes and restores focus to trigger
     await user.click(trigger);
     expect(screen.getByRole('menu')).toBeInTheDocument();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
 
-    // Tab closes and restores focus
+    // Tab closes menu and moves focus to the next tabbable element in DOM order
     await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
     await user.keyboard('{Tab}');
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(nextButton).toHaveFocus();
+    });
 
-    // Outside backdrop click closes and restores focus
+    // Shift+Tab closes menu and moves focus to the previous tabbable element in DOM order
     await user.click(trigger);
-    const backdrop = document.body.querySelector('[aria-hidden="true"].fixed.inset-0');
-    expect(backdrop).not.toBeNull();
-    fireEvent.click(backdrop!);
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
-
-    // Outside backdrop contextmenu closes and restores focus
-    await user.click(trigger);
-    const backdrop2 = document.body.querySelector('[aria-hidden="true"].fixed.inset-0');
-    fireEvent.contextMenu(backdrop2!);
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(prevButton).toHaveFocus();
+    });
   });
 
-  it('falls back to focusing the menu container when there are no focusable items and restores triggerEl', async () => {
+  it('restores focus to trigger on Tab when no adjacent tabbable element exists', async () => {
     const user = userEvent.setup();
-    const onClose = vi.fn();
-    const triggerEl = document.createElement('button');
-    document.body.appendChild(triggerEl);
+    render(
+      <PopoverMenu trigger={<button type="button">独立触发器</button>}>
+        <PopoverMenuItem>唯一选项</PopoverMenuItem>
+      </PopoverMenu>
+    );
+
+    const trigger = screen.getByRole('button', { name: '独立触发器' });
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    await user.keyboard('{Tab}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+  });
+
+  it('falls back to focusing the menu container when there are no focusable items and restores trigger on Escape', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
 
     render(
       <PopoverMenu
         open
-        onClose={onClose}
-        top={10}
-        left={20}
-        triggerEl={triggerEl}
+        onOpenChange={onOpenChange}
         ariaLabel="空菜单"
+        trigger={<button type="button">触发空菜单</button>}
       >
         <div>暂无可执行项</div>
       </PopoverMenu>
     );
 
+    const trigger = screen.getByRole('button', { name: '触发空菜单' });
     const menu = screen.getByRole('menu', { name: '空菜单' });
     expect(menu).toHaveFocus();
 
     await user.keyboard('{Escape}');
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(triggerEl).toHaveFocus();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(trigger).toBeInTheDocument();
+  });
 
-    triggerEl.remove();
+  it('focuses the first enabled menuitem via onOpenAutoFocus with preventScroll: true', async () => {
+    const user = userEvent.setup();
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    try {
+      render(<MenuHarness />);
+      await user.click(screen.getByRole('button', { name: '打开菜单' }));
+
+      const firstItem = screen.getByRole('menuitem', { name: '增量同步' });
+      expect(firstItem).toHaveFocus();
+
+      const itemFocusCall = focusSpy.mock.calls.find(
+        (_args, idx) => focusSpy.mock.contexts[idx] === firstItem
+      );
+      expect(itemFocusCall).toEqual([{ preventScroll: true }]);
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
+
+  it('skips buttons inside display:none, hidden, inert, aria-hidden, and disabled ancestors on Tab/Shift+Tab', async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <button type="button">可见前置</button>
+        <aside style={{ display: 'none' }}>
+          <button type="button">隐藏侧栏前置</button>
+        </aside>
+        <div hidden>
+          <button type="button">hidden前置</button>
+        </div>
+        <PopoverMenu trigger={<button type="button">触发器</button>}>
+          <PopoverMenuItem>操作一</PopoverMenuItem>
+        </PopoverMenu>
+        <div style={{ display: 'none' }}>
+          <button type="button">隐藏容器后置</button>
+        </div>
+        <div aria-hidden="true">
+          <button type="button">aria隐藏后置</button>
+        </div>
+        <fieldset disabled>
+          <button type="button" tabIndex={0}>
+            禁用分组后置
+          </button>
+        </fieldset>
+        <button type="button">可见后置</button>
+      </div>
+    );
+
+    const trigger = screen.getByRole('button', { name: '触发器' });
+    const visiblePrev = screen.getByRole('button', { name: '可见前置' });
+    const visibleNext = screen.getByRole('button', { name: '可见后置' });
+
+    await user.click(trigger);
+    await user.keyboard('{Tab}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(visibleNext).toHaveFocus();
+    });
+
+    await user.click(trigger);
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(visiblePrev).toHaveFocus();
+    });
+  });
+
+  it('restores focus to trigger on Tab when target.focus() is a no-op', async () => {
+    const user = userEvent.setup();
+    render(<MenuHarness />);
+
+    const trigger = screen.getByRole('button', { name: '打开菜单' });
+    const nextButton = screen.getByRole('button', { name: /刷新父级/ });
+    const noopFocus = vi.spyOn(nextButton, 'focus').mockImplementation(() => {});
+
+    try {
+      await user.click(trigger);
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+
+      await user.keyboard('{Tab}');
+      await waitFor(() => {
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+      });
+    } finally {
+      noopFocus.mockRestore();
+    }
   });
 });

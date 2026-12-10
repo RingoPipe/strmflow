@@ -6,6 +6,7 @@ use super::super::types::{FmSyncSelectedReq, FmSyncSelectedResp};
 use super::cloud_plan::{plan_strm_and_metadata_ops, SyncPlanInput};
 use super::cloud_transfer::{
     emit_sync_notifications, run_pooled_meta_downloads, run_pooled_meta_uploads,
+    SyncTransferContext,
 };
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
@@ -17,7 +18,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn apply_sync_overrides(task: &mut SyncTask, req: &FmSyncSelectedReq) {
+pub(super) fn apply_sync_overrides(task: &mut SyncTask, req: &FmSyncSelectedReq) {
     if let Some(ref v) = req.local_mount_root {
         if !v.trim().is_empty() {
             task.local_mount_root = v.trim().to_string();
@@ -103,7 +104,11 @@ async fn load_sync_context(
         .await
 }
 
-fn build_adhoc_sync_task(drive: &DriveRecord, cfg: &AppConfig, output_dir: &str) -> SyncTask {
+pub(super) fn build_adhoc_sync_task(
+    drive: &DriveRecord,
+    cfg: &AppConfig,
+    output_dir: &str,
+) -> SyncTask {
     let d = &cfg.strm_defaults;
     SyncTask {
         id: "fm-adhoc".into(),
@@ -151,7 +156,7 @@ fn build_adhoc_sync_task(drive: &DriveRecord, cfg: &AppConfig, output_dir: &str)
     }
 }
 
-fn resolve_sync_task_and_paths(
+pub(super) fn resolve_sync_task_and_paths(
     drive: &DriveRecord,
     cfg: &AppConfig,
     maybe_task: Option<SyncTask>,
@@ -242,11 +247,66 @@ async fn validate_sync_local_dirs(
     Ok(out_root)
 }
 
+type SyncCandidatesResult = (Vec<(CloudNode, String)>, Vec<RcloneRefreshHint>);
+
+fn collect_candidates_in_db(
+    db: &crate::db::BlockingReadDb,
+    item_ids: &[String],
+    drive_id: &str,
+    drive_name: &str,
+    notify_rclone: bool,
+) -> Result<SyncCandidatesResult> {
+    let mut candidates: Vec<(CloudNode, String)> = Vec::new();
+    let mut rclone_hints = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for id in item_ids {
+        let Some(node) = db.get_node(id)? else {
+            continue;
+        };
+        if node.is_dir {
+            let folder_full = db
+                .resolve_node_path(&node.id)?
+                .unwrap_or_else(|| format!("/{}/{}", drive_name, node.name));
+            if notify_rclone {
+                rclone_hints.push(RcloneRefreshHint {
+                    path: folder_full.clone(),
+                    is_dir: true,
+                    is_deleted: false,
+                });
+            }
+            let sub = db.list_subtree_files_with_rel_path(drive_id, &node.id)?;
+            for (child, rel) in sub {
+                if !child.is_dir && seen_ids.insert(child.id.clone()) {
+                    let full = format!("{}/{}", folder_full.trim_end_matches('/'), rel);
+                    candidates.push((child, full));
+                }
+            }
+        } else if seen_ids.insert(node.id.clone()) {
+            let full = db.resolve_node_path(&node.id)?.unwrap_or_else(|| {
+                format!(
+                    "/{}/{}",
+                    Database::sanitize_drive_segment(drive_name),
+                    Database::sanitize_drive_segment(&node.name)
+                )
+            });
+            if notify_rclone {
+                rclone_hints.push(RcloneRefreshHint {
+                    path: full.clone(),
+                    is_dir: false,
+                    is_deleted: false,
+                });
+            }
+            candidates.push((node, full));
+        }
+    }
+    Ok((candidates, rclone_hints))
+}
+
 async fn collect_sync_candidates(
     coord: &SyncCoordinator,
     drive: &DriveRecord,
     req: &FmSyncSelectedReq,
-) -> Result<(Vec<(CloudNode, String)>, Vec<RcloneRefreshHint>)> {
+) -> Result<SyncCandidatesResult> {
     let item_ids_q = req.item_ids.clone();
     let drive_id_q = drive.drive_id.clone();
     let drive_name_q = drive.drive_name.clone();
@@ -254,52 +314,13 @@ async fn collect_sync_candidates(
     coord
         .db
         .run_blocking(move |db| {
-            let mut candidates: Vec<(CloudNode, String)> = Vec::new();
-            let mut rclone_hints = Vec::new();
-            let mut seen_ids = HashSet::new();
-            for id in &item_ids_q {
-                let Some(node) = db.get_node(id)? else {
-                    continue;
-                };
-                if node.is_dir {
-                    let folder_full = db
-                        .resolve_node_path(&node.id)?
-                        .unwrap_or_else(|| format!("/{}/{}", drive_name_q, node.name));
-                    if notify_rclone_q {
-                        rclone_hints.push(RcloneRefreshHint {
-                            path: folder_full.clone(),
-                            is_dir: true,
-                            is_deleted: false,
-                        });
-                    }
-                    let sub = db.list_subtree_files_with_rel_path(&drive_id_q, &node.id)?;
-                    for (child, rel) in sub {
-                        if !child.is_dir && seen_ids.insert(child.id.clone()) {
-                            candidates.push((
-                                child,
-                                format!("{}/{}", folder_full.trim_end_matches('/'), rel),
-                            ));
-                        }
-                    }
-                } else if seen_ids.insert(node.id.clone()) {
-                    let full = db.resolve_node_path(&node.id)?.unwrap_or_else(|| {
-                        format!(
-                            "/{}/{}",
-                            Database::sanitize_drive_segment(&drive_name_q),
-                            Database::sanitize_drive_segment(&node.name)
-                        )
-                    });
-                    if notify_rclone_q {
-                        rclone_hints.push(RcloneRefreshHint {
-                            path: full.clone(),
-                            is_dir: false,
-                            is_deleted: false,
-                        });
-                    }
-                    candidates.push((node, full));
-                }
-            }
-            Ok((candidates, rclone_hints))
+            collect_candidates_in_db(
+                &db,
+                &item_ids_q,
+                &drive_id_q,
+                &drive_name_q,
+                notify_rclone_q,
+            )
         })
         .await
 }
@@ -338,13 +359,16 @@ pub async fn sync_selected_from_cloud(
     .await?;
 
     let transfer_pipeline = MetadataTransferPipeline::new(coord.gdrive.clone(), coord.db.clone());
+    let transfer_ctx = SyncTransferContext {
+        coord,
+        pipeline: &transfer_pipeline,
+        drive: &drive,
+        acc: &acc,
+        base_task: &base_task,
+    };
     if !req.dry_run && !plan.pending_dls.is_empty() {
         run_pooled_meta_downloads(
-            coord,
-            &transfer_pipeline,
-            &drive,
-            &acc,
-            &base_task,
+            &transfer_ctx,
             req,
             Arc::clone(&allowed_roots),
             plan.pending_dls,
@@ -354,16 +378,7 @@ pub async fn sync_selected_from_cloud(
         .await;
     }
     if !req.dry_run && !plan.pending_ups.is_empty() {
-        run_pooled_meta_uploads(
-            coord,
-            &transfer_pipeline,
-            &drive,
-            &acc,
-            &base_task,
-            plan.pending_ups,
-            &mut plan.out,
-        )
-        .await;
+        run_pooled_meta_uploads(&transfer_ctx, plan.pending_ups, &mut plan.out).await;
     }
 
     emit_sync_notifications(coord, &cfg, req, &rclone_hints, &plan.events, &out_root).await;

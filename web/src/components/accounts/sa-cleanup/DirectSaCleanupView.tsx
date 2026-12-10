@@ -77,6 +77,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             children: revokeDrive ? (
               <div className="space-y-2">
                 <select
+                  aria-label="共享盘管理员"
                   value={driveAdminId}
                   onChange={(e) => {
                     setDriveAdminId(e.target.value);
@@ -132,6 +133,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             children: removeOrgMembers ? (
               <div className="space-y-2">
                 <input
+                  aria-label="目标群组邮箱"
                   value={groupEmail}
                   onChange={(e) => {
                     setGroupEmail(e.target.value);
@@ -164,6 +166,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 )}
                 {groupEmail && !isFreeGroupEmailInput && (
                   <select
+                    aria-label="域名群组管理员"
                     value={orgGroupAdminId}
                     onChange={(e) => {
                       setOrgGroupAdminId(e.target.value);
@@ -193,6 +196,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             },
             children: deleteGcpSas ? (
               <select
+                aria-label="GCP 建号账号"
                 value={gcpAccountId}
                 onChange={(e) => {
                   setGcpAccountId(e.target.value);

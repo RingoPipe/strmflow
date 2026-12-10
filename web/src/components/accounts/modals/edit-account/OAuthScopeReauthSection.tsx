@@ -174,6 +174,7 @@ export function OAuthScopeReauthSection({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-ink-muted">回调 URI：</span>
               <input
+                aria-label="回调 URI"
                 value={editingAcc.reauthRedirectUri}
                 onChange={(e) => onPatch({ reauthRedirectUri: e.target.value, reauthUrl: '' })}
                 className={`${inputCls} lg:h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
@@ -190,6 +191,7 @@ export function OAuthScopeReauthSection({
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <input
+                aria-label="手动回调 URL 或授权码"
                 value={editingAcc.reauthCallbackInput}
                 onChange={(e) => onPatch({ reauthCallbackInput: e.target.value })}
                 placeholder="如回调页无法自动跳回，粘贴浏览器地址栏完整 URL 或 code=..."

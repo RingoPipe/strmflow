@@ -1,7 +1,14 @@
 import { useId } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import type { CloudLinkType, StrmMode } from '../../../types';
-import { DisclosureButton, inputCls, selectCls } from '../../UiPrimitives';
+import {
+  DisclosureButton,
+  FieldInput,
+  FieldSelect,
+  FormField,
+  inputCls,
+  selectCls,
+} from '../../UiPrimitives';
 import type { SyncCloudFormFields, SyncCloudState } from './useSyncCloudModal';
 
 export function SyncCloudAdvancedSection({
@@ -40,26 +47,20 @@ export function SyncCloudAdvancedSection({
             id={advancedPanelId}
             className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800"
           >
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                STRM 模式
-              </label>
-              <select
+            <FormField label="STRM 模式">
+              <FieldSelect
                 value={state.strmMode}
                 onChange={(e) => setField('strmMode', e.target.value as StrmMode)}
                 className={selectCls}
               >
                 <option value="local">本地挂载路径 (local)</option>
                 <option value="cloud">云端直链 URL (cloud)</option>
-              </select>
-            </div>
+              </FieldSelect>
+            </FormField>
             {state.strmMode === 'cloud' && (
               <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    直链格式
-                  </label>
-                  <select
+                <FormField label="直链格式">
+                  <FieldSelect
                     value={state.cloudLinkType}
                     onChange={(e) => setField('cloudLinkType', e.target.value as CloudLinkType)}
                     className={selectCls}
@@ -68,75 +69,57 @@ export function SyncCloudAdvancedSection({
                     <option value="alist">AList</option>
                     <option value="fastemby_redia">FastEmby / Redia</option>
                     <option value="custom">自定义</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    直链基础 URL
-                  </label>
-                  <input
+                  </FieldSelect>
+                </FormField>
+                <FormField label="直链基础 URL">
+                  <FieldInput
                     value={state.cloudBaseUrl}
                     onChange={(e) => setField('cloudBaseUrl', e.target.value)}
                     placeholder="http://127.0.0.1:19798/static/..."
                     className={`${inputCls} font-mono text-xs`}
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    URL 后缀参数
-                  </label>
-                  <input
+                </FormField>
+                <FormField label="URL 后缀参数">
+                  <FieldInput
                     value={state.cloudUrlSuffix}
                     onChange={(e) => setField('cloudUrlSuffix', e.target.value)}
                     className={`${inputCls} font-mono text-xs`}
                   />
-                </div>
+                </FormField>
               </>
             )}
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                最小视频体积 (MB)
-              </label>
-              <input
+            <FormField label="最小视频体积 (MB)">
+              <FieldInput
                 type="number"
                 min={0}
                 value={state.minVideoSizeMb}
                 onChange={(e) => setField('minVideoSizeMb', Number(e.target.value))}
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                路径剥离前缀
-              </label>
-              <input
+            </FormField>
+            <FormField label="路径剥离前缀">
+              <FieldInput
                 value={state.strmStripPrefix}
                 onChange={(e) => setField('strmStripPrefix', e.target.value)}
                 placeholder="选填"
                 className={`${inputCls} font-mono text-xs`}
               />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                视频扩展名
-              </label>
-              <input
+            </FormField>
+            <FormField label="视频扩展名" className="sm:col-span-2">
+              <FieldInput
                 value={state.strmExts}
                 onChange={(e) => setField('strmExts', e.target.value)}
                 className={`${inputCls} font-mono text-xs`}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                排除关键词（逗号分隔）
-              </label>
-              <input
+            </FormField>
+            <FormField label="排除关键词（逗号分隔）">
+              <FieldInput
                 value={state.excludeKeywords}
                 onChange={(e) => setField('excludeKeywords', e.target.value)}
                 placeholder="sample,trailer"
                 className={inputCls}
               />
-            </div>
+            </FormField>
             <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-5 pt-1">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
                 <input

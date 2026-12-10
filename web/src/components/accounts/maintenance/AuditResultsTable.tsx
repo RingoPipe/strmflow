@@ -1,4 +1,5 @@
 import { ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { stickyHeaderScrollCls } from '../../ui/styles';
 import {
   auditStatusBadge,
   type AccountAuditItem,
@@ -24,7 +25,7 @@ export function AuditResultsTable({
   return (
     <ScrollableTable
       label="账号凭证体检结果列表"
-      className="max-h-[44vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800"
+      className={`max-h-[44vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 ${stickyHeaderScrollCls}`}
     >
       <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-900 shadow-xs">
         <tr>
@@ -68,6 +69,7 @@ export function AuditResultsTable({
                 <td className={tableTdCls}>
                   <input
                     type="checkbox"
+                    aria-label={`选择账号 ${it.name}`}
                     disabled={lockedPrimary}
                     checked={checked && !lockedPrimary}
                     title={

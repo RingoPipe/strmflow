@@ -53,6 +53,7 @@ export function BackupRestoreSection({
       <input
         ref={fileRef}
         type="file"
+        aria-label="选择 JSON 配置文件"
         accept=".json"
         className="hidden"
         onChange={handleFileChange}

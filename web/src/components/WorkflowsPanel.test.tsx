@@ -530,4 +530,66 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     expect(nameInput).toHaveValue('Beta Flow');
     expect(screen.getByText('未保存')).toBeInTheDocument();
   });
+
+  it('scopes fixed height, clipping, and inspector scrolling to xl while capping mobile workflow list height', async () => {
+    const wf = makeWorkflow({ id: 'wf-layout', name: 'Responsive Flow' });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-layout/runs': () => [],
+    });
+
+    const { container } = render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await screen.findByDisplayValue('Responsive Flow');
+
+    const outerPanel = container.firstElementChild;
+    expect(outerPanel).toHaveClass('h-auto', 'xl:h-full', 'xl:min-h-[600px]');
+    expect(outerPanel).not.toHaveClass('h-[calc(100vh-116px)]', 'min-h-[600px]');
+
+    const workflowListItem = screen.getByRole('button', { name: /Responsive Flow/ });
+    expect(workflowListItem.parentElement).toHaveClass(
+      'overflow-y-auto',
+      'max-h-64',
+      'lg:max-h-none'
+    );
+
+    const editorBody = container.querySelector('.rounded-b-xl');
+    expect(editorBody).toHaveClass('xl:overflow-hidden');
+    expect(editorBody).not.toHaveClass('overflow-hidden');
+
+    const canvasWrapper = editorBody?.firstElementChild;
+    expect(canvasWrapper).toHaveClass(
+      'h-[380px]',
+      'sm:h-[420px]',
+      'xl:h-auto',
+      'xl:flex-1',
+      'xl:min-h-0',
+      'relative'
+    );
+
+    const inspectorRoot = editorBody?.lastElementChild;
+    expect(inspectorRoot).toHaveClass(
+      'w-full',
+      'xl:w-80',
+      'xl:shrink-0',
+      'xl:min-h-0',
+      'xl:overflow-hidden'
+    );
+    expect(inspectorRoot).not.toHaveClass('shrink-0', 'overflow-hidden');
+
+    const inspectorBody = inspectorRoot?.lastElementChild;
+    expect(inspectorBody).toHaveClass('flex-1', 'xl:overflow-y-auto');
+    expect(inspectorBody).not.toHaveClass('overflow-y-auto');
+  });
 });

@@ -14,6 +14,7 @@ import {
   tableTdCls,
   tableThCls,
 } from '../UiPrimitives';
+import { stickyActionScrollCls } from '../ui/styles';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
 import { cleanActionPreview, hasEffectiveChanges } from './logsCenterHelpers';
 import type { ExecutionDetailItem } from './logsCenterTypes';
@@ -92,7 +93,7 @@ export function ExecutionBatchesTab({
       />
 
       <Panel noPad>
-        <ScrollableTable label="执行批次记录列表">
+        <ScrollableTable label="执行批次记录列表" className={stickyActionScrollCls}>
           <thead>
             <tr>
               <th scope="col" className={tableThCls}>

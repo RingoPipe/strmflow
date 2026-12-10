@@ -33,7 +33,8 @@ export type { ProgressBarProps } from './ui/ProgressBar';
 
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 
-export { PopoverMenu } from './ui/PopoverMenu';
+export { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './ui/PopoverMenu';
+export type { PopoverMenuProps, PopoverMenuItemProps } from './ui/PopoverMenu';
 
 export {
   FormFieldContext,
@@ -43,10 +44,21 @@ export {
   FieldTextarea,
   FilterSelect,
   SearchField,
+  FormField,
+  FieldGroup,
   FormRow,
   Switch,
 } from './ui/FormControls';
-export type { FormFieldContextValue, FilterSelectProps, SearchFieldProps } from './ui/FormControls';
+export type {
+  FormFieldContextValue,
+  FilterSelectProps,
+  SearchFieldProps,
+  FormFieldProps,
+  FieldGroupProps,
+} from './ui/FormControls';
+
+export { IconButton } from './ui/IconButton';
+export type { IconButtonProps } from './ui/IconButton';
 
 export { StatusDot, Skeleton } from './ui/Status';
 
