@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
@@ -190,5 +191,28 @@ describe('SyncCloudModal', () => {
       expect(notify).toHaveBeenCalledWith('error', '服务不可用');
       expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument();
     });
+  });
+
+  it('associates sync form controls with labels and passes axe-core', async () => {
+    const user = userEvent.setup();
+    render(
+      <SyncCloudModal
+        driveId="drv-1"
+        selectedItems={[makeFmEntry({ id: 'n1', name: 'Movie.mkv' })]}
+        tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', name: 'Movies Sync' })]}
+        defaultOutputDir="/data/strm/Movies"
+        onClose={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /高级 STRM 与过滤参数/ }));
+    expect(screen.getByLabelText('STRM 模式')).toBeInTheDocument();
+    expect(screen.getByLabelText('本地与云端冲突策略')).toBeInTheDocument();
+
+    const results = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
