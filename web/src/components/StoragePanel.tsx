@@ -1,7 +1,8 @@
+import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
 import type { AppConfig } from '../types';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import { UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
+import { TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
 import { AlistTargetModal } from './storage/AlistTargetModal';
 import { AlistTargetsTab } from './storage/AlistTargetsTab';
 import { MountCheckModal } from './storage/MountCheckModal';
@@ -21,10 +22,13 @@ export function StoragePanel({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const ctrl = useStoragePanel({ config, onSaveConfig, notify });
+  const tabsPrefix = useId();
 
   return (
     <div className="space-y-4">
       <UnderlineTabs
+        ariaLabel="存储与挂载视图"
+        idPrefix={tabsPrefix}
         tabs={[
           { key: 'rclone', label: 'Rclone 实例', count: config.rclone_targets.length },
           {
@@ -63,39 +67,45 @@ export function StoragePanel({
         }
       />
 
-      {ctrl.tab === 'rclone' && (
-        <RcloneTargetsTab
-          targets={config.rclone_targets}
-          onToggle={ctrl.toggleRclone}
-          onTest={ctrl.testRclone}
-          onEdit={ctrl.openEditRclone}
-          onDelete={ctrl.deleteRclone}
-        />
-      )}
+      <TabPanel
+        id={`${tabsPrefix}-panel-${ctrl.tab}`}
+        labelledBy={`${tabsPrefix}-tab-${ctrl.tab}`}
+        className="focus:outline-none"
+      >
+        {ctrl.tab === 'rclone' && (
+          <RcloneTargetsTab
+            targets={config.rclone_targets}
+            onToggle={ctrl.toggleRclone}
+            onTest={ctrl.testRclone}
+            onEdit={ctrl.openEditRclone}
+            onDelete={ctrl.deleteRclone}
+          />
+        )}
 
-      {ctrl.tab === 'shared_regex' && (
-        <SharedRegexTab rules={ctrl.sharedRegex} onChange={ctrl.setSharedRegex} />
-      )}
+        {ctrl.tab === 'shared_regex' && (
+          <SharedRegexTab rules={ctrl.sharedRegex} onChange={ctrl.setSharedRegex} />
+        )}
 
-      {ctrl.tab === 'alist' && (
-        <AlistTargetsTab
-          targets={config.alist_targets}
-          onToggle={ctrl.toggleAlist}
-          onTest={ctrl.testAlist}
-          onEdit={ctrl.openEditAlist}
-          onDelete={ctrl.deleteAlist}
-        />
-      )}
+        {ctrl.tab === 'alist' && (
+          <AlistTargetsTab
+            targets={config.alist_targets}
+            onToggle={ctrl.toggleAlist}
+            onTest={ctrl.testAlist}
+            onEdit={ctrl.openEditAlist}
+            onDelete={ctrl.deleteAlist}
+          />
+        )}
 
-      {ctrl.tab === 'mount' && (
-        <MountChecksTab
-          checks={config.mount_checks}
-          onToggle={ctrl.toggleMount}
-          onTest={ctrl.testMount}
-          onEdit={ctrl.openEditMount}
-          onDelete={ctrl.deleteMount}
-        />
-      )}
+        {ctrl.tab === 'mount' && (
+          <MountChecksTab
+            checks={config.mount_checks}
+            onToggle={ctrl.toggleMount}
+            onTest={ctrl.testMount}
+            onEdit={ctrl.openEditMount}
+            onDelete={ctrl.deleteMount}
+          />
+        )}
+      </TabPanel>
 
       <UnsavedChangesBar
         dirty={ctrl.isDirty}

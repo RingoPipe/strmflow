@@ -1,6 +1,7 @@
+import { useId } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import type { CloudLinkType, StrmMode } from '../../../types';
-import { inputCls, selectCls } from '../../UiPrimitives';
+import { DisclosureButton, inputCls, selectCls } from '../../UiPrimitives';
 import type { SyncCloudFormFields, SyncCloudState } from './useSyncCloudModal';
 
 export function SyncCloudAdvancedSection({
@@ -12,27 +13,33 @@ export function SyncCloudAdvancedSection({
   setField: <K extends keyof SyncCloudFormFields>(field: K, value: SyncCloudFormFields[K]) => void;
   toggleAdvanced: () => void;
 }) {
+  const advancedPanelId = useId();
+
   return (
     <>
       <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
-        <button
-          type="button"
+        <DisclosureButton
+          expanded={state.showAdvanced}
+          controlsId={advancedPanelId}
           onClick={toggleAdvanced}
           className="w-full flex items-center justify-between px-3.5 py-2.5 bg-slate-50/70 dark:bg-zinc-900/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
         >
           <span className="inline-flex items-center gap-1.5">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />
+            <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
             高级 STRM 与过滤参数（模式、链接格式、扩展名、最小体积、排除词）
           </span>
           {state.showAdvanced ? (
-            <ChevronDown className="h-4 w-4" />
+            <ChevronDown className="h-4 w-4" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
           )}
-        </button>
+        </DisclosureButton>
 
         {state.showAdvanced && (
-          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
+          <div
+            id={advancedPanelId}
+            className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800"
+          >
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                 STRM 模式

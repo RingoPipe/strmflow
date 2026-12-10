@@ -129,7 +129,7 @@ describe('WorkflowCanvas drag commit, cursor-anchored zoom, pinch, and post-rend
         />
       );
 
-      const nodeCard = screen.getByRole('button', { name: /节点：手动触发/ });
+      const nodeCard = screen.getByRole('group', { name: /节点：手动触发/ });
       dispatchPointer(nodeCard, 'pointerdown', { pointerId: 1, clientX: 200, clientY: 200 });
 
       for (let i = 1; i <= 30; i++) {
@@ -184,7 +184,7 @@ describe('WorkflowCanvas drag commit, cursor-anchored zoom, pinch, and post-rend
         />
       );
 
-      const nodeCard = screen.getByRole('button', { name: /节点：手动触发/ });
+      const nodeCard = screen.getByRole('group', { name: /节点：手动触发/ });
       dispatchPointer(nodeCard, 'pointerdown', { pointerId: 1, clientX: 200, clientY: 200 });
       dispatchPointer(window, 'pointermove', { pointerId: 1, clientX: 280, clientY: 260 });
 

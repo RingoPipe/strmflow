@@ -1,6 +1,6 @@
 import { Search, X } from 'lucide-react';
 import type { AccountPool } from '../../types';
-import { inputCls } from '../UiPrimitives';
+import { ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
 import type { AccountTypeFilter } from './types';
 
 interface AccountListFiltersProps {
@@ -31,7 +31,10 @@ export function AccountListFilters({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-slate-50/50 dark:bg-zinc-900/40">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs">
+        <ToggleButtonGroup
+          ariaLabel="按账号类型筛选"
+          className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs"
+        >
           {(
             [
               { key: 'all', label: '全部', count: totalAccountsCount },
@@ -41,9 +44,9 @@ export function AccountListFilters({
           ).map((item) => {
             const active = typeFilter === item.key;
             return (
-              <button
+              <ToggleButton
                 key={item.key}
-                type="button"
+                pressed={active}
                 onClick={() => onTypeFilterChange(item.key)}
                 className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-colors ${
                   active
@@ -59,10 +62,10 @@ export function AccountListFilters({
                 >
                   {item.count}
                 </span>
-              </button>
+              </ToggleButton>
             );
           })}
-        </div>
+        </ToggleButtonGroup>
 
         {pools.length > 0 && (
           <select

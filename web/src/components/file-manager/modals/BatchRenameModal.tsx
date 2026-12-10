@@ -1,6 +1,14 @@
+import { useId } from 'react';
 import { ArrowRight, Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types';
-import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
+import {
+  Modal,
+  TabPanel,
+  UnderlineTabs,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../../UiPrimitives';
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
@@ -29,6 +37,7 @@ export function BatchRenameModal({
     setRuleField,
     handleExecute,
   } = useBatchRename({ medium, driveId, items, onClose, onDone, notify });
+  const tabsPrefix = useId();
 
   return (
     <Modal
@@ -78,6 +87,8 @@ export function BatchRenameModal({
     >
       <div className="space-y-4">
         <UnderlineTabs
+          ariaLabel="批量重命名规则模式"
+          idPrefix={tabsPrefix}
           active={ruleState.mode}
           onChange={(nextMode) => setRuleField('mode', nextMode)}
           tabs={[
@@ -88,251 +99,257 @@ export function BatchRenameModal({
           ]}
         />
 
-        {ruleState.mode === 'episode' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                剧名（留空自动提取）
-              </label>
-              <input
-                value={ruleState.title}
-                onChange={(e) => setRuleField('title', e.target.value)}
-                placeholder="例如：葬送的芙莉莲"
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                季号 (S)
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={ruleState.season}
-                onChange={(e) => setRuleField('season', e.target.value)}
-                placeholder="自动"
-                className={inputCls}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
+        <TabPanel
+          id={`${tabsPrefix}-panel-${ruleState.mode}`}
+          labelledBy={`${tabsPrefix}-tab-${ruleState.mode}`}
+          className="focus:outline-none"
+        >
+          {ruleState.mode === 'episode' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  集数偏移
+                  剧名（留空自动提取）
                 </label>
                 <input
-                  type="number"
-                  value={ruleState.epOffset}
-                  onChange={(e) => setRuleField('epOffset', Number(e.target.value))}
+                  value={ruleState.title}
+                  onChange={(e) => setRuleField('title', e.target.value)}
+                  placeholder="例如：葬送的芙莉莲"
                   className={inputCls}
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  补零位数
+                  季号 (S)
                 </label>
                 <input
                   type="number"
-                  min={1}
-                  max={4}
-                  value={ruleState.epPad}
-                  onChange={(e) => setRuleField('epPad', Number(e.target.value))}
+                  min={0}
+                  value={ruleState.season}
+                  onChange={(e) => setRuleField('season', e.target.value)}
+                  placeholder="自动"
                   className={inputCls}
                 />
               </div>
-            </div>
-            <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                输出模板（支持 {'{title}'} {'{season}'} {'{ep}'} {'{tags}'} {'{ext}'}）
-              </label>
-              <input
-                value={ruleState.episodeTpl}
-                onChange={(e) => setRuleField('episodeTpl', e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div className="flex items-end pb-1.5">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    集数偏移
+                  </label>
+                  <input
+                    type="number"
+                    value={ruleState.epOffset}
+                    onChange={(e) => setRuleField('epOffset', Number(e.target.value))}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    补零位数
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={4}
+                    value={ruleState.epPad}
+                    onChange={(e) => setRuleField('epPad', Number(e.target.value))}
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  输出模板（支持 {'{title}'} {'{season}'} {'{ep}'} {'{tags}'} {'{ext}'}）
+                </label>
                 <input
-                  type="checkbox"
-                  checked={ruleState.keepTags}
-                  onChange={(e) => setRuleField('keepTags', e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
+                  value={ruleState.episodeTpl}
+                  onChange={(e) => setRuleField('episodeTpl', e.target.value)}
+                  className={inputCls}
                 />
-                保留尾部分辨率/字幕标签
-              </label>
+              </div>
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ruleState.keepTags}
+                    onChange={(e) => setRuleField('keepTags', e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  保留尾部分辨率/字幕标签
+                </label>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {ruleState.mode === 'replace' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                查找内容
-              </label>
-              <input
-                value={ruleState.find}
-                onChange={(e) => setRuleField('find', e.target.value)}
-                placeholder={ruleState.useRegex ? '正则表达式，如 \\[.*?\\]' : '需要替换的文本'}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                替换为
-              </label>
-              <input
-                value={ruleState.replace}
-                onChange={(e) => setRuleField('replace', e.target.value)}
-                placeholder={ruleState.useRegex ? '支持 $1 $2 分组引用' : '留空表示删除'}
-                className={inputCls}
-              />
-            </div>
-            <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ruleState.useRegex}
-                  onChange={(e) => setRuleField('useRegex', e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                启用正则表达式
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ruleState.caseSensitive}
-                  onChange={(e) => setRuleField('caseSensitive', e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                区分大小写
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ruleState.includeExt}
-                  onChange={(e) => setRuleField('includeExt', e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                同时匹配扩展名
-              </label>
-            </div>
-          </div>
-        )}
-
-        {ruleState.mode === 'affix' && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                添加前缀
-              </label>
-              <input
-                value={ruleState.prefix}
-                onChange={(e) => setRuleField('prefix', e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                添加后缀（扩展名前）
-              </label>
-              <input
-                value={ruleState.suffix}
-                onChange={(e) => setRuleField('suffix', e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                裁去开头字符数
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={ruleState.trimStart}
-                onChange={(e) => setRuleField('trimStart', Number(e.target.value))}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                裁去末尾字符数
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={ruleState.trimEnd}
-                onChange={(e) => setRuleField('trimEnd', Number(e.target.value))}
-                className={inputCls}
-              />
-            </div>
-          </div>
-        )}
-
-        {ruleState.mode === 'sequence' && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                名称前缀 ({'{title}'})
-              </label>
-              <input
-                value={ruleState.title}
-                onChange={(e) => setRuleField('title', e.target.value)}
-                placeholder="留空保留原名"
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                起始序号
-              </label>
-              <input
-                type="number"
-                min={0}
-                value={ruleState.startNum}
-                onChange={(e) => setRuleField('startNum', Number(e.target.value))}
-                className={inputCls}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+          {ruleState.mode === 'replace' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  步长
+                  查找内容
                 </label>
                 <input
-                  type="number"
-                  min={1}
-                  value={ruleState.step}
-                  onChange={(e) => setRuleField('step', Number(e.target.value))}
+                  value={ruleState.find}
+                  onChange={(e) => setRuleField('find', e.target.value)}
+                  placeholder={ruleState.useRegex ? '正则表达式，如 \\[.*?\\]' : '需要替换的文本'}
                   className={inputCls}
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  补零
+                  替换为
+                </label>
+                <input
+                  value={ruleState.replace}
+                  onChange={(e) => setRuleField('replace', e.target.value)}
+                  placeholder={ruleState.useRegex ? '支持 $1 $2 分组引用' : '留空表示删除'}
+                  className={inputCls}
+                />
+              </div>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ruleState.useRegex}
+                    onChange={(e) => setRuleField('useRegex', e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  启用正则表达式
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ruleState.caseSensitive}
+                    onChange={(e) => setRuleField('caseSensitive', e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  区分大小写
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ruleState.includeExt}
+                    onChange={(e) => setRuleField('includeExt', e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  同时匹配扩展名
+                </label>
+              </div>
+            </div>
+          )}
+
+          {ruleState.mode === 'affix' && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  添加前缀
+                </label>
+                <input
+                  value={ruleState.prefix}
+                  onChange={(e) => setRuleField('prefix', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  添加后缀（扩展名前）
+                </label>
+                <input
+                  value={ruleState.suffix}
+                  onChange={(e) => setRuleField('suffix', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  裁去开头字符数
                 </label>
                 <input
                   type="number"
-                  min={1}
-                  max={5}
-                  value={ruleState.epPad}
-                  onChange={(e) => setRuleField('epPad', Number(e.target.value))}
+                  min={0}
+                  value={ruleState.trimStart}
+                  onChange={(e) => setRuleField('trimStart', Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  裁去末尾字符数
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={ruleState.trimEnd}
+                  onChange={(e) => setRuleField('trimEnd', Number(e.target.value))}
                   className={inputCls}
                 />
               </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                模板
-              </label>
-              <input
-                value={ruleState.seqTpl}
-                onChange={(e) => setRuleField('seqTpl', e.target.value)}
-                className={inputCls}
-              />
+          )}
+
+          {ruleState.mode === 'sequence' && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  名称前缀 ({'{title}'})
+                </label>
+                <input
+                  value={ruleState.title}
+                  onChange={(e) => setRuleField('title', e.target.value)}
+                  placeholder="留空保留原名"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  起始序号
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={ruleState.startNum}
+                  onChange={(e) => setRuleField('startNum', Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    步长
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={ruleState.step}
+                    onChange={(e) => setRuleField('step', Number(e.target.value))}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    补零
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={ruleState.epPad}
+                    onChange={(e) => setRuleField('epPad', Number(e.target.value))}
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  模板
+                </label>
+                <input
+                  value={ruleState.seqTpl}
+                  onChange={(e) => setRuleField('seqTpl', e.target.value)}
+                  className={inputCls}
+                />
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </TabPanel>
 
         {previewErr && (
           <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300">

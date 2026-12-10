@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type {
   AccountPool,
   AppConfig,
@@ -6,7 +7,7 @@ import type {
   SyncTask,
   TaskFolderMapping,
 } from '../../types';
-import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { Modal, TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 import { TaskCleanTab } from './TaskCleanTab';
 import { TaskDirsTab } from './TaskDirsTab';
 import { TaskFilterTab } from './TaskFilterTab';
@@ -42,6 +43,8 @@ export function TaskConfiguratorModal({
   onSave: () => void;
   onClose: () => void;
 }) {
+  const tabsPrefix = useId();
+
   return (
     <Modal
       title={editing.id ? `编辑任务 - ${editing.name}` : '新建同步任务'}
@@ -60,6 +63,8 @@ export function TaskConfiguratorModal({
     >
       <div className="mb-4">
         <UnderlineTabs
+          ariaLabel="任务配置分组"
+          idPrefix={tabsPrefix}
           tabs={[
             { key: 'dirs', label: '目录映射', count: getEffectiveMappings(editing).length },
             { key: 'schedule', label: '调度触发' },
@@ -73,7 +78,12 @@ export function TaskConfiguratorModal({
         />
       </div>
 
-      <div key={editTab} className="animate-tab-enter">
+      <TabPanel
+        key={editTab}
+        id={`${tabsPrefix}-panel-${editTab}`}
+        labelledBy={`${tabsPrefix}-tab-${editTab}`}
+        className="animate-tab-enter focus:outline-none"
+      >
         {editTab === 'dirs' && (
           <TaskDirsTab
             editing={editing}
@@ -105,7 +115,7 @@ export function TaskConfiguratorModal({
           />
         )}
         {editTab === 'clean' && <TaskCleanTab editing={editing} onChange={onChange} />}
-      </div>
+      </TabPanel>
     </Modal>
   );
 }

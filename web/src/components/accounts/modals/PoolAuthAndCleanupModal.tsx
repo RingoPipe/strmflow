@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Check, KeyRound, Loader2, X } from 'lucide-react';
 import { accountsApi } from '../../../api/accounts';
 import type {
@@ -9,7 +9,7 @@ import type {
   SaProvisionAuthMode,
   SaProvisionRunReport,
 } from '../../../types';
-import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
+import { Modal, TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
 import { SaAuthModeConfigurator, type SaDriveRoleOption } from '../SaAuthModeConfigurator';
 import { SaCleanupFlow } from '../SaCleanupFlow';
@@ -114,6 +114,8 @@ export function PoolAuthAndCleanupModal({
     }
   };
 
+  const tabsPrefix = useId();
+
   return (
     <Modal
       title={`号池授权与全链路清理 · ${pool.name}`}
@@ -127,6 +129,8 @@ export function PoolAuthAndCleanupModal({
     >
       <div className="space-y-4">
         <UnderlineTabs
+          ariaLabel="号池授权与清理视图"
+          idPrefix={tabsPrefix}
           active={tab}
           onChange={(next) => {
             if (!busy) setTab(next);
@@ -137,87 +141,93 @@ export function PoolAuthAndCleanupModal({
           ]}
         />
 
-        {tab === 'grant' ? (
-          <div className="space-y-3">
-            <SaAuthModeConfigurator
-              variant="pool_modal"
-              oauthAccounts={oauthAccounts}
-              teamDrives={teamDrives}
-              authMode={authMode}
-              onAuthModeChange={setAuthMode}
-              orgGroupAccountId={authOrgAccId}
-              onOrgGroupAccountIdChange={setAuthOrgAccId}
-              groupEmail={authGroupEmail}
-              onGroupEmailChange={setAuthGroupEmail}
-              driveAdminAccountId={authDriveAdminId}
-              onDriveAdminAccountIdChange={setAuthDriveAdminId}
-              driveRole={authDriveRole}
-              onDriveRoleChange={setAuthDriveRole}
-              selectedDriveIds={authDriveIds}
-              onSelectedDriveIdsChange={setAuthDriveIds}
+        <TabPanel
+          id={`${tabsPrefix}-panel-${tab}`}
+          labelledBy={`${tabsPrefix}-tab-${tab}`}
+          className="focus:outline-none"
+        >
+          {tab === 'grant' ? (
+            <div className="space-y-3">
+              <SaAuthModeConfigurator
+                variant="pool_modal"
+                oauthAccounts={oauthAccounts}
+                teamDrives={teamDrives}
+                authMode={authMode}
+                onAuthModeChange={setAuthMode}
+                orgGroupAccountId={authOrgAccId}
+                onOrgGroupAccountIdChange={setAuthOrgAccId}
+                groupEmail={authGroupEmail}
+                onGroupEmailChange={setAuthGroupEmail}
+                driveAdminAccountId={authDriveAdminId}
+                onDriveAdminAccountIdChange={setAuthDriveAdminId}
+                driveRole={authDriveRole}
+                onDriveRoleChange={setAuthDriveRole}
+                selectedDriveIds={authDriveIds}
+                onSelectedDriveIdsChange={setAuthDriveIds}
+                notify={notify}
+              />
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleRunPoolGrant()}
+                  className={btnPrimaryCls}
+                >
+                  {grantBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5" />
+                  )}
+                  执行授权
+                </button>
+              </div>
+
+              {authRunReport && (
+                <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50/50 dark:bg-zinc-900/40 text-xs">
+                  <div className="font-medium text-slate-800 dark:text-zinc-200">
+                    执行结果：群组 +{authRunReport.group_members_added} · 网盘权限 +
+                    {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated} /
+                    跳过 {authRunReport.drive_perms_skipped} · 错误 {authRunReport.errors.length}
+                  </div>
+                  {authRunReport.target_sa_emails.length > 0 && authMode === 'free_group' && (
+                    <CopySaEmailsBox
+                      emails={authRunReport.target_sa_emails}
+                      groupEmail={authRunReport.group_email || undefined}
+                      notify={notify}
+                    />
+                  )}
+                  {authRunReport.steps.map((s, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400"
+                    >
+                      {s.ok ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                      )}
+                      <span>{s.message}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <SaCleanupFlow
+              targetMode="pool"
+              pool={pool}
+              accounts={accounts}
+              drives={drives}
+              activeJobs={activeJobs}
+              onTriggerJobPoll={onTriggerJobPoll}
+              onCleaned={onRefreshAll}
+              onPoolDeleted={onClose}
+              onBusyChange={setCleanupBusy}
               notify={notify}
             />
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleRunPoolGrant()}
-                className={btnPrimaryCls}
-              >
-                {grantBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <KeyRound className="h-3.5 w-3.5" />
-                )}
-                执行授权
-              </button>
-            </div>
-
-            {authRunReport && (
-              <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50/50 dark:bg-zinc-900/40 text-xs">
-                <div className="font-medium text-slate-800 dark:text-zinc-200">
-                  执行结果：群组 +{authRunReport.group_members_added} · 网盘权限 +
-                  {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated} /
-                  跳过 {authRunReport.drive_perms_skipped} · 错误 {authRunReport.errors.length}
-                </div>
-                {authRunReport.target_sa_emails.length > 0 && authMode === 'free_group' && (
-                  <CopySaEmailsBox
-                    emails={authRunReport.target_sa_emails}
-                    groupEmail={authRunReport.group_email || undefined}
-                    notify={notify}
-                  />
-                )}
-                {authRunReport.steps.map((s, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400"
-                  >
-                    {s.ok ? (
-                      <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <X className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-                    )}
-                    <span>{s.message}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <SaCleanupFlow
-            targetMode="pool"
-            pool={pool}
-            accounts={accounts}
-            drives={drives}
-            activeJobs={activeJobs}
-            onTriggerJobPoll={onTriggerJobPoll}
-            onCleaned={onRefreshAll}
-            onPoolDeleted={onClose}
-            onBusyChange={setCleanupBusy}
-            notify={notify}
-          />
-        )}
+          )}
+        </TabPanel>
       </div>
     </Modal>
   );

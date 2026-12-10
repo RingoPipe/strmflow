@@ -18,6 +18,18 @@ export { Toolbar, Panel } from './ui/Layout';
 export { UnderlineTabs, TabPanel } from './ui/UnderlineTabs';
 export type { UnderlineTabItem } from './ui/UnderlineTabs';
 
+export { ScrollableTable } from './ui/ScrollableTable';
+export type { ScrollableTableProps } from './ui/ScrollableTable';
+
+export { DisclosureButton } from './ui/DisclosureButton';
+export type { DisclosureButtonProps } from './ui/DisclosureButton';
+
+export { ToggleButtonGroup, ToggleButton } from './ui/ToggleButtonGroup';
+export type { ToggleButtonGroupProps, ToggleButtonProps } from './ui/ToggleButtonGroup';
+
+export { ProgressBar } from './ui/ProgressBar';
+export type { ProgressBarProps } from './ui/ProgressBar';
+
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 
 export { PopoverMenu } from './ui/PopoverMenu';

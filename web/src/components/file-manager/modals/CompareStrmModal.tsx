@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import {
   Modal,
+  TabPanel,
   UnderlineTabs,
   btnDangerCls,
   btnPrimaryCls,
@@ -38,6 +39,7 @@ export function CompareStrmModal({
   const [loading, setLoading] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [tab, setTab] = useState<'missing' | 'orphan'>('missing');
+  const tabsPrefix = useId();
 
   const runCompare = useCallback(async () => {
     setLoading(true);
@@ -201,6 +203,8 @@ export function CompareStrmModal({
             </div>
 
             <UnderlineTabs
+              ariaLabel="STRM 差异对比结果视图"
+              idPrefix={tabsPrefix}
               active={tab}
               onChange={setTab}
               tabs={[
@@ -236,7 +240,11 @@ export function CompareStrmModal({
               }
             />
 
-            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
+            <TabPanel
+              id={`${tabsPrefix}-panel-${tab}`}
+              labelledBy={`${tabsPrefix}-tab-${tab}`}
+              className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80 focus:outline-none"
+            >
               {tab === 'missing' ? (
                 result.missing_local.length === 0 ? (
                   <div className="py-10 text-center text-xs text-ink-muted">
@@ -274,7 +282,7 @@ export function CompareStrmModal({
                   </div>
                 ))
               )}
-            </div>
+            </TabPanel>
           </>
         )}
       </div>

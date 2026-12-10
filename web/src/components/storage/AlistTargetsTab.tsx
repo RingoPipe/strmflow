@@ -1,6 +1,14 @@
 import { Trash2 } from 'lucide-react';
 import type { AlistTarget } from '../../types';
-import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import {
+  Panel,
+  ScrollableTable,
+  Switch,
+  btnDangerCls,
+  btnGhostCls,
+  tableTdCls,
+  tableThCls,
+} from '../UiPrimitives';
 
 interface AlistTargetsTabProps {
   targets: AlistTarget[];
@@ -19,14 +27,24 @@ export function AlistTargetsTab({
 }: AlistTargetsTabProps) {
   return (
     <Panel noPad>
-      <table className="w-full border-collapse">
+      <ScrollableTable label="Alist 缓存刷新实例列表">
         <thead>
           <tr>
-            <th className={tableThCls}>启用</th>
-            <th className={tableThCls}>名称</th>
-            <th className={tableThCls}>服务地址</th>
-            <th className={tableThCls}>路径规则数</th>
-            <th className={`${tableThCls} text-right`}>操作</th>
+            <th scope="col" className={tableThCls}>
+              启用
+            </th>
+            <th scope="col" className={tableThCls}>
+              名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              服务地址
+            </th>
+            <th scope="col" className={tableThCls}>
+              路径规则数
+            </th>
+            <th scope="col" className={`${tableThCls} text-right`}>
+              操作
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -69,7 +87,7 @@ export function AlistTargetsTab({
             ))
           )}
         </tbody>
-      </table>
+      </ScrollableTable>
     </Panel>
   );
 }

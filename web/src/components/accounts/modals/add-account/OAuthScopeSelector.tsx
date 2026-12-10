@@ -1,4 +1,4 @@
-import { FormRow, Switch } from '../../../UiPrimitives';
+import { FormRow, Switch, ToggleButton, ToggleButtonGroup } from '../../../UiPrimitives';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS } from './addAccountHelpers';
 
@@ -20,13 +20,16 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
           <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
             Google Drive 访问
           </span>
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs">
+          <ToggleButtonGroup
+            ariaLabel="Google Drive 访问权限"
+            className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs"
+          >
             {DRIVE_SCOPE_OPTIONS.map((opt) => {
               const active = perms.driveScope === opt.key;
               return (
-                <button
+                <ToggleButton
                   key={opt.key}
-                  type="button"
+                  pressed={active}
                   onClick={() => onChange({ ...perms, driveScope: opt.key })}
                   className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                     active
@@ -35,10 +38,10 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
                   }`}
                 >
                   {opt.label}
-                </button>
+                </ToggleButton>
               );
             })}
-          </div>
+          </ToggleButtonGroup>
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2">

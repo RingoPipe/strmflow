@@ -39,7 +39,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   pendingConnection: { sourceId: string; sourcePort: string } | null;
   activeWire: ActiveWire | null;
   suppressNextPortClickRef: React.MutableRefObject<boolean>;
-  nodeRef: (id: string, el: HTMLDivElement | null) => void;
+  nodeRef: (id: string, el: HTMLElement | null) => void;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onStartDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
@@ -52,7 +52,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   announce: (msg: string) => void;
 }) {
   const setCardRef = useCallback(
-    (el: HTMLDivElement | null) => {
+    (el: HTMLElement | null) => {
       nodeRef(node.id, el);
     },
     [nodeRef, node.id]
@@ -112,45 +112,17 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
     onTogglePendingConnection(node, port);
   };
 
+  const nodeLabel = `节点：${node.label}，${meta.label}，坐标 (${node.x}, ${node.y})`;
+
   return (
     <div
-      ref={setCardRef}
-      tabIndex={0}
-      role="button"
-      aria-pressed={isSelected}
-      aria-label={`节点：${node.label}，${meta.label}，坐标 (${node.x}, ${node.y})`}
+      role="group"
+      aria-label={nodeLabel}
       style={{
         left: node.x,
         top: node.y,
         width: NODE_W,
         height: NODE_H,
-      }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          e.stopPropagation();
-          onSelectEdge(null);
-          onSelectNode(node.id);
-          announce(`已选中节点「${node.label}」`);
-        } else if (
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown' ||
-          e.key === 'ArrowLeft' ||
-          e.key === 'ArrowRight'
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          const step = e.shiftKey ? 50 : 10;
-          const nx = node.x + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0);
-          const ny = node.y + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0);
-          onMoveNode(node.id, nx, ny);
-          announce(`已移动节点「${node.label}」至 (${nx}, ${ny})`);
-        } else if (e.key === 'Delete' || e.key === 'Backspace') {
-          e.preventDefault();
-          e.stopPropagation();
-          onDeleteNode(node.id);
-        }
       }}
       onPointerDown={(e) => {
         e.stopPropagation();
@@ -165,13 +137,53 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           onClearWiring();
         }
       }}
-      className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950 ${
+      className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move ${
         isSelected
           ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
           : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
       } ${runRing}`}
     >
-      <div className={`absolute left-0 top-2 bottom-2 w-1 rounded-r ${meta.accent}`} />
+      <button
+        ref={setCardRef}
+        type="button"
+        aria-pressed={isSelected}
+        aria-label={nodeLabel}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectEdge(null);
+          onSelectNode(node.id);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelectEdge(null);
+            onSelectNode(node.id);
+            announce(`已选中节点「${node.label}」`);
+          } else if (
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight'
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            const step = e.shiftKey ? 50 : 10;
+            const nx = node.x + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0);
+            const ny = node.y + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0);
+            onMoveNode(node.id, nx, ny);
+            announce(`已移动节点「${node.label}」至 (${nx}, ${ny})`);
+          } else if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            e.stopPropagation();
+            onDeleteNode(node.id);
+          }
+        }}
+        className="absolute inset-0 z-0 rounded-xl cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950"
+      />
+      <div
+        className={`pointer-events-none absolute left-0 top-2 bottom-2 z-10 w-1 rounded-r ${meta.accent}`}
+      />
 
       {!isTrigger && (
         <button
@@ -192,7 +204,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               onCompleteConnection(pendingConnection.sourceId, pendingConnection.sourcePort, node);
             }
           }}
-          className="absolute -left-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+          className="absolute -left-3 top-1/2 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
         >
           <span
             aria-hidden="true"
@@ -205,7 +217,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
         </button>
       )}
 
-      <div className="h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
+      <div className="pointer-events-none relative z-10 h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
             <span
@@ -226,7 +238,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               e.stopPropagation();
               onDeleteNode(node.id);
             }}
-            className={`${
+            className={`pointer-events-auto ${
               isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
             } group-focus-within:opacity-100 focus:opacity-100 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center shrink-0 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
           >
@@ -277,7 +289,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             onPointerDown={(e) => beginWireFromPort(e, 'true')}
             onClick={(e) => handlePortClick(e, 'true')}
             style={{ top: '30%' }}
-            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
           >
             <span
               aria-hidden="true"
@@ -296,7 +308,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             onPointerDown={(e) => beginWireFromPort(e, 'false')}
             onClick={(e) => handlePortClick(e, 'false')}
             style={{ top: '72%' }}
-            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
+            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
           >
             <span
               aria-hidden="true"
@@ -316,7 +328,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           aria-pressed={isPendingOut}
           onPointerDown={(e) => beginWireFromPort(e, 'out')}
           onClick={(e) => handlePortClick(e, 'out')}
-          className="group/port absolute -right-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+          className="group/port absolute -right-3 top-1/2 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
         >
           <span
             aria-hidden="true"

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -7,7 +7,7 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { btnPrimaryCls } from '../UiPrimitives';
+import { DisclosureButton, btnPrimaryCls } from '../UiPrimitives';
 
 export const GCP_REQUIRED_APIS: {
   id: string;
@@ -103,6 +103,7 @@ export function GcpApiEnableCard({
     projectNum
       ? `https://console.developers.google.com/apis/api/${apiId}/overview?project=${encodeURIComponent(projectNum)}`
       : `https://console.developers.google.com/apis/library/${apiId}`;
+  const contentId = useId();
 
   return (
     <div
@@ -113,25 +114,29 @@ export function GcpApiEnableCard({
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
+        <DisclosureButton
+          expanded={expanded}
+          controlsId={contentId}
           onClick={() => setExpanded((v) => !v)}
-          className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1"
+          className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1 rounded"
         >
           {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
           )}
           {mode === 'error' && (
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
           )}
           <span className="truncate">
             {mode === 'error'
               ? `宿主 GCP 项目${projectNum ? `（${projectNum}）` : ''}尚未启用所需 API`
               : `宿主 GCP 项目 API 检查${projectNum ? `（${projectNum}）` : ''}`}
           </span>
-        </button>
+        </DisclosureButton>
         {onDismiss && (
           <button
             type="button"
@@ -144,7 +149,10 @@ export function GcpApiEnableCard({
       </div>
 
       {expanded && (
-        <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5">
+        <div
+          id={contentId}
+          className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5"
+        >
           <div className="text-[11px] text-ink-muted leading-relaxed">
             {mode === 'error'
               ? '请先在客户端宿主项目控制台开启下列 API（无需重新 OAuth 授权，开启后约 1 分钟可重试）：'

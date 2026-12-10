@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Trash2 } from 'lucide-react';
 import type {
   AppConfig,
@@ -7,7 +8,7 @@ import type {
   WorkflowNode,
   WorkflowRunRecord,
 } from '../../types';
-import { btnDangerCls, selectCls } from '../UiPrimitives';
+import { TabPanel, btnDangerCls, selectCls } from '../UiPrimitives';
 import { isTriggerNode } from './canvas/nodeCatalog';
 import { InspectorHeader } from './inspector/InspectorHeader';
 import { NodeConnectionsSection } from './inspector/NodeConnectionsSection';
@@ -65,16 +66,23 @@ export function WorkflowInspector({
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;
 }) {
+  const tabsPrefix = useId();
+
   return (
     <div className="w-full xl:w-80 shrink-0 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col overflow-hidden">
       <InspectorHeader
         rightMode={rightMode}
         runCount={runs.length}
+        idPrefix={tabsPrefix}
         onSetRightMode={onSetRightMode}
         onRefreshRuns={onRefreshRuns}
       />
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+      <TabPanel
+        id={`${tabsPrefix}-panel-${rightMode}`}
+        labelledBy={`${tabsPrefix}-tab-${rightMode}`}
+        className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs focus:outline-none"
+      >
         {rightMode === 'runs' ? (
           <WorkflowRunsPanel
             runs={runs}
@@ -149,7 +157,7 @@ export function WorkflowInspector({
             </div>
           </div>
         )}
-      </div>
+      </TabPanel>
     </div>
   );
 }

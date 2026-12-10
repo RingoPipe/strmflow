@@ -191,10 +191,10 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
 
     // Auto-layout then undo via Ctrl+Z
     await user.click(screen.getByRole('button', { name: '自动排版' }));
-    const n1Node = screen.getByRole('button', { name: /节点：手动触发/ });
+    const n1Node = screen.getByRole('group', { name: /节点：手动触发/ });
     expect(n1Node.style.left).toBe('40px');
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
-    expect(screen.getByRole('button', { name: /节点：手动触发/ }).style.left).toBe('60px');
+    expect(screen.getByRole('group', { name: /节点：手动触发/ }).style.left).toBe('60px');
 
     // Delete node n2, then undo to restore both node and its edge
     await user.click(screen.getByRole('button', { name: '删除节点 推送消息' }));

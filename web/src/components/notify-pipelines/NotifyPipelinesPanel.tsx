@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
 import { integrationsApi } from '../../api/integrations';
@@ -7,7 +7,7 @@ import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getErrorMessage } from '../../utils/error';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
-import { UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';
@@ -21,6 +21,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const { draft, setDraft, isDirty, reset, runSave } = useConfigDraft(config);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
+  const tabsPrefix = useId();
 
   useUnsavedChangesGuard(isDirty, { label: '消息与 Webhook' });
 
@@ -63,6 +64,8 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   return (
     <div className="space-y-4">
       <UnderlineTabs
+        ariaLabel="消息与 Webhook 通道视图"
+        idPrefix={tabsPrefix}
         tabs={[
           { key: 'telegram', label: 'Telegram' },
           { key: 'wechat', label: '企业微信' },
@@ -112,47 +115,53 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         }
       />
 
-      {tab === 'telegram' && (
-        <TelegramChannelTab
-          value={draft.telegram}
-          onChange={(telegram) => setDraft({ ...draft, telegram })}
-        />
-      )}
+      <TabPanel
+        id={`${tabsPrefix}-panel-${tab}`}
+        labelledBy={`${tabsPrefix}-tab-${tab}`}
+        className="focus:outline-none"
+      >
+        {tab === 'telegram' && (
+          <TelegramChannelTab
+            value={draft.telegram}
+            onChange={(telegram) => setDraft({ ...draft, telegram })}
+          />
+        )}
 
-      {tab === 'wechat' && (
-        <WeChatChannelTab
-          value={draft.wechat}
-          onChange={(wechat) => setDraft({ ...draft, wechat })}
-        />
-      )}
+        {tab === 'wechat' && (
+          <WeChatChannelTab
+            value={draft.wechat}
+            onChange={(wechat) => setDraft({ ...draft, wechat })}
+          />
+        )}
 
-      {tab === 'custom' && (
-        <CustomNotifyTab
-          value={draft.custom_notify}
-          onChange={(custom_notify) => setDraft({ ...draft, custom_notify })}
-        />
-      )}
+        {tab === 'custom' && (
+          <CustomNotifyTab
+            value={draft.custom_notify}
+            onChange={(custom_notify) => setDraft({ ...draft, custom_notify })}
+          />
+        )}
 
-      {tab === 'webhook' && (
-        <OutboundWebhooksTab
-          webhooks={draft.outbound_webhooks}
-          onToggleEnabled={async (idx, enabled) => {
-            const next = {
-              ...draft,
-              outbound_webhooks: toggleWebhookEnabledAt(draft.outbound_webhooks, idx, enabled),
-            };
-            await runSave(() => onSaveConfig(next));
-          }}
-          onEdit={(idx, item) => setEditWh({ idx, item })}
-          onDelete={async (idx) => {
-            const next = {
-              ...draft,
-              outbound_webhooks: removeWebhookAt(draft.outbound_webhooks, idx),
-            };
-            await runSave(() => onSaveConfig(next));
-          }}
-        />
-      )}
+        {tab === 'webhook' && (
+          <OutboundWebhooksTab
+            webhooks={draft.outbound_webhooks}
+            onToggleEnabled={async (idx, enabled) => {
+              const next = {
+                ...draft,
+                outbound_webhooks: toggleWebhookEnabledAt(draft.outbound_webhooks, idx, enabled),
+              };
+              await runSave(() => onSaveConfig(next));
+            }}
+            onEdit={(idx, item) => setEditWh({ idx, item })}
+            onDelete={async (idx) => {
+              const next = {
+                ...draft,
+                outbound_webhooks: removeWebhookAt(draft.outbound_webhooks, idx),
+              };
+              await runSave(() => onSaveConfig(next));
+            }}
+          />
+        )}
+      </TabPanel>
 
       <UnsavedChangesBar
         dirty={isDirty}

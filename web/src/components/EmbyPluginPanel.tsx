@@ -1,6 +1,7 @@
+import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import { UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
+import { TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
 import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
 import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -10,10 +11,13 @@ import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
 
 export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPluginPanelProps) {
   const state = useEmbyPluginState({ config, onSaveConfig, notify });
+  const tabsPrefix = useId();
 
   return (
     <div className="space-y-4">
       <UnderlineTabs
+        ariaLabel="Emby 媒体库视图"
+        idPrefix={tabsPrefix}
         tabs={[
           { key: 'servers', label: '服务器列表', count: config.emby_servers.length },
           { key: 'refresh', label: '手动指定路径刷新' },
@@ -39,41 +43,47 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
         }
       />
 
-      {state.tab === 'servers' && (
-        <EmbyServersTable
-          servers={config.emby_servers}
-          onToggleEnabled={state.toggleServerEnabled}
-          onTestServer={state.testServerInline}
-          onEditServer={state.openEditServer}
-          onDeleteServer={state.deleteServer}
-        />
-      )}
+      <TabPanel
+        id={`${tabsPrefix}-panel-${state.tab}`}
+        labelledBy={`${tabsPrefix}-tab-${state.tab}`}
+        className="focus:outline-none"
+      >
+        {state.tab === 'servers' && (
+          <EmbyServersTable
+            servers={config.emby_servers}
+            onToggleEnabled={state.toggleServerEnabled}
+            onTestServer={state.testServerInline}
+            onEditServer={state.openEditServer}
+            onDeleteServer={state.deleteServer}
+          />
+        )}
 
-      {state.tab === 'refresh' && (
-        <EmbyForceRefreshTab
-          servers={config.emby_servers}
-          forceServerId={state.forceServerId}
-          forcePath={state.forcePath}
-          replaceAllMeta={state.replaceAllMeta}
-          replaceAllImages={state.replaceAllImages}
-          forcing={state.forcing}
-          forceLogs={state.forceLogs}
-          onChangeServerId={state.setForceServerId}
-          onChangePath={state.setForcePath}
-          onChangeReplaceAllMeta={state.setReplaceAllMeta}
-          onChangeReplaceAllImages={state.setReplaceAllImages}
-          onForceRefresh={state.runForceRefresh}
-        />
-      )}
+        {state.tab === 'refresh' && (
+          <EmbyForceRefreshTab
+            servers={config.emby_servers}
+            forceServerId={state.forceServerId}
+            forcePath={state.forcePath}
+            replaceAllMeta={state.replaceAllMeta}
+            replaceAllImages={state.replaceAllImages}
+            forcing={state.forcing}
+            forceLogs={state.forceLogs}
+            onChangeServerId={state.setForceServerId}
+            onChangePath={state.setForcePath}
+            onChangeReplaceAllMeta={state.setReplaceAllMeta}
+            onChangeReplaceAllImages={state.setReplaceAllImages}
+            onForceRefresh={state.runForceRefresh}
+          />
+        )}
 
-      {state.tab === 'webhook' && (
-        <EmbyWebhookTab
-          webhookCfg={state.webhookCfg}
-          webhookUrlInfo={state.webhookUrlInfo}
-          onChangeWebhookCfg={state.setWebhookCfg}
-          onResetSecret={state.resetWebhookSecret}
-        />
-      )}
+        {state.tab === 'webhook' && (
+          <EmbyWebhookTab
+            webhookCfg={state.webhookCfg}
+            webhookUrlInfo={state.webhookUrlInfo}
+            onChangeWebhookCfg={state.setWebhookCfg}
+            onResetSecret={state.resetWebhookSecret}
+          />
+        )}
+      </TabPanel>
 
       <UnsavedChangesBar
         dirty={state.isWebhookDirty}

@@ -1,7 +1,14 @@
 import { ExternalLink, Film, FolderMinus, FolderPlus, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types';
 import { formatCompactTime } from '../../utils/format';
-import { Panel, SearchField, TabPanel, Toolbar } from '../UiPrimitives';
+import {
+  Panel,
+  SearchField,
+  TabPanel,
+  ToggleButton,
+  ToggleButtonGroup,
+  Toolbar,
+} from '../UiPrimitives';
 import type { MediaKindFilter } from './logsCenterTypes';
 
 interface MediaActivitiesTabProps {
@@ -34,11 +41,14 @@ export function MediaActivitiesTab({
       <Toolbar
         left={
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5">
+            <ToggleButtonGroup
+              ariaLabel="按媒体动态类型筛选"
+              className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5"
+            >
               {MEDIA_KIND_OPTIONS.map(([k, lbl]) => (
-                <button
+                <ToggleButton
                   key={k}
-                  type="button"
+                  pressed={mediaKindFilter === k}
                   onClick={() => onMediaKindFilterChange(k)}
                   className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                     mediaKindFilter === k
@@ -47,9 +57,9 @@ export function MediaActivitiesTab({
                   }`}
                 >
                   {lbl}
-                </button>
+                </ToggleButton>
               ))}
-            </div>
+            </ToggleButtonGroup>
             <SearchField
               value={mediaSearch}
               onChange={onMediaSearchChange}

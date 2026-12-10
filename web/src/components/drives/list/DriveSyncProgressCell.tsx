@@ -1,6 +1,6 @@
 import { Loader2 } from 'lucide-react';
 import type { ActiveJob } from '../../../types';
-import { tableTdCls } from '../../UiPrimitives';
+import { ProgressBar, tableTdCls } from '../../UiPrimitives';
 import { DriveJobClock } from '../driveHelpers';
 import type { DriveJobProgress, PendingDriveJob } from './driveListTypes';
 
@@ -37,16 +37,16 @@ export function DriveSyncProgressCell({
               className="font-mono text-[10px] text-ink-muted"
             />
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-zinc-800">
-            {progress.percent !== null ? (
-              <div
-                className="h-full rounded-full bg-blue-600 dark:bg-blue-500 transition-all duration-500"
-                style={{ width: `${Math.max(4, progress.percent)}%` }}
-              />
-            ) : (
-              <div className="h-full w-2/5 rounded-full bg-blue-500/90 animate-pulse" />
-            )}
-          </div>
+          <ProgressBar
+            label={`${activeJob.target_name} 同步进度`}
+            value={progress.percent}
+            valueText={
+              progress.percent !== null
+                ? `${progress.percent}% · ${activeJob.phase}`
+                : activeJob.phase
+            }
+            minFillPercent={4}
+          />
           <div
             className="text-[11px] text-blue-700/90 dark:text-blue-300/90 truncate max-w-[240px]"
             title={activeJob.phase}

@@ -3,7 +3,7 @@ import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
 import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
 import { isAbortError } from '../api/client';
 import { fileManagerApi } from '../api/filemanager';
-import { Skeleton, btnSecondaryCls } from './UiPrimitives';
+import { Skeleton, ToggleButton, ToggleButtonGroup, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
 import { getErrorMessage } from '../utils/error';
@@ -108,9 +108,12 @@ export const FileManagerPanel = memo(function FileManagerPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200/95 dark:border-zinc-700/90 p-0.5 surface-card shadow-card">
-            <button
-              type="button"
+          <ToggleButtonGroup
+            ariaLabel="文件浏览布局"
+            className="inline-flex rounded-lg border border-slate-200/95 dark:border-zinc-700/90 p-0.5 surface-card shadow-card"
+          >
+            <ToggleButton
+              pressed={!dualPane}
               onClick={() => {
                 setDualPane(false);
                 setActivePaneId('left');
@@ -123,9 +126,9 @@ export const FileManagerPanel = memo(function FileManagerPanel({
             >
               <PanelTop className="h-3.5 w-3.5" />
               单栏浏览
-            </button>
-            <button
-              type="button"
+            </ToggleButton>
+            <ToggleButton
+              pressed={dualPane}
               onClick={() => setDualPane(true)}
               className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 dualPane
@@ -135,8 +138,8 @@ export const FileManagerPanel = memo(function FileManagerPanel({
             >
               <Columns2 className="h-3.5 w-3.5" />
               双栏分屏
-            </button>
-          </div>
+            </ToggleButton>
+          </ToggleButtonGroup>
 
           <button
             type="button"

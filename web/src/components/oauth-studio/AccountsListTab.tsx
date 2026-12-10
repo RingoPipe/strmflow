@@ -12,6 +12,7 @@ import { drivesApi } from '../../api/drives';
 import { getErrorMessage } from '../../utils/error';
 import {
   Panel,
+  ScrollableTable,
   Toolbar,
   btnGhostCls,
   btnPrimaryCls,
@@ -198,77 +199,86 @@ export function AccountsListTab({
           onClearSelection={listState.clearSaSelection}
         />
 
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse">
-            <thead>
+        <ScrollableTable label="已授权账号列表">
+          <thead>
+            <tr>
+              <th scope="col" className={`${tableThCls} w-9`}>
+                <input
+                  type="checkbox"
+                  aria-label="全选本页 SA 账号"
+                  disabled={listState.pagedSaIds.length === 0}
+                  checked={listState.allPagedSasChecked}
+                  title={
+                    listState.pagedSaIds.length > 0
+                      ? '全选 / 取消本页 SA（用于联动清理流）'
+                      : '本页无 SA 账号'
+                  }
+                  onChange={(e) => listState.toggleAllPagedSas(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-30"
+                />
+              </th>
+              <th scope="col" className={tableThCls}>
+                备注名称
+              </th>
+              <th scope="col" className={tableThCls}>
+                账号邮箱
+              </th>
+              <th scope="col" className={tableThCls}>
+                权限 / QPS
+              </th>
+              <th scope="col" className={tableThCls}>
+                调度状态
+              </th>
+              <th scope="col" className={`${tableThCls} text-right`}>
+                操作
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {listState.filteredAccounts.length === 0 ? (
               <tr>
-                <th className={`${tableThCls} w-9`}>
-                  <input
-                    type="checkbox"
-                    disabled={listState.pagedSaIds.length === 0}
-                    checked={listState.allPagedSasChecked}
-                    title={
-                      listState.pagedSaIds.length > 0
-                        ? '全选 / 取消本页 SA（用于联动清理流）'
-                        : '本页无 SA 账号'
-                    }
-                    onChange={(e) => listState.toggleAllPagedSas(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-30"
-                  />
-                </th>
-                <th className={tableThCls}>备注名称</th>
-                <th className={tableThCls}>账号邮箱</th>
-                <th className={tableThCls}>权限 / QPS</th>
-                <th className={tableThCls}>调度状态</th>
-                <th className={`${tableThCls} text-right`}>操作</th>
+                <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
+                  {accounts.length === 0 ? (
+                    '暂无授权账号，点击右上角「添加 OAuth 账号」或切到「批量导入 SA」导入凭证'
+                  ) : (
+                    <div className="flex flex-col items-center gap-2">
+                      <span>没有符合当前筛选条件的账号</span>
+                      <button
+                        type="button"
+                        onClick={listState.resetFilters}
+                        className={btnGhostCls}
+                      >
+                        重置筛选条件
+                      </button>
+                    </div>
+                  )}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {listState.filteredAccounts.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
-                    {accounts.length === 0 ? (
-                      '暂无授权账号，点击右上角「添加 OAuth 账号」或切到「批量导入 SA」导入凭证'
-                    ) : (
-                      <div className="flex flex-col items-center gap-2">
-                        <span>没有符合当前筛选条件的账号</span>
-                        <button
-                          type="button"
-                          onClick={listState.resetFilters}
-                          className={btnGhostCls}
-                        >
-                          重置筛选条件
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ) : (
-                listState.pagedAccounts.map((acc) => {
-                  const isSa = isServiceAccount(acc);
-                  return (
-                    <AccountTableRow
-                      key={acc.id}
-                      account={acc}
-                      health={healthMap.get(acc.id)}
-                      personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
-                      saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
-                      isScanning={busyAccountId === acc.id}
-                      onToggleSa={listState.toggleSaSelection}
-                      onResetHealth={handleResetHealth}
-                      onScanDrives={handleScanDrives}
-                      onRemovePersonalDrive={handleRemovePersonalDrive}
-                      onAddPersonalDrive={handleAddPersonalDrive}
-                      onEdit={onEditAccount}
-                      onDirectCleanup={(target) => onOpenDirectCleanup([target])}
-                      onDelete={handleDeleteAccount}
-                    />
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+            ) : (
+              listState.pagedAccounts.map((acc) => {
+                const isSa = isServiceAccount(acc);
+                return (
+                  <AccountTableRow
+                    key={acc.id}
+                    account={acc}
+                    health={healthMap.get(acc.id)}
+                    personalDrive={isSa ? undefined : findPersonalDrive(drives, acc.id)}
+                    saChecked={isSa && listState.selectedSaIds.includes(acc.id)}
+                    isScanning={busyAccountId === acc.id}
+                    onToggleSa={listState.toggleSaSelection}
+                    onResetHealth={handleResetHealth}
+                    onScanDrives={handleScanDrives}
+                    onRemovePersonalDrive={handleRemovePersonalDrive}
+                    onAddPersonalDrive={handleAddPersonalDrive}
+                    onEdit={onEditAccount}
+                    onDirectCleanup={(target) => onOpenDirectCleanup([target])}
+                    onDelete={handleDeleteAccount}
+                  />
+                );
+              })
+            )}
+          </tbody>
+        </ScrollableTable>
 
         <AccountListPagination
           totalAccountsCount={accounts.length}
