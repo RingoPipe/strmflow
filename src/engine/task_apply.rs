@@ -372,37 +372,58 @@ impl SyncCoordinator {
                             let cloud_fp =
                                 format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
                             if ch.is_dir {
-                                match Self::join_rel(&m_strm_root, &o_rel) {
-                                    Ok(old_folder) => {
-                                        let folder_check = old_folder.clone();
-                                        let est_opt = tokio::task::spawn_blocking(move || {
-                                            if folder_check.exists() {
-                                                Some(count_surviving_main_strms(&folder_check))
-                                            } else {
-                                                None
+                                // Surviving-sibling protection on directory rename/move: do NOT delete the old local
+                                // folder if another live cloud sibling still occupies `(old_parent_id, old_name)`!
+                                let has_old_sibling = !ch.old_parent_id.is_empty()
+                                    && !ch.old_name.is_empty()
+                                    && apply_snapshot
+                                        .surviving_siblings
+                                        .get(&(
+                                            ch.old_parent_id.clone(),
+                                            ch.old_name.clone(),
+                                            ch.file_id.clone(),
+                                        ))
+                                        .copied()
+                                        .unwrap_or(false);
+                                if has_old_sibling {
+                                    stats.duplicate_siblings_spared += 1;
+                                    stats.sample_actions.push(format!(
+                                        "[同名保护] 改名/移走保留旧目录 '{}'",
+                                        o_rel
+                                    ));
+                                } else {
+                                    match Self::join_rel(&m_strm_root, &o_rel) {
+                                        Ok(old_folder) => {
+                                            let folder_check = old_folder.clone();
+                                            let est_opt = tokio::task::spawn_blocking(move || {
+                                                if folder_check.exists() {
+                                                    Some(count_surviving_main_strms(&folder_check))
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .await
+                                            .map_err(|e| {
+                                                anyhow!("统计迁移旧目录 STRM 数量任务异常: {}", e)
+                                            })?;
+                                            if let Some(est) = est_opt {
+                                                pending_folder_deletes.push((
+                                                    old_folder,
+                                                    o_rel,
+                                                    est,
+                                                    m_strm_root.clone(),
+                                                    cloud_fp,
+                                                ));
                                             }
-                                        })
-                                        .await
-                                        .map_err(|e| {
-                                            anyhow!("统计迁移旧目录 STRM 数量任务异常: {}", e)
-                                        })?;
-                                        if let Some(est) = est_opt {
-                                            pending_folder_deletes.push((
-                                                old_folder,
-                                                o_rel,
-                                                est,
-                                                m_strm_root.clone(),
-                                                cloud_fp,
-                                            ));
                                         }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            rel = %o_rel,
-                                            error = %e,
-                                            "Skipping unsafe old folder delete path on move/rename"
-                                        );
-                                        stats.errors.push(format!("{}: {}", o_rel, e));
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                rel = %o_rel,
+                                                error = %e,
+                                                "Skipping unsafe old folder delete path on move/rename"
+                                            );
+                                            stats.errors.push(format!("{}: {}", o_rel, e));
+                                        }
                                     }
                                 }
                                 if !n_rel.is_empty() {
