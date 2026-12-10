@@ -60,7 +60,8 @@ export function EmbyForceRefreshTab({
         <FormRow
           label="目录或文件路径"
           required
-          tip="支持填写本地 STRM 路径（自动套用路径映射）或 Emby 容器内路径"
+          tip="支持本地 STRM 或 Emby 容器路径"
+          extra="填写本地 STRM 路径时自动套用路径映射。"
         >
           <FieldInput
             value={forcePath}

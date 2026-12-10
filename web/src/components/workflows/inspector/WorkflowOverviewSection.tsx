@@ -11,7 +11,7 @@ import {
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
-export interface WorkflowOverviewSectionProps {
+interface WorkflowOverviewSectionProps {
   description: string;
   webhookUrl: string;
   visibleWebhookToken: string;

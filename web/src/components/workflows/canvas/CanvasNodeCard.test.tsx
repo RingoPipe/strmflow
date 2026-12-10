@@ -67,7 +67,7 @@ describe('CanvasNodeCard', () => {
     expect(card.style.width).toBe(`${NODE_W}px`);
     expect(card.style.height).toBe(`${NODE_H}px`);
     expect(screen.getByText('电影库同步 · 树同步')).toBeInTheDocument();
-    expect(screen.getByText('✓ 320ms')).toBeInTheDocument();
+    expect(screen.getByText('320ms')).toBeInTheDocument();
 
     // Input port, output port, and delete button meet 24px (h-6 w-6 min-h-6 min-w-6) target size
     const inputPort = screen.getByRole('button', { name: '连接到 同步电影 输入端口' });
@@ -124,7 +124,7 @@ describe('CanvasNodeCard', () => {
     const { rerender } = render(<CanvasNodeCard {...triggerProps} />);
 
     expect(screen.queryByRole('button', { name: /输入端口/ })).not.toBeInTheDocument();
-    expect(screen.getByText('✗ 失败')).toBeInTheDocument();
+    expect(screen.getByText('失败')).toBeInTheDocument();
 
     const condNode: WorkflowNode = {
       id: 'n-cond',

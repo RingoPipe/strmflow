@@ -1,7 +1,7 @@
 import { AlertTriangle, Save } from 'lucide-react';
 import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
-export interface UnsavedChangesBarProps {
+interface UnsavedChangesBarProps {
   dirty: boolean;
   saving?: boolean;
   onDiscard: () => void;

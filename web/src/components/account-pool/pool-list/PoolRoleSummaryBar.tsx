@@ -2,7 +2,7 @@ import { AlertTriangle, Check } from 'lucide-react';
 import type { DriveRecord } from '../../../types';
 import type { RoleBreakdown } from './poolListHelpers';
 
-export interface PoolRoleSummaryBarProps {
+interface PoolRoleSummaryBarProps {
   selectableDrives: DriveRecord[];
   activeRoleDriveId: string;
   activeRoleDrive: DriveRecord | undefined;

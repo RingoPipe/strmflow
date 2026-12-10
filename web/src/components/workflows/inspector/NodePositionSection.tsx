@@ -4,7 +4,7 @@ import { FieldInput, FormField, IconButton, btnGhostCls, inputCls } from '../../
 import { getNodeMeta } from '../canvas/nodeCatalog';
 import { nudgeCoordinate, parseNodeCoordinate } from './inspectorHelpers';
 
-export interface NodePositionSectionProps {
+interface NodePositionSectionProps {
   selectedNode: WorkflowNode;
   onUpdateSelectedNode: (patch: Partial<WorkflowNode>, commitHistory?: boolean) => void;
 }
@@ -35,7 +35,6 @@ export function NodePositionSection({
         />
       </FormField>
 
-      {/* Node Position (X/Y inputs + directional nudge controls) */}
       <div>
         <div className="block text-[11px] font-medium text-ink-muted mb-1">节点位置</div>
         <div className="flex items-center gap-1.5">

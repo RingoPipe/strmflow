@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import type { CloudLinkType, StrmMode } from '../../../types';
 import { FieldInput, FieldSelect, FormField, inputCls, selectCls } from '../../UiPrimitives';
 import type { SyncCloudFormFields, SyncCloudState } from './useSyncCloudModal';
@@ -143,11 +143,23 @@ export function SyncCloudAdvancedSection({
               {state.result.dry_run ? '预演结果（未写入磁盘）' : '同步执行完成'} · 目标：
               {state.result.output_dir}
             </span>
-            <span className="font-mono">
-              STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据 ↓
-              {state.result.meta_downloaded}/↑
-              {state.result.meta_uploaded} · 跳过 {state.result.skipped}
-              {state.result.failed > 0 ? ` · 失败 ${state.result.failed}` : ''}
+            <span className="inline-flex items-center gap-1 font-mono">
+              <span>
+                STRM +{state.result.strm_created}/~{state.result.strm_updated} · 元数据
+              </span>
+              <span className="inline-flex items-center gap-0.5">
+                <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {state.result.meta_downloaded}
+              </span>
+              <span>/</span>
+              <span className="inline-flex items-center gap-0.5">
+                <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {state.result.meta_uploaded}
+              </span>
+              <span>
+                · 跳过 {state.result.skipped}
+                {state.result.failed > 0 ? ` · 失败 ${state.result.failed}` : ''}
+              </span>
             </span>
           </div>
           {(state.result.messages.length > 0 || state.result.errors.length > 0) && (

@@ -1,4 +1,4 @@
-import { Plus, Sparkles } from 'lucide-react';
+import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
 import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 import { buildStarterTemplate } from './starterTemplates';
@@ -27,7 +27,7 @@ export function WorkflowEmptyState({
           onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
           className={btnPrimaryCls}
         >
-          <Sparkles className="h-3.5 w-3.5" /> 创建「每晚拉树 + 树同步」模板
+          <LayoutTemplate className="h-3.5 w-3.5" /> 创建「每晚拉树 + 树同步」模板
         </button>
         <button type="button" onClick={() => onCreateWorkflow()} className={btnSecondaryCls}>
           <Plus className="h-3.5 w-3.5" /> 新建空白画布

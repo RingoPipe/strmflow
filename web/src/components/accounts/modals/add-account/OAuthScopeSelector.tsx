@@ -18,7 +18,8 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
   return (
     <FormRow
       label="授权范围"
-      tip="按需组合权限：拉树选只读，加人/去重选读写，建号开 GCP 权限"
+      tip="按需勾选 Drive 读写与 GCP 权限"
+      extra="拉树选只读，加人或去重选读写，建号开启 GCP 权限。"
       group
     >
       <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2.5">

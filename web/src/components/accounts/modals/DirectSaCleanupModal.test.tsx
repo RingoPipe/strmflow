@@ -119,13 +119,13 @@ describe('DirectSaCleanupModal', () => {
       screen.getByRole('heading', { name: 'SA 单/多选联动清理流（已选 2 个 SA · 无需建号池）' })
     ).toBeInTheDocument();
     expect(screen.getByText(/将同步从号池「主力池」自动移出/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /第二步：确认执行清理/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /确认执行清理/ })).not.toBeInTheDocument();
 
     // Step 1: Dry-Run preview
-    await user.click(screen.getByRole('button', { name: /第一步：演练预览/ }));
+    await user.click(screen.getByRole('button', { name: /演练预览/ }));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /第二步：确认执行清理/ })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /确认执行清理/ })).toBeInTheDocument();
     });
 
     const previewCall = calls.find((c) => c.url === '/api/sa-provision/cleanup');
@@ -138,13 +138,13 @@ describe('DirectSaCleanupModal', () => {
     });
 
     // Step 2: Cancel confirmation -> no execute call
-    await user.click(screen.getByRole('button', { name: /第二步：确认执行清理/ }));
+    await user.click(screen.getByRole('button', { name: /确认执行清理/ }));
     expect(screen.getByText(/确认对所选 2 个 SA 执行联动清理/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(calls.filter((c) => c.url === '/api/sa-provision/cleanup')).toHaveLength(1);
 
     // Step 2: Confirm execute -> executes cleanup
-    await user.click(screen.getByRole('button', { name: /第二步：确认执行清理/ }));
+    await user.click(screen.getByRole('button', { name: /确认执行清理/ }));
     await user.click(screen.getByRole('button', { name: '确认清理' }));
 
     await waitFor(() => {
@@ -172,7 +172,7 @@ describe('DirectSaCleanupModal', () => {
     });
     const { notify, onClose } = renderModal();
 
-    await user.click(screen.getByRole('button', { name: /第一步：演练预览/ }));
+    await user.click(screen.getByRole('button', { name: /演练预览/ }));
 
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith(
@@ -180,7 +180,7 @@ describe('DirectSaCleanupModal', () => {
         expect.stringContaining('drive admin token expired')
       );
     });
-    expect(screen.queryByRole('button', { name: /第二步：确认执行清理/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /确认执行清理/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '关闭' }));
     await user.keyboard('{Escape}');
@@ -199,12 +199,12 @@ describe('DirectSaCleanupModal', () => {
     });
     const { onClose } = renderModal();
 
-    await user.click(screen.getByRole('button', { name: /第一步：演练预览/ }));
+    await user.click(screen.getByRole('button', { name: /演练预览/ }));
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: '关闭' })).toBeDisabled();
     });
-    expect(screen.getByRole('button', { name: /第一步：演练预览/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /演练预览/ })).toBeDisabled();
 
     await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
     await user.keyboard('{Escape}');

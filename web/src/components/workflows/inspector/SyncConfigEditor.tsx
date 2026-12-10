@@ -11,7 +11,7 @@ import { resolveDedupeFlag, resolveTaskSyncMode } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
-export interface SyncConfigEditorProps {
+interface SyncConfigEditorProps {
   selectedNode: WorkflowNode;
   drives: DriveRecord[];
   tasks: SyncTask[];

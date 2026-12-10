@@ -178,7 +178,8 @@ export function OutboundWebhookModal({
       )}
       <FormRow
         label="自定义请求头"
-        tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值"
+        tip="敏感请求头不回显，留空保留原值"
+        extra="如 Authorization、Token、Key 等不会回显，留空保存将保留原值。"
         group
       >
         <HeadersEditor

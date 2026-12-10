@@ -1,7 +1,7 @@
 import type { WorkflowEdge, WorkflowNode } from '../../../types';
 import { isTriggerNode } from '../canvas/nodeCatalog';
 
-export interface CronPreset {
+interface CronPreset {
   label: string;
   val: string;
 }

@@ -83,10 +83,8 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
 
   return (
     <div className="space-y-5">
-      {/* 顶部 4 项精炼执行汇总 */}
       <ExecutionSummaryCards summaryStats={summaryStats} />
 
-      {/* 标签页切换：执行批次 vs 媒体变更明细 */}
       <UnderlineTabs
         ariaLabel="执行记录视图"
         idPrefix={recordsTabPrefix}

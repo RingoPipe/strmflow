@@ -10,7 +10,7 @@ import {
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
-export interface ControlConfigEditorProps {
+interface ControlConfigEditorProps {
   selectedNode: WorkflowNode;
   onUpdateConfig: (patch: Record<string, unknown>) => void;
 }

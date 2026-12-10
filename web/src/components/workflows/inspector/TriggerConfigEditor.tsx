@@ -13,7 +13,7 @@ import { CRON_PRESETS } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
-export interface TriggerConfigEditorProps {
+interface TriggerConfigEditorProps {
   selectedNode: WorkflowNode;
   drives: DriveRecord[];
   tasks: SyncTask[];

@@ -1,7 +1,7 @@
 import { FolderPlus, GitCompare, RefreshCw, Wrench } from 'lucide-react';
 import { btnGhostCls } from '../../UiPrimitives';
 
-export interface ToolbarActionsProps {
+interface ToolbarActionsProps {
   readOnly: boolean;
   isGdrive: boolean;
   hasListing: boolean;

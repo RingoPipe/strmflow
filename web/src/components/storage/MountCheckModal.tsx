@@ -2,7 +2,7 @@ import type { CloudStatusRule } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FormRow, Modal, btnPrimaryCls, inputCls } from '../UiPrimitives';
 
-export interface MountCheckModalProps {
+interface MountCheckModalProps {
   editing: ConfigArrayModalState<CloudStatusRule>;
   onChange: (next: ConfigArrayModalState<CloudStatusRule>) => void;
   onClose: () => void;
@@ -36,7 +36,8 @@ export function MountCheckModal({ editing, onChange, onClose, onSave }: MountChe
       </FormRow>
       <FormRow
         label="本地标志文件"
-        tip="挂载盘内固定存在的文件路径；若读取不到则判定为掉盘并中止同步"
+        tip="读取失败时判定掉盘并中止同步"
+        extra="填写挂载盘内固定存在的文件路径。"
       >
         <FieldInput
           value={item.sign_file}

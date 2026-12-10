@@ -81,6 +81,14 @@ Local hook setup works alongside the existing cross-platform build scripts witho
 
 Make sure Git preserves LF line endings for shell scripts and hooks (enforced automatically by `.gitattributes`).
 
+### Ignoring Formatting Sweeps in `git blame`
+
+When formatting-only commits are recorded in `.git-blame-ignore-revs`, configure Git locally once so `git blame` skips bulk formatting noise and attributes lines to the original behavioral commits:
+
+```sh
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 ## Pull Request & Branch Protection Setup
 
 Every pull request targeting `main` automatically runs `.github/workflows/conventional-commits.yml`, which uses the same `scripts/check-conventional-commit.sh` validator to check:
@@ -96,4 +104,8 @@ In **Settings → Branches → Branch protection rules** (or **Rulesets**) for `
 2. Add the required checks:
    - `Validate PR Title`
    - `Validate PR Commits`
+   - `frontend`
+   - `docs-drift`
+   - `rust-fmt`
+   - `rust-check`
 3. If the repository uses **Squash and merge**, keeping `Validate PR Title` required guarantees the resulting squash commit header on `main` strictly follows Conventional Commits 1.0.0.

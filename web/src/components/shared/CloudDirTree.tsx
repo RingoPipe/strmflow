@@ -68,7 +68,7 @@ interface CloudDirTreeTableProps<
   scrollContainerClassName?: string;
 }
 
-export type CloudDirTreeProps<TNode extends CloudDirTreeNode> =
+type CloudDirTreeProps<TNode extends CloudDirTreeNode> =
   CloudDirTreeListProps<TNode> | CloudDirTreeTableProps<TNode>;
 
 export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTreeProps<TNode>) {

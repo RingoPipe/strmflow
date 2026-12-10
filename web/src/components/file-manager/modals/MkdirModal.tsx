@@ -9,7 +9,7 @@ import {
   inputCls,
 } from '../../UiPrimitives';
 
-export interface MkdirModalProps {
+interface MkdirModalProps {
   name: string;
   busy: boolean;
   onNameChange: (value: string) => void;

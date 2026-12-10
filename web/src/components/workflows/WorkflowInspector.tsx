@@ -106,7 +106,6 @@ export function WorkflowInspector({
               onDeleteEdge={onDeleteEdge}
             />
 
-            {/* Kind-specific config editors */}
             <NodeKindConfigEditor
               selectedNode={selectedNode}
               config={config}

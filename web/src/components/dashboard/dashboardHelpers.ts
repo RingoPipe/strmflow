@@ -5,7 +5,7 @@ export function formatDashboardBytes(bytes: number): string {
   return formatBytesBase(bytes, { emptyLabel: '', style: 'dashboard' });
 }
 
-export interface DashboardMediaMetrics {
+interface DashboardMediaMetrics {
   totalSeries: number;
   totalEpisodes: number;
   totalMovies: number;

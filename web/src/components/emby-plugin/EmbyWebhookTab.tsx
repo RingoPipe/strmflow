@@ -27,7 +27,8 @@ export function EmbyWebhookTab({
       <div className="max-w-2xl space-y-1">
         <FormRow
           label="回调接收 URL"
-          tip="在 Emby 后台 Webhooks 中添加此地址，请求格式选择 application/json；已保存的密钥不会回显，点击重置密钥并保存即可生成新地址"
+          tip="在 Emby 添加为 JSON 回调"
+          extra="请求格式选 application/json；已保存密钥不回显，可点重置密钥生成新地址。"
         >
           <div className="flex gap-1.5">
             <FieldInput
@@ -41,7 +42,7 @@ export function EmbyWebhookTab({
             </button>
           </div>
         </FormRow>
-        <FormRow label="新入库转发通知" tip="收到 library.new 事件后转发至已启用的消息渠道">
+        <FormRow label="新入库转发通知" tip="新入库事件转发至已启用消息渠道">
           <div className="pt-1">
             <Switch
               checked={webhookCfg.push_library_new_to_notify}
@@ -51,7 +52,8 @@ export function EmbyWebhookTab({
         </FormRow>
         <FormRow
           label="Emby 同步删除"
-          tip="收到 library.deleted 事件后自动反向清理本地对应的 .strm 文件（不删除网盘源文件）"
+          tip="收到删除事件时清理本地 .strm"
+          extra="收到 library.deleted 时仅清理本地 .strm 文件，不删除网盘源文件。"
         >
           <div className="pt-1">
             <Switch

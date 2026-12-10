@@ -53,7 +53,8 @@ export function OAuthTabPanel({
       {oauthAccounts.length > 0 && (
         <FormRow
           label="复用已有应用凭证"
-          tip="共用同一 OAuth 客户端时可选已有账号，下方密钥可留空自动复用"
+          tip="共用 OAuth 客户端时可复用已有密钥"
+          extra="选择已有账号后，下方 Client ID 与 Secret 留空即自动复用。"
         >
           <FieldSelect
             value={draft.reuse_account_id || ''}
@@ -93,7 +94,8 @@ export function OAuthTabPanel({
       <FormRow
         label="Redirect URI"
         required
-        tip="Web 客户端点当前域名；rclone 桌面端选 127.0.0.1 并手动换取"
+        tip="Web 选当前域名，桌面端选本地回调"
+        extra="Web 客户端点当前域名；rclone 桌面端选 127.0.0.1 后手动换取 Token。"
       >
         <div className="flex flex-wrap gap-1.5">
           <FieldInput
@@ -115,7 +117,7 @@ export function OAuthTabPanel({
           </button>
           <button
             type="button"
-            title="适合复用 rclone / 桌面应用类型 OAuth Client ID（Google 原生放行 127.0.0.1 任意端口，无需在控制台改 URI）"
+            title="复用 rclone 或桌面端客户端"
             onClick={() =>
               onDraftChange({
                 ...draft,
@@ -137,15 +139,12 @@ export function OAuthTabPanel({
           highlightOrgGroup={draft.scope_mode === 'org_group_admin'}
         />
       )}
-      <FormRow label="步骤 1" group>
+      <FormRow label="Google 授权" group>
         <button type="button" disabled={isBusy} onClick={onOpenOAuth} className={btnPrimaryCls}>
           <ExternalLink className="h-3.5 w-3.5" /> 打开 Google 授权页
         </button>
       </FormRow>
-      <FormRow
-        label="步骤 2 (远程换取)"
-        tip="远程部署无法回调 127.0.0.1 时，粘贴授权后完整 URL 换取"
-      >
+      <FormRow label="远程换取 Token" tip="远程部署时粘贴完整回调 URL 换取">
         <div className="flex gap-1.5">
           <FieldInput
             value={callbackUrlInput}

@@ -1,7 +1,7 @@
 import { Layers, Plus } from 'lucide-react';
 import { Panel, btnPrimaryCls } from '../../UiPrimitives';
 
-export interface PoolListEmptyStateProps {
+interface PoolListEmptyStateProps {
   onCreatePool: () => void;
 }
 

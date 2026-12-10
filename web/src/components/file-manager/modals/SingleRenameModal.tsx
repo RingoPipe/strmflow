@@ -9,7 +9,7 @@ import {
   inputCls,
 } from '../../UiPrimitives';
 
-export interface SingleRenameModalProps {
+interface SingleRenameModalProps {
   originalName: string;
   draft: string;
   busy: boolean;

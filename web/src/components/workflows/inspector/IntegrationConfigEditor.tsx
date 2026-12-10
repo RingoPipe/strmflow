@@ -12,7 +12,7 @@ import {
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
-export interface IntegrationConfigEditorProps {
+interface IntegrationConfigEditorProps {
   selectedNode: WorkflowNode;
   config: AppConfig;
   onUpdateConfig: (patch: Record<string, unknown>) => void;

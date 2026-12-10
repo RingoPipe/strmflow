@@ -250,12 +250,10 @@ export function WorkflowCanvas({
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
     >
-      {/* Screen reader live status announcements */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {liveMessage}
       </div>
 
-      {/* Top-right floating canvas controls */}
       <CanvasControls
         zoom={zoom}
         onZoomBy={zoomBy}
@@ -264,7 +262,6 @@ export function WorkflowCanvas({
         onPanBy={panBy}
       />
 
-      {/* Active click-to-connect status banner */}
       {pendingConnection && pendingSourceNode && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
@@ -293,12 +290,10 @@ export function WorkflowCanvas({
         </div>
       )}
 
-      {/* Bottom-left quick usage hint */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
         方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 
-      {/* Transformed infinite layer */}
       <div
         data-canvas-bg="1"
         data-testid="workflow-canvas-transform"

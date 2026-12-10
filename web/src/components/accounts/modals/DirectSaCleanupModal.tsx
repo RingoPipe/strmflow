@@ -42,8 +42,8 @@ export function DirectSaCleanupModal({
           onClose={() => !busy && onClose()}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-              <span className="text-[11px] text-ink-muted">
-                安全保护：本模式仅针对所选 SA 执行清理，绝不删除整个号池或将整个群组踢出共享盘
+              <span className="text-xs text-ink-muted">
+                仅清理所选 SA，不删号池或将群组移出共享盘。
               </span>
               <div className="inline-flex items-center gap-2">
                 <button
@@ -61,7 +61,7 @@ export function DirectSaCleanupModal({
                   className={btnPrimaryCls}
                 >
                   {busy === 'preview' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  第一步：演练预览 (Dry-Run)
+                  演练预览 (Dry-Run)
                 </button>
                 {report && report.dry_run && (
                   <button
@@ -75,7 +75,7 @@ export function DirectSaCleanupModal({
                     ) : (
                       <Trash2 className="h-3.5 w-3.5" />
                     )}
-                    第二步：确认执行清理
+                    确认执行清理
                   </button>
                 )}
               </div>

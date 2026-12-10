@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ActiveJob } from '../../types';
 
-export interface UseActiveJobPollingOptions {
+interface UseActiveJobPollingOptions {
   enabled: boolean;
   activeJobs: ActiveJob[];
   matchJob: (jobs: ActiveJob[]) => ActiveJob | null | undefined;

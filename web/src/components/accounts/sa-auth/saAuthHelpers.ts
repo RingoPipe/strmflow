@@ -7,18 +7,18 @@ import type {
   SaDriveRoleOption,
 } from './types';
 
-export interface PoolModalAuthModeOption {
+interface PoolModalAuthModeOption {
   key: Exclude<SaProvisionAuthMode, 'generate_only'>;
   label: string;
 }
 
-export interface WizardAuthModeOption {
+interface WizardAuthModeOption {
   key: SaProvisionAuthMode;
   title: string;
   hint: string;
 }
 
-export interface DriveRoleOptionItem {
+interface DriveRoleOptionItem {
   key: SaDriveRoleOption;
   label: string;
 }
@@ -118,7 +118,7 @@ export function buildDriveCheckMap(
   return map;
 }
 
-export type DriveCheckBadgeTone = 'error' | 'warning' | 'ok';
+type DriveCheckBadgeTone = 'error' | 'warning' | 'ok';
 
 export function getDriveCheckBadgeTone(check: DriveAdminCheckItem): DriveCheckBadgeTone {
   if (check.error || !check.can_manage_members) return 'error';
@@ -136,7 +136,7 @@ export function validateDriveCheckAccount(accountId: string): string | null {
   return null;
 }
 
-export interface DriveCheckRequestPayload {
+interface DriveCheckRequestPayload {
   drive_admin_account_id: string;
   drive_ids: string[] | undefined;
   pool_id: string | undefined;

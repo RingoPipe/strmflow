@@ -129,11 +129,7 @@ export function EmbyServerModal({
           />
         </div>
       </FormRow>
-      <FormRow
-        label="路径映射"
-        tip="将本软件生成的本地 STRM 路径前缀替换为 Emby 容器内的挂载路径前缀"
-        group
-      >
+      <FormRow label="路径映射" tip="将本地 STRM 前缀映射为 Emby 路径" group>
         <div className="space-y-2">
           <PathRulesEditor
             rules={item.path_mappings}
