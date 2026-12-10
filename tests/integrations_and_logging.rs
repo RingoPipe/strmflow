@@ -1395,7 +1395,7 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
     let (base, handle) = spawn_axum_server(app).await;
     let dispatcher = IntegrationDispatcher::new().unwrap();
 
-    // 1) format_tree_summary smoke test
+    // 1) format_tree_summary smoke & plain-text regression test
     let stats = SyncExecutionStats {
         task_name: "AnimeSync".to_string(),
         mode: "incremental".to_string(),
@@ -1407,19 +1407,56 @@ async fn test_alert_channels_wechat_token_cache_retry_custom_notify_and_broadcas
     let summary = IntegrationDispatcher::format_tree_summary(
         "同步完成",
         &stats,
-        &[make_event(
-            "create",
-            "strm",
-            false,
-            "/Anime/Frieren/E01.mkv",
-            "/strm/Frieren/E01.strm",
-            100,
-        )],
+        &[
+            make_event(
+                "create",
+                "strm",
+                false,
+                "/Anime/Frieren/E01.mkv",
+                "/strm/Frieren/E01.strm",
+                100,
+            ),
+            make_event(
+                "delete",
+                "strm",
+                false,
+                "/Anime/Frieren/E02.mkv",
+                "/strm/Frieren/E02.strm",
+                100,
+            ),
+            make_event(
+                "wash_upgrade",
+                "strm",
+                false,
+                "/Anime/Frieren/E03.mkv",
+                "/strm/Frieren/E03.strm",
+                100,
+            ),
+            make_event(
+                "rename",
+                "strm",
+                false,
+                "/Anime/Frieren/E04.mkv",
+                "/strm/Frieren/E04.strm",
+                100,
+            ),
+        ],
     );
-    assert!(summary.contains("同步完成"));
+    assert!(summary.starts_with("同步完成\n"));
     assert!(summary.contains("AnimeSync"));
-    assert!(summary.contains("Frieren"));
-    assert!(summary.contains("E01.strm"));
+    assert!(summary.contains("\nFrieren\n"));
+    assert!(summary.contains("  [新增] E01.strm"));
+    assert!(summary.contains("  [删除] E02.strm"));
+    assert!(summary.contains("  [洗版] E03.strm"));
+    assert!(summary.contains("  [变更] E04.strm"));
+    for forbidden in ["🎬", "➕", "🗑️", "♻️", "🔄", "📂"] {
+        assert!(
+            !summary.contains(forbidden),
+            "format_tree_summary must not contain emoji {:?}, got:\n{}",
+            forbidden,
+            summary
+        );
+    }
 
     // 2) WeChat app mode: token cached on first call, invalidated & refreshed on 42001 retry
     let wc_app = WeChatChannelConfig {
