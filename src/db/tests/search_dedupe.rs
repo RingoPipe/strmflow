@@ -979,8 +979,8 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
             .collect()
     };
 
-    // 1. Single ordered covering-index scan must use idx_nodes_drive_active_parent_name_dir
-    //    with no full table scan and no temporary B-tree.
+    // Single ordered covering-index scan must use idx_nodes_drive_active_parent_name_dir
+    // with no full table scan and no temporary B-tree.
     let single_scan_plan = explain(
         "SELECT parent_id, name, is_dir, id
          FROM gd_nodes INDEXED BY idx_nodes_drive_active_parent_name_dir
@@ -1020,7 +1020,7 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
         zb_plan_joined
     );
 
-    // 3. Batched duplicate member fetch must use primary-key index lookups without table scans
+    // Batched duplicate member fetch must use primary-key index lookups without table scans
     let mut member_stmt = conn
         .prepare(
             "EXPLAIN QUERY PLAN
