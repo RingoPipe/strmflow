@@ -31,10 +31,6 @@ Invoke-Checked { pnpm test }
 
 Write-Host "==> [2/3] Running Rust Unit Tests & Compiling Release Binary..." -ForegroundColor Cyan
 Set-Location $root
-$env:SQLITE3_LIB_DIR = "$root\vendor\sqlite3_win64"
-$env:SQLITE3_INCLUDE_DIR = "$root\vendor\sqlite3_win64"
-$env:SQLITE3_STATIC = "1"
-$env:SQLITE3_NO_PKG_CONFIG = "1"
 
 $vcvars = $null
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
