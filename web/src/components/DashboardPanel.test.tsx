@@ -1,5 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { subscribeUnauthorized } from '../api/client';
 import { DashboardPanel } from './DashboardPanel';
 import { fetchMock } from '../test/setup';
 import {
@@ -56,7 +57,6 @@ describe('DashboardPanel visibility-aware media polling', () => {
         tasks={[makeTask()]}
         onNavigate={vi.fn()}
         onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        onUnauthorized={vi.fn()}
         notify={vi.fn()}
       />
     );
@@ -92,7 +92,6 @@ describe('DashboardPanel visibility-aware media polling', () => {
         tasks={[makeTask()]}
         onNavigate={vi.fn()}
         onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        onUnauthorized={vi.fn()}
         notify={vi.fn()}
       />
     );
@@ -125,29 +124,33 @@ describe('DashboardPanel visibility-aware media polling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('routes HTTP 401 UNAUTHORIZED from getDashboardMedia to onUnauthorized', async () => {
+  it('triggers centralized unauthorized listener on HTTP 401 from getDashboardMedia', async () => {
     const onUnauthorized = vi.fn();
+    const unsubscribe = subscribeUnauthorized(onUnauthorized);
     fetchMock.mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
 
-    render(
-      <DashboardPanel
-        overview={makeOverview()}
-        config={makeConfig()}
-        drives={[makeDrive()]}
-        tasks={[makeTask()]}
-        onNavigate={vi.fn()}
-        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        onUnauthorized={onUnauthorized}
-        notify={vi.fn()}
-      />
-    );
+    try {
+      render(
+        <DashboardPanel
+          overview={makeOverview()}
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onNavigate={vi.fn()}
+          onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+          notify={vi.fn()}
+        />
+      );
 
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

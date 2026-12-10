@@ -4,6 +4,7 @@ import { isAbortError } from '../../api/client';
 import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import { useConfirm } from '../UiPrimitives';
 import type { WorkflowNotifyFn } from './types';
 import { useWorkflowHistory } from './useWorkflowHistory';
@@ -267,9 +268,11 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
-    await workflowsApi.deleteWorkflow(draft.id);
-    notify('info', '已删除工作流');
-    await loadWorkflows();
+    await runMutation(async () => {
+      await workflowsApi.deleteWorkflow(draft.id);
+      notify('info', '已删除工作流');
+      await loadWorkflows();
+    }, notify);
   };
 
   return {
