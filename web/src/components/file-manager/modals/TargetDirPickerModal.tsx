@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
@@ -43,7 +43,7 @@ export function TargetDirPickerModal({
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState('');
 
-  const loadDir = async (m: FmStorageMedium, path?: string, folderId?: string) => {
+  const loadDir = useCallback(async (m: FmStorageMedium, path?: string, folderId?: string) => {
     setLoading(true);
     setErr('');
     try {
@@ -59,13 +59,18 @@ export function TargetDirPickerModal({
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  const activeMediumId = activeMedium?.id;
+  const activeMediumRef = useRef(activeMedium);
+  activeMediumRef.current = activeMedium;
 
   useEffect(() => {
-    if (activeMedium) {
-      void loadDir(activeMedium);
+    const medium = activeMediumRef.current;
+    if (activeMediumId && medium && medium.id === activeMediumId) {
+      void loadDir(medium);
     }
-  }, [activeMedium?.id]);
+  }, [activeMediumId, loadDir]);
 
   const dirs = (listing?.entries || []).filter((e) => e.is_dir);
 

@@ -26,6 +26,7 @@ use strmflow::models::{
 use strmflow::path_utils::{
     is_strict_descendant_path, join_rel_path, norm_slash_path, parent_slash_path,
 };
+use strmflow::sa_provision::SaProvisionService;
 use tempfile::TempDir;
 
 // ============================================================================
@@ -288,6 +289,7 @@ struct SaTestHarness {
     db: Database,
     gdrive: GoogleDriveHub,
     coord: SyncCoordinator,
+    sa_provision: SaProvisionService,
     mock: MockAdminServer,
     // Keep TempDir declared last: Rust drops struct fields in declaration order,
     // so SQLite connections in `db` and `coord` must drop before temp dir cleanup.
@@ -304,10 +306,12 @@ impl SaTestHarness {
             .expect("create GoogleDriveHub");
         let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
         let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher);
+        let sa_provision = SaProvisionService::from_coordinator(&coord);
         Self {
             db,
             gdrive,
             coord,
+            sa_provision,
             mock,
             _temp_dir: temp_dir,
         }
@@ -1062,17 +1066,17 @@ async fn test_sa_provision_free_group_history_cap_and_paginated_drive_reverse_lo
         .await;
 
     // History ignores non-free emails and enforces 30-entry cap (most recent first).
-    h.coord
+    h.sa_provision
         .record_free_group_history("ignore@custom.com")
         .await
         .unwrap();
     for i in 0..35 {
-        h.coord
+        h.sa_provision
             .record_free_group_history(&format!("hist-{:02}@googlegroups.com", i))
             .await
             .unwrap();
     }
-    let hist = h.coord.list_free_group_history().await.unwrap();
+    let hist = h.sa_provision.list_free_group_history().await.unwrap();
     assert_eq!(hist.len(), 30);
     assert_eq!(hist[0], "hist-34@googlegroups.com");
     assert_eq!(hist[29], "hist-05@googlegroups.com");
@@ -1119,7 +1123,7 @@ async fn test_sa_provision_free_group_history_cap_and_paginated_drive_reverse_lo
     );
 
     let listed = h
-        .coord
+        .sa_provision
         .list_free_groups_for_account(Some("admin"))
         .await
         .unwrap();
@@ -1185,14 +1189,14 @@ async fn test_sa_provision_check_drives_admin_meta_member_counts_and_errors() {
 
     // Missing admin account returns Err.
     assert!(h
-        .coord
+        .sa_provision
         .check_drives_for_sa_provision("missing", &[], &[])
         .await
         .is_err());
 
     // Empty drive_ids inspects all team drives (excluding "root").
     let items = h
-        .coord
+        .sa_provision
         .check_drives_for_sa_provision(
             "admin",
             &[],
@@ -1249,7 +1253,7 @@ async fn test_sa_provision_revoke_permissions_validation_dry_run_and_live_http()
 
     // Validation errors: missing admin, empty drive_ids, only OAuth target (never targets personal Gmail).
     assert!(h
-        .coord
+        .sa_provision
         .revoke_sa_drive_permissions(&SaProvisionRevokeReq {
             drive_admin_account_id: "missing".into(),
             drive_ids: vec!["drv_rev".into()],
@@ -1262,7 +1266,7 @@ async fn test_sa_provision_revoke_permissions_validation_dry_run_and_live_http()
         .is_err());
 
     assert!(h
-        .coord
+        .sa_provision
         .revoke_sa_drive_permissions(&SaProvisionRevokeReq {
             drive_admin_account_id: "admin".into(),
             drive_ids: vec![],
@@ -1275,7 +1279,7 @@ async fn test_sa_provision_revoke_permissions_validation_dry_run_and_live_http()
         .is_err());
 
     assert!(h
-        .coord
+        .sa_provision
         .revoke_sa_drive_permissions(&SaProvisionRevokeReq {
             drive_admin_account_id: "admin".into(),
             drive_ids: vec!["drv_rev".into()],
@@ -1312,7 +1316,7 @@ async fn test_sa_provision_revoke_permissions_validation_dry_run_and_live_http()
 
     // Dry-run matches sa_1, sa_2, and group (NEVER owner), sending 0 DELETEs.
     let dry_rep = h
-        .coord
+        .sa_provision
         .revoke_sa_drive_permissions(&SaProvisionRevokeReq {
             drive_admin_account_id: "admin".into(),
             drive_ids: vec!["drv_rev".into()],
@@ -1332,7 +1336,7 @@ async fn test_sa_provision_revoke_permissions_validation_dry_run_and_live_http()
     // Live revoke executes DELETE for sa_1 & sa_2 (only pool SAs), records partial error on sa_2.
     h.mock.clear_calls();
     let live_rep = h
-        .coord
+        .sa_provision
         .revoke_sa_drive_permissions(&SaProvisionRevokeReq {
             drive_admin_account_id: "admin".into(),
             drive_ids: vec!["drv_rev".into()],
@@ -1398,17 +1402,17 @@ async fn test_sa_provision_direct_sa_and_free_group_flows_with_mock_http() {
 
     // 1. Validation: direct_sa requires drives, target SAs, and admin account.
     let mut bad_direct = blank_provision_req("direct_sa");
-    assert!(h.coord.run_sa_provision(&bad_direct).await.is_err());
+    assert!(h.sa_provision.run_sa_provision(&bad_direct).await.is_err());
     bad_direct.drive_ids = vec!["drv_ok".into()];
-    assert!(h.coord.run_sa_provision(&bad_direct).await.is_err());
+    assert!(h.sa_provision.run_sa_provision(&bad_direct).await.is_err());
     bad_direct.account_ids = vec!["sa_new".into()];
-    assert!(h.coord.run_sa_provision(&bad_direct).await.is_err());
+    assert!(h.sa_provision.run_sa_provision(&bad_direct).await.is_err());
 
     // 2. free_group mode without drive_admin_account_id completes locally & records history.
     let mut fg_req = blank_provision_req("free_group");
     fg_req.account_ids = vec!["sa_new".into()];
     fg_req.group_email = "My-Free-SA@GoogleGroups.com".into();
-    let fg_rep = h.coord.run_sa_provision(&fg_req).await.unwrap();
+    let fg_rep = h.sa_provision.run_sa_provision(&fg_req).await.unwrap();
     assert_eq!(fg_rep.auth_mode, "free_group");
     assert_eq!(
         fg_rep.target_sa_emails,
@@ -1417,7 +1421,7 @@ async fn test_sa_provision_direct_sa_and_free_group_flows_with_mock_http() {
     assert!(fg_rep.steps.iter().any(|s| s.stage == "free_group_copy"));
     assert!(fg_rep.steps.iter().any(|s| s.stage == "drive_grant_manual"));
     assert_eq!(
-        h.coord.list_free_group_history().await.unwrap(),
+        h.sa_provision.list_free_group_history().await.unwrap(),
         vec!["my-free-sa@googlegroups.com".to_string()]
     );
 
@@ -1488,7 +1492,7 @@ async fn test_sa_provision_direct_sa_and_free_group_flows_with_mock_http() {
     direct_req.account_ids = vec!["sa_existing".into(), "sa_upgrade".into(), "sa_new".into()];
     direct_req.drive_role = "content_manager".into(); // normalizes to "fileOrganizer"
 
-    let rep = h.coord.run_sa_provision(&direct_req).await.unwrap();
+    let rep = h.sa_provision.run_sa_provision(&direct_req).await.unwrap();
     assert!(!rep.cancelled);
     assert_eq!(rep.drive_perms_skipped, 1);
     assert_eq!(rep.drive_perms_updated, 1);
@@ -1550,15 +1554,15 @@ async fn test_sa_cleanup_stage_validation_individual_mode_and_live_pool_cleanup(
     // Stage-specific validation checks.
     let mut bad_s1 = blank_cleanup_req();
     bad_s1.revoke_drive_permissions = true;
-    assert!(h.coord.run_sa_cleanup(&bad_s1).await.is_err());
+    assert!(h.sa_provision.run_sa_cleanup(&bad_s1).await.is_err());
 
     let mut bad_s2 = blank_cleanup_req();
     bad_s2.remove_from_org_group = true;
-    assert!(h.coord.run_sa_cleanup(&bad_s2).await.is_err());
+    assert!(h.sa_provision.run_sa_cleanup(&bad_s2).await.is_err());
 
     let mut bad_s3 = blank_cleanup_req();
     bad_s3.delete_gcp_sas = true;
-    assert!(h.coord.run_sa_cleanup(&bad_s3).await.is_err());
+    assert!(h.sa_provision.run_sa_cleanup(&bad_s3).await.is_err());
 
     // Configure Drive permissions for Stage 1 cleanup tests.
     h.mock.set_permissions_page(
@@ -1588,7 +1592,7 @@ async fn test_sa_cleanup_stage_validation_individual_mode_and_live_pool_cleanup(
     indiv_req.delete_local_sas = true;
     indiv_req.delete_pool = true;
 
-    let indiv_rep = h.coord.run_sa_cleanup(&indiv_req).await.unwrap();
+    let indiv_rep = h.sa_provision.run_sa_cleanup(&indiv_req).await.unwrap();
     assert!(indiv_rep.is_free_google_group);
     assert_eq!(indiv_rep.drive_matched, 1);
     assert_eq!(indiv_rep.drive_revoked, 1);
@@ -1614,7 +1618,7 @@ async fn test_sa_cleanup_stage_validation_individual_mode_and_live_pool_cleanup(
     pool_req.delete_local_sas = true;
     pool_req.delete_pool = true;
 
-    let pool_rep = h.coord.run_sa_cleanup(&pool_req).await.unwrap();
+    let pool_rep = h.sa_provision.run_sa_cleanup(&pool_req).await.unwrap();
     assert_eq!(pool_rep.drive_matched, 2);
     assert_eq!(pool_rep.drive_revoked, 2);
     assert_eq!(pool_rep.local_sas_matched, 1);
@@ -1641,14 +1645,14 @@ async fn test_sa_provision_gcp_projects_and_org_groups_account_validation() {
 
     // Missing account rejected.
     assert!(h
-        .coord
+        .sa_provision
         .list_gcp_projects_with_stats("missing", None)
         .await
         .is_err());
 
     // Service Account rejected as GCP project provisioning account.
     let err = h
-        .coord
+        .sa_provision
         .list_gcp_projects_with_stats("sa_not_oauth", None)
         .await
         .unwrap_err();
@@ -1660,7 +1664,7 @@ async fn test_sa_provision_gcp_projects_and_org_groups_account_validation() {
 
     // Missing org group admin account rejected.
     assert!(h
-        .coord
+        .sa_provision
         .list_org_groups_for_account("missing")
         .await
         .is_err());

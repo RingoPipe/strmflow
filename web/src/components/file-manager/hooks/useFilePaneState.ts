@@ -192,11 +192,13 @@ export function useFilePaneState(props: FilePaneProps) {
     setRenameDraft(entry.name);
   }, []);
 
+  const { loadDirectory } = loader;
+
   const handleOpenEntry = useCallback(
     (entry: FmEntry) => {
       if (!activeMedium) return;
       if (entry.is_dir) {
-        void loader.loadDirectory(activeMedium, {
+        void loadDirectory(activeMedium, {
           path: entry.path,
           folderId: entry.id,
         });
@@ -204,7 +206,7 @@ export function useFilePaneState(props: FilePaneProps) {
         setPreviewTarget(entry);
       }
     },
-    [activeMedium, loader.loadDirectory]
+    [activeMedium, loadDirectory]
   );
 
   const handleGoParent = () => {

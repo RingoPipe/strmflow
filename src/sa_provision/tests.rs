@@ -2,23 +2,103 @@ use crate::db::{BlockingWriteDb, Database};
 use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
+use crate::job_control::JobControl;
 use crate::models::{
     AccountPool, DriveRecord, GoogleAccount, GoogleAuthType, PoolScheduleStrategy, SaCleanupReq,
     SaProvisionRunReq,
 };
 use crate::sa_provision::helpers::{is_retryable_sa_key_error, normalize_drive_perm_role};
 use crate::sa_provision::provision::resolve_provision_auth_mode;
+use crate::sa_provision::{SaProvisionJobGuard, SaProvisionRuntime, SaProvisionService};
 use chrono::Utc;
+use parking_lot::Mutex;
+use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
-fn new_test_coordinator(prefix: &str) -> (std::path::PathBuf, BlockingWriteDb, SyncCoordinator) {
+#[allow(dead_code)]
+struct ProgressUpdate {
+    job_id: String,
+    phase: String,
+    processed: usize,
+    total: Option<usize>,
+}
+
+#[derive(Default)]
+struct MockProvisionRuntime {
+    active_jobs: Arc<Mutex<HashSet<(String, String)>>>,
+    progress_updates: Arc<Mutex<Vec<ProgressUpdate>>>,
+    logs: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+impl SaProvisionRuntime for MockProvisionRuntime {
+    fn begin_job(
+        &self,
+        kind: &str,
+        target_id: &str,
+        _target_name: &str,
+        _action_label: &str,
+        _phase: &str,
+    ) -> SaProvisionJobGuard {
+        let id = Uuid::new_v4().to_string();
+        let key = (kind.to_string(), target_id.to_string());
+        self.active_jobs.lock().insert(key.clone());
+        let active_jobs = Arc::clone(&self.active_jobs);
+        let control = Arc::new(JobControl::new());
+        let ctrl_for_drop = Arc::clone(&control);
+        SaProvisionJobGuard::new(
+            id,
+            control,
+            Some(Box::new(move || {
+                ctrl_for_drop.cancel();
+                active_jobs.lock().remove(&key);
+            })),
+        )
+    }
+
+    fn has_active_job(&self, kind: &str, target_id: &str) -> bool {
+        self.active_jobs
+            .lock()
+            .contains(&(kind.to_string(), target_id.to_string()))
+    }
+
+    fn update_job_progress(
+        &self,
+        job_id: &str,
+        phase: String,
+        processed: usize,
+        total: Option<usize>,
+    ) {
+        self.progress_updates.lock().push(ProgressUpdate {
+            job_id: job_id.to_string(),
+            phase,
+            processed,
+            total,
+        });
+    }
+
+    fn emit_log(&self, level: &str, scope: &str, message: String) {
+        self.logs
+            .lock()
+            .push((level.to_string(), scope.to_string(), message));
+    }
+}
+
+fn new_test_service(
+    prefix: &str,
+) -> (
+    std::path::PathBuf,
+    BlockingWriteDb,
+    SaProvisionService,
+    Arc<MockProvisionRuntime>,
+) {
     let tmp_dir = std::env::temp_dir().join(format!("{}_{}", prefix, Uuid::new_v4().simple()));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
-    let dispatcher = IntegrationDispatcher::new().unwrap();
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
-    (tmp_dir, db.blocking(), coord)
+    let runtime = Arc::new(MockProvisionRuntime::default());
+    let svc = SaProvisionService::new(db.clone(), gdrive, runtime.clone());
+    (tmp_dir, db.blocking(), svc, runtime)
 }
 
 fn make_test_account(id: &str, email: &str, is_sa: bool, project_id: &str) -> GoogleAccount {
@@ -187,7 +267,7 @@ fn test_is_retryable_sa_key_error_classification() {
 
 #[tokio::test]
 async fn test_run_sa_provision_rejects_unsupported_auth_mode_and_active_job_duplication() {
-    let (tmp_dir, _db, coord) = new_test_coordinator("strmflow_sa_prov_guard");
+    let (tmp_dir, _db, svc, runtime) = new_test_service("strmflow_sa_prov_guard");
 
     // 1. Default auth_mode resolution when blank
     let blank_no_drives = blank_provision_req("");
@@ -204,16 +284,16 @@ async fn test_run_sa_provision_rejects_unsupported_auth_mode_and_active_job_dupl
 
     // 2. Unsupported auth_mode must be rejected before starting a job
     let bad_req = blank_provision_req("magic_mode");
-    let err = coord.run_sa_provision(&bad_req).await.unwrap_err();
+    let err = svc.run_sa_provision(&bad_req).await.unwrap_err();
     assert!(
         err.to_string().contains("不支持的授权模式: magic_mode"),
         "unexpected error: {}",
         err
     );
-    assert!(!coord.has_active_job("sa_provision", "global"));
+    assert!(!svc.has_active_job("sa_provision", "global"));
 
     // 3. Active job duplication must be rejected while another sa_provision job holds the slot
-    let active_guard = coord.begin_job(
+    let active_guard = svc.begin_job(
         "sa_provision",
         "global",
         "全自动 SA 签发器",
@@ -221,7 +301,7 @@ async fn test_run_sa_provision_rejects_unsupported_auth_mode_and_active_job_dupl
         "running",
     );
     let dup_req = blank_provision_req("generate_only");
-    let dup_err = coord.run_sa_provision(&dup_req).await.unwrap_err();
+    let dup_err = svc.run_sa_provision(&dup_req).await.unwrap_err();
     assert!(
         dup_err.to_string().contains("正在运行"),
         "unexpected duplicate-job error: {}",
@@ -230,22 +310,30 @@ async fn test_run_sa_provision_rejects_unsupported_auth_mode_and_active_job_dupl
     drop(active_guard);
 
     // 4. Once released, generate_only with generate_sas=false completes cleanly with 0 targets
-    let report = coord.run_sa_provision(&dup_req).await.unwrap();
+    let report = svc.run_sa_provision(&dup_req).await.unwrap();
     assert_eq!(report.auth_mode, "generate_only");
     assert_eq!(report.created_sa_count, 0);
     assert!(!report.cancelled);
-    assert!(!coord.has_active_job("sa_provision", "global"));
+    assert!(!svc.has_active_job("sa_provision", "global"));
+    assert!(
+        runtime
+            .logs
+            .lock()
+            .iter()
+            .any(|(level, scope, _)| level == "SUCCESS" && scope == "AutoSA"),
+        "expected completion log emitted through SaProvisionRuntime"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_run_sa_cleanup_validation_and_dry_run_isolation() {
-    let (tmp_dir, db, coord) = new_test_coordinator("strmflow_sa_clean_guard");
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_sa_clean_guard");
 
     // 1. No cleanup flags selected -> rejected with clear validation error
     let empty_req = blank_cleanup_req();
-    let err = coord.run_sa_cleanup(&empty_req).await.unwrap_err();
+    let err = svc.run_sa_cleanup(&empty_req).await.unwrap_err();
     assert!(
         err.to_string().contains("请至少勾选一项要清理的目标"),
         "unexpected error: {}",
@@ -278,7 +366,7 @@ async fn test_run_sa_cleanup_validation_and_dry_run_isolation() {
     dry_req.delete_local_sas = true;
     dry_req.delete_pool = true;
 
-    let report = coord.run_sa_cleanup(&dry_req).await.unwrap();
+    let report = svc.run_sa_cleanup(&dry_req).await.unwrap();
     assert!(report.dry_run);
     assert_eq!(report.local_sas_matched, 1);
     assert_eq!(report.local_sas_deleted, 0);
@@ -294,10 +382,10 @@ async fn test_run_sa_cleanup_validation_and_dry_run_isolation() {
 
 #[tokio::test]
 async fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
-    let (tmp_dir, db, coord) = new_test_coordinator("strmflow_pool_opts");
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_pool_opts");
 
     // Missing pool returns an error
-    assert!(coord
+    assert!(svc
         .delete_pool_with_options("no_such_pool", true)
         .await
         .is_err());
@@ -322,7 +410,7 @@ async fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
     .unwrap();
 
     // delete_sa_members=false deletes pool but preserves exclusive SA
-    let (deleted_sas, unbound) = coord
+    let (deleted_sas, unbound) = svc
         .delete_pool_with_options("pool_keep", false)
         .await
         .unwrap();
@@ -336,7 +424,7 @@ async fn test_delete_pool_with_options_keep_sas_and_missing_pool() {
 
 #[tokio::test]
 async fn test_delete_pool_and_local_cleanup_safety_isolation() {
-    let (tmp_dir, db, coord) = new_test_coordinator("strmflow_cleanup_test");
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_cleanup_test");
 
     let oauth_mgr = make_test_account("oauth_mgr", "owner@gmail.com", false, "");
     let sa_exclusive = make_test_account(
@@ -393,7 +481,7 @@ async fn test_delete_pool_and_local_cleanup_safety_isolation() {
     db.upsert_drive(&drv).unwrap();
 
     // Dry-run cleanup flags ONLY sa_excl for deletion (protects oauth_mgr, sa_shared, sa_primary)
-    let preview = coord
+    let preview = svc
         .run_sa_cleanup(&SaCleanupReq {
             dry_run: true,
             pool_id: "pool_target".into(),
@@ -421,7 +509,7 @@ async fn test_delete_pool_and_local_cleanup_safety_isolation() {
     assert!(db.get_account("sa_excl").unwrap().is_some());
 
     // Live delete_pool_with_options deletes ONLY sa_excl and unbinds DemoDrive
-    let (deleted_sas, unbound) = coord
+    let (deleted_sas, unbound) = svc
         .delete_pool_with_options("pool_target", true)
         .await
         .unwrap();
@@ -439,7 +527,7 @@ async fn test_delete_pool_and_local_cleanup_safety_isolation() {
 
 #[tokio::test]
 async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() {
-    let (tmp_dir, db, coord) = new_test_coordinator("strmflow_watch_acc");
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_watch_acc");
 
     db.upsert_account(&make_test_account(
         "oauth_primary",
@@ -487,10 +575,7 @@ async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() 
     assert_eq!(loaded.effective_watch_account_id(), "sa_watch_bound");
 
     // Pool deletion with delete_sa_members=true must PROTECT sa_watch_bound while deleting sa_unused
-    let (deleted_sas, _unbound) = coord
-        .delete_pool_with_options("pool_w", true)
-        .await
-        .unwrap();
+    let (deleted_sas, _unbound) = svc.delete_pool_with_options("pool_w", true).await.unwrap();
     assert_eq!(deleted_sas, 1);
     assert!(db.get_account("sa_watch_bound").unwrap().is_some());
     assert!(db.get_account("sa_unused").unwrap().is_none());
@@ -502,23 +587,19 @@ async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() 
     assert_eq!(after_del.effective_watch_account_id(), "oauth_primary");
 
     // Free @googlegroups.com history dedup, domain filtering & local listing
-    coord
-        .record_free_group_history("not-free@example.com")
+    svc.record_free_group_history("not-free@example.com")
         .await
         .unwrap();
-    coord
-        .record_free_group_history("My-Pool@GoogleGroups.com")
+    svc.record_free_group_history("My-Pool@GoogleGroups.com")
         .await
         .unwrap();
-    coord
-        .record_free_group_history("second-pool@googlegroups.com")
+    svc.record_free_group_history("second-pool@googlegroups.com")
         .await
         .unwrap();
-    coord
-        .record_free_group_history("my-pool@googlegroups.com")
+    svc.record_free_group_history("my-pool@googlegroups.com")
         .await
         .unwrap();
-    let hist = coord.list_free_group_history().await.unwrap();
+    let hist = svc.list_free_group_history().await.unwrap();
     assert_eq!(
         hist,
         vec![
@@ -526,7 +607,7 @@ async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() 
             "second-pool@googlegroups.com".to_string()
         ]
     );
-    let listed = coord.list_free_groups_for_account(None).await.unwrap();
+    let listed = svc.list_free_groups_for_account(None).await.unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0]["email"], "my-pool@googlegroups.com");
     assert_eq!(
@@ -539,7 +620,7 @@ async fn test_watch_account_id_persistence_fallback_and_sa_cleanup_protection() 
 
 #[tokio::test]
 async fn test_individual_sa_cleanup_unlinks_from_pool_and_protects_watch_bound() {
-    let (tmp_dir, db, coord) = new_test_coordinator("strmflow_ind_sa_clean");
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_ind_sa_clean");
 
     db.upsert_account(&make_test_account(
         "sa_del",
@@ -598,7 +679,7 @@ async fn test_individual_sa_cleanup_unlinks_from_pool_and_protects_watch_bound()
         delete_local_sas: true,
         delete_pool: true, // must be ignored in individual mode
     };
-    let rep = coord.run_sa_cleanup(&req).await.unwrap();
+    let rep = svc.run_sa_cleanup(&req).await.unwrap();
     assert_eq!(rep.local_sas_deleted, 1);
     assert!(!rep.pool_deleted);
     assert!(db.get_account("sa_del").unwrap().is_none());
@@ -610,6 +691,40 @@ async fn test_individual_sa_cleanup_unlinks_from_pool_and_protects_watch_bound()
     assert_eq!(
         pool_after.account_ids,
         vec!["sa_keep".to_string(), "sa_watch".to_string()]
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_sa_provision_service_from_coordinator_shares_job_tracking_and_logs() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_sa_coord_bridge_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+    let svc = SaProvisionService::from_coordinator(&coord);
+
+    // Active job held by SyncCoordinator blocks SaProvisionService::run_sa_provision.
+    let guard = coord.begin_job("sa_provision", "global", "Test", "Test", "running");
+    assert!(svc.has_active_job("sa_provision", "global"));
+    let req = blank_provision_req("generate_only");
+    assert!(svc.run_sa_provision(&req).await.is_err());
+    drop(guard);
+
+    // Completing a provision run emits logs into SyncCoordinator's realtime log buffer.
+    let rep = svc.run_sa_provision(&req).await.unwrap();
+    assert_eq!(rep.auth_mode, "generate_only");
+    assert!(
+        coord
+            .get_buffered_logs()
+            .iter()
+            .any(|ev| ev.scope == "AutoSA" && ev.level == "SUCCESS"),
+        "expected SaProvisionService logs to flow into SyncCoordinator log buffer"
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);

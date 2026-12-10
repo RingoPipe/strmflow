@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { authApi } from './api/auth';
 import { createEmptyTask } from './utils/taskHelpers';
@@ -296,6 +296,69 @@ function AppShell() {
     [navigateTab]
   );
 
+  const routerBootstrap = useMemo(
+    () => ({
+      config,
+      error: bootstrapError,
+      loading: bootstrapping,
+      onRetry: handleRetryBootstrap,
+    }),
+    [config, bootstrapError, bootstrapping, handleRetryBootstrap]
+  );
+
+  const routerDomainData = useMemo(
+    () => ({
+      accounts,
+      pools,
+      accountHealth,
+      accountDriveRoles,
+      drives,
+      tasks,
+    }),
+    [accounts, pools, accountHealth, accountDriveRoles, drives, tasks]
+  );
+
+  const routerPresets = useMemo(
+    () => ({
+      taskDraft: presetTaskDraft,
+      dupDriveId: presetDupDriveId,
+    }),
+    [presetTaskDraft, presetDupDriveId]
+  );
+
+  const routerActions = useMemo(
+    () => ({
+      onNavigate: navigateTab,
+      onUnauthorized: handleUnauthorized,
+      onSaveConfig: handleSaveConfig,
+      onTriggerJobPoll: triggerJobPoll,
+      onRefreshDashboard: refreshDashboard,
+      onRefreshAccounts: refreshAccountsDomain,
+      onRefreshDrives: refreshDrivesDomain,
+      onRefreshFiles: refreshFilesDomain,
+      onRefreshTasks: refreshTasksDomain,
+      onClearPresetDupDriveId: handleClearPresetDupDriveId,
+      onCreateTaskFromFolders: handleCreateTaskFromFolders,
+      onClearPresetDraft: handleClearPresetDraft,
+      onOpenDriveDuplicates: handleOpenDriveDuplicates,
+    }),
+    [
+      navigateTab,
+      handleUnauthorized,
+      handleSaveConfig,
+      triggerJobPoll,
+      refreshDashboard,
+      refreshAccountsDomain,
+      refreshDrivesDomain,
+      refreshFilesDomain,
+      refreshTasksDomain,
+      handleClearPresetDupDriveId,
+      handleCreateTaskFromFolders,
+      handleClearPresetDraft,
+      handleOpenDriveDuplicates,
+    ]
+  );
+
   if (authRequired) {
     return <LoginGate onLoginSuccess={handleLoginSuccess} />;
   }
@@ -366,31 +429,10 @@ function AppShell() {
           <div className="w-full">
             <WorkspacePanelRouter
               activeTab={activeTab}
-              config={config}
-              bootstrapError={bootstrapError}
-              bootstrapping={bootstrapping}
-              onRetryBootstrap={handleRetryBootstrap}
-              accounts={accounts}
-              pools={pools}
-              accountHealth={accountHealth}
-              accountDriveRoles={accountDriveRoles}
-              drives={drives}
-              tasks={tasks}
-              presetTaskDraft={presetTaskDraft}
-              presetDupDriveId={presetDupDriveId}
-              onNavigate={navigateTab}
-              onUnauthorized={handleUnauthorized}
-              onSaveConfig={handleSaveConfig}
-              onTriggerJobPoll={triggerJobPoll}
-              onRefreshDashboard={refreshDashboard}
-              onRefreshAccounts={refreshAccountsDomain}
-              onRefreshDrives={refreshDrivesDomain}
-              onRefreshFiles={refreshFilesDomain}
-              onRefreshTasks={refreshTasksDomain}
-              onClearPresetDupDriveId={handleClearPresetDupDriveId}
-              onCreateTaskFromFolders={handleCreateTaskFromFolders}
-              onClearPresetDraft={handleClearPresetDraft}
-              onOpenDriveDuplicates={handleOpenDriveDuplicates}
+              bootstrap={routerBootstrap}
+              domainData={routerDomainData}
+              presets={routerPresets}
+              actions={routerActions}
             />
           </div>
         </main>

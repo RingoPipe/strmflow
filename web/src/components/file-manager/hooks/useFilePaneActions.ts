@@ -128,7 +128,7 @@ export function useFilePaneActions({
         setBusyAction(false);
       }
     },
-    [activeMedium, confirmDialog, notify, refreshCurrent]
+    [activeMedium, confirmDialog, notify, refreshCurrent, setBusyAction]
   );
 
   const executeTransfer = useCallback(
@@ -168,7 +168,7 @@ export function useFilePaneActions({
         setBusyAction(false);
       }
     },
-    [notify, onAnyPaneShouldReload]
+    [notify, onAnyPaneShouldReload, setBusyAction]
   );
 
   const handleTransferSelectedTo = async (

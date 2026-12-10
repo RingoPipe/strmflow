@@ -31,20 +31,26 @@ const DirectSaCleanupModal = lazy(() =>
   }))
 );
 
-interface OAuthStudioModalsProps {
+export interface OAuthStudioModalsDomain {
   config: AppConfig;
   accounts: GoogleAccount[];
   pools: AccountPool[];
   drives: DriveRecord[];
   accountDriveRoles: AccountDriveRole[];
   activeJobs: ActiveJob[];
-  onTriggerJobPoll?: () => void;
+}
+
+export interface OAuthStudioModalsState {
   discovered: DiscoveredDrivesData | null;
   editingAccount: GoogleAccount | null;
   showAddModal: boolean;
   addInitialScopeMode?: OAuthAppDraft['scope_mode'];
   showAuditModal: boolean;
   directCleanupSas: GoogleAccount[] | null;
+}
+
+export interface OAuthStudioModalsActions {
+  onTriggerJobPoll?: () => void;
   onCloseDiscovered: () => void;
   onCloseEdit: () => void;
   onCloseAdd: () => void;
@@ -55,29 +61,33 @@ interface OAuthStudioModalsProps {
   notify: NotifyFn;
 }
 
-export function OAuthStudioModals({
-  config,
-  accounts,
-  pools,
-  drives,
-  accountDriveRoles,
-  activeJobs,
-  onTriggerJobPoll,
-  discovered,
-  editingAccount,
-  showAddModal,
-  addInitialScopeMode,
-  showAuditModal,
-  directCleanupSas,
-  onCloseDiscovered,
-  onCloseEdit,
-  onCloseAdd,
-  onCloseAudit,
-  onCloseDirectCleanup,
-  onDirectCleanupCompleted,
-  onRefreshAll,
-  notify,
-}: OAuthStudioModalsProps) {
+export interface OAuthStudioModalsProps {
+  domain: OAuthStudioModalsDomain;
+  modalState: OAuthStudioModalsState;
+  actions: OAuthStudioModalsActions;
+}
+
+export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioModalsProps) {
+  const { config, accounts, pools, drives, accountDriveRoles, activeJobs } = domain;
+  const {
+    discovered,
+    editingAccount,
+    showAddModal,
+    addInitialScopeMode,
+    showAuditModal,
+    directCleanupSas,
+  } = modalState;
+  const {
+    onTriggerJobPoll,
+    onCloseDiscovered,
+    onCloseEdit,
+    onCloseAdd,
+    onCloseAudit,
+    onCloseDirectCleanup,
+    onDirectCleanupCompleted,
+    onRefreshAll,
+    notify,
+  } = actions;
   return (
     <Suspense fallback={null}>
       {discovered && (

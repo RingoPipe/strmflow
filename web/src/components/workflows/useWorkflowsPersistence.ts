@@ -107,8 +107,11 @@ export function useWorkflowsPersistence({
     [activeId, loadRuns, notify, resetHistory]
   );
 
+  const loadWorkflowsRef = useRef(loadWorkflows);
+  loadWorkflowsRef.current = loadWorkflows;
+
   useEffect(() => {
-    void loadWorkflows();
+    void loadWorkflowsRef.current();
     return () => {
       runsAbortRef.current?.abort();
       workflowsAbortRef.current?.abort();

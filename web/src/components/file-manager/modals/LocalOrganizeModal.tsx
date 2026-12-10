@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmLocalOrganizeResp } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
@@ -23,32 +23,38 @@ export function LocalOrganizeModal({
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
 
-  const runScan = async (dryRun: boolean) => {
-    if (dryRun) setLoading(true);
-    else setExecuting(true);
-    try {
-      const res = await fileManagerApi.fmLocalOrganize({
-        root_path: rootPath,
-        dry_run: dryRun,
-        clean_empty_dirs: cleanEmptyDirs,
-        clean_orphan_metas: cleanOrphanMetas,
-        clean_zero_files: cleanZeroFiles,
-      });
-      setReport(res);
-      if (!dryRun) {
-        notify('success', `本地目录整理完成：已清理 ${res.deleted_total} 项`);
-        onDone();
+  const runScan = useCallback(
+    async (dryRun: boolean) => {
+      if (dryRun) setLoading(true);
+      else setExecuting(true);
+      try {
+        const res = await fileManagerApi.fmLocalOrganize({
+          root_path: rootPath,
+          dry_run: dryRun,
+          clean_empty_dirs: cleanEmptyDirs,
+          clean_orphan_metas: cleanOrphanMetas,
+          clean_zero_files: cleanZeroFiles,
+        });
+        setReport(res);
+        if (!dryRun) {
+          notify('success', `本地目录整理完成：已清理 ${res.deleted_total} 项`);
+          onDone();
+        }
+      } catch (e: unknown) {
+        notify('error', getErrorMessage(e, '目录整理失败'));
+      } finally {
+        setLoading(false);
+        setExecuting(false);
       }
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '目录整理失败'));
-    } finally {
-      setLoading(false);
-      setExecuting(false);
-    }
-  };
+    },
+    [cleanEmptyDirs, cleanOrphanMetas, cleanZeroFiles, notify, onDone, rootPath]
+  );
+
+  const runScanRef = useRef(runScan);
+  runScanRef.current = runScan;
 
   useEffect(() => {
-    void runScan(true);
+    void runScanRef.current(true);
   }, []);
 
   const totalFound =

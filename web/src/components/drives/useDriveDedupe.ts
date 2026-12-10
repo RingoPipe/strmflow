@@ -141,7 +141,7 @@ export function useDriveDedupe({
     }
   };
 
-  const duplicates = dupSummary?.groups ?? [];
+  const duplicates = useMemo(() => dupSummary?.groups ?? [], [dupSummary]);
   const filteredDuplicates = useMemo(
     () =>
       dupFilter === 'all' ? duplicates : duplicates.filter((g) => g.conflict_kind === dupFilter),

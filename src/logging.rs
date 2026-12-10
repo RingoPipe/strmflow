@@ -389,7 +389,7 @@ pub fn should_run_log_retention_cleanup(
     if last_minute.as_deref() == Some(minute_key.as_str()) {
         return false;
     }
-    if crate::workflow::cron_matches_local(expr, now_local).unwrap_or(false) {
+    if crate::cron_expr::cron_matches_local(expr, now_local).unwrap_or(false) {
         *last_minute = Some(minute_key);
         true
     } else {
