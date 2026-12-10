@@ -131,7 +131,7 @@ fn process_strm_candidate(
     }
 }
 
-fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> bool {
+pub(super) fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> bool {
     if !dst.exists() {
         return false;
     }
@@ -255,6 +255,19 @@ fn process_meta_candidate(
     }
 }
 
+pub(super) fn resolve_candidate_rel_path(
+    full_cp: &str,
+    monitor_prefix: &str,
+    drive_name: &str,
+) -> String {
+    SyncCoordinator::strip_monitor_scope(full_cp, monitor_prefix).unwrap_or_else(|| {
+        full_cp
+            .trim_start_matches(&format!("/{}/", drive_name))
+            .trim_start_matches('/')
+            .to_string()
+    })
+}
+
 pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<SyncPlanOutput> {
     tokio::task::spawn_blocking(move || -> Result<SyncPlanOutput> {
         let filters = SyncFilterSets {
@@ -290,13 +303,11 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
         };
 
         for (node, full_cp) in candidates {
-            let rel = SyncCoordinator::strip_monitor_scope(&full_cp, &plan_ref.monitor_prefix)
-                .unwrap_or_else(|| {
-                    full_cp
-                        .trim_start_matches(&format!("/{}/", plan_ref.drive_name))
-                        .trim_start_matches('/')
-                        .to_string()
-                });
+            let rel = resolve_candidate_rel_path(
+                &full_cp,
+                &plan_ref.monitor_prefix,
+                &plan_ref.drive_name,
+            );
             if is_excluded_by_keywords(&rel, &filters.exclude_kw)
                 || (plan_ref.base_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel))
             {
