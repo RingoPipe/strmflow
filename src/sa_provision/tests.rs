@@ -729,3 +729,139 @@ async fn test_sa_provision_service_from_coordinator_shares_job_tracking_and_logs
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_batched_exclusive_pool_sas_and_local_cleanup_tx_semantics() {
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_batch_sa_cleanup");
+
+    let oauth_mgr = make_test_account("oauth_mgr", "mgr@gmail.com", false, "");
+    let sa_a = make_test_account("sa_a", "sa_a@proj.iam.gserviceaccount.com", true, "proj");
+    let sa_b = make_test_account("sa_b", "sa_b@proj.iam.gserviceaccount.com", true, "proj");
+    let sa_c = make_test_account("sa_c", "sa_c@proj.iam.gserviceaccount.com", true, "proj");
+    let sa_shared = make_test_account(
+        "sa_shared",
+        "sa_shared@proj.iam.gserviceaccount.com",
+        true,
+        "proj",
+    );
+    let sa_primary = make_test_account(
+        "sa_primary",
+        "sa_primary@proj.iam.gserviceaccount.com",
+        true,
+        "proj",
+    );
+    for a in [&oauth_mgr, &sa_a, &sa_b, &sa_c, &sa_shared, &sa_primary] {
+        db.upsert_account(a).unwrap();
+    }
+
+    let now = Utc::now();
+    let roles: Vec<crate::models::AccountDriveRole> = ["sa_a", "sa_b", "sa_c", "sa_shared"]
+        .into_iter()
+        .map(|aid| crate::models::AccountDriveRole {
+            account_id: aid.into(),
+            drive_id: "drv_batch".into(),
+            role: "organizer".into(),
+            can_read: true,
+            can_upload: true,
+            can_trash_move: true,
+            error: String::new(),
+            checked_at: now,
+        })
+        .collect();
+    db.upsert_account_drive_roles_batch(&roles).unwrap();
+
+    db.upsert_pool(&AccountPool {
+        id: "pool_one".into(),
+        name: "PoolOne".into(),
+        description: String::new(),
+        account_ids: vec![
+            "oauth_mgr".into(),
+            "sa_a".into(),
+            "sa_b".into(),
+            "sa_shared".into(),
+            "sa_primary".into(),
+        ],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: now,
+    })
+    .unwrap();
+    db.upsert_pool(&AccountPool {
+        id: "pool_two".into(),
+        name: "PoolTwo".into(),
+        description: String::new(),
+        account_ids: vec!["sa_c".into(), "sa_shared".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: now,
+    })
+    .unwrap();
+    db.upsert_drive(&make_test_drive(
+        "drv_batch",
+        "BatchDrive",
+        "sa_primary",
+        "",
+        "pool_one",
+    ))
+    .unwrap();
+
+    // Live run_sa_cleanup on pool_one batch-deletes sa_a and sa_b, keeping oauth_mgr, sa_shared, sa_primary.
+    let report = svc
+        .run_sa_cleanup(&SaCleanupReq {
+            dry_run: false,
+            pool_id: "pool_one".into(),
+            account_ids: vec![],
+            revoke_drive_permissions: false,
+            drive_admin_account_id: String::new(),
+            drive_ids: vec![],
+            group_email: String::new(),
+            remove_from_org_group: false,
+            delete_org_group: false,
+            org_group_account_id: String::new(),
+            delete_gcp_sas: false,
+            gcp_account_id: String::new(),
+            delete_local_sas: true,
+            delete_pool: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.local_sas_matched, 2);
+    assert_eq!(report.local_sas_deleted, 2);
+    assert!(report.errors.is_empty());
+    assert!(db.get_account("sa_a").unwrap().is_none());
+    assert!(db.get_account("sa_b").unwrap().is_none());
+    assert!(db.get_account("oauth_mgr").unwrap().is_some());
+    assert!(db.get_account("sa_shared").unwrap().is_some());
+    assert!(db.get_account("sa_primary").unwrap().is_some());
+    let pool_one_after = db.get_pool("pool_one").unwrap().unwrap();
+    assert_eq!(
+        pool_one_after.account_ids,
+        vec![
+            "oauth_mgr".to_string(),
+            "sa_shared".to_string(),
+            "sa_primary".to_string()
+        ]
+    );
+    let remaining_roles = db.list_account_drive_roles_for_drive("drv_batch").unwrap();
+    assert!(!remaining_roles.contains_key("sa_a"));
+    assert!(!remaining_roles.contains_key("sa_b"));
+    assert!(remaining_roles.contains_key("sa_c"));
+    assert!(remaining_roles.contains_key("sa_shared"));
+
+    // delete_pool_with_options on pool_two batch-deletes only sa_c (sa_shared is still in pool_one).
+    let (deleted_sas, _) = svc
+        .delete_pool_with_options("pool_two", true)
+        .await
+        .unwrap();
+    assert_eq!(deleted_sas, 1);
+    assert!(db.get_pool("pool_two").unwrap().is_none());
+    assert!(db.get_account("sa_c").unwrap().is_none());
+    assert!(db.get_account("sa_shared").unwrap().is_some());
+    let roles_after = db.list_account_drive_roles_for_drive("drv_batch").unwrap();
+    assert!(!roles_after.contains_key("sa_c"));
+    assert!(roles_after.contains_key("sa_shared"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

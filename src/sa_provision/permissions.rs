@@ -194,19 +194,23 @@ impl SaProvisionService {
             for acc in target_accounts {
                 let permit = sem.clone().acquire_owned().await?;
                 let hub = self.gdrive.clone();
-                let db = self.db.clone();
                 let acc_c = acc.clone();
                 let did = drv.drive_id.clone();
                 let is_td = drv.is_team_drive;
                 handles.push(tokio::spawn(async move {
                     let _p = permit;
-                    let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
-                    let _ = db.upsert_account_drive_role(&role).await;
+                    hub.probe_account_drive_role(&acc_c, &did, is_td).await
                 }));
             }
         }
+        let mut roles = Vec::with_capacity(handles.len());
         for h in handles {
-            let _ = h.await;
+            if let Ok(role) = h.await {
+                roles.push(role);
+            }
+        }
+        if !roles.is_empty() {
+            let _ = self.db.upsert_account_drive_roles_batch(&roles).await;
         }
         Ok(())
     }

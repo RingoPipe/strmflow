@@ -465,3 +465,131 @@ fn test_batched_self_uploads_and_nodes_with_paths_over_500_chunking() {
     assert_eq!(no.parent_id, "missing_parent");
     assert!(po.is_none(), "orphan node must resolve to None path");
 }
+
+#[tokio::test]
+async fn test_upsert_nodes_batch_and_update_resolve_paths_batch_atomicity() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("batch_node_ops.db")).unwrap();
+    let drive = sample_drive("drv_b", "BatchRoot");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(&drive, &[]).await.unwrap();
+
+    db.upsert_nodes_batch(&[]).await.unwrap();
+    assert!(db
+        .update_nodes_name_and_resolve_paths_batch(&[])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .update_nodes_parent_and_resolve_paths_batch(&[])
+        .await
+        .unwrap()
+        .is_empty());
+
+    let dir_a = sample_node("dir_a", "drv_b", "drv_b", "DirA", true);
+    let dir_b = sample_node("dir_b", "drv_b", "drv_b", "DirB", true);
+    let f1 = sample_node("f1", "drv_b", "dir_a", "old1.mkv", false);
+    let f2 = sample_node("f2", "drv_b", "dir_a", "old2.mkv", false);
+    let mut f_trashed = sample_node("f_tr", "drv_b", "dir_a", "tr.mkv", false);
+    f_trashed.trashed = true;
+    let f_orphan = sample_node("f_orp", "drv_b", "missing_dir", "orp.mkv", false);
+
+    db.upsert_nodes_batch(&[dir_a, dir_b, f1, f2, f_trashed, f_orphan])
+        .await
+        .unwrap();
+
+    let name_updates = vec![
+        ("f1".to_string(), "new1.mkv".to_string()),
+        ("f2".to_string(), "new2.mkv".to_string()),
+        ("f_tr".to_string(), "tr_new.mkv".to_string()),
+        ("f_orp".to_string(), "orp_new.mkv".to_string()),
+        ("missing_node".to_string(), "x.mkv".to_string()),
+    ];
+    let renamed_paths = db
+        .update_nodes_name_and_resolve_paths_batch(&name_updates)
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed_paths.get("f1").and_then(|v| v.as_deref()),
+        Some("/BatchRoot/DirA/new1.mkv")
+    );
+    assert_eq!(
+        renamed_paths.get("f2").and_then(|v| v.as_deref()),
+        Some("/BatchRoot/DirA/new2.mkv")
+    );
+    assert_eq!(renamed_paths.get("f_tr").and_then(|v| v.as_deref()), None);
+    assert_eq!(renamed_paths.get("f_orp").and_then(|v| v.as_deref()), None);
+    assert_eq!(
+        renamed_paths.get("missing_node").and_then(|v| v.as_deref()),
+        None
+    );
+
+    let parent_updates = vec![
+        ("f1".to_string(), "dir_b".to_string()),
+        ("f2".to_string(), "dir_b".to_string()),
+    ];
+    let moved_paths = db
+        .update_nodes_parent_and_resolve_paths_batch(&parent_updates)
+        .await
+        .unwrap();
+    assert_eq!(
+        moved_paths.get("f1").and_then(|v| v.as_deref()),
+        Some("/BatchRoot/DirB/new1.mkv")
+    );
+    assert_eq!(
+        moved_paths.get("f2").and_then(|v| v.as_deref()),
+        Some("/BatchRoot/DirB/new2.mkv")
+    );
+    assert_eq!(db.get_node("f1").await.unwrap().unwrap().parent_id, "dir_b");
+    assert_eq!(db.get_node("f2").await.unwrap().unwrap().parent_id, "dir_b");
+
+    {
+        let conn = db.lock_writer_raw();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_insert_bad BEFORE INSERT ON gd_nodes
+             WHEN NEW.id = 'bad_insert'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_upsert_fail');
+             END;
+             CREATE TRIGGER fail_update_bad BEFORE UPDATE ON gd_nodes
+             WHEN NEW.id = 'f2' AND (NEW.name = 'boom' OR NEW.parent_id = 'boom_parent')
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_update_fail');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let bad_nodes = vec![
+        sample_node("f_rollback", "drv_b", "dir_b", "rb.mkv", false),
+        sample_node("bad_insert", "drv_b", "dir_b", "bad.mkv", false),
+    ];
+    let err = db
+        .upsert_nodes_batch(&bad_nodes)
+        .await
+        .expect_err("trigger failure must roll back upsert_nodes_batch");
+    assert!(err.to_string().contains("injected_upsert_fail"));
+    assert!(db.get_node("f_rollback").await.unwrap().is_none());
+
+    let bad_renames = vec![
+        ("f1".to_string(), "should_rollback.mkv".to_string()),
+        ("f2".to_string(), "boom".to_string()),
+    ];
+    let err = db
+        .update_nodes_name_and_resolve_paths_batch(&bad_renames)
+        .await
+        .expect_err("trigger failure must roll back name batch");
+    assert!(err.to_string().contains("injected_update_fail"));
+    assert_eq!(db.get_node("f1").await.unwrap().unwrap().name, "new1.mkv");
+
+    let bad_moves = vec![
+        ("f1".to_string(), "dir_a".to_string()),
+        ("f2".to_string(), "boom_parent".to_string()),
+    ];
+    let err = db
+        .update_nodes_parent_and_resolve_paths_batch(&bad_moves)
+        .await
+        .expect_err("trigger failure must roll back parent batch");
+    assert!(err.to_string().contains("injected_update_fail"));
+    assert_eq!(db.get_node("f1").await.unwrap().unwrap().parent_id, "dir_b");
+}

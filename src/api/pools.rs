@@ -276,12 +276,12 @@ async fn probe_pool_drive_roles(
                 return Ok(None);
             };
             let all_drives = db.list_drives()?;
-            let mut members = Vec::new();
-            for aid in &pool.account_ids {
-                if let Some(acc) = db.get_account(aid)? {
-                    members.push(acc);
-                }
-            }
+            let acc_map = db.get_accounts_by_ids(&pool.account_ids)?;
+            let members: Vec<GoogleAccount> = pool
+                .account_ids
+                .iter()
+                .filter_map(|aid| acc_map.get(aid).cloned())
+                .collect();
             Ok(Some((pool, all_drives, members)))
         })
         .await
@@ -322,24 +322,24 @@ async fn probe_pool_drive_roles(
         for acc in &members {
             let permit = sem.clone().acquire_owned().await.map_err(internal_err)?;
             let hub = st.coord.gdrive.clone();
-            let db = st.coord.db.clone();
             let acc_c = acc.clone();
             let did = drv.drive_id.clone();
             let is_td = drv.is_team_drive;
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
-                let _ = db.upsert_account_drive_role(&role).await;
-                role
+                hub.probe_account_drive_role(&acc_c, &did, is_td).await
             }));
         }
     }
 
-    let mut roles = Vec::new();
+    let mut roles = Vec::with_capacity(handles.len());
     for h in handles {
         if let Ok(r) = h.await {
             roles.push(r);
         }
+    }
+    if !roles.is_empty() {
+        let _ = st.coord.db.upsert_account_drive_roles_batch(&roles).await;
     }
 
     // Build per-drive summary counts for quick toast & UI display
