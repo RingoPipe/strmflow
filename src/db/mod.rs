@@ -1,9 +1,10 @@
 mod accounts;
 mod config;
+mod dedupe;
 mod drives;
 mod nodes;
 mod schema;
-mod search_dedupe;
+mod search;
 mod tasks_logs;
 mod workflows;
 
