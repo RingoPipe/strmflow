@@ -1,6 +1,15 @@
 import { FolderSync, Loader2, Play } from 'lucide-react';
 import type { FmEntry, MetaConflictPolicy, MetaDownloadSource, SyncTask } from '../../../types';
-import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../UiPrimitives';
+import {
+  FieldInput,
+  FieldSelect,
+  FormField,
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+  selectCls,
+} from '../../UiPrimitives';
 import { SyncCloudAdvancedSection } from './SyncCloudAdvancedSection';
 import { type SyncPresetKey, useSyncCloudModal } from './useSyncCloudModal';
 
@@ -136,9 +145,8 @@ export function SyncCloudModal({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-3.5">
-          <div>
-            <label className="block text-xs font-medium text-ink-muted mb-1">关联同步任务</label>
-            <select
+          <FormField label="关联同步任务">
+            <FieldSelect
               value={state.taskId}
               onChange={(e) => handleTaskSelect(e.target.value)}
               className={selectCls}
@@ -149,13 +157,12 @@ export function SyncCloudModal({
                   {t.name} → {t.strm_output_dir}
                 </option>
               ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-ink-muted mb-1">
-              生成到哪个本地目录{state.taskId ? '（留空沿用任务输出目录）' : '（必填）'}
-            </label>
-            <input
+            </FieldSelect>
+          </FormField>
+          <FormField
+            label={`生成到哪个本地目录${state.taskId ? '（留空沿用任务输出目录）' : '（必填）'}`}
+          >
+            <FieldInput
               value={state.outputDir}
               onChange={(e) => setField('outputDir', e.target.value)}
               placeholder={
@@ -165,12 +172,11 @@ export function SyncCloudModal({
               }
               className={`${inputCls} font-mono`}
             />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-ink-muted mb-1">
-              写入 .strm 内的挂载路径前缀{state.taskId ? '（留空自动按任务映射计算）' : ''}
-            </label>
-            <input
+          </FormField>
+          <FormField
+            label={`写入 .strm 内的挂载路径前缀${state.taskId ? '（留空自动按任务映射计算）' : ''}`}
+          >
+            <FieldInput
               value={state.localMountRoot}
               onChange={(e) => setField('localMountRoot', e.target.value)}
               placeholder={
@@ -180,7 +186,7 @@ export function SyncCloudModal({
               }
               className={`${inputCls} font-mono`}
             />
-          </div>
+          </FormField>
           <div className="flex flex-wrap items-end gap-4 pb-1.5">
             <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
               <input
@@ -221,11 +227,8 @@ export function SyncCloudModal({
 
           {state.downloadMeta && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <div>
-                <label className="block text-xs font-medium text-ink-muted mb-1">
-                  本地与云端冲突策略
-                </label>
-                <select
+              <FormField label="本地与云端冲突策略">
+                <FieldSelect
                   value={state.conflictPolicy}
                   onChange={(e) => setField('conflictPolicy', e.target.value as MetaConflictPolicy)}
                   className={selectCls}
@@ -234,28 +237,22 @@ export function SyncCloudModal({
                   <option value="cloud_overwrite">云端覆盖本地（以网盘最新版本为准）</option>
                   <option value="newer_wins">按修改时间较新者胜出</option>
                   <option value="local_upload">本地覆盖回传云端（需账号非只读）</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-ink-muted mb-1">
-                  元数据下载来源
-                </label>
-                <select
+                </FieldSelect>
+              </FormField>
+              <FormField label="元数据下载来源">
+                <FieldSelect
                   value={state.metaSource}
                   onChange={(e) => setField('metaSource', e.target.value as MetaDownloadSource)}
                   className={selectCls}
                 >
                   <option value="drive_api">Google Drive API 直下（支持多 SA 并发）</option>
                   <option value="local_mount">本地挂载目录拷贝（省 API 配额）</option>
-                </select>
-              </div>
+                </FieldSelect>
+              </FormField>
               {state.metaSource === 'drive_api' && (
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-ink-muted mb-1">
-                    元数据 API 并发数
-                  </label>
+                <FormField label="元数据 API 并发数" className="sm:col-span-2">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <input
+                    <FieldInput
                       type="number"
                       min={1}
                       value={state.concurrency}
@@ -266,36 +263,31 @@ export function SyncCloudModal({
                     />
                     <span className="text-[11px] text-ink-muted">自动调度绑定 SA 号池并发拉取</span>
                   </div>
-                </div>
+                </FormField>
               )}
-              <div
+              <FormField
+                label="元数据扩展名"
                 className={
                   state.conflictPolicy === 'local_upload' || state.conflictPolicy === 'newer_wins'
                     ? ''
                     : 'sm:col-span-2'
                 }
               >
-                <label className="block text-xs font-medium text-ink-muted mb-1">
-                  元数据扩展名
-                </label>
-                <input
+                <FieldInput
                   value={state.metaExts}
                   onChange={(e) => setField('metaExts', e.target.value)}
                   className={`${inputCls} font-mono text-xs`}
                 />
-              </div>
+              </FormField>
               {(state.conflictPolicy === 'local_upload' ||
                 state.conflictPolicy === 'newer_wins') && (
-                <div>
-                  <label className="block text-xs font-medium text-ink-muted mb-1">
-                    允许回传云端白名单
-                  </label>
-                  <input
+                <FormField label="允许回传云端白名单">
+                  <FieldInput
                     value={state.uploadWhitelist}
                     onChange={(e) => setField('uploadWhitelist', e.target.value)}
                     className={`${inputCls} font-mono text-xs`}
                   />
-                </div>
+                </FormField>
               )}
             </div>
           )}

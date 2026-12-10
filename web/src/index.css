@@ -88,6 +88,9 @@
     --edge-active-glow: #3b82f6;
     --edge-true: #10b981;
     --edge-false: #f59e0b;
+
+    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring (WCAG 2.2 SC 2.4.11) */
+    --scroll-pad-unsaved-bar: 7rem;
   }
 
   .dark {
@@ -247,6 +250,9 @@
   .surface-elevated {
     background-color: rgb(var(--surface-elevated));
     box-shadow: var(--shadow-popover);
+  }
+  .scroll-pb-unsaved-bar {
+    scroll-padding-bottom: var(--scroll-pad-unsaved-bar);
   }
 }
 

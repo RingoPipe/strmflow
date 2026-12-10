@@ -154,6 +154,18 @@ fn register_metric_descriptions() {
         Unit::Seconds,
         "Elapsed uptime of the StrmFlow server process in seconds"
     );
+    describe_counter!(
+        "strmflow_log_dropped_events_total",
+        Unit::Count,
+        "Total log events dropped because the async disk log writer channel was full"
+    );
+    describe_counter!(
+        "strmflow_log_write_errors_total",
+        Unit::Count,
+        "Total disk log I/O errors encountered by the async log writer"
+    );
+    counter!("strmflow_log_dropped_events_total").increment(0);
+    counter!("strmflow_log_write_errors_total").increment(0);
 }
 
 /// Normalizes an HTTP method string to a strictly bounded label set.
@@ -305,4 +317,14 @@ pub fn record_sqlite_writer_wait(wait: Duration) {
 pub fn refresh_scrape_gauges(started_at: Instant, wal_size_bytes: u64) {
     gauge!("strmflow_process_uptime_seconds").set(started_at.elapsed().as_secs_f64());
     gauge!("strmflow_sqlite_wal_size_bytes").set(wal_size_bytes as f64);
+}
+
+/// Increments the monotonic counter for dropped async disk log events.
+pub fn record_log_dropped_event() {
+    counter!("strmflow_log_dropped_events_total").increment(1);
+}
+
+/// Increments the monotonic counter for async disk log I/O errors.
+pub fn record_log_write_error() {
+    counter!("strmflow_log_write_errors_total").increment(1);
 }

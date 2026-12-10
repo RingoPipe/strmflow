@@ -2,6 +2,7 @@ import React from 'react';
 import { Check, CheckCircle2 } from 'lucide-react';
 import type { SaCleanupReport } from '../../../types';
 import { CleanupStepRows } from '../../CleanupStageList';
+import { stickyHeaderScrollCls } from '../../ui/styles';
 
 export function PoolCleanupDetailedReport({
   report,
@@ -123,7 +124,9 @@ export function PoolCleanupDetailedReport({
       )}
 
       {report.drive_items.length > 0 && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto">
+        <div
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        >
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr>
@@ -166,7 +169,9 @@ export function PoolCleanupDetailedReport({
       )}
 
       {report.org_group_members.length > 0 && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto">
+        <div
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        >
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr>
@@ -204,7 +209,9 @@ export function PoolCleanupDetailedReport({
       )}
 
       {report.gcp_sas.length > 0 && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto">
+        <div
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        >
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr>
@@ -249,7 +256,9 @@ export function PoolCleanupDetailedReport({
       )}
 
       {report.local_sas.length > 0 && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto">
+        <div
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        >
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr>

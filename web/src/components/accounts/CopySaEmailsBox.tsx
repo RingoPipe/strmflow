@@ -150,6 +150,7 @@ export function CopySaEmailsBox({
                 </button>
               </div>
               <textarea
+                aria-label={`第 ${idx + 1} 批 Service Account 邮箱（#${start}～#${end}）`}
                 readOnly
                 rows={3}
                 value={joined}

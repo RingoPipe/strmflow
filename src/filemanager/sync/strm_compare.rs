@@ -7,7 +7,7 @@ use super::super::types::{
 };
 use crate::engine::SyncCoordinator;
 use crate::models::{CloudNode, DriveRecord, SyncTask};
-use crate::strm::{file_ext_lower, parse_ext_set, target_strm_file_path};
+use crate::strm::{file_ext_lower, parse_ext_set, ScopedRootValidator};
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -96,10 +96,17 @@ fn resolve_compare_target(
 
 fn scan_expected_cloud_strms(
     local_strm_dir: &Path,
+    data_dir: Option<&Path>,
+    allowed_roots: &[PathBuf],
     sub: Vec<(CloudNode, String)>,
     strm_exts: &HashSet<String>,
     min_bytes: i64,
-) -> (HashSet<String>, Vec<FmCompareMissingItem>, usize) {
+) -> Result<(HashSet<String>, Vec<FmCompareMissingItem>, usize)> {
+    let mut validator = ScopedRootValidator::with_guards(
+        local_strm_dir,
+        Some(allowed_roots.to_vec()),
+        data_dir.map(Path::to_path_buf),
+    )?;
     let mut expected_rel_strms: HashSet<String> = HashSet::new();
     let mut missing_local: Vec<FmCompareMissingItem> = Vec::new();
     let mut matched_count = 0usize;
@@ -112,7 +119,7 @@ fn scan_expected_cloud_strms(
         if !strm_exts.contains(&ext) || (node.size > 0 && node.size < min_bytes) {
             continue;
         }
-        let sp = match target_strm_file_path(local_strm_dir, &rel_path) {
+        let sp = match validator.target_strm_path(&rel_path) {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(
@@ -140,7 +147,7 @@ fn scan_expected_cloud_strms(
             });
         }
     }
-    (expected_rel_strms, missing_local, matched_count)
+    Ok((expected_rel_strms, missing_local, matched_count))
 }
 
 fn scan_orphan_local_strms(
@@ -194,8 +201,14 @@ pub async fn compare_cloud_vs_local_strm(
             &local_strm_dir.to_string_lossy(),
             &allowed_roots,
         )?;
-        let (expected_rel_strms, missing_local, matched_count) =
-            scan_expected_cloud_strms(&local_strm_dir, sub, &strm_exts, min_bytes);
+        let (expected_rel_strms, missing_local, matched_count) = scan_expected_cloud_strms(
+            &local_strm_dir,
+            data_dir.as_deref(),
+            &allowed_roots,
+            sub,
+            &strm_exts,
+            min_bytes,
+        )?;
         let orphan_local = scan_orphan_local_strms(
             &local_strm_dir,
             data_dir.as_deref(),

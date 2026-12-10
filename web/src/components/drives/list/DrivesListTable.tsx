@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
 import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
 import { Panel, stickyActionThCls, tableThCls } from '../../UiPrimitives';
+import { stickyActionScrollCls } from '../../ui/styles';
 import { DriveListRow } from './DriveListRow';
 import { buildDriveRowViewModel, resolveDriveCarrierMeta } from './driveListHelpers';
 import type { DriveCarrierMeta, DriveRowActionHandlers, PendingDriveJob } from './driveListTypes';
@@ -36,7 +37,7 @@ export function DrivesListTable({
 
   return (
     <Panel noPad>
-      <div className="overflow-x-auto">
+      <div className={stickyActionScrollCls}>
         <table className="w-full border-collapse">
           <thead>
             <tr>

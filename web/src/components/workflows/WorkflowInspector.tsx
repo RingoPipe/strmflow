@@ -7,7 +7,7 @@ import type {
   WorkflowNode,
   WorkflowRunRecord,
 } from '../../types';
-import { btnDangerCls, selectCls } from '../UiPrimitives';
+import { FieldSelect, FormField, btnDangerCls, selectCls } from '../UiPrimitives';
 import { isTriggerNode } from './canvas/nodeCatalog';
 import { InspectorHeader } from './inspector/InspectorHeader';
 import { NodeConnectionsSection } from './inspector/NodeConnectionsSection';
@@ -70,7 +70,7 @@ export function WorkflowInspector({
   onDeleteEdge: (id: string) => void;
 }) {
   return (
-    <div className="w-full xl:w-80 shrink-0 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-zinc-800 bg-surface-sidebar flex flex-col overflow-hidden">
+    <div className="w-full xl:w-80 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-zinc-800 bg-surface-sidebar flex flex-col xl:overflow-hidden">
       <InspectorHeader
         rightMode={rightMode}
         runCount={runs.length}
@@ -78,7 +78,7 @@ export function WorkflowInspector({
         onRefreshRuns={onRefreshRuns}
       />
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+      <div className="flex-1 xl:overflow-y-auto p-3.5 space-y-3 text-xs">
         {rightMode === 'runs' ? (
           <WorkflowRunsPanel
             runs={runs}
@@ -124,11 +124,12 @@ export function WorkflowInspector({
             />
 
             {!isTriggerNode(selectedNode.kind) && (
-              <div className="pt-2 border-t border-slate-200 dark:border-zinc-800">
-                <label className="block text-[11px] font-medium text-ink-muted mb-1">
-                  节点出错时策略
-                </label>
-                <select
+              <FormField
+                label="节点出错时策略"
+                className="pt-2 border-t border-slate-200 dark:border-zinc-800"
+                labelClassName="block text-[11px] font-medium text-ink-muted mb-1"
+              >
+                <FieldSelect
                   value={selectedNode.on_error || 'stop'}
                   onChange={(e) =>
                     onUpdateSelectedNode({ on_error: e.target.value as 'stop' | 'continue' }, true)
@@ -137,8 +138,8 @@ export function WorkflowInspector({
                 >
                   <option value="stop">中止下游分支（默认）</option>
                   <option value="continue">记录错误并继续执行下游</option>
-                </select>
-              </div>
+                </FieldSelect>
+              </FormField>
             )}
 
             <div className="pt-3 border-t border-slate-200 dark:border-zinc-800">

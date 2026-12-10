@@ -13,6 +13,7 @@ import {
   tableTdCls,
   tableThCls,
 } from '../UiPrimitives';
+import { stickyActionScrollCls } from '../ui/styles';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
 import { cleanActionPreview, hasEffectiveChanges } from './logsCenterHelpers';
 import type { ExecutionDetailItem } from './logsCenterTypes';
@@ -91,7 +92,7 @@ export function ExecutionBatchesTab({
       />
 
       <Panel noPad>
-        <div className="overflow-x-auto">
+        <div className={stickyActionScrollCls}>
           <table className="w-full border-collapse">
             <thead>
               <tr>

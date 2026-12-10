@@ -1,4 +1,5 @@
-import React, { createContext, forwardRef, useContext, useId } from 'react';
+/// <reference types="vite/client" />
+import React, { createContext, forwardRef, useContext, useEffect, useId } from 'react';
 import { AlertCircle, Search, X } from 'lucide-react';
 import { inputCls, selectCls, selectInlineCls, textareaCls } from './styles';
 import { Tooltip } from './Tooltip';
@@ -321,30 +322,176 @@ export function FormRow({
   );
 }
 
+export interface FormFieldProps {
+  label: React.ReactNode;
+  required?: boolean;
+  tip?: string;
+  extra?: React.ReactNode;
+  className?: string;
+  labelClassName?: string;
+  extraClassName?: string;
+  children: React.ReactNode;
+}
+
+export function FormField({
+  label,
+  required,
+  tip,
+  extra,
+  className,
+  labelClassName = 'block text-xs font-medium text-ink-muted mb-1',
+  extraClassName = 'mt-1.5 text-[11px] text-ink-muted',
+  children,
+}: FormFieldProps) {
+  const baseId = useId();
+  const controlId = `${baseId}-control`;
+  const labelId = `${baseId}-label`;
+  const hintId = extra ? `${baseId}-hint` : undefined;
+  const ctxValue: FormFieldContextValue = {
+    controlId,
+    labelId,
+    hintId,
+    required,
+    group: false,
+  };
+
+  return (
+    <FormFieldContext.Provider value={ctxValue}>
+      <div className={className}>
+        {tip ? (
+          <div className="flex items-center mb-1">
+            <label
+              id={labelId}
+              htmlFor={controlId}
+              className={`${labelClassName} mb-0 inline-flex items-center`}
+            >
+              <span>{label}</span>
+              {required && (
+                <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+                  *
+                </span>
+              )}
+            </label>
+            <Tooltip text={tip} label={typeof label === 'string' ? label : undefined} />
+          </div>
+        ) : (
+          <label id={labelId} htmlFor={controlId} className={labelClassName}>
+            {label}
+            {required && (
+              <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+                *
+              </span>
+            )}
+          </label>
+        )}
+        {children}
+        {extra && (
+          <div id={hintId} className={extraClassName}>
+            {extra}
+          </div>
+        )}
+      </div>
+    </FormFieldContext.Provider>
+  );
+}
+
+export interface FieldGroupProps {
+  legend: React.ReactNode;
+  legendClassName?: string;
+  className?: string;
+  extra?: React.ReactNode;
+  extraClassName?: string;
+  children: React.ReactNode;
+}
+
+export function FieldGroup({
+  legend,
+  legendClassName = 'block w-full p-0 text-xs font-medium text-ink-muted mb-2',
+  className,
+  extra,
+  extraClassName = 'mt-1.5 text-[11px] text-ink-muted',
+  children,
+}: FieldGroupProps) {
+  const baseId = useId();
+  const controlId = `${baseId}-control`;
+  const labelId = `${baseId}-label`;
+  const hintId = extra ? `${baseId}-hint` : undefined;
+  const ctxValue: FormFieldContextValue = {
+    controlId,
+    labelId,
+    hintId,
+    group: true,
+  };
+
+  return (
+    <FormFieldContext.Provider value={ctxValue}>
+      <fieldset
+        aria-describedby={hintId}
+        className={`min-w-0 border-0 p-0 m-0${className ? ` ${className}` : ''}`}
+      >
+        <legend id={labelId} className={legendClassName}>
+          {legend}
+        </legend>
+        {children}
+        {extra && (
+          <div id={hintId} className={extraClassName}>
+            {extra}
+          </div>
+        )}
+      </fieldset>
+    </FormFieldContext.Provider>
+  );
+}
+
 export function Switch({
   checked,
   onChange,
   label,
   ariaLabel,
+  ariaLabelledBy,
+  ariaDescribedBy,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
   ariaLabel?: string;
+  ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
 }) {
   const field = useFormField();
   const localLabelId = useId();
-  const bindRowControl = Boolean(field && !field.group && !ariaLabel);
+  const bindRowControl = Boolean(field && !field.group && !ariaLabel && !ariaLabelledBy);
   const isInvalid = Boolean(bindRowControl && field?.invalid);
   const labelledBy = ariaLabel
-    ? undefined
-    : bindRowControl && label
-      ? `${field!.labelId} ${localLabelId}`
-      : label
-        ? localLabelId
-        : bindRowControl
-          ? field!.labelId
-          : undefined;
+    ? ariaLabelledBy
+    : ariaLabelledBy
+      ? label
+        ? `${ariaLabelledBy} ${localLabelId}`
+        : ariaLabelledBy
+      : bindRowControl && label
+        ? `${field!.labelId} ${localLabelId}`
+        : label
+          ? localLabelId
+          : bindRowControl
+            ? field!.labelId
+            : undefined;
+  const describedBy = mergeDescribedBy(
+    ariaDescribedBy,
+    bindRowControl ? field!.errorId : undefined,
+    bindRowControl ? field!.hintId : undefined
+  );
+  const hasAccessibleName = Boolean(
+    label || ariaLabel || ariaLabelledBy || (field && !field.group)
+  );
+
+  useEffect(() => {
+    if (import.meta.env.DEV && !hasAccessibleName) {
+      console.warn(
+        'Switch rendered without an accessible name. Provide `label`, `ariaLabel`, `ariaLabelledBy`, or render inside a non-group `FormRow`/`FormField`.'
+      );
+    }
+  }, [hasAccessibleName]);
+
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button
@@ -354,9 +501,7 @@ export function Switch({
         aria-checked={checked}
         aria-label={ariaLabel}
         aria-labelledby={labelledBy}
-        aria-describedby={
-          bindRowControl ? mergeDescribedBy(field!.errorId, field!.hintId) : undefined
-        }
+        aria-describedby={describedBy}
         aria-invalid={isInvalid ? true : undefined}
         onClick={() => onChange(!checked)}
         className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"

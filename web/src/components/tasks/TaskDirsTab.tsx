@@ -114,6 +114,7 @@ export function TaskDirsTab({
                   <tr key={idx}>
                     <td className="p-2 border-b border-slate-100 dark:border-zinc-800">
                       <input
+                        aria-label={`第 ${idx + 1} 条网盘源目录路径`}
                         value={m.cloud_path}
                         onChange={(e) => {
                           const list = [...mappings];
@@ -130,6 +131,7 @@ export function TaskDirsTab({
                     </td>
                     <td className="p-2 border-b border-slate-100 dark:border-zinc-800">
                       <input
+                        aria-label={`第 ${idx + 1} 条输出子目录`}
                         value={m.strm_sub_dir}
                         onChange={(e) => {
                           const list = [...mappings];

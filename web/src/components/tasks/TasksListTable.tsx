@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Panel, stickyActionThCls, tableThCls } from '../UiPrimitives';
+import { stickyActionScrollCls } from '../ui/styles';
 import { TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
 import { TasksTableEmptyRow } from './list/TasksTableEmptyRow';
@@ -22,7 +23,6 @@ export function TasksListTable({
   driveFilter,
   runningTaskId,
   runningLabel,
-  dryRunMenu,
   onKwChange,
   onStatusFilterChange,
   onDriveFilterChange,
@@ -30,7 +30,6 @@ export function TasksListTable({
   onEditTask,
   onCloneTask,
   onRunTask,
-  onToggleDryRunMenu,
   onRefreshAll,
   onTriggerJobPoll,
   notify,
@@ -63,7 +62,7 @@ export function TasksListTable({
       />
 
       <Panel noPad>
-        <div className="overflow-x-auto">
+        <div className={stickyActionScrollCls}>
           <table className="w-full border-collapse">
             <thead>
               <tr>
@@ -90,11 +89,9 @@ export function TasksListTable({
                     lookupIndexes={lookupIndexes}
                     runningTaskId={runningTaskId}
                     runningLabel={runningLabel}
-                    dryRunMenu={dryRunMenu}
                     onEditTask={onEditTask}
                     onCloneTask={onCloneTask}
                     onRunTask={onRunTask}
-                    onToggleDryRunMenu={onToggleDryRunMenu}
                     onRefreshAll={onRefreshAll}
                     onTriggerJobPoll={onTriggerJobPoll}
                     notify={notify}

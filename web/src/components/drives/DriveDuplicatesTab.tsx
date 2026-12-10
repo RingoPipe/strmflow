@@ -38,6 +38,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
         left={
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="选择重名检测网盘"
               value={dupDriveId}
               onChange={(e) => {
                 setDedupeReport(null);
@@ -52,6 +53,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
               ))}
             </select>
             <select
+              aria-label="按重名类型筛选"
               value={dupFilter}
               onChange={(e) => {
                 if (isDupFilter(e.target.value)) {

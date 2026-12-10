@@ -63,6 +63,7 @@ export function SharedDriveRolesSection({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-ink-muted shrink-0">执行管理员：</span>
         <select
+          aria-label="执行管理员"
           value={editingAcc.roleAdminId}
           onChange={(e) => onPatch({ roleAdminId: e.target.value })}
           className="h-8 flex-1 min-w-[200px] rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
@@ -109,6 +110,7 @@ export function SharedDriveRolesSection({
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <span className="text-xs text-ink-muted shrink-0">设为角色：</span>
         <select
+          aria-label="设为角色"
           value={editingAcc.roleTarget}
           onChange={(e) => onPatch({ roleTarget: e.target.value })}
           className="h-8 flex-1 min-w-[180px] rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"

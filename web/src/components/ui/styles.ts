@@ -37,3 +37,8 @@ export const stickyActionThCls =
 
 export const stickyActionTdCls =
   'px-4 py-3.5 text-right border-b border-slate-100/90 dark:border-zinc-800/60 align-middle whitespace-nowrap md:sticky md:right-0 bg-surface-card group-hover/row:bg-slate-50 dark:group-hover/row:bg-zinc-800 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
+
+// Scroll padding classes to prevent sticky headers and action columns from obscuring focused controls (WCAG 2.2 SC 2.4.11)
+export const stickyHeaderScrollCls = 'scroll-pt-16';
+
+export const stickyActionScrollCls = 'overflow-x-auto md:scroll-pr-96';

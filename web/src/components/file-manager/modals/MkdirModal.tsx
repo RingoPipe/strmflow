@@ -1,6 +1,13 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
+import {
+  FieldInput,
+  FormField,
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../../UiPrimitives';
 
 interface MkdirModalProps {
   name: string;
@@ -34,14 +41,18 @@ export function MkdirModal({ name, busy, onNameChange, onSubmit, onClose }: Mkdi
       }
     >
       <form onSubmit={(e) => void onSubmit(e)}>
-        <label className="block text-xs font-medium text-ink-muted mb-1.5">文件夹名称</label>
-        <input
-          value={name}
-          onChange={(e) => onNameChange(e.target.value)}
-          autoFocus
-          placeholder="输入名称"
-          className={inputCls}
-        />
+        <FormField
+          label="文件夹名称"
+          labelClassName="block text-xs font-medium text-ink-muted mb-1.5"
+        >
+          <FieldInput
+            value={name}
+            onChange={(e) => onNameChange(e.target.value)}
+            autoFocus
+            placeholder="输入名称"
+            className={inputCls}
+          />
+        </FormField>
       </form>
     </Modal>
   );

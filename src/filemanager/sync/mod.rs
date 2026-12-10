@@ -1,3 +1,5 @@
+#![warn(clippy::too_many_lines)]
+
 mod cloud_plan;
 mod cloud_sync;
 mod cloud_transfer;
@@ -6,6 +8,7 @@ mod notify;
 mod strm_compare;
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests;
 
 pub use cloud_sync::sync_selected_from_cloud;

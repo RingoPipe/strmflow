@@ -155,6 +155,7 @@ export function PreviewEditModal({
             </div>
           )}
           <textarea
+            aria-label={`文件内容：${item.name}`}
             value={content}
             readOnly={!data.editable || readOnly}
             onChange={(e) => setContent(e.target.value)}

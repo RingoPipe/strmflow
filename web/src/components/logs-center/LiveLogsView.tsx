@@ -200,7 +200,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
   const virtualItems = rowVirtualizer.getVirtualItems();
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-1 min-h-0 flex-col gap-3">
       <LiveLogsToolbar
         count={filteredLogs.length}
         level={level}
@@ -226,7 +226,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
         aria-live={paused ? 'off' : 'polite'}
         aria-relevant="additions"
         aria-label="实时运行日志"
-        className="h-[calc(100vh-165px)] min-h-[440px] overflow-y-auto rounded-xl border border-slate-800 bg-[#0B1120] p-4 font-mono text-xs"
+        className="flex-1 min-h-[240px] overflow-y-auto rounded-xl border border-slate-800 bg-[#0B1120] p-4 font-mono text-xs"
       >
         {filteredLogs.length === 0 ? (
           <div className="py-16 text-center text-slate-400">暂无日志</div>

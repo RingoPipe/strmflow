@@ -10,6 +10,7 @@ import {
   tableTdCls,
   tableThCls,
 } from '../UiPrimitives';
+import { stickyActionScrollCls } from '../ui/styles';
 import { CloudDirTree, CloudTreeBreadcrumbs } from '../shared/CloudDirTree';
 import { formatBytes } from './driveHelpers';
 import type { DriveTreeController } from './useDriveTree';
@@ -38,6 +39,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         left={
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="选择浏览网盘"
               value={browserDriveId}
               onChange={(e) => {
                 const drv = drives.find((x) => x.drive_id === e.target.value);
@@ -77,6 +79,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         <CloudDirTree
           variant="table"
           hideBreadcrumbs
+          scrollContainerClassName={`h-[calc(100vh-210px)] min-h-[420px] overflow-y-auto ${stickyActionScrollCls}`}
           breadcrumbs={breadcrumbs}
           onNavigateBreadcrumb={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
           items={treeItems}

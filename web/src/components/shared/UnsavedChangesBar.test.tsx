@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { stickyActionScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { UnsavedChangesBar } from './UnsavedChangesBar';
 
 describe('UnsavedChangesBar', () => {
@@ -80,5 +81,29 @@ describe('UnsavedChangesBar', () => {
     await user.click(saveBtn);
     expect(onDiscard).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('exports shared sticky scroll-padding classes and renders sticky bottom bar inside scroll-pb-unsaved-bar container without axe violations', async () => {
+    expect(stickyHeaderScrollCls).toContain('scroll-pt-');
+    expect(stickyActionScrollCls).toContain('overflow-x-auto');
+    expect(stickyActionScrollCls).toContain('md:scroll-pr-');
+
+    const { container } = render(
+      <main id="main-content" className="overflow-y-auto scroll-pb-unsaved-bar">
+        <input aria-label="示例配置项" defaultValue="value" />
+        <UnsavedChangesBar dirty onDiscard={vi.fn()} onSave={vi.fn()} />
+      </main>
+    );
+
+    expect(container.querySelector('main#main-content')).toHaveClass('scroll-pb-unsaved-bar');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toHaveClass(
+      'sticky',
+      'bottom-0'
+    );
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

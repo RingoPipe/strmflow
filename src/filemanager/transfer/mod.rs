@@ -1,3 +1,5 @@
+#![warn(clippy::too_many_lines)]
+
 mod bridge;
 mod bridge_upload;
 mod cloud;
@@ -5,6 +7,7 @@ mod cloud_copy;
 mod local;
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests;
 
 #[cfg(test)]

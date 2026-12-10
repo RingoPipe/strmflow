@@ -33,6 +33,7 @@ export function PoolRoleSummaryBar({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-medium text-ink-muted">权限视图：</span>
         <select
+          aria-label="权限视图网盘"
           value={activeRoleDriveId}
           onChange={(e) => onSelectDrive(e.target.value)}
           className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 py-0.5 text-[11px] text-slate-700 dark:text-zinc-200"
