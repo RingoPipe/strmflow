@@ -1,4 +1,5 @@
 use super::helpers::*;
+use crate::gdrive::drive::ResumableUploadRequest;
 use crate::gdrive::*;
 use crate::models::GoogleAuthType;
 use rsa::pkcs8::EncodePrivateKey;
@@ -503,13 +504,15 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
     let node = hub
         .upload_file_resumable_to_url(
             &rw_acc,
-            &format!("http://{}/init_recover", addr),
-            "drv1",
-            "p1",
-            None,
-            "recover.bin",
-            &src_path,
-            32 * 1024,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init_recover", addr),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "recover.bin",
+                source_path: &src_path,
+                chunk_size: 32 * 1024,
+            },
         )
         .await
         .unwrap();
@@ -530,13 +533,15 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
     let stall_err = hub
         .upload_file_resumable_to_url(
             &rw_acc,
-            &format!("http://{}/init_stall", addr),
-            "drv1",
-            "p1",
-            None,
-            "recover.bin",
-            &src_path,
-            32 * 1024,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init_stall", addr),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "recover.bin",
+                source_path: &src_path,
+                chunk_size: 32 * 1024,
+            },
         )
         .await
         .expect_err("308 without Range header must not advance or loop forever");
@@ -681,13 +686,15 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let ro_err = hub
         .upload_file_resumable_to_url(
             &ro_acc,
-            &format!("http://{}/init", addr),
-            "drv1",
-            "parent-1",
-            None,
-            "large.bin",
-            &src_path,
-            32 * 1024,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init", addr),
+                drive_id: "drv1",
+                parent_id: "parent-1",
+                existing_file_id: None,
+                file_name: "large.bin",
+                source_path: &src_path,
+                chunk_size: 32 * 1024,
+            },
         )
         .await
         .expect_err("read_only_lock account must be rejected");
@@ -698,13 +705,15 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let node = hub
         .upload_file_resumable_to_url(
             &rw_acc,
-            &format!("http://{}/init", addr),
-            "drv1",
-            "parent-1",
-            None,
-            "large.bin",
-            &src_path,
-            32 * 1024,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init", addr),
+                drive_id: "drv1",
+                parent_id: "parent-1",
+                existing_file_id: None,
+                file_name: "large.bin",
+                source_path: &src_path,
+                chunk_size: 32 * 1024,
+            },
         )
         .await
         .unwrap();
@@ -728,13 +737,15 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let updated = hub
         .upload_file_resumable_to_url(
             &rw_acc,
-            &format!("http://{}/init_patch", addr),
-            "drv1",
-            "parent-1",
-            Some("existing-id"),
-            "large.bin",
-            &src_path,
-            64 * 1024,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init_patch", addr),
+                drive_id: "drv1",
+                parent_id: "parent-1",
+                existing_file_id: Some("existing-id"),
+                file_name: "large.bin",
+                source_path: &src_path,
+                chunk_size: 64 * 1024,
+            },
         )
         .await
         .unwrap();
@@ -750,13 +761,15 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let empty_node = hub
         .upload_file_resumable_to_url(
             &rw_acc,
-            &format!("http://{}/init", addr),
-            "drv1",
-            "parent-1",
-            None,
-            "empty.txt",
-            &empty_path,
-            32 * 1024,
+            ResumableUploadRequest {
+                init_url: &format!("http://{}/init", addr),
+                drive_id: "drv1",
+                parent_id: "parent-1",
+                existing_file_id: None,
+                file_name: "empty.txt",
+                source_path: &empty_path,
+                chunk_size: 32 * 1024,
+            },
         )
         .await
         .unwrap();

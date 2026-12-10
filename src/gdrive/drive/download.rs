@@ -1,0 +1,326 @@
+use super::super::GoogleDriveHub;
+use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
+use crate::models::GoogleAccount;
+use anyhow::{anyhow, bail, Result};
+use futures::StreamExt;
+use std::io::SeekFrom;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+fn remove_part_file_with_retry(path: &Path) {
+    // On Windows, if a task is aborted while `tokio::fs::File::write_all` is
+    // still finishing on the blocking pool, an immediate unlink can hit
+    // ERROR_SHARING_VIOLATION. Retry briefly off the Tokio worker thread until
+    // the file handle is released.
+    for attempt in 0..10u32 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 9 => {
+                let delay_ms = (5u64 << attempt.min(5)).min(50);
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+struct PartFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl PartFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || remove_part_file_with_retry(&p));
+            } else {
+                remove_part_file_with_retry(&p);
+            }
+        }
+    }
+}
+
+impl GoogleDriveHub {
+    pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
+        self.acquire_rate_slot_for(acc).await;
+        let token = self.get_access_token(acc, false).await?;
+        #[cfg(test)]
+        let file_url = {
+            let base = self.state.lock().test_drive_api_base.clone();
+            match base {
+                Some(b) => format!("{}/files/{}", b.trim_end_matches('/'), file_id),
+                None => self.api_url(&format!("/drive/v3/files/{}", file_id)),
+            }
+        };
+        #[cfg(not(test))]
+        let file_url = self.api_url(&format!("/drive/v3/files/{}", file_id));
+        let resp = self
+            .get_client()
+            .get(&file_url)
+            .bearer_auth(&token)
+            .query(&[("alt", "media"), ("supportsAllDrives", "true")])
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                file_id = %file_id,
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&txt, 512),
+                "Google Drive file download returned non-success status"
+            );
+            match Self::extract_google_api_error_summary(&txt) {
+                Some(summary) => bail!("下载云端文件失败 (HTTP {})：{}", status.as_u16(), summary),
+                None => bail!("下载云端文件失败 (HTTP {})", status.as_u16()),
+            }
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    pub async fn download_file_stream(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        self.download_file_stream_from_url(acc, &url, file_id).await
+    }
+
+    pub(in crate::gdrive) async fn download_file_stream_from_url(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+    ) -> Result<reqwest::Response> {
+        self.download_file_stream_from_url_with_range(acc, url, file_id, None)
+            .await
+    }
+
+    async fn download_file_stream_from_url_with_range(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        range_start: Option<u64>,
+    ) -> Result<reqwest::Response> {
+        let client = self.get_transfer_client();
+        let mut refreshed_auth = false;
+        for attempt in 0..TRANSFER_MAX_RETRIES {
+            self.acquire_rate_slot_for(acc).await;
+            let token = self.get_access_token(acc, false).await?;
+            let mut req = client
+                .get(url)
+                .bearer_auth(&token)
+                .query(&[("alt", "media"), ("supportsAllDrives", "true")]);
+            if let Some(start) = range_start.filter(|&s| s > 0) {
+                req = req.header(reqwest::header::RANGE, format!("bytes={}-", start));
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return Ok(resp);
+                    }
+                    let txt = resp.text().await.unwrap_or_default();
+                    if status == reqwest::StatusCode::UNAUTHORIZED
+                        && !refreshed_auth
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
+                        refreshed_auth = true;
+                        crate::metrics::record_gdrive_retry("GET", "401");
+                        self.get_access_token(acc, true).await?;
+                        continue;
+                    }
+                    if is_retryable_transfer_status(status, &txt)
+                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    {
+                        let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                            "429"
+                        } else if status == reqwest::StatusCode::FORBIDDEN {
+                            "403_rate_limit"
+                        } else {
+                            "5xx"
+                        };
+                        crate::metrics::record_gdrive_retry("GET", reason);
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    bail!("Download file {} failed ({}): {}", file_id, status, txt);
+                }
+                Err(e) => {
+                    if attempt + 1 < TRANSFER_MAX_RETRIES {
+                        crate::metrics::record_gdrive_retry("GET", "network");
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    return Err(anyhow::Error::new(e)
+                        .context(format!("Download file {} network error", file_id)));
+                }
+            }
+        }
+        bail!("Download file {} max retries exceeded", file_id)
+    }
+
+    pub async fn download_file_to_path(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        self.download_file_to_path_from_url(acc, &url, file_id, target)
+            .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_to_path_from_url(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        target: &Path,
+    ) -> Result<u64> {
+        let initial_resp = self
+            .download_file_stream_from_url_with_range(acc, url, file_id, None)
+            .await?;
+        let mut expected_len: Option<u64> =
+            if initial_resp.status() == reqwest::StatusCode::OK {
+                initial_resp.content_length()
+            } else {
+                None
+            };
+
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        tokio::fs::create_dir_all(parent).await?;
+
+        let base_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "download".to_string());
+        let part_path = parent.join(format!(
+            ".{}.{}.part",
+            base_name,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut guard = PartFileGuard::new(part_path.clone());
+
+        let write_result: Result<u64> = async {
+            let mut file = tokio::fs::File::create(&part_path).await?;
+            let mut total_bytes: u64 = 0;
+            let mut current_resp = initial_resp;
+
+            for stream_attempt in 0..TRANSFER_MAX_RETRIES {
+                let mut stream = current_resp.bytes_stream();
+                let mut stream_err: Option<anyhow::Error> = None;
+
+                while let Some(chunk_res) = stream.next().await {
+                    match chunk_res {
+                        Ok(chunk) => {
+                            file.write_all(&chunk).await?;
+                            total_bytes += chunk.len() as u64;
+                        }
+                        Err(e) => {
+                            stream_err = Some(anyhow::Error::new(e).context(format!(
+                                "Streaming download interrupted for file {}",
+                                file_id
+                            )));
+                            break;
+                        }
+                    }
+                }
+
+                if stream_err.is_none() {
+                    if let Some(expected) = expected_len {
+                        if total_bytes != expected {
+                            stream_err = Some(anyhow!(
+                                "Streaming download incomplete for file {}: received {} of {} bytes (unexpected eof)",
+                                file_id,
+                                total_bytes,
+                                expected
+                            ));
+                        }
+                    }
+                }
+
+                if let Some(err) = stream_err {
+                    if stream_attempt + 1 >= TRANSFER_MAX_RETRIES {
+                        return Err(err);
+                    }
+                    let _ = file.flush().await;
+                    crate::metrics::record_gdrive_retry("GET", "stream_resume");
+                    tokio::time::sleep(self.transfer_backoff_duration(stream_attempt)).await;
+
+                    let range_start = (total_bytes > 0).then_some(total_bytes);
+                    match self
+                        .download_file_stream_from_url_with_range(acc, url, file_id, range_start)
+                        .await
+                    {
+                        Ok(next_resp) => {
+                            if next_resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                                file.set_len(0).await?;
+                                file.seek(SeekFrom::Start(0)).await?;
+                                total_bytes = 0;
+                                expected_len = next_resp.content_length();
+                            }
+                            current_resp = next_resp;
+                            continue;
+                        }
+                        Err(retry_err) => {
+                            if range_start.is_some()
+                                && retry_err.to_string().contains("(416")
+                            {
+                                file.set_len(0).await?;
+                                file.seek(SeekFrom::Start(0)).await?;
+                                total_bytes = 0;
+                                let fresh_resp = self
+                                    .download_file_stream_from_url_with_range(
+                                        acc, url, file_id, None,
+                                    )
+                                    .await?;
+                                expected_len = fresh_resp.content_length();
+                                current_resp = fresh_resp;
+                                continue;
+                            }
+                            return Err(retry_err);
+                        }
+                    }
+                }
+
+                file.flush().await?;
+                drop(file);
+                tokio::fs::rename(&part_path, target).await?;
+                return Ok(total_bytes);
+            }
+
+            bail!("Streaming download interrupted for file {}: max retries exceeded", file_id)
+        }
+        .await;
+
+        match write_result {
+            Ok(total_bytes) => {
+                guard.disarm();
+                Ok(total_bytes)
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                guard.disarm();
+                Err(e)
+            }
+        }
+    }
+}
