@@ -73,17 +73,27 @@ struct MockStateInner {
     default_start_page_token: String,
     files_call_count: usize,
     changes_call_count: usize,
+    file_by_id_call_count: usize,
     files_gate: Option<RequestGate>,
     changes_gates: Vec<RequestGate>,
+    file_by_id_gate: Option<RequestGate>,
     sign_probe_status: Option<StatusCode>,
     on_stop_hook: Option<StopHook>,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Clone)]
 pub struct MockDriveServer {
     pub base_url: String,
     state: Arc<Mutex<MockStateInner>>,
-    _server_handle: Arc<tokio::task::JoinHandle<()>>,
+    _server_handle: Arc<AbortOnDrop>,
 }
 
 impl MockDriveServer {
@@ -117,7 +127,7 @@ impl MockDriveServer {
         Self {
             base_url: format!("http://{}", addr),
             state,
-            _server_handle: Arc::new(handle),
+            _server_handle: Arc::new(AbortOnDrop(handle)),
         }
     }
 
@@ -178,6 +188,19 @@ impl MockDriveServer {
         let arrived = Arc::new(Notify::new());
         let proceed = Arc::new(Notify::new());
         self.state.lock().changes_gates.push(RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        });
+        (arrived, proceed)
+    }
+
+    pub fn set_file_by_id_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        let mut s = self.state.lock();
+        s.file_by_id_call_count = 0;
+        s.file_by_id_gate = Some(RequestGate {
             trigger_on_call,
             arrived: arrived.clone(),
             proceed: proceed.clone(),
@@ -337,7 +360,25 @@ async fn handle_file_by_id(
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let path = format!("/drive/v3/files/{}", id);
-    record_req(&state, Method::GET, &path, query, None);
+    let gate = {
+        let mut s = state.lock();
+        s.file_by_id_call_count += 1;
+        let call_num = s.file_by_id_call_count;
+        s.requests.push(RecordedRequest {
+            method: "GET".to_string(),
+            path,
+            query,
+            body: None,
+        });
+        s.file_by_id_gate
+            .as_ref()
+            .filter(|g| g.trigger_on_call == call_num)
+            .cloned()
+    };
+    if let Some(g) = gate {
+        g.arrived.notify_one();
+        g.proceed.notified().await;
+    }
     let resp = {
         let s = state.lock();
         s.file_by_id.get(&id).cloned().unwrap_or_else(|| {
@@ -445,13 +486,14 @@ async fn handle_outbound_webhook(
 }
 
 pub struct TestHarness {
-    pub temp_dir: TempDir,
     pub db_path: PathBuf,
     pub strm_dir: PathBuf,
     pub db: Database,
     pub gdrive: GoogleDriveHub,
     pub coord: SyncCoordinator,
     pub mock: MockDriveServer,
+    // Keep last so SQLite/coordinator handles drop before TempDir cleanup on Windows.
+    pub temp_dir: TempDir,
 }
 
 impl TestHarness {
@@ -477,13 +519,13 @@ impl TestHarness {
         }
 
         Self {
-            temp_dir,
             db_path,
             strm_dir,
             db,
             gdrive,
             coord,
             mock,
+            temp_dir,
         }
     }
 

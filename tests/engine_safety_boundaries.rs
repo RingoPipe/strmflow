@@ -319,7 +319,8 @@ async fn test_full_sync_circuit_breaker_dry_run_and_cancellation_bypass() {
     );
     assert!(stale1.exists() && stale2.exists() && stale3.exists());
 
-    // Case B: mid-sync cancellation must bypass circuit breaker and preserve stale STRMs.
+    // Case B: pre-lock cancellation during PreTreeSyncCatchup must bail at lock acquisition
+    // with a cancellation error without persisting any PendingApprovalBatch or deleting STRMs.
     h.mock.push_changes(MockResponse::ok(json!({
         "newStartPageToken": "tok_byp0",
         "changes": []
@@ -348,14 +349,121 @@ async fn test_full_sync_circuit_breaker_dry_run_and_cancellation_bypass() {
         .await
         .expect("cancelled full sync should terminate promptly")
         .expect("task should not panic");
-    if let Ok(stats) = cancel_res {
-        assert!(!stats.circuit_breaker_triggered);
-        assert!(stats.pending_approval_id.is_none());
-        assert_eq!(stats.strm_deleted, 0);
-    }
+    let cancel_err = cancel_res.expect_err(
+        "pre-lock cancellation during PreTreeSyncCatchup must fail at lock_for_strm_dirs_cancellable",
+    );
+    assert!(
+        cancel_err.to_string().contains("已取消"),
+        "expected cancellation error message, got: {cancel_err}"
+    );
     assert!(
         h.db.list_pending_approvals().await.unwrap().is_empty(),
-        "cancelled full sync must not persist PendingApprovalBatch"
+        "pre-lock cancelled full sync must not persist PendingApprovalBatch"
+    );
+    assert!(stale1.exists() && stale2.exists() && stale3.exists());
+
+    // Case C: in-body cancellation after strm_dir_locks is acquired (during metadata download)
+    // must set state.was_cancelled = true, skip orphan cleanup/circuit breaker, and return Ok(stats).
+    task.download_missing_meta = true;
+    task.num_threads = 1;
+    h.db.upsert_task(&task).await.unwrap();
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_folder_node("fld_movies", "drv_fs_byp", "drv_fs_byp", "Movies"),
+            make_video_node(
+                "vid_keep",
+                "drv_fs_byp",
+                "fld_movies",
+                "Keep.mkv",
+                1024,
+                "m1",
+            ),
+            CloudNode {
+                id: "meta_cancel_1".to_string(),
+                drive_id: "drv_fs_byp".to_string(),
+                parent_id: "fld_movies".to_string(),
+                name: "Meta1.nfo".to_string(),
+                mime_type: "text/xml".to_string(),
+                is_dir: false,
+                size: 32,
+                md5_checksum: "md5_meta_1".to_string(),
+                modified_time: 1_700_000_000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "meta_cancel_2".to_string(),
+                drive_id: "drv_fs_byp".to_string(),
+                parent_id: "fld_movies".to_string(),
+                name: "Meta2.nfo".to_string(),
+                mime_type: "text/xml".to_string(),
+                is_dir: false,
+                size: 32,
+                md5_checksum: "md5_meta_2".to_string(),
+                modified_time: 1_700_000_000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    h.db.refresh_drive_stats_and_token("drv_fs_byp", "tok_byp0")
+        .await
+        .unwrap();
+    h.mock
+        .set_file_by_id("meta_cancel_1", MockResponse::ok(json!({"nfo": 1})));
+    h.mock
+        .set_file_by_id("meta_cancel_2", MockResponse::ok(json!({"nfo": 2})));
+    h.mock.push_changes(MockResponse::ok(json!({
+        "newStartPageToken": "tok_byp0",
+        "changes": []
+    })));
+    let (dl_arrived, dl_proceed) = h.mock.set_file_by_id_gate(1);
+
+    let coord2 = h.coord.clone();
+    let handle2 = tokio::spawn(async move {
+        coord2
+            .run_task_full_sync("task_fs_byp", SyncTriggerMode::FullTree, false, false)
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), dl_arrived.notified())
+        .await
+        .expect("in-body metadata download should reach file_by_id gate");
+    let active2 = h.coord.list_active_jobs();
+    let task_job2 = active2
+        .iter()
+        .find(|j| j.kind == "task_sync")
+        .expect("task_sync job must be active during metadata download");
+    h.coord.cancel_job(&task_job2.id).unwrap();
+    dl_proceed.notify_one();
+
+    let in_body_stats = tokio::time::timeout(Duration::from_secs(5), handle2)
+        .await
+        .expect("in-body cancelled full sync should terminate promptly")
+        .expect("task should not panic")
+        .expect("in-body cancelled full sync should return Ok(stats)");
+    assert!(
+        !in_body_stats.circuit_breaker_triggered,
+        "in-body cancelled full sync must bypass circuit breaker"
+    );
+    assert!(in_body_stats.pending_approval_id.is_none());
+    assert_eq!(in_body_stats.strm_deleted, 0);
+    assert!(
+        in_body_stats
+            .sample_actions
+            .iter()
+            .any(|action| action.contains("[已手动停止]")),
+        "expected cancelled orphan-skip notice in sample_actions, got: {:?}",
+        in_body_stats.sample_actions
+    );
+    assert!(
+        h.db.list_pending_approvals().await.unwrap().is_empty(),
+        "in-body cancelled full sync must not persist PendingApprovalBatch"
     );
     assert!(stale1.exists() && stale2.exists() && stale3.exists());
 }
