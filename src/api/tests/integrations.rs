@@ -1637,3 +1637,96 @@ async fn test_notification_titles_emit_plain_text_without_emojis() {
     assert_eq!(test_title, "StrmFlow 通知管道连通性测试");
     assert!(!test_title.contains('🔔'));
 }
+
+#[tokio::test]
+async fn test_action_sync_all_incremental_rejects_during_shutdown_and_drains_in_flight() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx.clone();
+    state.coord = state.coord.with_shutdown_rx(shutdown_rx);
+
+    // Seed two drives with start_page_token so action_sync_all_incremental has work to spawn.
+    for id in ["drv-sd-1", "drv-sd-2"] {
+        state
+            .coord
+            .db
+            .upsert_drive(&DriveRecord {
+                drive_id: id.into(),
+                account_id: String::new(),
+                watch_account_id: String::new(),
+                pool_id: String::new(),
+                pull_concurrency_mode: "auto".into(),
+                pull_concurrency: 0,
+                pull_stream_cap: 0,
+                pull_calibrated_at: None,
+                drive_name: format!("Drive {}", id),
+                remark: String::new(),
+                is_team_drive: true,
+                start_page_token: "tok-1".into(),
+                watch_channel_id: String::new(),
+                watch_resource_id: String::new(),
+                watch_expiration: None,
+                total_nodes: 0,
+                last_full_sync_at: None,
+                last_inc_sync_at: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Hold all sync_all_semaphore permits so the first call spawns a tracked in-flight task
+    // waiting on a permit, then trigger shutdown and verify it drains cleanly without starting syncs.
+    let held_permits = Arc::clone(&state.sync_all_semaphore)
+        .acquire_many_owned(SYNC_ALL_INCREMENTAL_CONCURRENCY as u32)
+        .await
+        .unwrap();
+
+    let app = build_router(state.clone());
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/actions/sync-all-incremental")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Broadcast shutdown while the spawned task is waiting on permits.
+    shutdown_tx.send(true).unwrap();
+
+    // New requests after shutdown must be rejected with HTTP 503.
+    let resp_503 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/actions/sync-all-incremental")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // The in-flight tracked task should exit promptly via shutdown_rx even while permits are held.
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(Duration::from_secs(2))
+            .await,
+        "in-flight action_sync_all_incremental task should drain cleanly on shutdown"
+    );
+    drop(held_permits);
+    assert!(
+        !state.coord.has_active_work(),
+        "no incremental sync jobs should have been started after shutdown"
+    );
+}

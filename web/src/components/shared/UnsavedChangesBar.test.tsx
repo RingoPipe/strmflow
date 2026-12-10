@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { stickyActionScrollCls, stickyHeaderScrollCls } from '../ui/styles';
 import { UnsavedChangesBar } from './UnsavedChangesBar';
 
 describe('UnsavedChangesBar', () => {
@@ -22,7 +23,9 @@ describe('UnsavedChangesBar', () => {
 
     const region = screen.getByRole('region', { name: '未保存修改操作栏' });
     expect(region).toBeInTheDocument();
-    expect(screen.getByText('当前页面有未保存的修改')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveTextContent('当前页面有未保存的修改');
 
     await user.click(screen.getByRole('button', { name: '放弃修改' }));
     expect(onDiscard).toHaveBeenCalledTimes(1);
@@ -70,6 +73,7 @@ describe('UnsavedChangesBar', () => {
 
     const discardBtn = screen.getByRole('button', { name: '重置' });
     const saveBtn = screen.getByRole('button', { name: '保存中...' });
+    expect(screen.getByRole('status')).toHaveTextContent('存储配置已变更，正在保存中');
     expect(discardBtn).toBeDisabled();
     expect(saveBtn).toBeDisabled();
 
@@ -77,5 +81,29 @@ describe('UnsavedChangesBar', () => {
     await user.click(saveBtn);
     expect(onDiscard).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('exports shared sticky scroll-padding classes and renders sticky bottom bar inside scroll-pb-unsaved-bar container without axe violations', async () => {
+    expect(stickyHeaderScrollCls).toContain('scroll-pt-');
+    expect(stickyActionScrollCls).toContain('overflow-x-auto');
+    expect(stickyActionScrollCls).toContain('md:scroll-pr-');
+
+    const { container } = render(
+      <main id="main-content" className="overflow-y-auto scroll-pb-unsaved-bar">
+        <input aria-label="示例配置项" defaultValue="value" />
+        <UnsavedChangesBar dirty onDiscard={vi.fn()} onSave={vi.fn()} />
+      </main>
+    );
+
+    expect(container.querySelector('main#main-content')).toHaveClass('scroll-pb-unsaved-bar');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toHaveClass(
+      'sticky',
+      'bottom-0'
+    );
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

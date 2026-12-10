@@ -241,7 +241,9 @@ async fn test_full_local_sync_offloads_to_blocking_pool() {
     std::fs::write(mount_dir.join("MovieA/Film.mkv"), vec![0u8; 32]).unwrap();
     std::fs::write(mount_dir.join("MovieA/Film.nfo"), b"<movie/>").unwrap();
 
-    let db = Database::open(&tmp_dir.join("local.db")).unwrap();
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let db = Database::open(&data_dir.join("local.db")).unwrap();
     let coord = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 4.0).unwrap(),
@@ -343,7 +345,9 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let db = Database::open(&data_dir.join("test.db")).unwrap();
     let mut cfg = db.load_config().unwrap();
     cfg.outbound_webhooks.push(OutboundWebhookConfig {
         id: "wh_slow".into(),

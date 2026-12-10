@@ -375,7 +375,19 @@ async fn action_rclone_full_refresh(State(st): State<ApiState>) -> ApiResult<ser
 }
 
 async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
     let drives = st.coord.db.list_drives().await.map_err(internal_err)?;
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
     let drives_to_sync: Vec<String> = drives
         .into_iter()
         .filter(|d| !d.start_page_token.is_empty())
@@ -385,20 +397,41 @@ async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<se
     if triggered > 0 {
         let coord = st.coord.clone();
         let sem = Arc::clone(&st.sync_all_semaphore);
-        tokio::spawn(async move {
+        let mut shutdown_rx = st.shutdown_rx.clone();
+        let spawned = st.spawn_background_task(async move {
+            let mut drive_tasks = tokio::task::JoinSet::new();
             for did in drives_to_sync {
-                let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+                if *shutdown_rx.borrow() || coord.is_shutting_down() {
                     break;
+                }
+                let permit = tokio::select! {
+                    biased;
+                    _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => break,
+                    res = Arc::clone(&sem).acquire_owned() => match res {
+                        Ok(permit) => permit,
+                        Err(_) => break,
+                    }
                 };
+                if *shutdown_rx.borrow() || coord.is_shutting_down() {
+                    drop(permit);
+                    break;
+                }
                 let coord = coord.clone();
-                tokio::spawn(async move {
+                drive_tasks.spawn(async move {
                     let _permit = permit;
                     let _ = coord
                         .run_drive_incremental_sync(&did, "QuickActionSyncAll", false)
                         .await;
                 });
             }
+            while drive_tasks.join_next().await.is_some() {}
         });
+        if !spawned {
+            return Err(err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server is shutting down",
+            ));
+        }
     }
     Ok(Json(json!({
         "triggered_drives": triggered,

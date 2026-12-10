@@ -296,7 +296,8 @@ impl SyncCoordinator {
     ) -> Result<()> {
         let monitor_prefix =
             Self::normalize_monitor_prefix(&env.drive.drive_name, &mapping.cloud_path);
-        let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &mapping.strm_sub_dir);
+        let m_strm_root =
+            Self::resolve_mapping_strm_root_async(base_strm_root, &mapping.strm_sub_dir).await;
         plan.protected_roots
             .push(norm_slash_path(&m_strm_root.to_string_lossy()));
         plan.protected_roots.push(norm_slash_path(&monitor_prefix));
@@ -328,7 +329,7 @@ impl SyncCoordinator {
             match (old_rel, new_rel) {
                 (None, None) => continue,
                 (None, Some(n_rel)) => {
-                    Self::classify_added_change(ch, n_rel, &ctx, stats, plan);
+                    Self::classify_added_change(ch, n_rel, &ctx, stats, plan).await;
                 }
                 (Some(o_rel), None) => {
                     Self::classify_removed_change(ch, o_rel, &ctx, stats, plan).await?;
@@ -341,7 +342,7 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    fn classify_added_change(
+    async fn classify_added_change(
         ch: &ResolvedCloudChange,
         n_rel: String,
         ctx: &TaskClassifyCtx<'_>,
@@ -369,7 +370,8 @@ impl SyncCoordinator {
                 "Skipping unsafe new directory path in incremental sync",
                 stats,
                 plan,
-            );
+            )
+            .await;
         }
         Self::enqueue_dir_subtree_candidates(
             &ch.file_id,
@@ -414,7 +416,7 @@ impl SyncCoordinator {
 
         let ext = file_ext_lower(&ch.old_name);
         if ctx.rules.strm_exts.contains(&ext) {
-            match target_strm_file_path(ctx.m_strm_root, &o_rel) {
+            match target_strm_file_path_async(ctx.m_strm_root.to_path_buf(), o_rel.clone()).await {
                 Ok(sp) => {
                     if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
                         plan.pending_strm_deletes.push(PendingStrmDelete {
@@ -435,18 +437,19 @@ impl SyncCoordinator {
                 }
             }
         } else if ctx.rules.meta_exts.contains(&ext) {
-            let local_meta = match Self::join_rel(ctx.m_strm_root, &o_rel) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(
-                        rel = %o_rel,
-                        error = %e,
-                        "Skipping unsafe metadata delete path in incremental sync"
-                    );
-                    stats.errors.push(format!("{}: {}", o_rel, e));
-                    return Ok(());
-                }
-            };
+            let local_meta =
+                match Self::join_rel_async(ctx.m_strm_root.to_path_buf(), o_rel.clone()).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            rel = %o_rel,
+                            error = %e,
+                            "Skipping unsafe metadata delete path in incremental sync"
+                        );
+                        stats.errors.push(format!("{}: {}", o_rel, e));
+                        return Ok(());
+                    }
+                };
             let local_meta_exists = tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
             let dec = evaluate_alive_metadata(
                 ctx.scoped_task,
@@ -517,18 +520,19 @@ impl SyncCoordinator {
             // Fast-skip pure permission/attribute touches on metadata files when
             // local file already exists and cloud md5/size did not change, avoiding
             // needless local disk MD5 hashing during permission storms.
-            let local_meta = match Self::join_rel(ctx.m_strm_root, &n_rel) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(
-                        rel = %n_rel,
-                        error = %e,
-                        "Skipping unsafe metadata path in incremental sync"
-                    );
-                    stats.errors.push(format!("{}: {}", n_rel, e));
-                    return Ok(());
-                }
-            };
+            let local_meta =
+                match Self::join_rel_async(ctx.m_strm_root.to_path_buf(), n_rel.clone()).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            rel = %n_rel,
+                            error = %e,
+                            "Skipping unsafe metadata path in incremental sync"
+                        );
+                        stats.errors.push(format!("{}: {}", n_rel, e));
+                        return Ok(());
+                    }
+                };
             let cloud_unchanged = !node.md5_checksum.is_empty()
                 && node.md5_checksum == ch.old_md5
                 && node.size == ch.old_size;
@@ -587,7 +591,8 @@ impl SyncCoordinator {
                     "Skipping unsafe new folder path on move/rename",
                     stats,
                     plan,
-                );
+                )
+                .await;
             }
             Self::enqueue_dir_subtree_candidates(
                 &ch.file_id,
@@ -633,7 +638,7 @@ impl SyncCoordinator {
     ) -> Result<()> {
         let old_ext = file_ext_lower(&ch.old_name);
         if ctx.rules.strm_exts.contains(&old_ext) {
-            match target_strm_file_path(ctx.m_strm_root, &o_rel) {
+            match target_strm_file_path_async(ctx.m_strm_root.to_path_buf(), o_rel.clone()).await {
                 Ok(sp) => {
                     plan.pending_strm_deletes.push(PendingStrmDelete {
                         local_path: sp,
@@ -652,18 +657,19 @@ impl SyncCoordinator {
                 }
             }
         } else if ctx.rules.meta_exts.contains(&old_ext) {
-            let old_meta = match Self::join_rel(ctx.m_strm_root, &o_rel) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(
-                        rel = %o_rel,
-                        error = %e,
-                        "Skipping unsafe old metadata delete path on move/rename"
-                    );
-                    stats.errors.push(format!("{}: {}", o_rel, e));
-                    return Ok(());
-                }
-            };
+            let old_meta =
+                match Self::join_rel_async(ctx.m_strm_root.to_path_buf(), o_rel.clone()).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            rel = %o_rel,
+                            error = %e,
+                            "Skipping unsafe old metadata delete path on move/rename"
+                        );
+                        stats.errors.push(format!("{}: {}", o_rel, e));
+                        return Ok(());
+                    }
+                };
             let dry_run = ctx.dry_run;
             let removed = tokio::task::spawn_blocking(move || {
                 if !old_meta.exists() {
@@ -692,18 +698,19 @@ impl SyncCoordinator {
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
-        let sp = match target_strm_file_path(m_strm_root, n_rel) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(
-                    rel = %n_rel,
-                    error = %e,
-                    "Skipping unsafe wash-upgrade STRM path"
-                );
-                stats.errors.push(format!("{}: {}", n_rel, e));
-                return Ok(());
-            }
-        };
+        let sp =
+            match target_strm_file_path_async(m_strm_root.to_path_buf(), n_rel.to_string()).await {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %n_rel,
+                        error = %e,
+                        "Skipping unsafe wash-upgrade STRM path"
+                    );
+                    stats.errors.push(format!("{}: {}", n_rel, e));
+                    return Ok(());
+                }
+            };
         let sp_bg = sp.clone();
         let refreshed = tokio::task::spawn_blocking(move || {
             if !sp_bg.exists() {
@@ -765,7 +772,7 @@ impl SyncCoordinator {
                 .unwrap_or(false)
     }
 
-    fn record_created_or_moved_dir(
+    async fn record_created_or_moved_dir(
         m_strm_root: &Path,
         n_rel: &str,
         monitor_prefix: &str,
@@ -773,7 +780,7 @@ impl SyncCoordinator {
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) {
-        match Self::join_rel(m_strm_root, n_rel) {
+        match Self::join_rel_async(m_strm_root.to_path_buf(), n_rel.to_string()).await {
             Ok(new_local_dir) => {
                 let new_cloud_dir = format!("{}/{}", monitor_prefix.trim_end_matches('/'), n_rel);
                 plan.created_or_moved_dirs
@@ -827,28 +834,31 @@ impl SyncCoordinator {
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
-        match Self::join_rel(m_strm_root, &o_rel) {
-            Ok(local_folder) => {
-                let folder_check = local_folder.clone();
-                let est_opt = tokio::task::spawn_blocking(move || {
-                    if folder_check.exists() {
-                        Some(count_surviving_main_strms(&folder_check))
-                    } else {
-                        None
-                    }
-                })
-                .await
-                .map_err(|e| anyhow!("{}: {}", err_prefix, e))?;
-                if let Some(est_strms) = est_opt {
-                    plan.pending_folder_deletes.push(PendingFolderDelete {
-                        local_path: local_folder,
-                        rel_label: o_rel,
-                        est_strm_count: est_strms,
-                        mapping_strm_root: m_strm_root.to_path_buf(),
-                        cloud_full_path: cloud_fp,
-                    });
-                }
+        let root_bg = m_strm_root.to_path_buf();
+        let rel_bg = o_rel.clone();
+        let folder_probe = tokio::task::spawn_blocking(move || {
+            let local_folder = Self::join_rel(&root_bg, &rel_bg)?;
+            let est_opt = if local_folder.exists() {
+                Some(count_surviving_main_strms(&local_folder))
+            } else {
+                None
+            };
+            Ok::<_, anyhow::Error>((local_folder, est_opt))
+        })
+        .await
+        .map_err(|e| anyhow!("{}: {}", err_prefix, e))?;
+
+        match folder_probe {
+            Ok((local_folder, Some(est_strms))) => {
+                plan.pending_folder_deletes.push(PendingFolderDelete {
+                    local_path: local_folder,
+                    rel_label: o_rel,
+                    est_strm_count: est_strms,
+                    mapping_strm_root: m_strm_root.to_path_buf(),
+                    cloud_full_path: cloud_fp,
+                });
             }
+            Ok((_, None)) => {}
             Err(e) => {
                 tracing::warn!(rel = %o_rel, error = %e, "{}", warn_msg);
                 stats.errors.push(format!("{}: {}", o_rel, e));
@@ -1077,7 +1087,40 @@ impl SyncCoordinator {
         let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
 
-        for cand in std::mem::take(&mut plan.create_candidates) {
+        let candidates = std::mem::take(&mut plan.create_candidates);
+        let mut strm_batch_inputs: Vec<(PathBuf, String)> = Vec::new();
+        let mut strm_slot_by_cand: Vec<Option<usize>> = Vec::with_capacity(candidates.len());
+
+        for cand in &candidates {
+            if is_excluded_by_keywords(&cand.rel_path, &env.rules.exclude_kws)
+                || (cand.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&cand.rel_path))
+            {
+                strm_slot_by_cand.push(None);
+                continue;
+            }
+            let ext = file_ext_lower(&cand.node.name);
+            if env.rules.strm_exts.contains(&ext)
+                && !(cand.node.size > 0 && cand.node.size < env.rules.min_bytes)
+            {
+                let slot = strm_batch_inputs.len();
+                strm_batch_inputs.push((cand.mapping_strm_root.clone(), cand.rel_path.clone()));
+                strm_slot_by_cand.push(Some(slot));
+            } else {
+                strm_slot_by_cand.push(None);
+            }
+        }
+
+        let mut validated_strm_paths = if strm_batch_inputs.is_empty() {
+            Vec::new()
+        } else {
+            validate_target_strm_paths_batch_async(strm_batch_inputs)
+                .await?
+                .into_iter()
+                .map(Some)
+                .collect::<Vec<_>>()
+        };
+
+        for (cand, strm_slot) in candidates.into_iter().zip(strm_slot_by_cand) {
             if is_excluded_by_keywords(&cand.rel_path, &env.rules.exclude_kws) {
                 continue;
             }
@@ -1089,8 +1132,10 @@ impl SyncCoordinator {
                 if cand.node.size > 0 && cand.node.size < env.rules.min_bytes {
                     continue;
                 }
-                let strm_path = match target_strm_file_path(&cand.mapping_strm_root, &cand.rel_path)
-                {
+                let strm_res = strm_slot
+                    .and_then(|idx| validated_strm_paths.get_mut(idx).and_then(Option::take))
+                    .unwrap_or_else(|| Err(anyhow!("missing batched STRM path validation result")));
+                let strm_path = match strm_res {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(

@@ -255,6 +255,28 @@ async fn resolve_cloud_transfer_context(
     })
 }
 
+fn verify_source_node_in_db(
+    db: &crate::db::BlockingReadDb,
+    id: &str,
+    src_drive_id: &str,
+    mutates_source: bool,
+) -> Result<()> {
+    if mutates_source {
+        let _ = ensure_cloud_item_mutable_in_drive(db, id, src_drive_id)?;
+        return Ok(());
+    }
+    let clean_id = validate_cloud_id(id, "云端节点 ID")?;
+    let node = db.get_node(&clean_id)?.ok_or_else(|| {
+        anyhow!(
+            "{}云端节点 '{}' 不存在或未同步到网盘 '{}'",
+            ACCESS_DENIED_PREFIX,
+            clean_id,
+            src_drive_id
+        )
+    })?;
+    ensure_cloud_node_belongs_to_drive(&node, src_drive_id)
+}
+
 async fn verify_source_drive_ownership(
     coord: &SyncCoordinator,
     src_drive_id: &str,
@@ -272,20 +294,7 @@ async fn verify_source_drive_ownership(
         .db
         .run_blocking(move |db| {
             for id in &item_ids_check {
-                if mutates_source {
-                    let _ = ensure_cloud_item_mutable_in_drive(&db, id, &src_drive_id_check)?;
-                } else {
-                    let clean_id = validate_cloud_id(id, "云端节点 ID")?;
-                    let node = db.get_node(&clean_id)?.ok_or_else(|| {
-                        anyhow!(
-                            "{}云端节点 '{}' 不存在或未同步到网盘 '{}'",
-                            ACCESS_DENIED_PREFIX,
-                            clean_id,
-                            src_drive_id_check
-                        )
-                    })?;
-                    ensure_cloud_node_belongs_to_drive(&node, &src_drive_id_check)?;
-                }
+                verify_source_node_in_db(&db, id, &src_drive_id_check, mutates_source)?;
             }
             Ok(())
         })

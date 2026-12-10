@@ -70,6 +70,23 @@ async fn readyz(State(st): State<ApiState>) -> impl IntoResponse {
     }
 }
 
+pub(super) async fn record_http_metrics_for_future<Fut, Res>(
+    method: &axum::http::Method,
+    route: impl Into<String>,
+    fut: Fut,
+) -> Response
+where
+    Fut: std::future::Future<Output = Res>,
+    Res: IntoResponse,
+{
+    let method = crate::metrics::normalize_http_method(method.as_str());
+    let started = std::time::Instant::now();
+    let resp = fut.await.into_response();
+    let status_class = crate::metrics::http_status_class(resp.status().as_u16());
+    crate::metrics::record_http_request(method, route.into(), status_class, started.elapsed());
+    resp
+}
+
 pub(super) async fn http_metrics_middleware(req: Request<Body>, next: Next) -> Response {
     let route = req
         .extensions()
@@ -82,12 +99,8 @@ pub(super) async fn http_metrics_middleware(req: Request<Body>, next: Next) -> R
         return next.run(req).await;
     }
 
-    let method = crate::metrics::normalize_http_method(req.method().as_str());
-    let started = std::time::Instant::now();
-    let resp = next.run(req).await;
-    let status_class = crate::metrics::http_status_class(resp.status().as_u16());
-    crate::metrics::record_http_request(method, route, status_class, started.elapsed());
-    resp
+    let method = req.method().clone();
+    record_http_metrics_for_future(&method, route, next.run(req)).await
 }
 
 async fn get_metrics(
@@ -350,6 +363,8 @@ async fn proxy_emby_poster(
 async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let up_secs = st.coord.started_at.elapsed().as_secs();
     let buffered_logs = st.coord.get_buffered_logs().len();
+    let dropped_log_events = st.coord.dropped_log_events();
+    let disk_log_write_errors = st.coord.disk_log_write_errors();
     match st.coord.db.count_completed_runs().await {
         Ok((today_cnt, hist_cnt)) => Ok(Json(json!({
             "status": "online",
@@ -360,6 +375,8 @@ async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::
             "today_completed_tasks": today_cnt,
             "history_completed_tasks": hist_cnt,
             "buffered_logs": buffered_logs,
+            "dropped_log_events": dropped_log_events,
+            "disk_log_write_errors": disk_log_write_errors,
         }))),
         Err(err) => {
             tracing::error!("get_system_status failed to query SQLite: {}", err);
@@ -375,6 +392,8 @@ async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::
                     "today_completed_tasks": 0,
                     "history_completed_tasks": 0,
                     "buffered_logs": buffered_logs,
+                    "dropped_log_events": dropped_log_events,
+                    "disk_log_write_errors": disk_log_write_errors,
                 })),
             ))
         }

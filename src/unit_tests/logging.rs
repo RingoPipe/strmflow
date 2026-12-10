@@ -28,10 +28,11 @@ fn test_size_based_rotation_creates_indexed_files() {
     let tmp = tempfile::tempdir().unwrap();
     let log_dir = tmp.path().join("logs");
     let mut state: Option<OpenLogFile> = None;
+    let tracker = DiskLogErrorTracker::new(Arc::new(AtomicU64::new(0)), DISK_LOG_WARN_INTERVAL);
 
     // Limit each file to 40 bytes so each 25-byte line forces rotation on the next write.
     for i in 1..=5 {
-        write_log_entry_buffered(
+        write_log_entry_buffered_with_tracker(
             &mut state,
             &LogWriteEntry {
                 log_dir: log_dir.clone(),
@@ -39,9 +40,10 @@ fn test_size_based_rotation_creates_indexed_files() {
                 line: format!("log-entry-number-{:02}-payload", i),
                 max_size_bytes: 40,
             },
+            &tracker,
         );
     }
-    flush_and_drop_log_writer(&mut state);
+    flush_and_drop_log_writer(&mut state, &tracker);
 
     let active = log_dir.join("strmflow-2026-03-15.log");
     let r1 = log_dir.join("strmflow-2026-03-15.1.log");
@@ -181,6 +183,7 @@ fn test_dropped_events_counter_increments_when_channel_full() {
         tx,
         handle: Arc::new(Mutex::new(None)),
         dropped_events: Arc::new(AtomicU64::new(0)),
+        write_errors: Arc::new(AtomicU64::new(0)),
     };
 
     let entry = LogWriteEntry {
@@ -265,4 +268,441 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
     assert!(last["fields"]["latency_ms"].as_u64().is_some());
     assert_eq!(last["span"]["method"].as_str(), Some("GET"));
     assert_eq!(last["span"]["path"].as_str(), Some("/api/test"));
+}
+
+#[tokio::test]
+async fn test_async_log_writer_shutdown_bounds_blocked_worker_join() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    // Simulate a worker that acknowledges Shutdown (or stalls on final flush) and blocks before exit.
+    let worker_handle = std::thread::Builder::new()
+        .name("test-stalled-log-writer".into())
+        .spawn(move || {
+            if let Some(LogWriterCommand::Shutdown(ack)) = rx.blocking_recv() {
+                let _ = ack.send(());
+            }
+            let _ = release_rx.recv();
+        })
+        .unwrap();
+
+    let writer = AsyncLogWriter {
+        tx,
+        handle: Arc::new(Mutex::new(Some(worker_handle))),
+        dropped_events: Arc::new(AtomicU64::new(0)),
+        write_errors: Arc::new(AtomicU64::new(0)),
+    };
+
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(tracing_subscriber::fmt::layer().with_writer(buf.clone()));
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let started = std::time::Instant::now();
+    let clean = writer
+        .shutdown_with_timeout(Duration::from_millis(150))
+        .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        !clean,
+        "shutdown_with_timeout must return false when worker thread join stalls"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "shutdown_with_timeout must not hang on stalled worker join, took {:?}",
+        elapsed
+    );
+    assert!(
+        writer.is_stopped(),
+        "worker handle should be taken/detached"
+    );
+
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.contains("Timed out joining AsyncLogWriter worker thread"),
+        "expected warning log on stalled worker join, got: {}",
+        logs
+    );
+
+    // Unblock worker thread so the test exits cleanly.
+    let _ = release_tx.send(());
+}
+
+#[tokio::test]
+async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
+    use axum::http::StatusCode;
+
+    let app = Router::new()
+        .route("/healthz", get(|| async { (StatusCode::OK, "ok") }))
+        .route("/readyz", get(|| async { (StatusCode::OK, "ready") }))
+        .route(
+            "/readyz-down",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "unready") }),
+        )
+        .route(
+            "/api/fail",
+            get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+        )
+        .route(
+            "/api/bad",
+            get(|| async { (StatusCode::BAD_REQUEST, "bad") }),
+        )
+        .layer(build_http_trace_layer());
+
+    // Verify 500 emits exactly one ERROR event, healthy probes emit zero INFO events,
+    // and every response echoes X-Request-Id matching the span request_id.
+    let info_buf = SharedBuf::default();
+    let info_sub = tracing_subscriber::registry()
+        .with(EnvFilter::new("info"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(info_buf.clone()),
+        );
+    let _info_guard = tracing::subscriber::set_default(info_sub);
+
+    // Healthy /healthz and /readyz emit zero INFO lines and still echo X-Request-Id.
+    for probe_path in ["/healthz", "/readyz"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(probe_path)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let req_id = resp
+            .headers()
+            .get(&REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("probe response must include X-Request-Id");
+        assert!(
+            uuid::Uuid::parse_str(req_id).is_ok(),
+            "generated X-Request-Id must be a valid UUID, got {}",
+            req_id
+        );
+    }
+    let after_probes = String::from_utf8(info_buf.0.lock().clone()).unwrap();
+    assert!(
+        after_probes.trim().is_empty(),
+        "healthy /healthz and /readyz must emit zero INFO events, got: {}",
+        after_probes
+    );
+
+    // 500 response emits exactly one ERROR event and preserves valid inbound X-Request-Id.
+    let resp_500 = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/fail")
+                .header(&REQUEST_ID_HEADER, "trace-req-500.alpha_1")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_500.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        resp_500
+            .headers()
+            .get(&REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("trace-req-500.alpha_1")
+    );
+
+    let output_500 = String::from_utf8(info_buf.0.lock().clone()).unwrap();
+    let lines_500: Vec<serde_json::Value> = output_500
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines_500.len(),
+        1,
+        "500 response must emit exactly one ERROR event, got: {}",
+        output_500
+    );
+    assert_eq!(lines_500[0]["level"].as_str(), Some("ERROR"));
+    assert_eq!(lines_500[0]["fields"]["status"].as_u64(), Some(500));
+    assert_eq!(
+        lines_500[0]["span"]["request_id"].as_str(),
+        Some("trace-req-500.alpha_1")
+    );
+
+    // 400 response with invalid inbound X-Request-Id replaces it with a UUID and logs at WARN.
+    info_buf.0.lock().clear();
+    let resp_400 = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/bad")
+                .header(&REQUEST_ID_HEADER, "bad id with spaces;drop")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_400.status(), StatusCode::BAD_REQUEST);
+    let echoed_400 = resp_400
+        .headers()
+        .get(&REQUEST_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .expect("400 response must include sanitized X-Request-Id")
+        .to_string();
+    assert!(
+        uuid::Uuid::parse_str(&echoed_400).is_ok(),
+        "invalid inbound X-Request-Id must be replaced with UUID, got {}",
+        echoed_400
+    );
+    let output_400 = String::from_utf8(info_buf.0.lock().clone()).unwrap();
+    let lines_400: Vec<serde_json::Value> = output_400
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines_400.len(), 1);
+    assert_eq!(lines_400[0]["level"].as_str(), Some("WARN"));
+    assert_eq!(
+        lines_400[0]["span"]["request_id"].as_str(),
+        Some(echoed_400.as_str())
+    );
+
+    // 503 on /readyz emits exactly one ERROR event.
+    let readyz_503_app = Router::new()
+        .route(
+            "/readyz",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "unready") }),
+        )
+        .layer(build_http_trace_layer());
+    info_buf.0.lock().clear();
+    let resp_503 = readyz_503_app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/readyz")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let echoed_503 = resp_503
+        .headers()
+        .get(&REQUEST_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+    let output_503 = String::from_utf8(info_buf.0.lock().clone()).unwrap();
+    let lines_503: Vec<serde_json::Value> = output_503
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines_503.len(),
+        1,
+        "503 on /readyz must emit exactly one ERROR event, got: {}",
+        output_503
+    );
+    assert_eq!(lines_503[0]["level"].as_str(), Some("ERROR"));
+    assert_eq!(lines_503[0]["fields"]["status"].as_u64(), Some(503));
+    assert_eq!(
+        lines_503[0]["span"]["request_id"].as_str(),
+        Some(echoed_503.as_str())
+    );
+    drop(_info_guard);
+
+    // At DEBUG level, healthy /healthz and /readyz emit DEBUG events with request_id.
+    let debug_buf = SharedBuf::default();
+    let debug_sub = tracing_subscriber::registry()
+        .with(EnvFilter::new("debug"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(debug_buf.clone()),
+        );
+    let _debug_guard = tracing::subscriber::set_default(debug_sub);
+    let resp_health_dbg = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/healthz")
+                .header(&REQUEST_ID_HEADER, "probe-debug-id")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_health_dbg.status(), StatusCode::OK);
+    let output_dbg = String::from_utf8(debug_buf.0.lock().clone()).unwrap();
+    let lines_dbg: Vec<serde_json::Value> = output_dbg
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines_dbg.len(), 1);
+    assert_eq!(lines_dbg[0]["level"].as_str(), Some("DEBUG"));
+    assert_eq!(
+        lines_dbg[0]["span"]["request_id"].as_str(),
+        Some("probe-debug-id")
+    );
+}
+
+#[test]
+fn test_disk_log_error_tracker_counts_and_rate_limits_io_failures() {
+    struct FailingWriter {
+        fail_write: bool,
+        fail_flush: bool,
+    }
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "simulated write failure",
+                ))
+            } else {
+                Ok(buf.len())
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated flush failure",
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let counter = Arc::new(AtomicU64::new(0));
+    let tracker = DiskLogErrorTracker::new(Arc::clone(&counter), Duration::from_secs(60));
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Trigger create_dir_all failure by pointing log_dir at an existing regular file.
+    let blocking_file = tmp.path().join("not_a_dir");
+    std::fs::write(&blocking_file, "blocker").unwrap();
+    assert!(open_daily_log_file(&blocking_file, "2026-03-20", &tracker).is_none());
+    assert_eq!(counter.load(Ordering::Relaxed), 1);
+
+    // Trigger OpenOptions::open failure by placing a directory at the target log file path.
+    let dir_for_open_err = tmp.path().join("open_err_dir");
+    std::fs::create_dir_all(dir_for_open_err.join("strmflow-2026-03-20.log")).unwrap();
+    assert!(open_daily_log_file(&dir_for_open_err, "2026-03-20", &tracker).is_none());
+    assert_eq!(counter.load(Ordering::Relaxed), 2);
+
+    // Trigger writeln! failure using a FailingWriter with small buffer overflow.
+    let mut open_write_fail = OpenLogFile {
+        log_dir: tmp.path().to_path_buf(),
+        date: "2026-03-20".to_string(),
+        writer: BufWriter::with_capacity(
+            4,
+            FailingWriter {
+                fail_write: true,
+                fail_flush: false,
+            },
+        ),
+        current_size: 0,
+    };
+    write_line_to_open_log(&mut open_write_fail, "0123456789abcdef", 17, &tracker);
+    assert_eq!(counter.load(Ordering::Relaxed), 3);
+
+    // Trigger flush failure using a FailingWriter.
+    let mut open_flush_fail = OpenLogFile {
+        log_dir: tmp.path().to_path_buf(),
+        date: "2026-03-20".to_string(),
+        writer: BufWriter::new(FailingWriter {
+            fail_write: false,
+            fail_flush: true,
+        }),
+        current_size: 0,
+    };
+    write_line_to_open_log(&mut open_flush_fail, "buffered-line", 14, &tracker);
+    flush_open_log(&mut open_flush_fail, &tracker);
+    assert_eq!(counter.load(Ordering::Relaxed), 4);
+
+    // Rate limiting ensures only the first warning was emitted within the 60s window.
+    let output = String::from_utf8(buf.0.lock().clone()).unwrap();
+    let warn_lines: Vec<serde_json::Value> = output
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        warn_lines.len(),
+        1,
+        "expected rate-limited single warning for rapid failures, got: {}",
+        output
+    );
+    assert_eq!(warn_lines[0]["level"].as_str(), Some("WARN"));
+    assert_eq!(
+        warn_lines[0]["fields"]["operation"].as_str(),
+        Some("create_dir_all")
+    );
+
+    // Verify rename failure during rotation increments counter and emits a warning on a fresh tracker.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let rename_counter = Arc::new(AtomicU64::new(0));
+        let rename_tracker =
+            DiskLogErrorTracker::new(Arc::clone(&rename_counter), Duration::from_secs(60));
+        let ro_dir = tmp.path().join("rename_fail_dir");
+        let mut state: Option<OpenLogFile> = None;
+        write_log_entry_buffered_with_tracker(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: ro_dir.clone(),
+                date: "2026-03-20".to_string(),
+                line: "initial-line-payload".to_string(),
+                max_size_bytes: 25,
+            },
+            &rename_tracker,
+        );
+        assert_eq!(rename_counter.load(Ordering::Relaxed), 0);
+
+        // Remove write permission on directory so rename fails during rotation.
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        buf.0.lock().clear();
+        write_log_entry_buffered_with_tracker(
+            &mut state,
+            &LogWriteEntry {
+                log_dir: ro_dir.clone(),
+                date: "2026-03-20".to_string(),
+                line: "second-line-triggers-rotation".to_string(),
+                max_size_bytes: 25,
+            },
+            &rename_tracker,
+        );
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            rename_counter.load(Ordering::Relaxed) >= 1,
+            "rename failure must increment write_errors"
+        );
+        let rename_out = String::from_utf8(buf.0.lock().clone()).unwrap();
+        assert!(
+            rename_out.contains("\"operation\":\"rename\""),
+            "expected rename failure warning, got: {}",
+            rename_out
+        );
+    }
 }

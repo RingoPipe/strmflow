@@ -63,6 +63,7 @@ export function SharedDriveRolesSection({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">执行管理员：</span>
         <select
+          aria-label="执行管理员"
           value={editingAcc.roleAdminId}
           onChange={(e) => onPatch({ roleAdminId: e.target.value })}
           className="h-8 flex-1 min-w-[200px] rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
@@ -109,6 +110,7 @@ export function SharedDriveRolesSection({
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">设为角色：</span>
         <select
+          aria-label="设为角色"
           value={editingAcc.roleTarget}
           onChange={(e) => onPatch({ roleTarget: e.target.value })}
           className="h-8 flex-1 min-w-[180px] rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
@@ -136,7 +138,11 @@ export function SharedDriveRolesSection({
       </div>
 
       {editingAcc.roleResults.length > 0 && (
-        <div className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-[11px]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-[11px]"
+        >
           {editingAcc.roleResults.map((r) => (
             <div key={r.drive_id} className="space-y-0.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -164,7 +170,9 @@ export function SharedDriveRolesSection({
                 </div>
               )}
               {r.error && (
-                <div className="text-[10.5px] text-red-600 dark:text-red-400">{r.error}</div>
+                <div role="alert" className="text-[10.5px] text-red-600 dark:text-red-400">
+                  {r.error}
+                </div>
               )}
             </div>
           ))}

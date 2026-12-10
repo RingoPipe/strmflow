@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
@@ -137,7 +138,7 @@ describe('SyncCloudModal', () => {
 
     // Dry-run
     await user.click(screen.getByRole('button', { name: /先预演/ }));
-    expect(await screen.findByText(/预演结果（未写入磁盘）/)).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent(/预演结果（未写入磁盘）/);
     expect(screen.getByText('[STRM] Movie.strm')).toBeInTheDocument();
     expect(screen.getByText('-> http://127.0.0.1:19798/Movie.mkv')).toBeInTheDocument();
     expect(onDone).not.toHaveBeenCalled();
@@ -145,7 +146,8 @@ describe('SyncCloudModal', () => {
     // Live sync with partial failure
     await user.click(screen.getByRole('button', { name: /开始同步/ }));
     expect(await screen.findByText(/同步执行完成/)).toBeInTheDocument();
-    expect(screen.getByText('[失败] Failed to download poster.jpg')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/同步执行完成/);
+    expect(screen.getByRole('alert')).toHaveTextContent('[失败] Failed to download poster.jpg');
     expect(calls).toHaveLength(2);
     expect(calls[1].body).toMatchObject({
       drive_id: 'drv-1',
@@ -189,5 +191,28 @@ describe('SyncCloudModal', () => {
       expect(notify).toHaveBeenCalledWith('error', '服务不可用');
       expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument();
     });
+  });
+
+  it('associates sync form controls with labels and passes axe-core', async () => {
+    const user = userEvent.setup();
+    render(
+      <SyncCloudModal
+        driveId="drv-1"
+        selectedItems={[makeFmEntry({ id: 'n1', name: 'Movie.mkv' })]}
+        tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', name: 'Movies Sync' })]}
+        defaultOutputDir="/data/strm/Movies"
+        onClose={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /高级 STRM 与过滤参数/ }));
+    expect(screen.getByLabelText('STRM 模式')).toBeInTheDocument();
+    expect(screen.getByLabelText('本地与云端冲突策略')).toBeInTheDocument();
+
+    const results = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

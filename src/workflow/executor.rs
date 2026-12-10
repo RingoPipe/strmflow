@@ -560,13 +560,28 @@ pub fn dispatch_internal_event(
     task_id: Option<String>,
     payload: Value,
 ) {
+    if coord.is_shutting_down() {
+        return;
+    }
     let et = event_type.to_string();
-    tokio::spawn(async move {
-        let Ok(workflows) = coord.db.list_workflows().await else {
+    let coord_bg = coord.clone();
+    let _ = coord.spawn_background_task(async move {
+        let shutdown_rx = coord_bg.shutdown_rx();
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let Ok(workflows) = coord_bg.db.list_workflows().await else {
             return;
         };
-        let sem = coord.workflow_semaphore();
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let sem = coord_bg.workflow_semaphore();
+        let mut wf_tasks = tokio::task::JoinSet::new();
         for wf in workflows.into_iter().filter(|w| w.enabled) {
+            if *shutdown_rx.borrow() {
+                break;
+            }
             let matching_nodes: Vec<String> = wf
                 .nodes
                 .iter()
@@ -576,18 +591,31 @@ pub fn dispatch_internal_event(
             if matching_nodes.is_empty() {
                 continue;
             }
-            let (c, trigger_label, pl, sem) = (
-                coord.clone(),
+            let (c, trigger_label, pl, sem, mut rx) = (
+                coord_bg.clone(),
                 format!("Event:{}", et),
                 payload.clone(),
                 Arc::clone(&sem),
+                shutdown_rx.clone(),
             );
-            tokio::spawn(async move {
-                let Ok(_permit) = sem.acquire_owned().await else {
+            wf_tasks.spawn(async move {
+                if *rx.borrow() {
                     return;
+                }
+                let _permit = tokio::select! {
+                    biased;
+                    _ = crate::engine::wait_for_shutdown(&mut rx) => return,
+                    res = sem.acquire_owned() => match res {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    }
                 };
+                if *rx.borrow() {
+                    return;
+                }
                 let _ = execute_workflow(&c, &wf, &trigger_label, matching_nodes, pl).await;
             });
         }
+        while wf_tasks.join_next().await.is_some() {}
     });
 }

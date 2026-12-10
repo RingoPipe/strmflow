@@ -77,9 +77,12 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(dead_code)]
     pub fn dropped_log_events(&self) -> u64 {
         self.log_writer.dropped_count()
+    }
+
+    pub fn disk_log_write_errors(&self) -> u64 {
+        self.log_writer.write_error_count()
     }
 
     pub fn emit_log(&self, level: &str, scope: &str, message: impl Into<String>) {
@@ -201,6 +204,10 @@ impl SyncCoordinator {
 
     pub async fn shutdown_log_writer(&self) {
         self.log_writer.shutdown().await;
+    }
+
+    pub async fn shutdown_log_writer_with_timeout(&self, timeout: std::time::Duration) -> bool {
+        self.log_writer.shutdown_with_timeout(timeout).await
     }
 
     pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {
