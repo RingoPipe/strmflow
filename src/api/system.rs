@@ -181,10 +181,6 @@ async fn get_metrics(
     }
 
     crate::metrics::refresh_scrape_gauges(st.coord.started_at, st.coord.db.wal_size_bytes());
-    crate::metrics::set_log_writer_metrics(
-        st.coord.dropped_log_events(),
-        st.coord.disk_log_write_errors(),
-    );
     let body = st.metrics_handle.render();
     (
         StatusCode::OK,

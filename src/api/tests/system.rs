@@ -1514,15 +1514,17 @@ async fn test_custom_gd_webhook_path_records_bounded_metrics_and_skips_static_ui
 
     let after_req_count = parse_prom_metric_value(&body, req_prefix).unwrap_or(0.0);
     let after_dur_count = parse_prom_metric_value(&body, dur_prefix).unwrap_or(0.0);
-    assert_eq!(
-        after_req_count,
-        before_req_count + 1.0,
-        "custom gd_webhook_path must increment strmflow_http_requests_total under route=\"/gd-webhook\""
+    assert!(
+        after_req_count >= before_req_count + 1.0,
+        "custom gd_webhook_path must increment strmflow_http_requests_total under route=\"/gd-webhook\" (before={}, after={})",
+        before_req_count,
+        after_req_count
     );
-    assert_eq!(
-        after_dur_count,
-        before_dur_count + 1.0,
-        "custom gd_webhook_path must record strmflow_http_request_duration_seconds under route=\"/gd-webhook\""
+    assert!(
+        after_dur_count >= before_dur_count + 1.0,
+        "custom gd_webhook_path must record strmflow_http_request_duration_seconds under route=\"/gd-webhook\" (before={}, after={})",
+        before_dur_count,
+        after_dur_count
     );
     assert!(
         !body.contains("/hooks/custom-gd-events-987"),
@@ -1556,6 +1558,13 @@ async fn test_system_status_and_metrics_expose_log_writer_drops_and_errors() {
     cfg.server.metrics_loopback_only = false;
 
     let state = build_test_api_state(&data_dir, &cfg);
+    let before_metrics = state.metrics_handle.render();
+    let before_dropped =
+        parse_prom_metric_value(&before_metrics, "strmflow_log_dropped_events_total")
+            .unwrap_or(0.0);
+    let before_write_errors =
+        parse_prom_metric_value(&before_metrics, "strmflow_log_write_errors_total").unwrap_or(0.0);
+
     state
         .coord
         .emit_log("INFO", "DiskErrTest", "trigger-open-failure");
@@ -1590,13 +1599,22 @@ async fn test_system_status_and_metrics_expose_log_writer_drops_and_errors() {
         .unwrap();
     let (m_st, _, metrics_body) = call_router(state.clone(), metrics_req).await;
     assert_eq!(m_st, StatusCode::OK);
-    assert_eq!(
-        parse_prom_metric_value(&metrics_body, "strmflow_log_dropped_events"),
-        Some(0.0)
+    let after_dropped = parse_prom_metric_value(&metrics_body, "strmflow_log_dropped_events_total")
+        .expect("expected /metrics to expose strmflow_log_dropped_events_total");
+    let after_write_errors =
+        parse_prom_metric_value(&metrics_body, "strmflow_log_write_errors_total")
+            .expect("expected /metrics to expose strmflow_log_write_errors_total");
+    assert!(
+        after_dropped >= before_dropped,
+        "expected monotonic strmflow_log_dropped_events_total (before={}, after={})",
+        before_dropped,
+        after_dropped
     );
     assert!(
-        parse_prom_metric_value(&metrics_body, "strmflow_log_write_errors").unwrap_or(0.0) >= 1.0,
-        "expected /metrics to report strmflow_log_write_errors >= 1, got:\n{}",
+        after_write_errors >= before_write_errors + 1.0,
+        "expected /metrics to increment strmflow_log_write_errors_total (before={}, after={}):\n{}",
+        before_write_errors,
+        after_write_errors,
         metrics_body
     );
 

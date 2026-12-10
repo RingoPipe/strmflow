@@ -399,6 +399,7 @@ impl DiskLogErrorTracker {
 
     pub(crate) fn record_error(&self, operation: &'static str, path: &Path, err: &std::io::Error) {
         let total_errors = self.write_errors.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::metrics::record_log_write_error();
         let now = Instant::now();
         let mut last_warn = self.last_warn_at.lock();
         let should_warn = match *last_warn {
@@ -827,6 +828,7 @@ impl AsyncLogWriter {
             Ok(()) => true,
             Err(_) => {
                 self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                crate::metrics::record_log_dropped_event();
                 false
             }
         }
