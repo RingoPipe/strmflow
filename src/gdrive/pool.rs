@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 /// RAII guard tracking inflight count & latency for a single account call.
 pub struct AccountCallGuard {
-    pub(super) state: Arc<Mutex<HubInner>>,
-    pub(super) account_id: String,
-    pub(super) started_at: Instant,
-    pub(super) completed: bool,
+    pub(in crate::gdrive) state: Arc<Mutex<HubInner>>,
+    pub(in crate::gdrive) account_id: String,
+    pub(in crate::gdrive) started_at: Instant,
+    pub(in crate::gdrive) completed: bool,
 }
 
 impl AccountCallGuard {
@@ -79,7 +79,7 @@ pub enum PoolErrorKind {
     Fatal,
 }
 
-pub(super) struct PooledCallOptions<'a> {
+pub(in crate::gdrive) struct PooledCallOptions<'a> {
     pub pool_key: &'a str,
     pub strategy: PoolScheduleStrategy,
     pub cooldown_base_secs: u64,
@@ -283,7 +283,7 @@ impl GoogleDriveHub {
         Some(chosen)
     }
 
-    pub(super) async fn execute_pooled<T, F, Fut>(
+    pub(in crate::gdrive) async fn execute_pooled<T, F, Fut>(
         &self,
         candidates: &[GoogleAccount],
         opts: PooledCallOptions<'_>,

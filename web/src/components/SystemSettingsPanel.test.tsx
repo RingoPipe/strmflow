@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { SystemSettingsPanel } from './SystemSettingsPanel';
+import { SystemSettingsPanel } from './system-settings';
 import { ConfirmProvider } from './UiPrimitives';
 import type { AppConfig } from '../types';
 import { installFetchRouter, makeConfig } from '../test/fixtures';

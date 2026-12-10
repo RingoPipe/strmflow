@@ -1,6 +1,6 @@
 import { AlertTriangle, Eye, Loader2, Play, Square } from 'lucide-react';
 import type { SizeMismatchPolicy } from '../../types';
-import { StreamPolicyField } from '../StreamPolicyField';
+import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import {
   FieldInput,
   FormRow,

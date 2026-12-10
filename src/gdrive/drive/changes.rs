@@ -1,0 +1,396 @@
+use super::super::GoogleDriveHub;
+use crate::models::{CloudNode, GoogleAccount};
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedDriveBrief {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveChangeEntry {
+    pub file_id: String,
+    pub removed_or_trashed: bool,
+    pub node: Option<CloudNode>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchRegistration {
+    pub channel_id: String,
+    pub resource_id: String,
+    pub expiration_ms: i64,
+}
+
+impl GoogleDriveHub {
+    pub async fn list_accessible_shared_drives(
+        &self,
+        acc: &GoogleAccount,
+    ) -> Result<Vec<SharedDriveBrief>> {
+        let mut out = Vec::new();
+        let mut page_token = String::new();
+        loop {
+            let mut q = vec![
+                ("pageSize", "100".to_string()),
+                ("fields", "nextPageToken,drives(id,name)".to_string()),
+            ];
+            if !page_token.is_empty() {
+                q.push(("pageToken", page_token.clone()));
+            }
+            let drives_url = self.api_url("/drive/v3/drives");
+            let val = self.get_json_with_retry(acc, &drives_url, &q).await?;
+            if let Some(arr) = val.get("drives").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let (Some(id), Some(name)) = (
+                        item.get("id").and_then(|v| v.as_str()),
+                        item.get("name").and_then(|v| v.as_str()),
+                    ) {
+                        out.push(SharedDriveBrief {
+                            id: id.to_string(),
+                            name: name.to_string(),
+                        });
+                    }
+                }
+            }
+            page_token = val
+                .get("nextPageToken")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if page_token.is_empty() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn get_start_page_token(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+    ) -> Result<String> {
+        let mut q = vec![("supportsAllDrives", "true".to_string())];
+        if is_team_drive && drive_id != "root" {
+            q.push(("driveId", drive_id.to_string()));
+        }
+        let start_token_url = self.drive_v3_url("/changes/startPageToken");
+        let val = self.get_json_with_retry(acc, &start_token_url, &q).await?;
+        val.get("startPageToken")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| anyhow!("Google Drive 响应缺少 startPageToken"))
+    }
+
+    pub(crate) fn check_incomplete_search(
+        val: &serde_json::Value,
+        ctx_label: &str,
+        page_num: usize,
+    ) -> Result<()> {
+        if val
+            .get("incompleteSearch")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            bail!(
+                "{} 第 {} 页收到 Google Drive incompleteSearch=true（结果不完整），已中止以防止覆盖本地目录树",
+                ctx_label,
+                page_num
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn should_include_change_for_drive(
+        drive_id: &str,
+        is_team_drive: bool,
+        file_obj: Option<&serde_json::Value>,
+    ) -> bool {
+        let Some(f) = file_obj else {
+            return true;
+        };
+        let file_drive_id = f
+            .get("driveId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim();
+        if is_team_drive && drive_id != "root" {
+            // Shared drive query already scopes by driveId; only reject explicit mismatch
+            file_drive_id.is_empty() || file_drive_id == drive_id
+        } else {
+            // My Drive ("root") must exclude items belonging to any Shared Drive
+            file_drive_id.is_empty()
+        }
+    }
+
+    /// Fetch a single node's metadata by ID (used to backfill missing ancestor chains for orphan nodes).
+    /// Returns `Ok(None)` if not found (404), trashed, or belongs to a different drive.
+    pub async fn fetch_file_node_by_id(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        file_id: &str,
+    ) -> Result<Option<CloudNode>> {
+        if file_id.trim().is_empty() || file_id == drive_id {
+            return Ok(None);
+        }
+        let url = self.api_url(&format!(
+            "/drive/v3/files/{}",
+            percent_encoding::utf8_percent_encode(file_id, percent_encoding::NON_ALPHANUMERIC)
+        ));
+        let q = vec![
+            ("supportsAllDrives", "true".to_string()),
+            (
+                "fields",
+                "id,driveId,name,parents,mimeType,trashed,size,md5Checksum,modifiedTime,shortcutDetails(targetId,targetMimeType)"
+                    .to_string(),
+            ),
+        ];
+        match self.get_json_with_retry(acc, &url, &q).await {
+            Ok(val) => {
+                if val
+                    .get("trashed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    return Ok(None);
+                }
+                if !Self::should_include_change_for_drive(drive_id, is_team_drive, Some(&val)) {
+                    return Ok(None);
+                }
+                Ok(Self::parse_file_json(&val, drive_id))
+            }
+            Err(e) => {
+                let es = e.to_string();
+                if es.contains("HTTP 404") || es.contains("notFound") {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    /// Millisecond-grade Cursor Catch-up Incremental Sync (`Changes.List`)
+    pub async fn fetch_incremental_changes(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        start_page_token: &str,
+    ) -> Result<(String, Vec<DriveChangeEntry>)> {
+        self.fetch_incremental_changes_with_progress(
+            acc,
+            drive_id,
+            is_team_drive,
+            start_page_token,
+            None,
+            |_, _| {},
+        )
+        .await
+    }
+
+    pub async fn fetch_incremental_changes_with_progress<F>(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        start_page_token: &str,
+        max_pages: Option<usize>,
+        mut on_page: F,
+    ) -> Result<(String, Vec<DriveChangeEntry>)>
+    where
+        F: FnMut(usize, usize),
+    {
+        if start_page_token.trim().is_empty() {
+            bail!("网盘尚未初始化变更游标，请先执行一次全量拉取");
+        }
+        let mut page_token = start_page_token.to_string();
+        let mut new_start_token = start_page_token.to_string();
+        let mut changes = Vec::new();
+        let mut pages = 0usize;
+
+        loop {
+            let mut q = vec![
+                ("pageToken", page_token.clone()),
+                ("pageSize", "1000".to_string()),
+                ("includeRemoved", "true".to_string()),
+                ("supportsAllDrives", "true".to_string()),
+                ("includeItemsFromAllDrives", "true".to_string()),
+                (
+                    "fields",
+                    "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,driveId,name,parents,mimeType,trashed,size,md5Checksum,modifiedTime,shortcutDetails(targetId,targetMimeType)))"
+                        .to_string(),
+                ),
+            ];
+            if is_team_drive && drive_id != "root" {
+                q.push(("driveId", drive_id.to_string()));
+            } else {
+                q.push(("restrictToMyDrive", "true".to_string()));
+            }
+
+            let changes_url = self.drive_v3_url("/changes");
+            let val = self.get_json_with_retry(acc, &changes_url, &q).await?;
+            pages += 1;
+            if let Some(arr) = val.get("changes").and_then(|v| v.as_array()) {
+                for ch in arr {
+                    let Some(fid) = ch.get("fileId").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let removed_flag = ch.get("removed").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let file_obj = ch.get("file");
+                    if !Self::should_include_change_for_drive(drive_id, is_team_drive, file_obj) {
+                        continue;
+                    }
+                    let trashed_flag = file_obj
+                        .and_then(|f| f.get("trashed"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if removed_flag || trashed_flag || file_obj.is_none() {
+                        changes.push(DriveChangeEntry {
+                            file_id: fid.to_string(),
+                            removed_or_trashed: true,
+                            node: None,
+                        });
+                    } else if let Some(f) = file_obj {
+                        if let Some(node) = Self::parse_file_json(f, drive_id) {
+                            changes.push(DriveChangeEntry {
+                                file_id: fid.to_string(),
+                                removed_or_trashed: false,
+                                node: Some(node),
+                            });
+                        }
+                    }
+                }
+            }
+            on_page(pages, changes.len());
+
+            if let Some(nst) = val.get("newStartPageToken").and_then(|v| v.as_str()) {
+                new_start_token = nst.to_string();
+            }
+            if let Some(npt) = val.get("nextPageToken").and_then(|v| v.as_str()) {
+                if !npt.is_empty() {
+                    if let Some(limit) = max_pages {
+                        if pages >= limit {
+                            bail!(
+                                "INCREMENTAL_BACKLOG_OVERFLOW: 待追平变更超过 {} 页（已累计 {} 条）",
+                                pages,
+                                changes.len()
+                            );
+                        }
+                    }
+                    page_token = npt.to_string();
+                    continue;
+                }
+            }
+            break;
+        }
+        Ok((new_start_token, changes))
+    }
+
+    pub async fn register_watch_channel(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        page_token: &str,
+        callback_url: &str,
+        channel_token: &str,
+    ) -> Result<WatchRegistration> {
+        self.acquire_rate_slot_for(acc).await;
+        let token = self.get_access_token(acc, false).await?;
+        let channel_id = uuid::Uuid::new_v4().to_string();
+        let exp_ms = (chrono::Utc::now().timestamp() + 6 * 86400 + 12 * 3600) * 1000;
+
+        let mut q = vec![
+            ("pageToken", page_token.to_string()),
+            ("supportsAllDrives", "true".to_string()),
+            ("includeItemsFromAllDrives", "true".to_string()),
+        ];
+        if is_team_drive && drive_id != "root" {
+            q.push(("driveId", drive_id.to_string()));
+        }
+
+        let watch_url = self.api_url("/drive/v3/changes/watch");
+        let resp = self
+            .get_client()
+            .post(&watch_url)
+            .bearer_auth(&token)
+            .query(&q)
+            .json(&json!({
+                "id": channel_id,
+                "type": "web_hook",
+                "address": callback_url,
+                "token": channel_token,
+                "expiration": exp_ms,
+            }))
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            tracing::warn!(
+                drive_id = %drive_id,
+                status = status.as_u16(),
+                body_snippet = %crate::outbound::truncate_body_for_log(&body, 512),
+                "Changes.Watch registration returned non-success status"
+            );
+            match Self::extract_google_api_error_summary(&body) {
+                Some(summary) => bail!(
+                    "注册 Google Push 通知通道失败 (HTTP {})：{}",
+                    status.as_u16(),
+                    summary
+                ),
+                None => bail!("注册 Google Push 通知通道失败 (HTTP {})", status.as_u16()),
+            }
+        }
+        let val: serde_json::Value = serde_json::from_str(&body)?;
+        let res_id = val
+            .get("resourceId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let final_exp = val
+            .get("expiration")
+            .and_then(|v| {
+                v.as_str()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .or_else(|| v.as_i64())
+            })
+            .unwrap_or(exp_ms);
+        Ok(WatchRegistration {
+            channel_id,
+            resource_id: res_id,
+            expiration_ms: final_exp,
+        })
+    }
+
+    pub async fn stop_watch_channel(
+        &self,
+        acc: &GoogleAccount,
+        channel_id: &str,
+        resource_id: &str,
+    ) -> Result<()> {
+        if channel_id.is_empty() || resource_id.is_empty() {
+            return Ok(());
+        }
+        self.acquire_rate_slot_for(acc).await;
+        let token = self.get_access_token(acc, false).await?;
+        let stop_url = self.api_url("/drive/v3/channels/stop");
+        let _ = self
+            .get_client()
+            .post(&stop_url)
+            .bearer_auth(&token)
+            .json(&json!({
+                "id": channel_id,
+                "resourceId": resource_id,
+            }))
+            .send()
+            .await;
+        Ok(())
+    }
+}

@@ -9,7 +9,7 @@ const renderCounts = vi.hoisted(() => ({
   filePanes: { left: 0, right: 0 } as Record<string, number>,
 }));
 
-vi.mock('./components/WorkflowsPanel', () => ({
+vi.mock('./components/workflows', () => ({
   WorkflowsPanel: function MockWorkflowsPanel() {
     renderCounts.workflows += 1;
     return <div data-testid="mock-workflows-panel">Workflows Mock</div>;

@@ -23,7 +23,9 @@ const DiscoveredDrivesModal = lazy(() =>
   }))
 );
 const InvalidAccountAuditModal = lazy(() =>
-  import('../AccountMaintenanceModals').then((m) => ({ default: m.InvalidAccountAuditModal }))
+  import('../accounts/maintenance/InvalidAccountAuditModal').then((m) => ({
+    default: m.InvalidAccountAuditModal,
+  }))
 );
 const DirectSaCleanupModal = lazy(() =>
   import('../accounts/modals/DirectSaCleanupModal').then((m) => ({

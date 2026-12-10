@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
-import { useConfirm } from '../../hooks/useConfirm';
+import { useConfirm } from './ConfirmDialog';
 
 function ConfirmHarness({ options }: { options: Parameters<ReturnType<typeof useConfirm>>[0] }) {
   const confirm = useConfirm();
