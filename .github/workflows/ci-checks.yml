@@ -1,0 +1,172 @@
+name: CI Checks
+
+on:
+  workflow_call:
+    inputs:
+      run_windows:
+        description: Whether to run Windows Rust checks
+        type: boolean
+        required: false
+        default: true
+      upload_web_dist:
+        description: Whether to upload the built web/dist artifact
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint frontend
+        run: pnpm run lint
+
+      - name: Check frontend formatting
+        run: pnpm run format:check
+
+      - name: Build frontend
+        run: pnpm run build
+
+      - name: Typecheck frontend tests
+        run: pnpm run typecheck:test
+
+      - name: Run frontend tests
+        run: pnpm test
+
+      - name: Upload frontend dist artifact
+        if: ${{ inputs.upload_web_dist }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  docs-drift:
+    name: docs-drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check documentation and deployment parity
+        run: sh scripts/check-docs-drift.sh
+
+      - name: Run conventional commit validator self-test
+        run: sh scripts/check-conventional-commit.sh --self-test
+
+  rust-fmt:
+    name: rust-fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+  rust-check:
+    name: rust-check
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download frontend dist artifact
+        if: ${{ inputs.upload_web_dist }}
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build Rust binary
+        run: cargo build --locked
+
+  rust-check-windows:
+    name: rust-check-windows
+    if: ${{ inputs.run_windows }}
+    needs: frontend
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download frontend dist artifact
+        if: ${{ inputs.upload_web_dist }}
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build Rust binary
+        run: cargo build --locked
