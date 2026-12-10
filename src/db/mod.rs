@@ -476,6 +476,15 @@ impl Database {
     pub async fn checkpoint_wal(&self) -> Result<(i64, i64, i64)> {
         self.run_blocking_write(|db| db.checkpoint_wal()).await
     }
+
+    pub async fn checkpoint_wal_with_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<(i64, i64, i64)> {
+        tokio::time::timeout(timeout, self.checkpoint_wal())
+            .await
+            .map_err(|_| anyhow::anyhow!("SQLite WAL checkpoint timed out after {:?}", timeout))?
+    }
 }
 
 impl BlockingReadDb {
