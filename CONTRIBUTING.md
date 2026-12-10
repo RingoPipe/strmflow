@@ -25,7 +25,7 @@ Every commit header and pull request title must match:
 - **`scope`** (optional): short noun or comma-separated list of nouns in parentheses describing the affected area(s) (e.g., `sync`, `api`, `db`, `db,engine`, `web`, `file-manager`; no spaces or empty segments).
 - **`!`** (optional): indicates a breaking change immediately before `:`.
 - **`description`** (required): concise summary after `: ` (must not be empty).
-- **Exemptions**: automatic Git `Merge ...` and `Revert ...` headers are exempt.
+- **Exemptions**: for individual commits, only standard automatic Git headers (`Merge branch '...'`, `Merge remote-tracking branch '...'`, `Merge pull request #<number>...`, and `Revert "<subject>"`) are exempt. Pull request titles are validated with `--strict` (no `Merge`/`Revert` exemptions).
 
 ### Valid Examples
 
@@ -69,12 +69,13 @@ You can also run the validator or its built-in self-test manually at any time:
 
 ```sh
 sh scripts/check-conventional-commit.sh --message "fix(db,engine): coordinate transactional updates"
+sh scripts/check-conventional-commit.sh --strict --message "feat(ci): gate release via reusable workflow"
 sh scripts/check-conventional-commit.sh --self-test
 ```
 
 ### Cross-Platform Build Scripts
 
-Local hook setup works alongside the existing cross-platform build scripts without changing build outputs:
+Local hook setup works alongside the existing cross-platform build scripts without changing build outputs. Both scripts activate pinned `pnpm@10.12.1` via Corepack and run full CI parity checks (frontend lint, format check, build, test typecheck, and unit tests; docs-drift and commit-validator self-tests; `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`) before building the release binary:
 
 - **Linux / macOS**: `./build.sh`
 - **Windows (PowerShell)**: `.\build.ps1`
@@ -91,21 +92,22 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Pull Request & Branch Protection Setup
 
-Every pull request targeting `main` automatically runs `.github/workflows/conventional-commits.yml`, which uses the same `scripts/check-conventional-commit.sh` validator to check:
+Every pull request targeting `main` and every push to `main` automatically runs `.github/workflows/conventional-commits.yml`, which uses the same `scripts/check-conventional-commit.sh` validator (plus `--self-test`) to check:
 
-1. **Validate PR Title** — validates the pull request title so Squash & Merge commits on `main` are always compliant.
+1. **Validate PR Title** — validates the pull request title with `--strict` so Squash & Merge commits on `main` never bypass Conventional Commits.
 2. **Validate PR Commits** — validates every non-merge commit in the PR range (`base..head`) without checking historical commits already on `main`.
+3. **Validate Main Push Commits** — validates commits pushed directly to `main`.
 
 ### Recommended GitHub Branch Protection Settings
 
 In **Settings → Branches → Branch protection rules** (or **Rulesets**) for `main`:
 
 1. Enable **Require status checks to pass before merging**.
-2. Add the required checks:
+2. Add the required checks (note that GitHub prefixes reusable workflow checks from `.github/workflows/ci.yml` with the caller job name `CI Checks`):
    - `Validate PR Title`
-   - `Validate PR Commits`
-   - `frontend`
-   - `docs-drift`
-   - `rust-fmt`
-   - `rust-check`
-3. If the repository uses **Squash and merge**, keeping `Validate PR Title` required guarantees the resulting squash commit header on `main` strictly follows Conventional Commits 1.0.0.
+   - `CI Checks / frontend`
+   - `CI Checks / docs-drift`
+   - `CI Checks / rust-fmt`
+   - `CI Checks / rust-check`
+   - `CI Checks / rust-check-windows`
+3. If the repository uses **Squash and merge**, keep `Validate PR Title` as the strict required check; `Validate PR Commits` is optional because the squash commit header on `main` is taken from the PR title.

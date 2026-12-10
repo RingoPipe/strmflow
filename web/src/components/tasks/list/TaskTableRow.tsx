@@ -13,7 +13,7 @@ import { TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
 import { TaskSourceCell } from './TaskSourceCell';
 import { TaskStatusCell } from './TaskStatusCell';
-import { deriveTaskRowState } from './tasksListHelpers';
+import { deriveTaskRowState, type TaskListLookupIndexes } from './tasksListHelpers';
 
 export function TaskTableRow({
   task,
@@ -21,6 +21,7 @@ export function TaskTableRow({
   pools,
   accounts,
   activeJobs,
+  lookupIndexes,
   runningTaskId,
   runningLabel,
   dryRunMenu,
@@ -37,6 +38,7 @@ export function TaskTableRow({
   pools: AccountPool[];
   accounts: GoogleAccount[];
   activeJobs: ActiveJob[];
+  lookupIndexes?: TaskListLookupIndexes;
   runningTaskId: string;
   runningLabel: string;
   dryRunMenu: DryRunMenuState | null;
@@ -55,6 +57,7 @@ export function TaskTableRow({
     accounts,
     activeJobs,
     runningTaskId,
+    indexes: lookupIndexes,
   });
 
   return (

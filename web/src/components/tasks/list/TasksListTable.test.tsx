@@ -11,6 +11,7 @@ import {
   makeTask,
 } from '../../../test/fixtures';
 import { TasksListTable } from '../TasksListTable';
+import * as tasksListHelpers from './tasksListHelpers';
 import type { TasksListTableProps } from './tasksListTypes';
 
 function renderTable(overrides: Partial<TasksListTableProps> = {}) {
@@ -261,5 +262,57 @@ describe('TasksListTable', () => {
 
     expect(screen.getByText('停止中')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /停止/ })).not.toBeInTheDocument();
+  });
+
+  it('memoizes static lookup indexes across activeJobs poll re-renders', () => {
+    const task = makeTask({ id: 'task-poll', name: 'Polling Task', drive_id: 'drv-1' });
+    const drives = [makeDrive({ drive_id: 'drv-1', pool_id: 'pool-1' })];
+    const pools = [makePool({ id: 'pool-1', name: 'Fast Pool', account_ids: ['acc-1'] })];
+    const accounts = [makeAccount({ id: 'acc-1' })];
+
+    const staticSpy = vi.spyOn(tasksListHelpers, 'buildTaskListStaticIndexes');
+    const jobSpy = vi.spyOn(tasksListHelpers, 'buildTaskListJobIndexes');
+
+    try {
+      const jobTick1: ActiveJob = {
+        id: 'job-poll',
+        kind: 'task_sync',
+        target_id: 'task-poll',
+        target_name: 'Polling Task',
+        action_label: '树同步',
+        phase: '阶段一',
+        processed: 10,
+        total: 100,
+        started_at: '2026-01-01T00:00:00Z',
+        state: 'running',
+        can_cancel: true,
+      };
+      const jobTick2: ActiveJob = { ...jobTick1, phase: '阶段二', processed: 60 };
+
+      const { rerender, props } = renderTable({
+        tasks: [task],
+        filtered: [task],
+        drives,
+        pools,
+        accounts,
+        activeJobs: [jobTick1],
+      });
+
+      expect(staticSpy).toHaveBeenCalledTimes(1);
+      expect(jobSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/阶段一/)).toBeInTheDocument();
+
+      rerender(
+        <ConfirmProvider>
+          <TasksListTable {...props} activeJobs={[jobTick2]} />
+        </ConfirmProvider>
+      );
+
+      expect(staticSpy).toHaveBeenCalledTimes(1);
+      expect(jobSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/阶段二/)).toBeInTheDocument();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
