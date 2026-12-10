@@ -7,6 +7,7 @@ export function SseStatusBadge() {
     <StatusDot
       on={sseConnected}
       pulse={sseConnected}
+      live
       label={sseConnected ? 'SSE 实时流在线' : '连接中'}
     />
   );

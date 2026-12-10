@@ -336,10 +336,9 @@ describe('FilePaneToolbar', () => {
 
       render(<FilePaneToolbar ctrl={ctrl} />);
 
-      expect(
-        screen.getByText('全局搜索「Avatar」找到 1 项（仅展示前 200 项）')
-      ).toBeInTheDocument();
-      expect(screen.getByText('目录读取失败')).toBeInTheDocument();
+      const statusBanner = screen.getByRole('status');
+      expect(statusBanner).toHaveTextContent('全局搜索「Avatar」找到 1 项（仅展示前 200 项）');
+      expect(screen.getByRole('alert')).toHaveTextContent('目录读取失败');
 
       await user.click(screen.getByRole('button', { name: '返回目录浏览' }));
       expect(ctrl.setGlobalResults).toHaveBeenCalledWith(null);

@@ -19,7 +19,11 @@ export function ToolbarStatusBanners({
   return (
     <>
       {globalResults && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 text-xs text-indigo-700 dark:text-indigo-300">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 text-xs text-indigo-700 dark:text-indigo-300"
+        >
           <span>
             {formatGlobalSearchSummary(
               globalResults.query,
@@ -38,7 +42,10 @@ export function ToolbarStatusBanners({
       )}
 
       {error && (
-        <div className="px-3.5 py-2.5 bg-surface-danger border-b border-border-danger text-xs text-ink-danger">
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 bg-surface-danger border-b border-border-danger text-xs text-ink-danger"
+        >
           {error}
         </div>
       )}

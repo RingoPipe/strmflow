@@ -96,4 +96,43 @@ describe('SecretInput', () => {
 
     document.execCommand = originalExecCommand;
   });
+
+  it('links FormRow error via aria-invalid and aria-describedby and announces copy status via persistent live region', async () => {
+    const originalExecCommand = document.execCommand;
+    document.execCommand = vi.fn().mockReturnValue(false);
+    const writeTextSpy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+
+    render(
+      <FormRow label="API 密钥" required extra="访问令牌" error="密钥格式不正确">
+        <SecretInput value="tok-123" onChange={vi.fn()} />
+      </FormRow>
+    );
+
+    const input = screen.getByLabelText(/^API 密钥/);
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveAccessibleDescription('密钥格式不正确 访问令牌');
+    expect(input.className).toContain('!border-red-500');
+
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveClass('sr-only');
+    expect(statusRegion).toHaveTextContent('');
+
+    const copyBtn = screen.getByRole('button', { name: '复制' });
+    copyBtn.focus();
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('已复制到剪贴板');
+    expect(copyBtn).toHaveFocus();
+
+    writeTextSpy.mockRejectedValueOnce(new Error('denied'));
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts.some((el) => el.textContent?.includes('复制失败'))).toBe(true);
+    expect(copyBtn).toHaveFocus();
+
+    document.execCommand = originalExecCommand;
+  });
 });

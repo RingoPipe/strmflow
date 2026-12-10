@@ -48,6 +48,7 @@ export function ServiceHealthTasksPanel({
             <StatusDot
               on={(overview?.total_accounts ?? 0) > 0}
               label={`Google ${overview?.total_accounts ?? 0}`}
+              statusText={(overview?.total_accounts ?? 0) > 0 ? '已配置' : '未配置'}
             />
           </button>
           <button
@@ -58,6 +59,7 @@ export function ServiceHealthTasksPanel({
             <StatusDot
               on={config.mount_checks.some((m) => m.enabled)}
               label={`哨兵 ${config.mount_checks.filter((m) => m.enabled).length}`}
+              statusText={config.mount_checks.some((m) => m.enabled) ? '已启用' : '未启用'}
             />
           </button>
           <button
@@ -68,6 +70,7 @@ export function ServiceHealthTasksPanel({
             <StatusDot
               on={config.rclone_targets.some((r) => r.enabled)}
               label={`Rclone ${config.rclone_targets.filter((r) => r.enabled).length}`}
+              statusText={config.rclone_targets.some((r) => r.enabled) ? '已启用' : '未启用'}
             />
           </button>
           <button
@@ -78,6 +81,7 @@ export function ServiceHealthTasksPanel({
             <StatusDot
               on={!!mediaData?.emby_connected}
               label={`Emby ${config.emby_servers.filter((e) => e.enabled).length}`}
+              statusText={mediaData?.emby_connected ? '在线' : '未连接'}
             />
           </button>
           <button type="button" onClick={() => onNavigate('logs')} className={btnGhostCls}>
@@ -132,8 +136,11 @@ export function ServiceHealthTasksPanel({
                       }}
                       className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
                     >
-                      <StatusDot on={t.enabled} />
-                      <span>{t.name}</span>
+                      <StatusDot
+                        on={t.enabled}
+                        label={t.name}
+                        statusText={t.enabled ? '已启用' : '已停用'}
+                      />
                     </button>
                   </td>
                   <td className={`${tableTdCls} whitespace-nowrap`}>

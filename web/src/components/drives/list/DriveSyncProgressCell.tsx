@@ -38,12 +38,12 @@ export function DriveSyncProgressCell({
             />
           </div>
           <ProgressBar
-            label={`${activeJob.target_name} 同步进度`}
+            label={activeJob.action_label || activeJob.phase || '同步进度'}
             value={progress.percent}
             valueText={
               progress.percent !== null
-                ? `${progress.percent}% · ${activeJob.phase}`
-                : activeJob.phase
+                ? `${Math.round(progress.percent)}% - ${activeJob.phase}`
+                : activeJob.phase || undefined
             }
             minFillPercent={4}
           />
@@ -55,8 +55,12 @@ export function DriveSyncProgressCell({
           </div>
         </div>
       ) : pendingJob ? (
-        <div className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           <span>正在启动{pendingJob.label}...</span>
         </div>
       ) : (
