@@ -291,12 +291,13 @@ impl SyncCoordinator {
                     ),
                 );
                 match self
-                    .pull_drive_full_tree_two_phase(
+                    .pull_drive_full_tree_two_phase_with_control(
                         drive_id,
                         dedupe_job_id.as_deref(),
                         false,
                         false,
                         true,
+                        dedupe_ctrl.as_deref(),
                     )
                     .await
                 {

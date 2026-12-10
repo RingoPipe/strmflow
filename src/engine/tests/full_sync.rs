@@ -1027,3 +1027,309 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_run_task_full_sync_cancels_promptly_while_waiting_on_maintenance_lock() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let db = Database::open(&tmp.path().join("maint_cancel.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let acc = make_test_sa_account("acc_mc", "proj_mc", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_mc".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MaintCancelDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_orig".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    let task = make_test_meta_task(&drive.drive_id, &strm_dir, tmp.path());
+    db.upsert_task(&task).await.unwrap();
+
+    // Hold drive_maintenance_locks to simulate a competing full-tree pull on the same drive.
+    let maint_lock = coord.maintenance_lock_for_drive(&drive.drive_id);
+    let maint_guard = maint_lock.lock_owned().await;
+
+    // Cancel via cancel_job while refresh_cloud_tree_first waits on maintenance_lock_for_drive.
+    let c1 = coord.clone();
+    let task_id_1 = task.id.clone();
+    let handle_1 = tokio::spawn(async move {
+        c1.run_task_full_sync(&task_id_1, SyncTriggerMode::FullTree, true, false)
+            .await
+    });
+    let job_id = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(job) = coord
+                .list_active_jobs()
+                .into_iter()
+                .find(|j| j.kind == "task_sync" && j.target_id == task.id)
+            {
+                return job.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("task_sync job should register while waiting on maintenance lock");
+
+    coord.cancel_job(&job_id).unwrap();
+    let res_1 = tokio::time::timeout(Duration::from_secs(1), handle_1)
+        .await
+        .expect("cancelled task_sync must abort promptly while maintenance lock is held")
+        .unwrap();
+    assert!(
+        res_1.is_err(),
+        "cancelled task_sync must return cancellation error"
+    );
+
+    // Cancel via cancel_all_active_jobs on the missing-tree auto-pull branch.
+    let c2 = coord.clone();
+    let task_id_2 = task.id.clone();
+    let handle_2 = tokio::spawn(async move {
+        c2.run_task_full_sync(&task_id_2, SyncTriggerMode::FullTree, false, false)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if coord
+                .list_active_jobs()
+                .iter()
+                .any(|j| j.kind == "task_sync" && j.target_id == task.id)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("second task_sync job should register while waiting on maintenance lock");
+
+    assert!(coord.cancel_all_active_jobs() >= 1);
+    let res_2 = tokio::time::timeout(Duration::from_secs(1), handle_2)
+        .await
+        .expect("cancel_all_active_jobs must abort maintenance lock wait promptly")
+        .unwrap();
+    assert!(res_2.is_err());
+
+    // SQLite drive state must remain untouched after aborted waits.
+    let drv_after = db.get_drive(&drive.drive_id).await.unwrap().unwrap();
+    assert_eq!(drv_after.start_page_token, "tok_orig");
+    assert_eq!(drv_after.total_nodes, 0);
+    assert!(!coord.has_active_work());
+
+    drop(maint_guard);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_active_work() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let target = strm_dir.join("movie.strm");
+    std::fs::write(&target, "/mnt/movie.mkv").unwrap();
+
+    let db = Database::open(&tmp.path().join("approve_dup.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let task = make_test_meta_task("drv_appr_dup", &strm_dir, tmp.path());
+    db.upsert_task(&task).await.unwrap();
+    let batch = PendingApprovalBatch {
+        id: "batch_dup_1".into(),
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "duplicate approval test".into(),
+        delete_strm_paths: vec![target.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    // Park the first approval on drive_locks so the second concurrent call races while it is in flight.
+    let drive_lock = coord.lock_for_drive("drv_appr_dup");
+    let drive_guard = drive_lock.lock_owned().await;
+
+    let c1 = coord.clone();
+    let handle_1 = tokio::spawn(async move { c1.approve_pending_batch("batch_dup_1").await });
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if coord
+                .list_active_jobs()
+                .iter()
+                .any(|j| j.kind == "approval_execute" && j.can_cancel)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("approval_execute job should be registered and cancellable");
+
+    assert!(
+        coord.has_active_work(),
+        "active approval must be visible in SyncCoordinator::has_active_work"
+    );
+
+    let dup_err = coord
+        .approve_pending_batch("batch_dup_1")
+        .await
+        .expect_err("second concurrent approve_pending_batch must fail with conflict error");
+    assert!(
+        dup_err.to_string().contains("already being executed"),
+        "unexpected conflict error: {}",
+        dup_err
+    );
+    assert!(
+        target.exists(),
+        "target file must not be deleted while first approval is blocked"
+    );
+
+    drop(drive_guard);
+    let stats = tokio::time::timeout(Duration::from_secs(3), handle_1)
+        .await
+        .expect("first approval should complete after drive_locks release")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.strm_deleted, 1);
+    assert!(!target.exists());
+    assert!(db.get_pending_approval("batch_dup_1").await.unwrap().is_none());
+    assert!(!coord.has_active_work());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let target = strm_dir.join("keep_on_cancel.strm");
+    std::fs::write(&target, "/mnt/keep_on_cancel.mkv").unwrap();
+
+    let db = Database::open(&tmp.path().join("approve_cancel.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let task = make_test_meta_task("drv_appr_cancel", &strm_dir, tmp.path());
+    db.upsert_task(&task).await.unwrap();
+    let batch = PendingApprovalBatch {
+        id: "batch_cancel_1".into(),
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "cancel approval test".into(),
+        delete_strm_paths: vec![target.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    // Cancel while blocked on strm_dir_locks.
+    let fs_guard = coord
+        .lock_for_strm_dir_cancellable(&strm_dir, None)
+        .await
+        .unwrap();
+    let c1 = coord.clone();
+    let h1 = tokio::spawn(async move { c1.approve_pending_batch("batch_cancel_1").await });
+    let job_id = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(j) = coord
+                .list_active_jobs()
+                .into_iter()
+                .find(|j| j.kind == "approval_execute")
+            {
+                return j.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("approval_execute job should register while blocked on strm_dir_locks");
+
+    coord.cancel_job(&job_id).unwrap();
+    let res1 = tokio::time::timeout(Duration::from_secs(1), h1)
+        .await
+        .expect("cancelled approval waiting on strm_dir_locks must exit promptly")
+        .unwrap();
+    assert!(res1.is_err());
+    assert!(target.exists(), "cancelled approval must delete zero files");
+    assert!(
+        db.get_pending_approval("batch_cancel_1")
+            .await
+            .unwrap()
+            .is_some(),
+        "pending approval row must remain intact after strm_dir_locks cancellation"
+    );
+    assert!(!coord.has_active_work());
+    drop(fs_guard);
+
+    // Cancel via shutdown_drain while blocked on drive_locks.
+    let drive_lock = coord.lock_for_drive("drv_appr_cancel");
+    let drive_guard = drive_lock.lock_owned().await;
+    let c2 = coord.clone();
+    let h2 = tokio::spawn(async move { c2.approve_pending_batch("batch_cancel_1").await });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if coord
+                .list_active_jobs()
+                .iter()
+                .any(|j| j.kind == "approval_execute")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("approval_execute job should register while blocked on drive_locks");
+
+    assert!(
+        coord.shutdown_drain(Duration::from_secs(2)).await,
+        "shutdown_drain must cancel and drain approval waiting on drive_locks"
+    );
+    let res2 = tokio::time::timeout(Duration::from_secs(1), h2)
+        .await
+        .expect("approval cancelled by shutdown_drain must exit promptly")
+        .unwrap();
+    assert!(res2.is_err());
+    assert!(target.exists(), "shutdown-cancelled approval must delete zero files");
+    assert!(
+        db.get_pending_approval("batch_cancel_1")
+            .await
+            .unwrap()
+            .is_some(),
+        "pending approval row must remain intact after drive_locks cancellation"
+    );
+    drop(drive_guard);
+
+    // Subsequent retry must succeed once locks are free, proving the RAII claim was released.
+    let stats = coord.approve_pending_batch("batch_cancel_1").await.unwrap();
+    assert_eq!(stats.strm_deleted, 1);
+    assert!(!target.exists());
+    assert!(db.get_pending_approval("batch_cancel_1").await.unwrap().is_none());
+}

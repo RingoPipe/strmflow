@@ -64,7 +64,35 @@ struct CliArgs {
 }
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
+const SCHEDULER_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+const WEBHOOK_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+struct ShutdownBudgets {
+    total: Duration,
+    scheduler_max: Duration,
+    webhook_max: Duration,
+}
+
+impl Default for ShutdownBudgets {
+    fn default() -> Self {
+        Self {
+            total: SHUTDOWN_DRAIN_TIMEOUT,
+            scheduler_max: SCHEDULER_DRAIN_TIMEOUT,
+            webhook_max: WEBHOOK_DRAIN_TIMEOUT,
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Default)]
+struct ShutdownReport {
+    scheduler_timed_out: bool,
+    webhook_timed_out: bool,
+    coord_drained: bool,
+    wal_checkpoint: Option<(i64, i64, i64)>,
+}
 
 fn build_healthcheck_url(listen: &str) -> Result<String> {
     let addr: SocketAddr = listen.parse()?;
@@ -96,9 +124,13 @@ async fn run_healthcheck(listen: &str) -> Result<()> {
     }
 }
 
-async fn drain_join_set(tasks: &mut tokio::task::JoinSet<()>, timeout: Duration, label: &str) {
+async fn drain_join_set(
+    tasks: &mut tokio::task::JoinSet<()>,
+    timeout: Duration,
+    label: &str,
+) -> bool {
     if tasks.is_empty() {
-        return;
+        return true;
     }
     let drained = tokio::time::timeout(timeout, async {
         while tasks.join_next().await.is_some() {}
@@ -114,6 +146,75 @@ async fn drain_join_set(tasks: &mut tokio::task::JoinSet<()>, timeout: Duration,
         );
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+    }
+    drained
+}
+
+async fn run_shutdown_sequence(
+    shutdown_tx: &tokio::sync::watch::Sender<bool>,
+    shutdown_started_at: Option<Instant>,
+    mut scheduler_handle: tokio::task::JoinHandle<()>,
+    webhook_tasks: &Arc<Mutex<tokio::task::JoinSet<()>>>,
+    coord: &SyncCoordinator,
+    db: &Database,
+    budgets: ShutdownBudgets,
+) -> ShutdownReport {
+    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
+    let _ = shutdown_tx.send(true);
+    let drain_deadline = shutdown_started_at.unwrap_or_else(Instant::now) + budgets.total;
+
+    let remaining = || drain_deadline.saturating_duration_since(Instant::now());
+
+    // Bound scheduler drain so a stalled scheduler task cannot starve webhook or coordinator drains.
+    let scheduler_budget = remaining().min(budgets.scheduler_max);
+    let scheduler_timed_out = tokio::time::timeout(scheduler_budget, &mut scheduler_handle)
+        .await
+        .is_err();
+    if scheduler_timed_out {
+        tracing::warn!("Timed out waiting for background scheduler task; aborting");
+        scheduler_handle.abort();
+        let _ = scheduler_handle.await;
+    }
+
+    // Drain active Google Drive webhook debouncer tasks within their own bounded budget.
+    let mut pending_webhook_tasks = std::mem::take(&mut *webhook_tasks.lock());
+    let webhook_budget = remaining().min(budgets.webhook_max);
+    let webhook_timed_out =
+        !drain_join_set(&mut pending_webhook_tasks, webhook_budget, "webhook debouncer").await;
+
+    // Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
+    let coord_drained = coord.shutdown_drain(remaining()).await;
+    if !coord_drained {
+        tracing::warn!(
+            "Shutdown drain timeout reached while some jobs/workflows were still active"
+        );
+    }
+
+    // Flush and close buffered log writer before checkpointing SQLite.
+    coord.shutdown_log_writer().await;
+
+    // Checkpoint SQLite WAL so restarted containers see a clean, truncated WAL.
+    let wal_checkpoint = match db.checkpoint_wal().await {
+        Ok((busy, log_frames, checkpointed_frames)) => {
+            tracing::info!(
+                "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
+                busy,
+                log_frames,
+                checkpointed_frames
+            );
+            Some((busy, log_frames, checkpointed_frames))
+        }
+        Err(err) => {
+            tracing::warn!("SQLite WAL checkpoint failed during shutdown: {}", err);
+            None
+        }
+    };
+
+    ShutdownReport {
+        scheduler_timed_out,
+        webhook_timed_out,
+        coord_drained,
+        wal_checkpoint,
     }
 }
 
@@ -238,51 +339,17 @@ async fn main() -> Result<()> {
     })
     .await?;
 
-    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
-    let _ = shutdown_tx.send(true);
-    let drain_deadline =
-        shutdown_started_at.lock().unwrap_or_else(Instant::now) + SHUTDOWN_DRAIN_TIMEOUT;
-
-    let remaining = || drain_deadline.saturating_duration_since(Instant::now());
-
-    // 1. Await background scheduler loop and its spawned jobs/cron workflows.
-    let mut scheduler_handle = scheduler_handle;
-    if tokio::time::timeout(remaining(), &mut scheduler_handle)
-        .await
-        .is_err()
-    {
-        tracing::warn!("Timed out waiting for background scheduler task; aborting");
-        scheduler_handle.abort();
-    }
-
-    // 2. Drain any active Google Drive webhook debouncer tasks.
-    let mut pending_webhook_tasks = std::mem::take(&mut *webhook_tasks.lock());
-    drain_join_set(&mut pending_webhook_tasks, remaining(), "webhook debouncer").await;
-
-    // 3. Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
-    if !coord.shutdown_drain(remaining()).await {
-        tracing::warn!(
-            "Shutdown drain timeout reached while some jobs/workflows were still active"
-        );
-    }
-
-    // 4. Flush and close buffered log writer before checkpointing SQLite.
-    coord.shutdown_log_writer().await;
-
-    // 5. Checkpoint SQLite WAL so restarted containers see a clean, truncated WAL.
-    match db.checkpoint_wal().await {
-        Ok((busy, log_frames, checkpointed_frames)) => {
-            tracing::info!(
-                "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
-                busy,
-                log_frames,
-                checkpointed_frames
-            );
-        }
-        Err(err) => {
-            tracing::warn!("SQLite WAL checkpoint failed during shutdown: {}", err);
-        }
-    }
+    let started_at = *shutdown_started_at.lock();
+    let _ = run_shutdown_sequence(
+        &shutdown_tx,
+        started_at,
+        scheduler_handle,
+        &webhook_tasks,
+        &coord,
+        &db,
+        ShutdownBudgets::default(),
+    )
+    .await;
 
     Ok(())
 }
@@ -549,7 +616,7 @@ fn spawn_background_schedulers(
             }
         }
 
-        drain_join_set(&mut scheduled_tasks, SHUTDOWN_DRAIN_TIMEOUT, "scheduled").await;
+        let _ = drain_join_set(&mut scheduled_tasks, SCHEDULER_DRAIN_TIMEOUT, "scheduled").await;
     })
 }
 
