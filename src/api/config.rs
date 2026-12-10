@@ -531,6 +531,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
                 .to_string(),
         );
     }
+    crate::logging::try_env_filter_from_log_level(&cfg.logging.log_level)?;
     let cleanup_cron = cfg.logging.cleanup_cron.trim();
     if cfg.logging.cleanup_enabled || !cleanup_cron.is_empty() {
         crate::workflow::validate_cron_expr(cleanup_cron)

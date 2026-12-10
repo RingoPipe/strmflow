@@ -643,3 +643,124 @@ async fn test_unified_job_state_concurrent_stress_no_deadlock_or_orphans() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode() {
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_log_override_{}", Uuid::new_v4()));
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let db = Database::open(&data_dir.join("log.db")).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.logging.log_level = "quiet".to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    let reloaded: Arc<parking_lot::Mutex<Vec<String>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let reloaded_clone = Arc::clone(&reloaded);
+    let reloader: crate::logging::LogFilterReloader = Arc::new(move |filter| {
+        reloaded_clone.lock().push(filter.to_string());
+        Ok(())
+    });
+
+    // 1. Active "debug" override blocks reloads while still saving LoggingConfig,
+    //    and overrides SQLite "quiet" in emit_log so INFO/DEBUG are not suppressed.
+    let coord_debug = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_log_filter_reloader(reloader.clone())
+    .with_log_level_override("debug");
+
+    coord_debug.emit_log("INFO", "OverrideTest", "info-visible-under-debug-override");
+    coord_debug.emit_log(
+        "DEBUG",
+        "OverrideTest",
+        "debug-visible-under-debug-override",
+    );
+    let msgs: Vec<String> = coord_debug
+        .get_buffered_logs()
+        .into_iter()
+        .map(|ev| ev.message)
+        .collect();
+    assert_eq!(
+        msgs,
+        vec![
+            "info-visible-under-debug-override".to_string(),
+            "debug-visible-under-debug-override".to_string()
+        ]
+    );
+
+    let mut next_logging = cfg.logging.clone();
+    next_logging.log_level = "error".to_string();
+    next_logging.retention_days = 21;
+    coord_debug.update_logging_config(next_logging);
+    coord_debug.reload_log_level("trace");
+    assert_eq!(coord_debug.logging_config().log_level, "error");
+    assert_eq!(coord_debug.logging_config().retention_days, 21);
+    assert!(
+        reloaded.lock().is_empty(),
+        "startup override must block EnvFilter reloads"
+    );
+
+    // 2. Active "quiet" override suppresses INFO/DEBUG even when SQLite is "info",
+    //    while preserving WARN, WARNING, and ERROR.
+    let mut info_cfg = AppConfig::default();
+    info_cfg.logging.log_save_enabled = false;
+    info_cfg.logging.log_level = "info".to_string();
+    db.save_config(&info_cfg).await.unwrap();
+
+    let coord_quiet = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_log_level_override("quiet");
+
+    coord_quiet.emit_log("DEBUG", "QuietTest", "suppressed-debug");
+    coord_quiet.emit_log("INFO", "QuietTest", "suppressed-info");
+    coord_quiet.emit_log("WARN", "QuietTest", "kept-warn");
+    coord_quiet.emit_log("WARNING", "QuietTest", "kept-warning");
+    coord_quiet.emit_log("ERROR", "QuietTest", "kept-error");
+
+    let quiet_msgs: Vec<String> = coord_quiet
+        .get_buffered_logs()
+        .into_iter()
+        .map(|ev| ev.message)
+        .collect();
+    assert_eq!(
+        quiet_msgs,
+        vec![
+            "kept-warn".to_string(),
+            "kept-warning".to_string(),
+            "kept-error".to_string(),
+        ]
+    );
+
+    // 3. Without override, SQLite "quiet" suppresses INFO/DEBUG and keeps WARN/WARNING/ERROR.
+    let mut sqlite_quiet_cfg = AppConfig::default();
+    sqlite_quiet_cfg.logging.log_save_enabled = false;
+    sqlite_quiet_cfg.logging.log_level = "quiet".to_string();
+    db.save_config(&sqlite_quiet_cfg).await.unwrap();
+
+    let coord_sqlite_quiet = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord_sqlite_quiet.emit_log("INFO", "SqliteQuiet", "suppressed-info");
+    coord_sqlite_quiet.emit_log("WARNING", "SqliteQuiet", "kept-warning");
+    let sqlite_msgs: Vec<String> = coord_sqlite_quiet
+        .get_buffered_logs()
+        .into_iter()
+        .map(|ev| ev.message)
+        .collect();
+    assert_eq!(sqlite_msgs, vec!["kept-warning".to_string()]);
+
+    coord_debug.shutdown_log_writer().await;
+    coord_quiet.shutdown_log_writer().await;
+    coord_sqlite_quiet.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

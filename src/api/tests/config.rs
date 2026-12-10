@@ -1174,6 +1174,68 @@ async fn test_put_config_validates_cleanup_cron_and_reloads_log_filter() {
     state.coord.shutdown_log_writer().await;
 }
 
+#[tokio::test]
+async fn test_put_config_rejects_invalid_log_level_and_respects_startup_override() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.logging.log_level = "info".to_string();
+
+    let reloaded_filters: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let reloaded_clone = Arc::clone(&reloaded_filters);
+    let reloader: crate::logging::LogFilterReloader = Arc::new(move |filter| {
+        reloaded_clone.lock().push(filter.to_string());
+        Ok(())
+    });
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.coord = state.coord.with_log_filter_reloader(reloader);
+
+    // Invalid logging.log_level values must fail with 400 Bad Request before saving or reloading
+    for invalid_level in ["", "   ", "verbose", "[[[invalid", "strmflow=notalevel"] {
+        let mut bad_cfg = cfg.clone();
+        bad_cfg.logging.log_level = invalid_level.to_string();
+        let err = put_config(State(state.clone()), Json(bad_cfg))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.0,
+            StatusCode::BAD_REQUEST,
+            "expected 400 for invalid log_level '{}'",
+            invalid_level
+        );
+    }
+    assert_eq!(state.coord.logging_config().log_level, "info");
+    assert!(reloaded_filters.lock().is_empty());
+
+    // Valid target=level directive is accepted and triggers live reload when no override is set
+    let mut directive_cfg = cfg.clone();
+    directive_cfg.logging.log_level = "strmflow=debug,tower_http=warn".to_string();
+    let Json(saved) = put_config(State(state.clone()), Json(directive_cfg))
+        .await
+        .unwrap();
+    assert_eq!(saved.logging.log_level, "strmflow=debug,tower_http=warn");
+    assert_eq!(reloaded_filters.lock().len(), 1);
+
+    // With an active startup override, valid PUT /api/config saves to SQLite/cache without reloading filter
+    let mut override_state = state.clone();
+    override_state.coord = override_state.coord.with_log_level_override("debug");
+    let mut next_cfg = cfg.clone();
+    next_cfg.logging.log_level = "error".to_string();
+    let Json(saved_override) = put_config(State(override_state.clone()), Json(next_cfg))
+        .await
+        .unwrap();
+    assert_eq!(saved_override.logging.log_level, "error");
+    assert_eq!(override_state.coord.logging_config().log_level, "error");
+    assert_eq!(
+        reloaded_filters.lock().len(),
+        1,
+        "startup override must prevent EnvFilter reload on PUT /api/config"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
 #[test]
 fn test_merge_preserved_config_secrets_regenerates_empty_gd_webhook_secret() {
     let mut existing = AppConfig::default();
