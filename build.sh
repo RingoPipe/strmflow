@@ -6,6 +6,8 @@ echo "==> [1/3] Building & Testing StrmFlow SaaS Web UI..."
 cd "$ROOT_DIR/web"
 corepack enable >/dev/null 2>&1 || true
 pnpm install --frozen-lockfile
+pnpm run lint
+pnpm run format:check
 pnpm run build
 pnpm run typecheck:test
 pnpm test

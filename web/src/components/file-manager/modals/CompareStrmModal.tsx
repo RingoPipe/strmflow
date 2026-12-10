@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { api } from '../../../api';
@@ -39,7 +39,7 @@ export function CompareStrmModal({
   const [fixing, setFixing] = useState(false);
   const [tab, setTab] = useState<'missing' | 'orphan'>('missing');
 
-  const runCompare = async () => {
+  const runCompare = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.fmCompareStrm({
@@ -54,11 +54,17 @@ export function CompareStrmModal({
     } finally {
       setLoading(false);
     }
-  };
+  }, [driveId, folderId, localDir, notify, taskId]);
+
+  const initialCompareRef = useRef({
+    shouldRun: Boolean(taskId || localDir.trim()),
+    run: runCompare,
+  });
+  initialCompareRef.current.run = runCompare;
 
   useEffect(() => {
-    if (taskId || localDir.trim()) {
-      void runCompare();
+    if (initialCompareRef.current.shouldRun) {
+      void initialCompareRef.current.run();
     }
   }, []);
 

@@ -1,5 +1,5 @@
-use crate::engine::{JobControl, SyncCoordinator};
 use crate::gdrive::{GoogleDriveHub, ParsedServiceAccountJson};
+use crate::job_control::JobControl;
 use crate::models::{
     AccountPool, DrivePermissionBrief, DriveRecord, GoogleAccount, GoogleAuthType,
     PoolScheduleStrategy, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog,
@@ -7,6 +7,7 @@ use crate::models::{
 use crate::sa_provision::helpers::{
     gentle_throttle_sleep, is_retryable_sa_key_error, normalize_drive_perm_role,
 };
+use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use std::collections::{HashMap, HashSet};
@@ -37,7 +38,7 @@ struct ProvisionJobCtx<'a> {
     ctrl: &'a JobControl,
 }
 
-impl SyncCoordinator {
+impl SaProvisionService {
     /// Executes the 3-mode Auto SA Provisioner pipeline with gentle anti-abuse throttling,
     /// ActiveJob pause/cancel controls, 600-member Shared Drive safety guard, and automatic post-grant role probe.
     pub async fn run_sa_provision(&self, req: &SaProvisionRunReq) -> Result<SaProvisionRunReport> {
