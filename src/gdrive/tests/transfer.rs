@@ -64,7 +64,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     hub.set_test_retry_backoff_ms(5);
     let acc = make_acc("dl-acc", true);
-    hub.state.lock().tokens.insert(
+    hub.inner.tokens.write().insert(
         acc.id.clone(),
         CachedToken {
             access_token: "test-tok".into(),
@@ -667,7 +667,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     let rw_acc = make_acc("up-rw", false);
     let ro_acc = make_acc("up-ro", true);
-    hub.state.lock().tokens.insert(
+    hub.inner.tokens.write().insert(
         rw_acc.id.clone(),
         CachedToken {
             access_token: "test-tok".into(),
