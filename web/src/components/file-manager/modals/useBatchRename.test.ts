@@ -337,14 +337,14 @@ describe('useBatchRename', () => {
       new_name: 'Updated S01E01.mkv',
     });
     const previewSpy = vi
-      .spyOn(api, 'fmBatchRenamePreview')
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
       .mockResolvedValueOnce([initialRow])
       .mockResolvedValueOnce([updatedRow])
       .mockRejectedValueOnce(new Error('规则语法错误'))
       .mockResolvedValueOnce([updatedRow]);
 
     let resolveExec!: (res: FmOpResult) => void;
-    const executeSpy = vi.spyOn(api, 'fmBatchRenameExecute').mockImplementation(
+    const executeSpy = vi.spyOn(fileManagerApi, 'fmBatchRenameExecute').mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveExec = resolve;

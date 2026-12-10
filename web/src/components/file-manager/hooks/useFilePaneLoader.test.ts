@@ -370,7 +370,7 @@ describe('useFilePaneLoader', () => {
       current_id: 'folder-1',
       source: 'live',
     });
-    const fmListSpy = vi.spyOn(api, 'fmList').mockResolvedValue(gdListing);
+    const fmListSpy = vi.spyOn(fileManagerApi, 'fmList').mockResolvedValue(gdListing);
 
     const { result, rerender } = renderHook(
       ({ medium, reloadSignal }: { medium: FmStorageMedium | null; reloadSignal: number }) =>

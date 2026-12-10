@@ -230,7 +230,7 @@ describe('BatchRenameModal', () => {
   it('disables execute immediately during the 180ms debounce window while keeping prior rows visible', async () => {
     vi.useFakeTimers();
     const previewSpy = vi
-      .spyOn(api, 'fmBatchRenamePreview')
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
       .mockResolvedValueOnce([
         {
           id: 'f1',
@@ -249,7 +249,7 @@ describe('BatchRenameModal', () => {
           conflict: null,
         },
       ]);
-    const executeSpy = vi.spyOn(api, 'fmBatchRenameExecute');
+    const executeSpy = vi.spyOn(fileManagerApi, 'fmBatchRenameExecute');
 
     render(
       <BatchRenameModal
