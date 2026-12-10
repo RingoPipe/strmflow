@@ -550,6 +550,24 @@ impl GoogleDriveHub {
 }
 
 #[cfg(test)]
+pub(crate) fn test_sa_private_key_pem() -> &'static str {
+    use rsa::pkcs8::EncodePrivateKey;
+    use rsa::RsaPrivateKey;
+    use std::sync::OnceLock;
+
+    static TEST_RSA_PKCS8_PEM: OnceLock<String> = OnceLock::new();
+    TEST_RSA_PKCS8_PEM
+        .get_or_init(|| {
+            let mut rng = rand::thread_rng();
+            let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate 2048-bit test RSA key");
+            pk.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+                .expect("encode test RSA key as PKCS#8 PEM")
+                .to_string()
+        })
+        .as_str()
+}
+
+#[cfg(test)]
 mod tests {
     use super::tree::ShardPullOutcome;
     use super::*;
@@ -559,8 +577,6 @@ mod tests {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
     use chrono::Utc;
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
 
@@ -586,12 +602,7 @@ mod tests {
 
     #[test]
     fn test_service_account_json_parse_and_rs256_jwt_signing() {
-        let mut rng = rand::thread_rng();
-        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pem = pk
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .to_string();
+        let pem = test_sa_private_key_pem();
 
         let raw_json = serde_json::to_string(&json!([
             {
@@ -1173,12 +1184,7 @@ mod tests {
         })
         .await;
 
-        let mut rng = rand::thread_rng();
-        let pk1 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pem1 = pk1
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .to_string();
+        let pem1 = test_sa_private_key_pem().to_string();
 
         let mut acc = make_acc("sa-sf-1", true);
         acc.auth_type = GoogleAuthType::ServiceAccount;
@@ -1290,12 +1296,7 @@ mod tests {
         );
 
         // 2. Replace with a valid RSA key; first HTTP call returns 500 and releases lock cleanly.
-        let mut rng = rand::thread_rng();
-        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        acc.sa_private_key = pk
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .to_string();
+        acc.sa_private_key = test_sa_private_key_pem().to_string();
 
         let http_err = hub
             .get_access_token(&acc, false)
@@ -1566,12 +1567,7 @@ mod tests {
         read_only: bool,
         token_uri: String,
     ) -> GoogleAccount {
-        let mut rng = rand::thread_rng();
-        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pem = pk
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .to_string();
+        let pem = test_sa_private_key_pem().to_string();
         let mut acc = make_acc(id, read_only);
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.email = format!("{}@demo.iam.gserviceaccount.com", id);
@@ -2704,13 +2700,8 @@ mod tests {
             let _ = axum::serve(tok_listener, token_app).await;
         });
 
-        // Build SA account with real ephemeral RSA key pointing at local token server
-        let mut rng = rand::thread_rng();
-        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pem = pk
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .to_string();
+        // Build SA account with real 2048-bit RSA key fixture pointing at local token server
+        let pem = test_sa_private_key_pem().to_string();
         let mut acc = make_acc("sa-dl-refresh", true);
         acc.auth_type = GoogleAuthType::ServiceAccount;
         acc.sa_private_key = pem;
@@ -2836,12 +2827,7 @@ mod tests {
             let _ = axum::serve(tok_listener, token_app).await;
         });
 
-        let mut rng = rand::thread_rng();
-        let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let pem = pk
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .to_string();
+        let pem = test_sa_private_key_pem().to_string();
         let mut rw_acc = make_acc("sa-up-refresh", false);
         rw_acc.auth_type = GoogleAuthType::ServiceAccount;
         rw_acc.sa_private_key = pem;

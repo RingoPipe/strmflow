@@ -8,8 +8,6 @@ use serde_json::json;
 
 #[tokio::test]
 async fn test_import_sa_rejects_untrusted_token_uri_and_accepts_trusted() {
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use tower::ServiceExt;
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -19,12 +17,7 @@ async fn test_import_sa_rejects_untrusted_token_uri_and_accepts_trusted() {
     let state = build_test_api_state(tmp.path(), &cfg);
     let app = build_router(state.clone());
 
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let pem = crate::gdrive::test_sa_private_key_pem();
 
     // 1. Disallowed token_uri values (loopback, private IP, cloud metadata, non-Google) must return 400
     for bad_uri in [
@@ -114,8 +107,6 @@ async fn test_import_sa_rejects_untrusted_token_uri_and_accepts_trusted() {
 
 #[tokio::test]
 async fn test_import_service_accounts_atomic_rollback_and_cache_invalidation() {
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
@@ -125,12 +116,7 @@ async fn test_import_service_accounts_atomic_rollback_and_cache_invalidation() {
     cfg.auth.api_token = "sa-import-test-token".to_string();
     let state = build_test_api_state(tmp.path(), &cfg);
 
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
-    let valid_pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let valid_pem = crate::gdrive::test_sa_private_key_pem().to_string();
 
     // Seed an existing SA and prime its in-memory gdrive token cache.
     let existing_sa = GoogleAccount {
