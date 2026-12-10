@@ -391,11 +391,8 @@ impl GoogleDriveHub {
             let oauth_token_uri: String = {
                 #[cfg(test)]
                 {
-                    self.state
-                        .lock()
-                        .test_token_uri_override
-                        .clone()
-                        .unwrap_or_else(|| self.oauth_url("/token"))
+                    let override_uri = self.state.lock().test_token_uri_override.clone();
+                    override_uri.unwrap_or_else(|| self.oauth_url("/token"))
                 }
                 #[cfg(not(test))]
                 {
