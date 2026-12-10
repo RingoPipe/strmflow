@@ -160,10 +160,8 @@ export function CanvasNodeCard({
           : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
       } ${runRing}`}
     >
-      {/* Left color bar */}
       <div className={`absolute left-0 top-2 bottom-2 w-1 rounded-r ${meta.accent}`} />
 
-      {/* Input port (left) */}
       {!isTrigger && (
         <button
           type="button"
@@ -196,7 +194,6 @@ export function CanvasNodeCard({
         </button>
       )}
 
-      {/* Content */}
       <div className="h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -251,7 +248,6 @@ export function CanvasNodeCard({
         </div>
       </div>
 
-      {/* Output port(s) (right) */}
       {isCond ? (
         <>
           <button
