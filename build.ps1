@@ -23,6 +23,8 @@ if (Get-Command corepack -ErrorAction SilentlyContinue) {
     }
 }
 Invoke-Checked { pnpm install --frozen-lockfile }
+Invoke-Checked { pnpm run lint }
+Invoke-Checked { pnpm run format:check }
 Invoke-Checked { pnpm run build }
 Invoke-Checked { pnpm run typecheck:test }
 Invoke-Checked { pnpm test }
