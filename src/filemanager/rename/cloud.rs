@@ -1,6 +1,8 @@
 use super::super::security::validate_single_name;
 use super::super::types::{FmBatchRenamePreviewRow, FmOpResult};
-use super::super::{notify_rclone_paths, resolve_drive_writable_pool_or_err};
+use super::super::{
+    ensure_cloud_node_belongs_to_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
+};
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::GoogleAccount;
@@ -32,6 +34,9 @@ pub(super) async fn rename_cloud_item(
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
             let node = db.get_node(&item_id_q)?;
+            if let Some(ref n) = node {
+                ensure_cloud_node_belongs_to_drive(n, &drive.drive_id)?;
+            }
             let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
             let old_path = db.resolve_node_path(&item_id_q).ok().flatten();
             Ok((drive, acc, is_dir, old_path))
@@ -208,6 +213,7 @@ pub(super) async fn execute_cloud_batch_rename(
     mut out: FmOpResult,
 ) -> Result<FmOpResult> {
     let drive_id_q = drive_id.trim().to_string();
+    let active_ids: Vec<String> = active.iter().map(|r| r.id.clone()).collect();
     let (drive, acc) = coord
         .db
         .run_blocking(move |db| {
@@ -217,6 +223,11 @@ pub(super) async fn execute_cloud_batch_rename(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            for id in &active_ids {
+                if let Some(node) = db.get_node(id)? {
+                    ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
+                }
+            }
             Ok((drive, acc))
         })
         .await?;

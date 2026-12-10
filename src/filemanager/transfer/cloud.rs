@@ -1,6 +1,8 @@
 use super::super::security::ACCESS_DENIED_PREFIX;
 use super::super::types::{FmEntry, FmOpResult, FmTransferReq};
-use super::super::{notify_rclone_paths, resolve_drive_writable_pool_or_err};
+use super::super::{
+    ensure_cloud_node_belongs_to_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
+};
 use super::cloud_copy::copy_cloud_item;
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
@@ -107,6 +109,9 @@ pub(super) async fn delete_cloud_items(
             let mut item_meta = Vec::with_capacity(item_ids_q.len());
             for id in item_ids_q {
                 let node = db.get_node(&id)?;
+                if let Some(ref n) = node {
+                    ensure_cloud_node_belongs_to_drive(n, &drive.drive_id)?;
+                }
                 let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
                 let old_p = db.resolve_node_path(&id).ok().flatten();
                 item_meta.push((id, is_dir, old_p));
@@ -276,15 +281,7 @@ async fn verify_source_drive_ownership(
         .run_blocking(move |db| {
             for id in &item_ids_check {
                 if let Some(node) = db.get_node(id)? {
-                    if node.drive_id != src_drive_id_check {
-                        bail!(
-                            "{}源云端节点 '{}' 属于网盘 '{}'，与请求源网盘 '{}' 不匹配",
-                            ACCESS_DENIED_PREFIX,
-                            node.id,
-                            node.drive_id,
-                            src_drive_id_check
-                        );
-                    }
+                    ensure_cloud_node_belongs_to_drive(&node, &src_drive_id_check)?;
                 }
             }
             Ok(())

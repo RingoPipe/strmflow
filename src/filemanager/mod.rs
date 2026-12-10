@@ -32,8 +32,21 @@ pub use types::*;
 
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
-use crate::models::{DriveRecord, GoogleAccount, PoolScheduleStrategy};
+use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{bail, Result};
+
+fn ensure_cloud_node_belongs_to_drive(node: &CloudNode, expected_drive_id: &str) -> Result<()> {
+    if node.drive_id != expected_drive_id {
+        bail!(
+            "{}云端节点 '{}' 属于网盘 '{}'，与请求网盘 '{}' 不匹配",
+            ACCESS_DENIED_PREFIX,
+            node.id,
+            node.drive_id,
+            expected_drive_id
+        );
+    }
+    Ok(())
+}
 
 async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHint>) {
     if hints.is_empty() {

@@ -5,7 +5,9 @@ use super::super::security::{
     ACCESS_DENIED_PREFIX,
 };
 use super::super::types::{FmPreviewQuery, FmPreviewResp, FmSaveContentReq};
-use super::super::{notify_rclone_paths, resolve_drive_writable_pool_or_err};
+use super::super::{
+    ensure_cloud_node_belongs_to_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
+};
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
 use crate::strm::file_ext_lower;
@@ -255,6 +257,7 @@ async fn save_cloud_file_content(
             let node = db
                 .get_node(&item_id_q)?
                 .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
             Ok((drive, acc, node))
         })
         .await?;

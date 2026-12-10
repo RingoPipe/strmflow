@@ -30,6 +30,15 @@ const PROTECTED_UNIX_ROOTS: &[&str] = &[
     "/usr", "/var",
 ];
 
+const PROTECTED_WINDOWS_TOP_DIRS: &[&str] = &[
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "system volume information",
+    "$recycle.bin",
+];
+
 fn lexical_normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in p.components() {
@@ -99,6 +108,59 @@ fn is_windows_drive_root_str(trimmed: &str) -> bool {
         && trimmed.as_bytes()[1] == b':'
 }
 
+fn is_protected_windows_path_str(display_slash: &str) -> bool {
+    let trimmed = display_slash.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // Drive-letter paths: bare drive (`C:`), drive-relative (`C:foo`), drive root (`C:/`),
+    // and protected Windows system directories (`C:/Windows/...`, `C:/Program Files/...`, etc.).
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let rest = &trimmed[2..];
+        if rest.is_empty() || !rest.starts_with('/') {
+            return true;
+        }
+        let mut segs: Vec<&str> = Vec::new();
+        for seg in rest.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    segs.pop();
+                }
+                other => segs.push(other),
+            }
+        }
+        let Some(first) = segs.first() else {
+            return true;
+        };
+        let first_lower = first.to_ascii_lowercase();
+        return PROTECTED_WINDOWS_TOP_DIRS.contains(&first_lower.as_str());
+    }
+
+    // UNC paths (`\\server`, `\\server\share`, `//server/share`, `\\?\UNC\server\share`):
+    // block host and share roots while allowing subdirectories inside a share.
+    if trimmed.starts_with("//") && !trimmed.starts_with("///") {
+        let rest = &trimmed[2..];
+        let mut segs: Vec<&str> = Vec::new();
+        for seg in rest.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    segs.pop();
+                }
+                other => segs.push(other),
+            }
+        }
+        if segs.len() <= 2 {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn resolve_best_effort_canonical(p: &Path) -> PathBuf {
     let clean_p = strip_windows_verbatim_prefix(p);
     if let Ok(canon) = canonicalize_clean(&clean_p) {
@@ -136,7 +198,7 @@ pub fn is_protected_system_path_lexical(p: &Path) -> bool {
     if norm_str.is_empty() || norm_str == "/" {
         return true;
     }
-    if is_windows_drive_root_str(norm_str) {
+    if is_protected_windows_path_str(&s) {
         return true;
     }
 
@@ -147,7 +209,7 @@ pub fn is_protected_system_path_lexical(p: &Path) -> bool {
     if ctrim.is_empty() || ctrim == "/" {
         return true;
     }
-    if is_windows_drive_root_str(ctrim) {
+    if is_protected_windows_path_str(&cs) {
         return true;
     }
     for sys in PROTECTED_UNIX_ROOTS {
@@ -164,8 +226,7 @@ pub fn is_protected_system_path(p: &Path) -> bool {
     if norm_str.is_empty() || norm_str == "/" {
         return true;
     }
-    // Windows drive root like "C:" or "E:" (including after stripping `\\?\` / `//?/`)
-    if is_windows_drive_root_str(norm_str) {
+    if is_protected_windows_path_str(&s) {
         return true;
     }
 
@@ -179,7 +240,7 @@ pub fn is_protected_system_path(p: &Path) -> bool {
         if ctrim.is_empty() || ctrim == "/" {
             return true;
         }
-        if is_windows_drive_root_str(ctrim) {
+        if is_protected_windows_path_str(&cs) {
             return true;
         }
         for sys in PROTECTED_UNIX_ROOTS {
@@ -210,8 +271,8 @@ fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
     let Some(data_dir) = data_dir else {
         return false;
     };
-    let clean_p = strip_windows_verbatim_prefix(p);
-    let clean_dd = strip_windows_verbatim_prefix(data_dir);
+    let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
+    let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
     if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
         return true;
     }
@@ -896,6 +957,35 @@ pub(super) fn resolve_allowed_existing_path_with_roots(
     )
 }
 
+pub(super) fn resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
+    data_dir: Option<&Path>,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    let canon =
+        resolve_allowed_existing_path_with_roots_for_data_dir(data_dir, raw_path, allowed_roots)?;
+    if allowed_roots.contains(&canon) {
+        bail!(
+            "{}禁止删除、重命名或移动已配置的本地根目录 '{}'",
+            ACCESS_DENIED_PREFIX,
+            raw_path.trim()
+        );
+    }
+    Ok(canon)
+}
+
+pub(super) fn resolve_allowed_existing_strict_descendant_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
+        coord.db.data_dir(),
+        raw_path,
+        allowed_roots,
+    )
+}
+
 pub async fn resolve_allowed_existing_path(
     coord: &SyncCoordinator,
     raw_path: &str,
@@ -1040,6 +1130,62 @@ mod tests {
         assert!(!is_protected_system_path(Path::new("/Media/strm")));
         assert!(!is_protected_system_path(Path::new(r"\\?\C:\Media\strm")));
 
+        // Cross-platform Windows system directories, UNC roots, and drive-relative paths
+        for blocked in [
+            r"C:\Windows",
+            r"C:\Windows\System32",
+            r"c:/windows/win.ini",
+            r"\\?\C:\Windows\System32",
+            r"D:\Program Files",
+            r"D:\Program Files\App",
+            r"C:\Program Files (x86)\Legacy",
+            r"C:\ProgramData\StrmFlow",
+            r"E:\System Volume Information",
+            r"F:\$Recycle.Bin\S-1-5-21",
+            r"C:\Media\..\Windows\System32",
+            r"\\server",
+            r"\\server\share",
+            r"\\server\share\",
+            r"\\?\UNC\server\share",
+            "//nas/media",
+            r"\\nas\media\strm\..",
+            "C:foo",
+            r"C:Media\strm",
+            "d:relative",
+        ] {
+            assert!(
+                is_protected_system_path(Path::new(blocked)),
+                "is_protected_system_path must block '{}'",
+                blocked
+            );
+            assert!(
+                is_protected_system_path_lexical(Path::new(blocked)),
+                "is_protected_system_path_lexical must block '{}'",
+                blocked
+            );
+        }
+
+        // Normal Windows and UNC media subdirectories remain allowed
+        for allowed in [
+            r"C:\Media\strm",
+            r"D:\WindowsMedia\movies",
+            r"\\?\C:\Media\strm\Anime",
+            r"\\nas\media\strm\movies",
+            r"\\?\UNC\nas\media\strm\movies",
+            "//nas/media/strm/movies",
+        ] {
+            assert!(
+                !is_protected_system_path(Path::new(allowed)),
+                "is_protected_system_path must allow '{}'",
+                allowed
+            );
+            assert!(
+                !is_protected_system_path_lexical(Path::new(allowed)),
+                "is_protected_system_path_lexical must allow '{}'",
+                allowed
+            );
+        }
+
         // Windows verbatim prefix stripping & breadcrumbs normalization
         assert_eq!(
             strip_windows_verbatim_prefix_str(r"\\?\C:\Media\strm"),
@@ -1056,6 +1202,29 @@ mod tests {
         let crumbs = super::super::browse::build_local_breadcrumbs(Path::new(r"\\?\C:\Media\strm"));
         let crumb_paths: Vec<&str> = crumbs.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(crumb_paths, vec!["C:/", "C:/Media", "C:/Media/strm"]);
+    }
+
+    #[test]
+    fn test_is_in_data_dir_path_normalizes_dot_and_parent_segments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let unnorm_data_dir = tmp.path().join("foo").join("..").join("data").join(".");
+        let unnorm_inside = tmp
+            .path()
+            .join("allowed")
+            .join("..")
+            .join("data")
+            .join(".")
+            .join("strmflow.db");
+        let unnorm_exact = tmp.path().join("allowed").join("..").join("data");
+        let outside = tmp.path().join("data_other").join("file.txt");
+
+        assert!(is_in_data_dir_path(Some(&data_dir), &unnorm_inside));
+        assert!(is_in_data_dir_path(Some(&data_dir), &unnorm_exact));
+        assert!(is_in_data_dir_path(Some(&unnorm_data_dir), &unnorm_inside));
+        assert!(!is_in_data_dir_path(Some(&data_dir), &outside));
     }
 
     #[tokio::test]
