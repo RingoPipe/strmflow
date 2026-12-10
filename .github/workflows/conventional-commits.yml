@@ -7,26 +7,40 @@ on:
       - edited
       - reopened
       - synchronize
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pr-title:
     name: Validate PR Title
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Run validator self-test
+        run: sh scripts/check-conventional-commit.sh --self-test
+
       - name: Validate pull request title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: sh scripts/check-conventional-commit.sh --message "$PR_TITLE"
+        run: sh scripts/check-conventional-commit.sh --strict --message "$PR_TITLE"
 
   commit-messages:
     name: Validate PR Commits
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -38,3 +52,34 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: sh scripts/check-conventional-commit.sh --range "${BASE_SHA}..${HEAD_SHA}"
+
+  push-commits:
+    name: Validate Main Push Commits
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run validator self-test
+        run: sh scripts/check-conventional-commit.sh --self-test
+
+      - name: Validate pushed commits on main
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "$ZERO_SHA" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            if git rev-parse --verify "${AFTER_SHA}^" >/dev/null 2>&1; then
+              sh scripts/check-conventional-commit.sh --range "${AFTER_SHA}^..${AFTER_SHA}"
+            else
+              sh scripts/check-conventional-commit.sh --message "$(git show -s --format=%s "$AFTER_SHA")"
+            fi
+          else
+            sh scripts/check-conventional-commit.sh --range "${BEFORE_SHA}..${AFTER_SHA}"
+          fi
