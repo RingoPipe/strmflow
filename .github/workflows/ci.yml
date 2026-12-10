@@ -117,3 +117,43 @@ jobs:
 
       - name: Build Rust binary
         run: cargo build --locked
+
+  rust-check-windows:
+    name: rust-check-windows
+    needs: frontend
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      SQLITE3_LIB_DIR: ${{ github.workspace }}\vendor\sqlite3_win64
+      SQLITE3_INCLUDE_DIR: ${{ github.workspace }}\vendor\sqlite3_win64
+      SQLITE3_STATIC: '1'
+      SQLITE3_NO_PKG_CONFIG: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download frontend dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Run Clippy
+        # Do not pass `-D warnings` until pre-existing Clippy warnings on `main` are resolved.
+        run: cargo clippy --all-targets --locked
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build Rust binary
+        run: cargo build --locked
