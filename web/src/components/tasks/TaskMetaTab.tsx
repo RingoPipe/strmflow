@@ -8,7 +8,7 @@ import type {
   SyncTask,
 } from '../../types';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
-import { StreamPolicyField } from '../StreamPolicyField';
+import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import {
   FieldInput,
   FieldSelect,

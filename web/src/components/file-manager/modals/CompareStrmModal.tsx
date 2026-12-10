@@ -12,7 +12,7 @@ import {
   selectCls,
   useConfirm,
 } from '../../UiPrimitives';
-import { formatBytes } from '../formatBytes';
+import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
 export function CompareStrmModal({

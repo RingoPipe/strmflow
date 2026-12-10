@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { formatNodeScale } from '../../../utils/formatters';
+import { formatNodeScale } from '../../../utils/format';
 import { strategyLabel } from '../poolScalePresets';
 import type { PoolDriveSelection } from './poolListHelpers';
 

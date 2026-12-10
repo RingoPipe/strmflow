@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../../api';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
-import { InvalidAccountAuditModal } from '../../AccountMaintenanceModals';
+import { InvalidAccountAuditModal } from './InvalidAccountAuditModal';
 import { ConfirmProvider } from '../../UiPrimitives';
 import {
   auditStatusBadge,

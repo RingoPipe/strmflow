@@ -20,7 +20,7 @@ const PoolAuthAndCleanupModal = lazy(() =>
   }))
 );
 const InvalidAccountAuditModal = lazy(() =>
-  import('./AccountMaintenanceModals').then((m) => ({
+  import('./accounts/maintenance/InvalidAccountAuditModal').then((m) => ({
     default: m.InvalidAccountAuditModal,
   }))
 );
