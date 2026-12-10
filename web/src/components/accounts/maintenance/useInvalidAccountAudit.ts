@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
 import { useConfirm } from '../../UiPrimitives';
@@ -35,7 +35,7 @@ export function useInvalidAccountAudit({
     setLoading(true);
     setCleanRes(null);
     try {
-      const res = await api.auditAccounts(poolId);
+      const res = await accountsApi.auditAccounts(poolId);
       setAudit(res);
       // Pre-select ONLY permanently dead accounts that are NOT primary drive accounts
       setSelectedIds(pickAutoSelectableDeadAccountIds(res));
@@ -93,7 +93,7 @@ export function useInvalidAccountAudit({
     }
     setCleaning(true);
     try {
-      const res = await api.cleanupInvalidAccounts({
+      const res = await accountsApi.cleanupInvalidAccounts({
         account_ids: selectedIds,
         pool_id: poolId,
         mode: cleanupMode,

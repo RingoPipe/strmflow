@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import type { PathRule, RegexMappingRule } from '../../types';
-import { api } from '../../api';
+import { integrationsApi } from '../../api/integrations';
 import { getErrorMessage } from '../../utils/error';
 import { btnDangerCls, btnSecondaryCls, inputCls } from '../ui/styles';
 
@@ -87,7 +87,7 @@ export function RegexRulesEditor({
   const runPreview = async () => {
     setPreviewErr('');
     try {
-      const res = await api.previewRegexRules({
+      const res = await integrationsApi.previewRegexRules({
         sample_path: samplePath,
         shared_rules: sharedRules,
         rules,

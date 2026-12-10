@@ -447,3 +447,289 @@ async fn test_lan_client_connect_timeout_fails_fast_on_unreachable_port() {
         t0.elapsed()
     );
 }
+
+#[tokio::test]
+async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Bind an ephemeral port and drop it immediately so TCP connect fails deterministically.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unused_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let closed_base = format!("http://127.0.0.1:{}", unused_port);
+
+    // Emby: api_key query param must never appear in transport error string
+    let emby_secret = "EMBY_SUPER_SECRET_KEY_98765";
+    let emby_srv = EmbyServerConfig {
+        id: "emby-redact".into(),
+        name: "Emby Redact".into(),
+        enabled: true,
+        host: closed_base.clone(),
+        public_host: String::new(),
+        api_key: emby_secret.into(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        path_mappings: vec![],
+    };
+    let emby_err = dispatcher
+        .test_emby_server(&emby_srv)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !emby_err.contains(emby_secret) && !emby_err.contains("api_key="),
+        "Emby transport error leaked secret URL/query: {}",
+        emby_err
+    );
+
+    // Rclone: secret query param in endpoint/host must never appear in error or logs
+    let rclone_secret = "RCLONE_URL_SECRET_54321";
+    let rclone_target = RcloneTarget {
+        id: "rc-redact".into(),
+        name: "Rclone Redact".into(),
+        enabled: true,
+        host: closed_base.clone(),
+        endpoint: format!("/vfs/refresh?token={}", rclone_secret),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 5,
+        wait_sync: false,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let rc_err = dispatcher
+        .test_or_full_refresh_rclone(&rclone_target, true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !rc_err.contains(rclone_secret) && !rc_err.contains("token="),
+        "Rclone test/full_refresh transport error leaked secret URL: {}",
+        rc_err
+    );
+    let rc_logs = dispatcher
+        .notify_rclone(
+            &[],
+            &[rclone_target],
+            &[RcloneRefreshHint {
+                path: "/Movies/Test.mkv".into(),
+                is_dir: false,
+                is_deleted: false,
+            }],
+            false,
+        )
+        .await;
+    assert!(!rc_logs.is_empty());
+    for line in &rc_logs {
+        assert!(
+            !line.contains(rclone_secret) && !line.contains("token="),
+            "Rclone notify log leaked secret URL: {}",
+            line
+        );
+    }
+
+    // Alist: secret query param in host/URL must never appear in error or logs
+    let alist_secret = "ALIST_URL_SECRET_24680";
+    let alist_target = AlistTarget {
+        id: "al-redact".into(),
+        name: "Alist Redact".into(),
+        enabled: true,
+        host: format!("{}/proxy?api_key={}", closed_base, alist_secret),
+        token: "alist-bearer-secret".into(),
+        timeout_seconds: 5,
+        mappings: vec![],
+        regex_mappings: vec![],
+    };
+    let al_err = dispatcher
+        .test_alist(&alist_target)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !al_err.contains(alist_secret) && !al_err.contains("api_key="),
+        "Alist test transport error leaked secret URL: {}",
+        al_err
+    );
+    let al_logs = dispatcher
+        .notify_alist(&[alist_target], &[("/Movies/Test.mkv".into(), false)])
+        .await;
+    assert!(!al_logs.is_empty());
+    for line in &al_logs {
+        assert!(
+            !line.contains(alist_secret) && !line.contains("api_key="),
+            "Alist notify log leaked secret URL: {}",
+            line
+        );
+    }
+
+    // Outbound webhooks: secret query param in webhook URL must never appear in logs
+    let webhook_secret = "WEBHOOK_QUERY_SECRET_13579";
+    let hook = OutboundWebhookConfig {
+        id: "wh-redact".into(),
+        name: "Hook Redact".into(),
+        enabled: true,
+        url: format!("{}/hook?api_key={}", closed_base, webhook_secret),
+        timeout_seconds: 5,
+        secret: "hmac-secret".into(),
+        clear_secret: false,
+        format: WebhookFormat::NativeJson,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        headers: HashMap::new(),
+        custom_body_template: String::new(),
+        path_mappings: vec![],
+        regex_mappings: vec![],
+    };
+    let events = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/Test.mkv".into(),
+        local_path: "/media/Movies/Test.strm".into(),
+        file_size: 1024,
+    }];
+    let wh_logs = dispatcher
+        .notify_outbound_webhooks(&[hook], "task1", "drive1", &events, &[])
+        .await;
+    assert!(!wh_logs.is_empty());
+    for line in &wh_logs {
+        assert!(
+            !line.contains(webhook_secret) && !line.contains("api_key="),
+            "Outbound webhook log leaked secret URL: {}",
+            line
+        );
+    }
+
+    // Custom notify: secret query param in URL must never appear in returned error
+    let notify_secret = "CUSTOM_NOTIFY_SECRET_11223";
+    let custom = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "custom-redact".into(),
+        url: format!("{}/notify?token={}", closed_base, notify_secret),
+        method: "POST".into(),
+        body_template: r#"{"title":"{{title}}"}"#.into(),
+        headers: HashMap::new(),
+    };
+    let notify_err = dispatcher
+        .send_custom_notify(&custom, "Title", "Body")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !notify_err.contains(notify_secret) && !notify_err.contains("token="),
+        "Custom notify transport error leaked secret URL: {}",
+        notify_err
+    );
+
+    // Workflow HTTP: secret query param in URL must never appear in returned error
+    let workflow_secret = "WORKFLOW_HTTP_SECRET_99887";
+    let wf_err = dispatcher
+        .send_workflow_http_request(
+            "POST",
+            &format!("{}/workflow?api_key={}", closed_base, workflow_secret),
+            &[],
+            Some(r#"{"ok":true}"#.into()),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !wf_err.contains(workflow_secret) && !wf_err.contains("api_key="),
+        "Workflow HTTP transport error leaked secret URL: {}",
+        wf_err
+    );
+}
+
+#[tokio::test]
+async fn test_cross_origin_redirect_strips_sensitive_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    async fn read_http_headers(sock: &mut TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !raw.windows(4).any(|w| w == b"\r\n\r\n") && raw.len() < 16 * 1024 {
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    // Destination server on a different local port (different origin).
+    let dest_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dest_addr = dest_listener.local_addr().unwrap();
+    let captured_req = Arc::new(parking_lot::Mutex::new(String::new()));
+    let captured_req_clone = Arc::clone(&captured_req);
+    let _dest_server = AbortOnDrop(tokio::spawn(async move {
+        if let Ok((mut sock, _)) = dest_listener.accept().await {
+            *captured_req_clone.lock() = read_http_headers(&mut sock).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                .await;
+        }
+    }));
+
+    // Redirector server on another local port returning 302 to dest_addr.
+    let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_addr = redir_listener.local_addr().unwrap();
+    let location = format!("http://127.0.0.1:{}/landing", dest_addr.port());
+    let _redir_server = AbortOnDrop(tokio::spawn(async move {
+        if let Ok((mut sock, _)) = redir_listener.accept().await {
+            let _ = read_http_headers(&mut sock).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
+                location
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    }));
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let (status, body) = dispatcher
+        .send_workflow_http_request(
+            "GET",
+            &format!("http://127.0.0.1:{}/start", redir_addr.port()),
+            &[
+                ("Authorization", "Bearer SECRET_REDIRECT_AUTH_TOKEN"),
+                ("Cookie", "strmflow_session=SECRET_REDIRECT_COOKIE"),
+                ("X-Safe-Header", "preserved-value"),
+            ],
+            None,
+        )
+        .await
+        .expect("cross-origin redirect to allowed local port should succeed");
+
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(body, "OK");
+
+    let raw_dest_req = captured_req.lock().clone();
+    let lower_dest_req = raw_dest_req.to_ascii_lowercase();
+    assert!(
+        lower_dest_req.contains("x-safe-header: preserved-value"),
+        "expected non-sensitive header to be preserved, got:\n{}",
+        raw_dest_req
+    );
+    assert!(
+        !lower_dest_req.contains("authorization:")
+            && !raw_dest_req.contains("SECRET_REDIRECT_AUTH_TOKEN"),
+        "Authorization header leaked across cross-origin redirect:\n{}",
+        raw_dest_req
+    );
+    assert!(
+        !lower_dest_req.contains("cookie:") && !raw_dest_req.contains("SECRET_REDIRECT_COOKIE"),
+        "Cookie header leaked across cross-origin redirect:\n{}",
+        raw_dest_req
+    );
+}

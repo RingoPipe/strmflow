@@ -560,16 +560,25 @@ impl SyncCoordinator {
     ) -> Result<()> {
         let cloud_fp = format!("{}/{}", ctx.monitor_prefix.trim_end_matches('/'), o_rel);
         if ch.is_dir {
-            Self::enqueue_folder_delete_if_exists(
-                ctx.m_strm_root,
-                o_rel,
-                cloud_fp,
-                "Skipping unsafe old folder delete path on move/rename",
-                "统计迁移旧目录 STRM 数量任务异常",
-                stats,
-                plan,
-            )
-            .await?;
+            // Surviving-sibling protection on directory rename/move: preserve the old local
+            // folder if another live cloud sibling still occupies `(old_parent_id, old_name)`.
+            if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
+                stats.duplicate_siblings_spared += 1;
+                stats
+                    .sample_actions
+                    .push(format!("[同名保护] 改名/移走保留旧目录 '{}'", o_rel));
+            } else {
+                Self::enqueue_folder_delete_if_exists(
+                    ctx.m_strm_root,
+                    o_rel,
+                    cloud_fp,
+                    "Skipping unsafe old folder delete path on move/rename",
+                    "统计迁移旧目录 STRM 数量任务异常",
+                    stats,
+                    plan,
+                )
+                .await?;
+            }
             if !n_rel.is_empty() {
                 Self::record_created_or_moved_dir(
                     ctx.m_strm_root,

@@ -4,6 +4,7 @@ use anyhow::{bail, Result};
 use rand::Rng;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub(in crate::gdrive) enum RetryResponseMode {
@@ -41,22 +42,19 @@ impl GoogleDriveHub {
                 return Err(reason);
             }
         }
+        let default_qps = f64::from_bits(self.inner.qps_limit.load(Ordering::Acquire));
+        let qps = acc.qps_limit.unwrap_or(default_qps).clamp(0.2, 500.0);
+        let min_interval = Duration::from_secs_f64(1.0 / qps);
         let wait = {
-            let mut guard = self.state.lock();
-            let qps = acc.qps_limit.unwrap_or(guard.qps_limit).clamp(0.2, 500.0);
-            let min_interval = Duration::from_secs_f64(1.0 / qps);
+            let mut slots = self.inner.account_slots.lock();
             let now = Instant::now();
-            let next_slot = guard.account_slots.get(&acc.id).copied().unwrap_or(now);
+            let next_slot = slots.get(&acc.id).copied().unwrap_or(now);
             if next_slot <= now {
-                guard
-                    .account_slots
-                    .insert(acc.id.clone(), now + min_interval);
+                slots.insert(acc.id.clone(), now + min_interval);
                 Duration::ZERO
             } else {
                 let d = next_slot.duration_since(now);
-                guard
-                    .account_slots
-                    .insert(acc.id.clone(), next_slot + min_interval);
+                slots.insert(acc.id.clone(), next_slot + min_interval);
                 d
             }
         };
@@ -75,7 +73,7 @@ impl GoogleDriveHub {
 
     pub(in crate::gdrive) fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
         #[cfg(test)]
-        if let Some(override_ms) = self.state.lock().retry_backoff_override_ms {
+        if let Some(override_ms) = self.inner.test_overrides.read().retry_backoff_override_ms {
             return Duration::from_millis(override_ms);
         }
         Duration::from_millis(default_ms)

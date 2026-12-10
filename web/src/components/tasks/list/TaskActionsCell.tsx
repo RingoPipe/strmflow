@@ -1,6 +1,6 @@
 import { ChevronDown, Copy, Edit3, Trash2 } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../../types';
-import { api } from '../../../api';
+import { tasksApi } from '../../../api/tasks';
 import { btnDangerCls, btnGhostCls, stickyActionTdCls, useConfirm } from '../../UiPrimitives';
 import type { DryRunMenuState } from '../DryRunMenu';
 import { computeDryRunMenuPosition } from './tasksListHelpers';
@@ -106,7 +106,7 @@ export function TaskActionsCell({
             ) {
               return;
             }
-            await api.deleteTask(task.id);
+            await tasksApi.deleteTask(task.id);
             await onRefreshAll();
           }}
           className={btnDangerCls}

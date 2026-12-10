@@ -18,8 +18,8 @@ const {
   updateAccountDriveRolesMock: vi.fn(),
 }));
 
-vi.mock('../../../../api', () => ({
-  api: {
+vi.mock('../../../../api/accounts', () => ({
+  accountsApi: {
     saveAccount: saveAccountMock,
     generateOAuthUrl: generateOAuthUrlMock,
     exchangeOAuthCode: exchangeOAuthCodeMock,

@@ -209,7 +209,9 @@ pub(super) async fn notify_rclone(
                                 Ok(r) => {
                                     format!("Rclone [{}] HTTP {} dir='{}'", t_name, r.status(), dir)
                                 }
-                                Err(e) => format!("Rclone [{}] 请求异常: {}", t_name, e),
+                                Err(e) => {
+                                    format!("Rclone [{}] 请求异常: {}", t_name, e.without_url())
+                                }
                             }
                         }
                     })
@@ -278,7 +280,7 @@ pub(super) async fn test_or_full_refresh_rclone(
     if !target.username.is_empty() {
         req = req.basic_auth(&target.username, Some(&target.password));
     }
-    let resp = req.send().await?;
+    let resp = req.send().await.map_err(|e| e.without_url())?;
     let status = resp.status();
     let txt = resp.text().await.unwrap_or_default();
     if !status.is_success() {

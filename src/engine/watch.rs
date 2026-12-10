@@ -81,6 +81,20 @@ pub async fn renew_drive_watch_channel(
                 fresh_drive.drive_id,
                 e
             );
+            if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
+                if let Err(stop_err) = coord
+                    .gdrive
+                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        "Failed to stop leaked renewed watch channel {} for drive {}: {}",
+                        reg.channel_id,
+                        fresh_drive.drive_id,
+                        stop_err
+                    );
+                }
+            }
             return false;
         }
         if !old_channel_id.is_empty()

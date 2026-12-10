@@ -5,7 +5,10 @@ use super::super::security::{
     ACCESS_DENIED_PREFIX,
 };
 use super::super::types::{FmPreviewQuery, FmPreviewResp, FmSaveContentReq};
-use super::super::{notify_rclone_paths, resolve_drive_writable_pool_or_err};
+use super::super::{
+    ensure_cloud_item_mutable_in_drive, ensure_cloud_node_belongs_to_drive, notify_rclone_paths,
+    resolve_drive_writable_pool_or_err, validate_cloud_id,
+};
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
 use crate::strm::file_ext_lower;
@@ -146,7 +149,7 @@ async fn preview_cloud_file(
     item_id: &str,
 ) -> Result<FmPreviewResp> {
     let drive_id_q = drive_id.trim().to_string();
-    let item_id_q = item_id.trim().to_string();
+    let item_id_q = item_id.to_string();
     let (drive, acc, node, full_p) = coord
         .db
         .run_blocking(move |db| {
@@ -156,9 +159,11 @@ async fn preview_cloud_file(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let clean_id = validate_cloud_id(&item_id_q, "云端文件 ID")?;
             let node = db
-                .get_node(&item_id_q)?
+                .get_node(&clean_id)?
                 .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
             let full_p = db
                 .resolve_node_path(&node.id)?
                 .unwrap_or_else(|| format!("/{}/{}", drive.drive_name, node.name));
@@ -242,7 +247,7 @@ async fn save_cloud_file_content(
     content: &str,
 ) -> Result<()> {
     let drive_id_q = drive_id.trim().to_string();
-    let item_id_q = item_id.trim().to_string();
+    let item_id_q = item_id.to_string();
     let (drive, acc, node) = coord
         .db
         .run_blocking(move |db| {
@@ -252,9 +257,10 @@ async fn save_cloud_file_content(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-            let node = db
-                .get_node(&item_id_q)?
-                .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            let node = ensure_cloud_item_mutable_in_drive(&db, &item_id_q, &drive.drive_id)?;
+            if node.is_dir {
+                bail!("目标云端节点 '{}' 是目录，无法写入内容", node.id);
+            }
             Ok((drive, acc, node))
         })
         .await?;
@@ -361,7 +367,7 @@ async fn open_cloud_raw_stream(
     item_id: &str,
 ) -> Result<(Body, String)> {
     let drive_id_q = drive_id.trim().to_string();
-    let item_id_q = item_id.trim().to_string();
+    let item_id_q = item_id.to_string();
     let (drive, acc, node) = coord
         .db
         .run_blocking(move |db| {
@@ -371,9 +377,11 @@ async fn open_cloud_raw_stream(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let clean_id = validate_cloud_id(&item_id_q, "云端文件 ID")?;
             let node = db
-                .get_node(&item_id_q)?
+                .get_node(&clean_id)?
                 .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
             Ok((drive, acc, node))
         })
         .await?;

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { OAuthAppDraft } from '../../../../types';
-import { api } from '../../../../api';
+import { accountsApi } from '../../../../api/accounts';
 import { getErrorMessage } from '../../../../utils/error';
 import { filterOAuthAccounts } from '../../accountFilters';
 import {
@@ -60,7 +60,7 @@ export function useAddAccountModal({
     }
     setBusy('oauth');
     try {
-      const res = await api.generateOAuthUrl(buildOAuthSubmissionDraft(draft, addPerms));
+      const res = await accountsApi.generateOAuthUrl(buildOAuthSubmissionDraft(draft, addPerms));
       window.open(res.url, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
     } catch (e: unknown) {
@@ -77,7 +77,7 @@ export function useAddAccountModal({
     }
     setBusy('exchange');
     try {
-      const acc = await api.exchangeOAuthCode(
+      const acc = await accountsApi.exchangeOAuthCode(
         callbackUrlInput.trim(),
         buildOAuthSubmissionDraft(draft, addPerms)
       );
@@ -99,7 +99,7 @@ export function useAddAccountModal({
     }
     setBusy('rclone');
     try {
-      const res = await api.importRcloneConf(rcloneConf, rcloneReadonly, rcloneAutoDrives);
+      const res = await accountsApi.importRcloneConf(rcloneConf, rcloneReadonly, rcloneAutoDrives);
       setRcloneConf('');
       onClose();
       notify('success', `导入账号 ${res.accounts_added} 个，共享盘 ${res.drives_added} 个`);
@@ -119,7 +119,7 @@ export function useAddAccountModal({
     }
     setBusy('manual');
     try {
-      await api.saveAccount(manualAcc);
+      await accountsApi.saveAccount(manualAcc);
       onClose();
       notify('success', '账号已保存');
       await onRefreshAll();

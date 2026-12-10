@@ -73,7 +73,7 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(req.send().await?)
+        Ok(req.send().await.map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn get_json_opt<T: serde::de::DeserializeOwned>(
@@ -104,7 +104,8 @@ impl<'a> EmbyClient<'a> {
             .query(&[("api_key", self.api_key)])
             .json(body)
             .send()
-            .await?)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn post_empty(
@@ -121,7 +122,7 @@ impl<'a> EmbyClient<'a> {
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(req.send().await?)
+        Ok(req.send().await.map_err(|e| e.without_url())?)
     }
 }
 
@@ -147,7 +148,7 @@ pub(super) async fn test_emby_server(
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    let info: serde_json::Value = info_resp.json().await?;
+    let info: serde_json::Value = info_resp.json().await.map_err(|e| e.without_url())?;
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())

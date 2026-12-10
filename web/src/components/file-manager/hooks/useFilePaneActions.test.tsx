@@ -3,7 +3,7 @@ import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { ConfirmProvider } from '../../UiPrimitives';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { useFilePaneActions } from './useFilePaneActions';
@@ -64,7 +64,6 @@ function setupActions(
   const setRenameTarget = vi.fn();
   const setRenameBusy = vi.fn();
   const setBusyAction = vi.fn();
-  const refreshCurrent = vi.fn().mockResolvedValue(undefined);
   const onAnyPaneShouldReload = vi.fn();
   const onMediaChanged = vi.fn().mockResolvedValue(undefined);
   const notify = vi.fn();
@@ -84,7 +83,6 @@ function setupActions(
         setRenameTarget,
         setRenameBusy,
         setBusyAction,
-        refreshCurrent,
         onAnyPaneShouldReload,
         onMediaChanged,
         notify,
@@ -101,7 +99,6 @@ function setupActions(
     setRenameTarget,
     setRenameBusy,
     setBusyAction,
-    refreshCurrent,
     onAnyPaneShouldReload,
     onMediaChanged,
     notify,
@@ -115,7 +112,7 @@ describe('useFilePaneActions', () => {
 
   it('creates directories via handleMkdir and handles blank input and API failures', async () => {
     const mkdirSpy = vi
-      .spyOn(api, 'fmMkdir')
+      .spyOn(fileManagerApi, 'fmMkdir')
       .mockResolvedValueOnce(makeFmEntry({ id: 'new-dir', name: 'Action', is_dir: true }))
       .mockRejectedValueOnce(new Error('already exists'));
 
@@ -140,7 +137,7 @@ describe('useFilePaneActions', () => {
     expect(ok.notify).toHaveBeenCalledWith('success', '已新建文件夹「Action」');
     expect(ok.setMkdirName).toHaveBeenCalledWith('');
     expect(ok.setShowMkdir).toHaveBeenCalledWith(false);
-    expect(ok.refreshCurrent).toHaveBeenCalledWith(false);
+    expect(ok.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
     expect(ok.setMkdirBusy).toHaveBeenLastCalledWith(false);
 
     // Error case
@@ -153,11 +150,12 @@ describe('useFilePaneActions', () => {
 
   it('renames a single item via handleSingleRename and surfaces errors', async () => {
     const renameSpy = vi
-      .spyOn(api, 'fmRename')
+      .spyOn(fileManagerApi, 'fmRename')
       .mockResolvedValueOnce({ ok: true })
       .mockRejectedValueOnce(new Error('invalid name'));
 
-    const { result, setRenameTarget, setRenameBusy, refreshCurrent, notify } = setupActions();
+    const { result, setRenameTarget, setRenameBusy, onAnyPaneShouldReload, notify } =
+      setupActions();
 
     await act(async () => {
       await result.current.handleSingleRename(makeFormEvent());
@@ -171,7 +169,7 @@ describe('useFilePaneActions', () => {
     });
     expect(notify).toHaveBeenCalledWith('success', '已重命名为「Renamed.mkv」');
     expect(setRenameTarget).toHaveBeenCalledWith(null);
-    expect(refreshCurrent).toHaveBeenCalledWith(false);
+    expect(onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
     expect(setRenameBusy).toHaveBeenLastCalledWith(false);
 
     await act(async () => {
@@ -183,7 +181,7 @@ describe('useFilePaneActions', () => {
   it('gates handleDelete behind confirmation dialog and reports success, partial failure, and trash wording for GDrive', async () => {
     const user = userEvent.setup();
     const deleteSpy = vi
-      .spyOn(api, 'fmDelete')
+      .spyOn(fileManagerApi, 'fmDelete')
       .mockResolvedValueOnce({ succeeded: 2, failed: 0, errors: [], messages: [] })
       .mockResolvedValueOnce({ succeeded: 1, failed: 1, errors: ['locked'], messages: [] });
 
@@ -213,7 +211,7 @@ describe('useFilePaneActions', () => {
       item_ids: ['i1', 'i2'],
     });
     expect(local.notify).toHaveBeenCalledWith('success', '已删除 2 个项目');
-    expect(local.refreshCurrent).toHaveBeenCalledWith(false);
+    expect(local.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
     expect(local.setBusyAction).toHaveBeenLastCalledWith(false);
     local.unmount();
 
@@ -228,15 +226,16 @@ describe('useFilePaneActions', () => {
     await gdPromise;
 
     expect(gd.notify).toHaveBeenCalledWith('error', '删除完成：成功 1，失败 1（locked）');
+    expect(gd.onAnyPaneShouldReload).toHaveBeenCalledTimes(1);
   });
 
   it('executes copy and move transfers, handles partial failures and thrown errors, and triggers pane reload', async () => {
     const copySpy = vi
-      .spyOn(api, 'fmCopy')
+      .spyOn(fileManagerApi, 'fmCopy')
       .mockResolvedValueOnce({ succeeded: 2, failed: 0, errors: [], messages: [] })
       .mockResolvedValueOnce({ succeeded: 1, failed: 1, errors: ['quota exceeded'], messages: [] });
     const moveSpy = vi
-      .spyOn(api, 'fmMove')
+      .spyOn(fileManagerApi, 'fmMove')
       .mockResolvedValueOnce({ succeeded: 2, failed: 0, errors: [], messages: [] })
       .mockRejectedValueOnce(new Error('network down'));
 
@@ -283,9 +282,9 @@ describe('useFilePaneActions', () => {
   it('handles notifyRefresh path priority, custom root removal confirmation, and copyPath clipboard feedback', async () => {
     const user = userEvent.setup();
     const notifySpy = vi
-      .spyOn(api, 'fmNotifyRefresh')
+      .spyOn(fileManagerApi, 'fmNotifyRefresh')
       .mockResolvedValue({ succeeded: 1, failed: 0, errors: [], messages: ['已触发 Emby 刷新'] });
-    const deleteRootSpy = vi.spyOn(api, 'fmDeleteRoot').mockResolvedValue({ ok: true });
+    const deleteRootSpy = vi.spyOn(fileManagerApi, 'fmDeleteRoot').mockResolvedValue({ ok: true });
 
     const { result, notify, onMediaChanged } = setupActions();
 

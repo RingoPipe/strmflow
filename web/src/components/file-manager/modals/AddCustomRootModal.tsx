@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { FolderPlus, Loader2 } from 'lucide-react';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -22,7 +22,7 @@ export function AddCustomRootModal({
     if (!path.trim()) return;
     setSaving(true);
     try {
-      await api.fmAddRoot(name.trim(), path.trim());
+      await fileManagerApi.fmAddRoot(name.trim(), path.trim());
       notify('success', `已添加本地目录「${name.trim() || path.trim()}」`);
       onAdded();
       onClose();

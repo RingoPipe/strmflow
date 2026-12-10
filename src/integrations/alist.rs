@@ -112,7 +112,7 @@ pub(super) async fn notify_alist(
                                 Ok(r) => {
                                     format!("Alist [{}] HTTP {} on '{}'", t_name, r.status(), dir)
                                 }
-                                Err(e) => format!("Alist [{}] 异常: {}", t_name, e),
+                                Err(e) => format!("Alist [{}] 异常: {}", t_name, e.without_url()),
                             }
                         }
                     })
@@ -143,7 +143,8 @@ pub(super) async fn test_alist(
         .get(&url)
         .timeout(Duration::from_secs(15))
         .send()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
     let status = resp.status();
     if !status.is_success() {
         let txt = resp.text().await.unwrap_or_default();

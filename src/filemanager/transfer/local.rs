@@ -2,13 +2,17 @@ use super::super::security::{
     canonicalize_clean, check_symlink_confined, collect_allowed_local_roots,
     ensure_tree_has_no_escaping_symlinks, is_path_within_allowed_roots, is_protected_system_path,
     path_to_display_slash, resolve_allowed_existing_path_with_roots,
-    resolve_allowed_target_path_with_roots, ACCESS_DENIED_PREFIX,
+    resolve_allowed_existing_strict_descendant_with_roots, resolve_allowed_target_path_with_roots,
+    strip_trailing_separators, ACCESS_DENIED_PREFIX,
 };
 use super::super::types::{FmEntry, FmOpResult, FmTransferReq};
 use crate::engine::SyncCoordinator;
 use anyhow::{anyhow, bail, Result};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+const MAX_LOCAL_COPY_DEPTH: usize = 64;
 
 pub(super) async fn mkdir_local(
     coord: &SyncCoordinator,
@@ -62,8 +66,8 @@ fn validate_local_delete_target(
     if trimmed.is_empty() {
         bail!("{}删除路径不能为空", ACCESS_DENIED_PREFIX);
     }
-    let raw_path = Path::new(trimmed);
-    let Ok(meta) = std::fs::symlink_metadata(raw_path) else {
+    let stripped = strip_trailing_separators(Path::new(trimmed));
+    let Ok(meta) = std::fs::symlink_metadata(&stripped) else {
         // Reject non-existent paths outside allowed roots
         let _ = resolve_allowed_target_path_with_roots(coord, trimmed, allowed_roots)?;
         return Ok(None);
@@ -72,7 +76,7 @@ fn validate_local_delete_target(
     if meta.file_type().is_symlink() {
         // Reject symlinks that resolve outside allowed roots or are dangling
         let _ = resolve_allowed_existing_path_with_roots(coord, trimmed, allowed_roots)?;
-        let parent = raw_path
+        let parent = stripped
             .parent()
             .ok_or_else(|| anyhow!("{}无法解析符号链接父目录", ACCESS_DENIED_PREFIX))?;
         let canon_parent = resolve_allowed_existing_path_with_roots(
@@ -80,13 +84,14 @@ fn validate_local_delete_target(
             &parent.to_string_lossy(),
             allowed_roots,
         )?;
-        let fname = raw_path
+        let fname = stripped
             .file_name()
             .ok_or_else(|| anyhow!("{}非法符号链接名称", ACCESS_DENIED_PREFIX))?;
         return Ok(Some((raw.to_string(), canon_parent.join(fname), false)));
     }
 
-    let canon = resolve_allowed_existing_path_with_roots(coord, trimmed, allowed_roots)?;
+    let canon =
+        resolve_allowed_existing_strict_descendant_with_roots(coord, trimmed, allowed_roots)?;
     if is_protected_system_path(&canon) {
         bail!("{}拒绝删除受保护的系统目录 '{}'", ACCESS_DENIED_PREFIX, raw);
     }
@@ -142,6 +147,25 @@ fn copy_local_recursive(
     dst: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<()> {
+    let mut active_ancestors = HashSet::new();
+    copy_local_recursive_inner(coord, src, dst, allowed_roots, &mut active_ancestors, 0)
+}
+
+fn copy_local_recursive_inner(
+    coord: &SyncCoordinator,
+    src: &Path,
+    dst: &Path,
+    allowed_roots: &[PathBuf],
+    active_ancestors: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_LOCAL_COPY_DEPTH {
+        bail!(
+            "本地复制递归深度超过上限 ({})，已中止: '{}'",
+            MAX_LOCAL_COPY_DEPTH,
+            src.display()
+        );
+    }
     let _ = check_symlink_confined(coord, src, allowed_roots)?;
     let canon_src = canonicalize_clean(src)?;
     if !is_path_within_allowed_roots(coord, &canon_src, allowed_roots) {
@@ -154,19 +178,37 @@ fn copy_local_recursive(
     let resolved_dst =
         resolve_allowed_target_path_with_roots(coord, &dst.to_string_lossy(), allowed_roots)?;
     if canon_src.is_dir() {
+        if !active_ancestors.insert(canon_src.clone()) {
+            bail!(
+                "检测到循环目录符号链接 '{}'，拒绝递归复制",
+                path_to_display_slash(&canon_src)
+            );
+        }
         // Guard against copying folder into itself
         if resolved_dst.starts_with(&canon_src) {
+            active_ancestors.remove(&canon_src);
             bail!("不能将文件夹复制到自身子目录内");
         }
-        std::fs::create_dir_all(&resolved_dst)?;
-        for entry in std::fs::read_dir(&canon_src)? {
-            let entry = entry?;
-            let child_src = entry.path();
-            let _ = check_symlink_confined(coord, &child_src, allowed_roots)?;
-            let child_dst = resolved_dst.join(entry.file_name());
-            copy_local_recursive(coord, &child_src, &child_dst, allowed_roots)?;
-        }
-        return Ok(());
+        let res = (|| -> Result<()> {
+            std::fs::create_dir_all(&resolved_dst)?;
+            for entry in std::fs::read_dir(&canon_src)? {
+                let entry = entry?;
+                let child_src = entry.path();
+                let _ = check_symlink_confined(coord, &child_src, allowed_roots)?;
+                let child_dst = resolved_dst.join(entry.file_name());
+                copy_local_recursive_inner(
+                    coord,
+                    &child_src,
+                    &child_dst,
+                    allowed_roots,
+                    active_ancestors,
+                    depth + 1,
+                )?;
+            }
+            Ok(())
+        })();
+        active_ancestors.remove(&canon_src);
+        return res;
     }
     if std::fs::symlink_metadata(&resolved_dst).is_ok() {
         bail!(
@@ -197,7 +239,11 @@ fn plan_local_transfers(
 ) -> Result<Vec<LocalTransferItem>> {
     let mut plan = Vec::with_capacity(item_ids.len());
     for raw in item_ids {
-        let src = resolve_allowed_existing_path_with_roots(coord, raw.trim(), allowed_roots)?;
+        let src = if is_move {
+            resolve_allowed_existing_strict_descendant_with_roots(coord, raw.trim(), allowed_roots)?
+        } else {
+            resolve_allowed_existing_path_with_roots(coord, raw.trim(), allowed_roots)?
+        };
         if is_move && is_protected_system_path(&src) {
             bail!("{}禁止移动受保护目录 '{}'", ACCESS_DENIED_PREFIX, raw);
         }

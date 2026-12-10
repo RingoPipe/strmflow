@@ -6,7 +6,7 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../../types';
-import { api } from '../../../api';
+import { tasksApi } from '../../../api/tasks';
 import { Switch, tableTdCls } from '../../UiPrimitives';
 import type { DryRunMenuState } from '../DryRunMenu';
 import { TaskActionsCell } from './TaskActionsCell';
@@ -64,7 +64,7 @@ export function TaskTableRow({
           checked={task.enabled}
           ariaLabel={`启用任务 ${task.name}`}
           onChange={async (v) => {
-            await api.updateTask(task.id, { ...task, enabled: v });
+            await tasksApi.updateTask(task.id, { ...task, enabled: v });
             await onRefreshAll();
           }}
         />

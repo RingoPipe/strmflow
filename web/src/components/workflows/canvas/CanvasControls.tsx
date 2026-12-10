@@ -1,3 +1,4 @@
+import React from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -9,7 +10,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 
-export function CanvasControls({
+export const CanvasControls = React.memo(function CanvasControls({
   zoom,
   onZoomBy,
   onFitView,
@@ -109,4 +110,4 @@ export function CanvasControls({
       </div>
     </div>
   );
-}
+});

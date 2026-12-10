@@ -2,8 +2,6 @@ use super::helpers::*;
 use crate::gdrive::drive::ResumableUploadRequest;
 use crate::gdrive::*;
 use crate::models::GoogleAuthType;
-use rsa::pkcs8::EncodePrivateKey;
-use rsa::RsaPrivateKey;
 use std::sync::atomic::AtomicUsize;
 
 #[tokio::test]
@@ -64,7 +62,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     hub.set_test_retry_backoff_ms(5);
     let acc = make_acc("dl-acc", true);
-    hub.state.lock().tokens.insert(
+    hub.inner.tokens.write().insert(
         acc.id.clone(),
         CachedToken {
             access_token: "test-tok".into(),
@@ -217,16 +215,10 @@ async fn test_streaming_download_401_refresh_and_range_resume() {
         let _ = axum::serve(tok_listener, token_app).await;
     });
 
-    // Build SA account with real ephemeral RSA key pointing at local token server
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    // Build SA account with shared 2048-bit RSA key pointing at local token server
     let mut acc = make_acc("sa-dl-refresh", true);
     acc.auth_type = GoogleAuthType::ServiceAccount;
-    acc.sa_private_key = pem;
+    acc.sa_private_key = test_sa_private_key_pem().to_string();
     acc.sa_token_uri = String::new();
 
     let payload: Vec<u8> = (0..(64 * 1024)).map(|i| ((i * 13) % 251) as u8).collect();
@@ -344,15 +336,9 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
         let _ = axum::serve(tok_listener, token_app).await;
     });
 
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
     let mut rw_acc = make_acc("sa-up-refresh", false);
     rw_acc.auth_type = GoogleAuthType::ServiceAccount;
-    rw_acc.sa_private_key = pem;
+    rw_acc.sa_private_key = test_sa_private_key_pem().to_string();
     rw_acc.sa_token_uri = String::new();
 
     #[derive(Clone, Default)]
@@ -667,7 +653,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let hub = GoogleDriveHub::new("", 50.0).unwrap();
     let rw_acc = make_acc("up-rw", false);
     let ro_acc = make_acc("up-ro", true);
-    hub.state.lock().tokens.insert(
+    hub.inner.tokens.write().insert(
         rw_acc.id.clone(),
         CachedToken {
             access_token: "test-tok".into(),

@@ -1834,3 +1834,138 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
     let merged_rotated = merge_preserved_config_secrets(rotated, &stored);
     assert_eq!(merged_rotated.emby_servers[0].api_key, "NEW_EMBY_KEY");
 }
+
+#[test]
+fn test_validate_app_config_gd_webhook_path_unit() {
+    let base_cfg = AppConfig::default();
+
+    // Valid paths
+    for valid in ["/gd-webhook", "/custom-hook", "/hooks/gd/v1", "/api-hook"] {
+        let mut cfg = base_cfg.clone();
+        cfg.server.gd_webhook_path = valid.to_string();
+        assert!(
+            validate_app_config(&cfg).is_ok(),
+            "expected valid gd_webhook_path '{}' to pass",
+            valid
+        );
+    }
+
+    // Invalid paths: missing leading slash, root, empty segments, backslashes, %, control chars,
+    // whitespace, ?, #, dot segments, reserved prefixes
+    for invalid in [
+        "",
+        "/",
+        "///",
+        "//gd-webhook",
+        "/gd-webhook/",
+        "/a//b",
+        "/\\api/config",
+        "/gd\\webhook",
+        "/.",
+        "/a/./b",
+        "/%2e%2e/api",
+        "/%61pi",
+        "gd-webhook",
+        " /gd-webhook",
+        "/gd-webhook ",
+        "/gd webhook",
+        "/gd-webhook\t",
+        "/gd-webhook\r\n",
+        "/gd-webhook\0",
+        "/gd-webhook?foo=bar",
+        "/gd-webhook#frag",
+        "/../gd-webhook",
+        "/gd-webhook/../other",
+        "/gd-webhook/..",
+        "/api",
+        "/api/config",
+        "/API/config",
+        "//api/config",
+        "/healthz",
+        "/healthz/live",
+        "/readyz",
+        "/metrics",
+        "/oauth",
+        "/oauth/callback",
+        "/webhooks",
+        "/webhooks/emby",
+    ] {
+        let mut cfg = base_cfg.clone();
+        cfg.server.gd_webhook_path = invalid.to_string();
+        assert!(
+            validate_app_config(&cfg).is_err(),
+            "expected invalid gd_webhook_path {:?} to be rejected",
+            invalid
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_http_put_config_validates_gd_webhook_path() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let base_cfg = db.load_config().unwrap();
+    let token = base_cfg.auth.api_token.clone();
+
+    for invalid in [
+        "no-slash",
+        "/",
+        "///",
+        "/\\api/config",
+        "/a/./b",
+        "/%2e%2e/api",
+        "/gd webhook",
+        "/gd?x=1",
+        "/gd#h",
+        "/a/../b",
+        "/api/hook",
+        "/metrics",
+    ] {
+        let mut candidate = redact_config(base_cfg.clone());
+        candidate.server.gd_webhook_path = invalid.to_string();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&candidate).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "PUT /api/config must reject gd_webhook_path '{}'",
+            invalid
+        );
+    }
+
+    for valid in ["/custom-hook", "/gd-webhook"] {
+        let mut candidate = redact_config(base_cfg.clone());
+        candidate.server.gd_webhook_path = valid.to_string();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&candidate).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "PUT /api/config must accept valid gd_webhook_path '{}'",
+            valid
+        );
+    }
+}

@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { FmBatchRenamePreviewRow, FmOpResult } from '../../../types';
 import { useBatchRename } from './useBatchRename';
@@ -34,7 +34,9 @@ afterEach(() => {
 describe('useBatchRename', () => {
   it('debounces preview requests and maps episode, replace, affix, and sequence rule payloads', async () => {
     vi.useFakeTimers();
-    const previewSpy = vi.spyOn(api, 'fmBatchRenamePreview').mockResolvedValue([makePreviewRow()]);
+    const previewSpy = vi
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
+      .mockResolvedValue([makePreviewRow()]);
     const items = [
       makeFmEntry({
         id: 'file-1',
@@ -164,13 +166,13 @@ describe('useBatchRename', () => {
   it('captures preview errors and blocks execution when conflicts exist or nothing changed', async () => {
     vi.useFakeTimers();
     const previewSpy = vi
-      .spyOn(api, 'fmBatchRenamePreview')
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
       .mockRejectedValueOnce(new Error('无效正则表达式'))
       .mockResolvedValueOnce([makePreviewRow({ id: 'f1', conflict: '重名冲突', changed: true })])
       .mockResolvedValueOnce([
         makePreviewRow({ id: 'f1', old_name: 'a.mkv', new_name: 'a.mkv', changed: false }),
       ]);
-    const executeSpy = vi.spyOn(api, 'fmBatchRenameExecute');
+    const executeSpy = vi.spyOn(fileManagerApi, 'fmBatchRenameExecute');
     const items = [makeFmEntry({ id: 'f1', name: 'a.mkv' })];
 
     const { result } = renderHook(() =>
@@ -229,9 +231,9 @@ describe('useBatchRename', () => {
       makePreviewRow({ id: 'f1' }),
       makePreviewRow({ id: 'f2', old_name: 'ep02.mkv', new_name: 'Show S01E02.mkv' }),
     ];
-    vi.spyOn(api, 'fmBatchRenamePreview').mockResolvedValue(rows);
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue(rows);
     const executeSpy = vi
-      .spyOn(api, 'fmBatchRenameExecute')
+      .spyOn(fileManagerApi, 'fmBatchRenameExecute')
       .mockResolvedValueOnce(makeOpResult({ succeeded: 2, failed: 0 }))
       .mockResolvedValueOnce(makeOpResult({ succeeded: 1, failed: 1, errors: ['权限不足'] }))
       .mockRejectedValueOnce(new Error('网络断开'));
@@ -291,7 +293,7 @@ describe('useBatchRename', () => {
   it('ignores stale preview responses after unmount', async () => {
     vi.useFakeTimers();
     let resolvePreview!: (rows: FmBatchRenamePreviewRow[]) => void;
-    vi.spyOn(api, 'fmBatchRenamePreview').mockImplementation(
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockImplementation(
       () =>
         new Promise((resolve) => {
           resolvePreview = resolve;
@@ -320,5 +322,130 @@ describe('useBatchRename', () => {
       resolvePreview([makePreviewRow()]);
       await Promise.resolve();
     });
+  });
+
+  it('marks loading immediately during debounce and blocks handleExecute while loading, errored, or executing', async () => {
+    vi.useFakeTimers();
+    const initialRow = makePreviewRow({
+      id: 'f1',
+      old_name: 'ep01.mkv',
+      new_name: 'Initial S01E01.mkv',
+    });
+    const updatedRow = makePreviewRow({
+      id: 'f1',
+      old_name: 'ep01.mkv',
+      new_name: 'Updated S01E01.mkv',
+    });
+    const previewSpy = vi
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
+      .mockResolvedValueOnce([initialRow])
+      .mockResolvedValueOnce([updatedRow])
+      .mockRejectedValueOnce(new Error('规则语法错误'))
+      .mockResolvedValueOnce([updatedRow]);
+
+    let resolveExec!: (res: FmOpResult) => void;
+    const executeSpy = vi.spyOn(fileManagerApi, 'fmBatchRenameExecute').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveExec = resolve;
+        })
+    );
+
+    const initialItems = [makeFmEntry({ id: 'f1', name: 'ep01.mkv' })];
+    const nextItems = [makeFmEntry({ id: 'f1', name: 'ep01.mkv' })];
+
+    const { result, rerender } = renderHook(
+      ({ items, driveId }: { items: ReturnType<typeof makeFmEntry>[]; driveId: string }) =>
+        useBatchRename({
+          medium: 'gdrive',
+          driveId,
+          items,
+          onClose: vi.fn(),
+          onDone: vi.fn(),
+          notify: vi.fn(),
+        }),
+      { initialProps: { items: initialItems, driveId: 'drv-1' } }
+    );
+
+    // Loading is true immediately on mount during the 180ms debounce window
+    expect(result.current.loading).toBe(true);
+    expect(previewSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.rows).toEqual([initialRow]);
+
+    // Rule edit immediately marks loading=true while keeping prior rows visible, and blocks handleExecute
+    act(() => {
+      result.current.setRuleField('title', 'Updated');
+    });
+    expect(result.current.loading).toBe(true);
+    expect(result.current.rows).toEqual([initialRow]);
+
+    await act(async () => {
+      await result.current.handleExecute();
+    });
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.rows).toEqual([updatedRow]);
+
+    // Prop change immediately marks loading=true and blocks handleExecute during debounce
+    rerender({ items: nextItems, driveId: 'drv-2' });
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      await result.current.handleExecute();
+    });
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    // Preview error keeps stale rows blocked from execution
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.previewErr).toBe('规则语法错误');
+    expect(result.current.changedCount).toBe(1);
+
+    await act(async () => {
+      await result.current.handleExecute();
+    });
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    // Next rule edit clears previewErr immediately and sets loading=true
+    act(() => {
+      result.current.setRuleField('title', 'Valid');
+    });
+    expect(result.current.previewErr).toBe('');
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(result.current.loading).toBe(false);
+
+    // Re-entrant handleExecute while already executing is ignored
+    let execPromise!: Promise<void>;
+    act(() => {
+      execPromise = result.current.handleExecute();
+    });
+    expect(result.current.executing).toBe(true);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await result.current.handleExecute();
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveExec(makeOpResult({ succeeded: 1, failed: 0 }));
+      await execPromise;
+    });
+    expect(result.current.executing).toBe(false);
   });
 });

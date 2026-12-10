@@ -156,6 +156,151 @@ async fn test_http_task_create_and_update_validation() {
 }
 
 #[tokio::test]
+async fn test_http_approvals_routes_auth_csrf_and_handler() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = true;
+    cfg.auth.password = hash_password("ApprovalsPass-001!");
+    cfg.auth.api_token = "approvals-token-001".to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"admin","password":"ApprovalsPass-001!"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie_pair = login_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Unauthenticated requests -> 401
+    for (method, uri) in [
+        ("GET", "/api/approvals"),
+        ("POST", "/api/approvals/batch-1/approve"),
+        ("DELETE", "/api/approvals/batch-1"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{} {} must reject unauthenticated requests",
+            method,
+            uri
+        );
+    }
+
+    // Cookie-authenticated mutations without valid CSRF -> 403
+    for (method, uri) in [
+        ("POST", "/api/approvals/batch-1/approve"),
+        ("DELETE", "/api/approvals/batch-1"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "{} {} must reject cross-origin cookie mutations",
+            method,
+            uri
+        );
+    }
+
+    // Authenticated GET /api/approvals -> 200 empty array
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/approvals")
+                .header(header::AUTHORIZATION, "Bearer approvals-token-001")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_body = read_json_body(list_resp).await;
+    assert_eq!(list_body.as_array().unwrap().len(), 0);
+
+    // Authenticated POST /api/approvals/:id/approve (nonexistent batch) -> 400 from handler
+    let approve_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/approvals/missing-batch/approve")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Authenticated DELETE /api/approvals/:id -> 200 { ok: true }
+    let reject_resp = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/approvals/missing-batch")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reject_resp.status(), StatusCode::OK);
+    let reject_body = read_json_body(reject_resp).await;
+    assert_eq!(reject_body["ok"], true);
+}
+
+#[tokio::test]
 async fn test_http_task_folder_mapping_local_mount_path_confinement() {
     use tower::ServiceExt;
 

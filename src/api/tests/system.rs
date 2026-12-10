@@ -1177,8 +1177,6 @@ async fn test_system_status_reports_degraded_on_db_error() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
@@ -1238,12 +1236,7 @@ async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
             .unwrap();
     }
 
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
-    let valid_pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let valid_pem = crate::gdrive::test_sa_private_key_pem();
     let bulk_sas: Vec<serde_json::Value> = (0..8)
         .map(|i| {
             serde_json::json!({
@@ -1329,4 +1322,142 @@ async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
         p95,
         latencies_ms
     );
+}
+
+#[tokio::test]
+async fn test_http_jobs_routes_auth_csrf_and_handler() {
+    use tower::ServiceExt;
+
+    let (_tmp, db, app) = build_test_app();
+    let mut cfg = db.load_config().unwrap();
+    cfg.auth.enabled = true;
+    cfg.auth.password = hash_password("JobsPass-001!");
+    cfg.auth.api_token = "jobs-token-001".to_string();
+    db.save_config(&cfg).await.unwrap();
+
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"admin","password":"JobsPass-001!"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie_pair = login_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Unauthenticated requests -> 401
+    for (method, uri) in [
+        ("GET", "/api/jobs/active"),
+        ("POST", "/api/jobs/job-1/pause"),
+        ("POST", "/api/jobs/job-1/resume"),
+        ("POST", "/api/jobs/job-1/cancel"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{} {} must reject unauthenticated requests",
+            method,
+            uri
+        );
+    }
+
+    // Cookie-authenticated mutations without valid CSRF -> 403
+    for uri in [
+        "/api/jobs/job-1/pause",
+        "/api/jobs/job-1/resume",
+        "/api/jobs/job-1/cancel",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "POST {} must reject cross-origin cookie mutations",
+            uri
+        );
+    }
+
+    // Authenticated GET /api/jobs/active -> 200 empty array
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/jobs/active")
+                .header(header::AUTHORIZATION, "Bearer jobs-token-001")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_body = read_json_body(list_resp).await;
+    assert_eq!(list_body.as_array().unwrap().len(), 0);
+
+    // Authenticated POST pause/resume/cancel on nonexistent job -> 400 from handler
+    for uri in [
+        "/api/jobs/nonexistent-job/pause",
+        "/api/jobs/nonexistent-job/resume",
+        "/api/jobs/nonexistent-job/cancel",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:8686")
+                    .header(header::ORIGIN, "http://127.0.0.1:8686")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "POST {} for nonexistent job should reach handler and return 400",
+            uri
+        );
+    }
 }

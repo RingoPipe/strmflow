@@ -3,19 +3,12 @@ use crate::gdrive::*;
 use crate::models::GoogleAuthType;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use rsa::pkcs8::EncodePrivateKey;
-use rsa::RsaPrivateKey;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn test_service_account_json_parse_and_rs256_jwt_signing() {
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    let pem = test_sa_private_key_pem();
 
     let raw_json = serde_json::to_string(&json!([
         {
@@ -61,12 +54,7 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
     })
     .await;
 
-    let mut rng = rand::thread_rng();
-    let pk1 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem1 = pk1
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    let pem1 = test_sa_private_key_pem().to_string();
 
     let mut acc = make_acc("sa-sf-1", true);
     acc.auth_type = GoogleAuthType::ServiceAccount;
@@ -94,7 +82,7 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
         "concurrent cache misses should trigger only 1 token POST"
     );
     assert!(
-        hub.state.lock().sa_signing_keys.contains_key(&acc.id),
+        hub.inner.sa_signing_keys.read().contains_key(&acc.id),
         "RSA signing key should be cached after first SA refresh"
     );
 
@@ -118,21 +106,15 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
 
     // 3. Cache invalidation and health reset clear both tokens and cached signing keys
     hub.invalidate_account_cache(&acc.id);
-    {
-        let guard = hub.state.lock();
-        assert!(!guard.tokens.contains_key(&acc.id));
-        assert!(!guard.sa_signing_keys.contains_key(&acc.id));
-    }
+    assert!(!hub.inner.tokens.read().contains_key(&acc.id));
+    assert!(!hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 
     assert_eq!(hub.get_access_token(&acc, false).await.unwrap(), "tok_3");
-    assert!(hub.state.lock().sa_signing_keys.contains_key(&acc.id));
+    assert!(hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 
     hub.reset_accounts_health(&[acc.id.clone()]);
-    {
-        let guard = hub.state.lock();
-        assert!(!guard.tokens.contains_key(&acc.id));
-        assert!(!guard.sa_signing_keys.contains_key(&acc.id));
-    }
+    assert!(!hub.inner.tokens.read().contains_key(&acc.id));
+    assert!(!hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 }
 
 #[tokio::test]
@@ -177,12 +159,7 @@ async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
     );
 
     // 2. Replace with a valid RSA key; first HTTP call returns 500 and releases lock cleanly.
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    acc.sa_private_key = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    acc.sa_private_key = test_sa_private_key_pem().to_string();
 
     let http_err = hub
         .get_access_token(&acc, false)

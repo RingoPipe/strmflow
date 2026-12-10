@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
-import { api, isAbortError } from '../../../api';
+import { isAbortError } from '../../../api/client';
+import { fileManagerApi } from '../../../api/filemanager';
 import { getErrorMessage } from '../../../utils/error';
 import type { PaneLocation } from '../fileManagerTypes';
 
@@ -72,7 +73,7 @@ export function useFilePaneLoader({
       setError('');
       try {
         const useLive = m.medium === 'gdrive' ? Boolean(opts?.live ?? liveMode) : false;
-        const resp = await api.fmList(
+        const resp = await fileManagerApi.fmList(
           {
             medium: m.medium,
             drive_id: m.drive_id,
@@ -113,6 +114,8 @@ export function useFilePaneLoader({
   activeMediumRef.current = activeMedium;
   const listingRef = useRef(listing);
   listingRef.current = listing;
+  const liveModeRef = useRef(liveMode);
+  liveModeRef.current = liveMode;
   const loadDirectoryRef = useRef(loadDirectory);
   loadDirectoryRef.current = loadDirectory;
 
@@ -145,7 +148,7 @@ export function useFilePaneLoader({
       void loadDirectoryRef.current(medium, {
         path: currentListing.current_path,
         folderId: currentListing.current_id,
-        live: false,
+        live: liveModeRef.current,
       });
     }
   }, [reloadSignal]);
@@ -173,7 +176,7 @@ export function useFilePaneLoader({
     if (!activeMedium || activeMedium.medium !== 'local') return;
     setInitializingRoot(true);
     try {
-      await api.fmInitRoot(activeMedium.root_path);
+      await fileManagerApi.fmInitRoot(activeMedium.root_path);
       notify('success', `已创建本地目录：${activeMedium.root_path}`);
       await onMediaChanged();
     } catch (e: unknown) {
@@ -198,7 +201,7 @@ export function useFilePaneLoader({
     setSearchingGlobal(true);
     onResetSelection();
     try {
-      const res = await api.fmSearch(
+      const res = await fileManagerApi.fmSearch(
         {
           medium: activeMedium.medium,
           drive_id: activeMedium.drive_id,

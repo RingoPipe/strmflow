@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { api } from '../../api';
+import { logsApi } from '../../api/logs';
 import { getErrorMessage } from '../../utils/error';
 import { copyToClipboard } from '../../utils/clipboard';
 import {
@@ -187,7 +187,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
     });
     if (!ok) return;
     try {
-      await api.clearMemLogs();
+      await logsApi.clearMemLogs();
       clearSseLogs();
       setFrozen([]);
       setPausedAtCount(getSseLogArrivalCount());

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../api';
+import { authApi } from '../../api/auth';
 import type { DashboardMediaResp } from '../../types';
 import { useDashboardMedia } from './useDashboardMedia';
 
@@ -27,7 +27,7 @@ describe('useDashboardMedia', () => {
 
   it('fetches dashboard media immediately on mount and supports manual triggerMediaPoll', async () => {
     const getMediaSpy = vi
-      .spyOn(api, 'getDashboardMedia')
+      .spyOn(authApi, 'getDashboardMedia')
       .mockResolvedValueOnce(SNAPSHOT_1)
       .mockResolvedValueOnce(SNAPSHOT_2);
 
@@ -52,7 +52,7 @@ describe('useDashboardMedia', () => {
 
   it('preserves previous snapshot on transient errors and invokes onUnauthorized on UNAUTHORIZED', async () => {
     const onUnauthorized = vi.fn();
-    vi.spyOn(api, 'getDashboardMedia')
+    vi.spyOn(authApi, 'getDashboardMedia')
       .mockResolvedValueOnce(SNAPSHOT_1)
       .mockRejectedValueOnce(new Error('Network timeout'))
       .mockRejectedValueOnce(new Error('UNAUTHORIZED'));
@@ -86,7 +86,7 @@ describe('useDashboardMedia', () => {
 
   it('ignores AbortError without calling onUnauthorized', async () => {
     const onUnauthorized = vi.fn();
-    vi.spyOn(api, 'getDashboardMedia').mockRejectedValueOnce(
+    vi.spyOn(authApi, 'getDashboardMedia').mockRejectedValueOnce(
       new DOMException('aborted', 'AbortError')
     );
 

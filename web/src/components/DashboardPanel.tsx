@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppConfig, DriveRecord, ModuleTabKey, OverviewResp, SyncTask } from '../types';
-import { api } from '../api';
+import { integrationsApi } from '../api/integrations';
 import { useOverview } from '../stores/overviewStore';
 import { getErrorMessage } from '../utils/error';
 import { DashboardHeaderBar } from './dashboard/DashboardHeaderBar';
@@ -60,7 +60,7 @@ export function DashboardPanel({
 
   const handleSyncAllIncremental = () => {
     void runQuick('inc', async () => {
-      const res = await api.actionSyncAllIncremental();
+      const res = await integrationsApi.actionSyncAllIncremental();
       notify('success', res.message);
       if (postSyncTimerRef.current !== null) {
         clearTimeout(postSyncTimerRef.current);
@@ -75,7 +75,7 @@ export function DashboardPanel({
 
   const handleRcloneFullRefresh = () => {
     void runQuick('rc', async () => {
-      const res = await api.actionRcloneFullRefresh();
+      const res = await integrationsApi.actionRcloneFullRefresh();
       notify('success', res.results.join(' | '));
     });
   };
