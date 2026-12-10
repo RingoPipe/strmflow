@@ -44,19 +44,29 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
         : 'border-control-border bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 hover:border-control-border-hover text-slate-600 dark:text-zinc-300';
 
   return (
-    <button
-      type="button"
-      onClick={() => void handleCopy()}
-      className={`inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border px-2.5 text-xs transition-colors duration-150 shrink-0 ${stateCls}`}
-    >
-      {status === 'copied' ? (
-        <Check className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" />
-      ) : status === 'error' ? (
-        <AlertTriangle className="h-3.5 w-3.5 text-ink-danger" aria-hidden="true" />
-      ) : (
-        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-      )}
-      <span>{status === 'copied' ? '已复制' : status === 'error' ? '复制失败' : label}</span>
-    </button>
+    <span className="inline-flex shrink-0">
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        className={`inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border px-2.5 text-xs transition-colors duration-150 shrink-0 ${stateCls}`}
+      >
+        {status === 'copied' ? (
+          <Check className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" />
+        ) : status === 'error' ? (
+          <AlertTriangle className="h-3.5 w-3.5 text-ink-danger" aria-hidden="true" />
+        ) : (
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+        <span>{status === 'copied' ? '已复制' : status === 'error' ? '复制失败' : label}</span>
+      </button>
+      <span
+        role={status === 'error' ? 'alert' : 'status'}
+        aria-live={status === 'error' ? 'assertive' : 'polite'}
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {status === 'copied' ? '已复制到剪贴板' : status === 'error' ? '复制失败，请手动复制' : ''}
+      </span>
+    </span>
   );
 }

@@ -4,6 +4,9 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { useFormField } from './FormControls';
 import { inputCls } from './styles';
 
+const secretErrorBorderCls =
+  '!border-red-500 dark:!border-red-500 hover:!border-red-500 dark:hover:!border-red-400 focus:!border-red-600 dark:focus:!border-red-400 focus:!ring-red-500/20';
+
 export function SecretInput({
   value,
   onChange,
@@ -55,6 +58,8 @@ export function SecretInput({
 
   const copyLabel =
     copyStatus === 'copied' ? '已复制' : copyStatus === 'error' ? '复制失败' : '复制';
+  const isInvalid = Boolean(field?.invalid);
+  const describedBy = [field?.errorId, field?.hintId].filter(Boolean).join(' ') || undefined;
 
   return (
     <div className="relative flex items-center">
@@ -65,9 +70,10 @@ export function SecretInput({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         aria-label={ariaLabel}
-        aria-describedby={field?.hintId}
+        aria-describedby={describedBy}
+        aria-invalid={isInvalid ? true : undefined}
         aria-required={field && !field.group && field.required ? true : undefined}
-        className={`${inputCls} ${value ? 'pr-36 lg:pr-24' : 'pr-12 lg:pr-10'} font-mono text-xs`}
+        className={`${inputCls}${isInvalid ? ` ${secretErrorBorderCls}` : ''} ${value ? 'pr-36 lg:pr-24' : 'pr-12 lg:pr-10'} font-mono text-xs`}
       />
       <div className="absolute right-0 lg:right-1 flex items-center gap-0.5">
         <button
@@ -109,6 +115,18 @@ export function SecretInput({
           </button>
         )}
       </div>
+      <span
+        role={copyStatus === 'error' ? 'alert' : 'status'}
+        aria-live={copyStatus === 'error' ? 'assertive' : 'polite'}
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {copyStatus === 'copied'
+          ? '已复制到剪贴板'
+          : copyStatus === 'error'
+            ? '复制失败，请手动复制'
+            : ''}
+      </span>
     </div>
   );
 }

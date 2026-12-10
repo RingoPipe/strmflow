@@ -8,7 +8,11 @@ describe('SseStatusBadge', () => {
   it('renders connecting state by default and reacts to SSE open/error/disconnect events', () => {
     const { container } = render(<SseStatusBadge />);
 
-    expect(screen.getByText('连接中')).toBeInTheDocument();
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveAttribute('aria-atomic', 'true');
+    expect(status).toHaveTextContent('连接中');
+    expect(container.querySelector('[data-status-icon="off"]')).not.toBeNull();
     expect(container.querySelector('.status-pulse-ring')).toBeNull();
 
     act(() => {
@@ -20,7 +24,8 @@ describe('SseStatusBadge', () => {
     act(() => {
       MockEventSource.instances[0].emitOpen();
     });
-    expect(screen.getByText('SSE 实时流在线')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 实时流在线');
+    expect(container.querySelector('[data-status-icon="on"]')).not.toBeNull();
     const pulseRing = container.querySelector('.status-pulse-ring');
     expect(pulseRing).not.toBeNull();
     expect(pulseRing).toHaveAttribute('aria-hidden', 'true');

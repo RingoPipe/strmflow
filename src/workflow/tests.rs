@@ -1482,3 +1482,93 @@ async fn test_panicked_join_set_node_recorded_as_failed_and_propagates_policy() 
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_dispatch_internal_event_gates_on_shutdown_and_drains_in_flight() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("event_shutdown.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx);
+
+    let wf = WorkflowDefinition {
+        id: "wf_event_shutdown".into(),
+        name: "Event Shutdown Test".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node(
+                "trig",
+                "trigger_event",
+                "Event",
+                json!({ "event_type": "task_completed" }),
+            ),
+            mk_node("delay", "delay", "Delay", json!({ "seconds": 0.15 })),
+        ],
+        edges: vec![mk_edge("e1", "trig", "out", "delay")],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    // Dispatch an internal event before shutdown and let it enter execution.
+    dispatch_internal_event(
+        coord.clone(),
+        "task_completed",
+        None,
+        Some("t1".into()),
+        json!({}),
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if coord
+                .list_active_jobs()
+                .iter()
+                .any(|j| j.kind == "workflow" && j.target_id == "wf_event_shutdown")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("pre-shutdown internal event workflow should start");
+
+    // Broadcast shutdown and drain the in-flight tracked task.
+    shutdown_tx.send(true).unwrap();
+    assert!(
+        coord.drain_background_tasks(Duration::from_secs(2)).await,
+        "in-flight internal event workflow should drain cleanly"
+    );
+    let runs_after_first = db
+        .list_workflow_runs("wf_event_shutdown", 10)
+        .await
+        .unwrap();
+    assert_eq!(runs_after_first.len(), 1);
+
+    // Dispatching after shutdown must not spawn any new workflow runs.
+    dispatch_internal_event(
+        coord.clone(),
+        "task_completed",
+        None,
+        Some("t1".into()),
+        json!({}),
+    );
+    assert!(coord.drain_background_tasks(Duration::from_secs(1)).await);
+    let runs_after_shutdown = db
+        .list_workflow_runs("wf_event_shutdown", 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        runs_after_shutdown.len(),
+        1,
+        "dispatch_internal_event must not spawn workflows after shutdown"
+    );
+}

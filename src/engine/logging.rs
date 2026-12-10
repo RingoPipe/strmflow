@@ -203,6 +203,10 @@ impl SyncCoordinator {
         self.log_writer.shutdown().await;
     }
 
+    pub async fn shutdown_log_writer_with_timeout(&self, timeout: std::time::Duration) -> bool {
+        self.log_writer.shutdown_with_timeout(timeout).await
+    }
+
     pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {
         self.log_ring.lock().iter().cloned().collect()
     }

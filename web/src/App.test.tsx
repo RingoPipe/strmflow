@@ -212,6 +212,130 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
   });
 
+  it('closes SSE, resets stores, shows LoginGate on mid-session 401, and restores workspace after re-login', async () => {
+    const user = userEvent.setup();
+    let sessionValid = true;
+    const runningJob: ActiveJob = {
+      id: 'job-mid-401',
+      kind: 'sync',
+      target_id: 'task-1',
+      target_name: 'Nightly Sync',
+      action_label: '增量同步',
+      phase: '扫描中',
+      processed: 5,
+      total: 20,
+      state: 'running',
+      can_pause: true,
+      can_cancel: true,
+      started_at: '2026-01-01T00:00:00Z',
+      elapsed_seconds: 3,
+    };
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/overview': () =>
+          sessionValid
+            ? makeOverview({ total_tasks: 7 })
+            : jsonResponse({ error: 'unauthorized' }, 401),
+        'GET /api/jobs/active': () =>
+          sessionValid ? [runningJob] : jsonResponse({ error: 'unauthorized' }, 401),
+        'POST /api/auth/login': () => {
+          sessionValid = true;
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    // Wait for initial authenticated shell, active job banner, and SSE stream
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: '后台运行任务' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(MockEventSource.instances.some((es) => !es.closed)).toBe(true);
+    });
+    const firstEs = MockEventSource.instances[MockEventSource.instances.length - 1];
+
+    // Expire session mid-session and trigger a tab switch (which triggers active job poll)
+    sessionValid = false;
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    const tasksNavBtn = within(nav).getByRole('button', { name: /同步任务/ });
+    await user.click(tasksNavBtn);
+
+    // Mid-session 401 closes SSE, clears active jobs, and shows LoginGate
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(firstEs.closed).toBe(true);
+    expect(screen.queryByRole('region', { name: '后台运行任务' })).not.toBeInTheDocument();
+
+    // Re-login restores workspace and opens a fresh SSE connection
+    await user.type(screen.getByLabelText('密码'), 'restored-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('StrmFlow 登录')).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole('region', { name: '后台运行任务' })).toBeInTheDocument();
+    await waitFor(() => {
+      const latestEs = MockEventSource.instances[MockEventSource.instances.length - 1];
+      expect(latestEs).not.toBe(firstEs);
+      expect(latestEs.closed).toBe(false);
+    });
+  });
+
+  it('surfaces HTTP 403 CSRF validation failed without crashing shell and allows subsequent mutation to succeed', async () => {
+    const user = userEvent.setup();
+    let rejectWithCsrf = true;
+    let batches = [makeApproval({ id: 'batch-csrf', task_name: 'CSRF Batch', reason: '超限保护' })];
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/approvals': () => batches,
+        'POST /api/approvals/batch-csrf/approve': () => {
+          if (rejectWithCsrf) {
+            return jsonResponse({ error: 'CSRF validation failed' }, 403);
+          }
+          batches = [];
+          return { strm_deleted: 4 };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    const badgeBtn = await screen.findByRole('button', { name: /待确认删除/ });
+    await user.click(badgeBtn);
+    expect(await screen.findByText('超限保护')).toBeInTheDocument();
+
+    // First attempt hits HTTP 403 CSRF validation failed
+    await user.click(screen.getByRole('button', { name: '放行执行' }));
+    const alertRegion = screen.getByTestId('toast-alert-region');
+    await waitFor(() => {
+      expect(alertRegion).toHaveTextContent('CSRF validation failed');
+    });
+
+    // Shell remains intact (not redirected to LoginGate) and navigation stays mounted behind the dialog
+    expect(screen.queryByText('StrmFlow 登录')).not.toBeInTheDocument();
+    expect(screen.getByRole('navigation', { hidden: true })).toHaveAttribute(
+      'aria-label',
+      '主导航'
+    );
+
+    // Subsequent valid request succeeds cleanly
+    rejectWithCsrf = false;
+    await user.click(screen.getByRole('button', { name: '放行执行' }));
+    expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
+  });
+
   it('transitions to LoginGate and closes SSE when a panel saveConfig request returns HTTP 401', async () => {
     const user = userEvent.setup();
     window.history.replaceState({}, '', '/');

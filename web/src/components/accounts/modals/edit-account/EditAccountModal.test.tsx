@@ -284,10 +284,33 @@ describe('EditAccountModal', () => {
       );
     });
     expect(screen.getByText('已更新')).toBeInTheDocument();
+    const roleStatus = screen
+      .getAllByRole('status')
+      .find((el) => el.textContent?.includes('影视共享盘 A'));
+    expect(roleStatus).toBeDefined();
     expect(props.notify).toHaveBeenCalledWith(
       'success',
       '已完成 1/1 个共享盘的云端角色调整并刷新缓存'
     );
+
+    updateAccountDriveRolesMock.mockResolvedValueOnce({
+      target_account_id: 'acc-1',
+      target_email: 'owner@example.com',
+      role: 'reader',
+      results: [
+        {
+          drive_id: 'drv-1',
+          drive_name: '影视共享盘 A',
+          ok: false,
+          action: 'failed',
+          effective_role: '',
+          note: '',
+          error: '权限不足，无法调整共享盘角色',
+        },
+      ],
+    });
+    await user.click(screen.getByRole('button', { name: '应用到所选 (1)' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('权限不足，无法调整共享盘角色');
   });
 
   it('has no critical or serious accessibility violations', async () => {

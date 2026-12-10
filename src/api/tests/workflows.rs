@@ -698,3 +698,105 @@ async fn test_workflow_webhook_token_validation() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_async_workflow_webhook_rejects_during_shutdown_and_drains_in_flight() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx.clone();
+    state.coord = state.coord.with_shutdown_rx(shutdown_rx);
+
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-shutdown-async".into(),
+        name: "Shutdown Async Webhook".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-shutdown-secret".into(),
+        nodes: vec![
+            WorkflowNode {
+                id: "n-trig".into(),
+                kind: "trigger_webhook".into(),
+                label: "Webhook".into(),
+                x: 0.0,
+                y: 0.0,
+                config: json!({}),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+            WorkflowNode {
+                id: "n-delay".into(),
+                kind: "delay".into(),
+                label: "Delay".into(),
+                x: 100.0,
+                y: 0.0,
+                config: json!({ "seconds": 0.15 }),
+                on_error: WorkflowErrorPolicy::Stop,
+            },
+        ],
+        edges: vec![WorkflowEdge {
+            id: "e1".into(),
+            source: "n-trig".into(),
+            source_port: "out".into(),
+            target: "n-delay".into(),
+        }],
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+
+    let app = build_router(state.clone());
+
+    // Before shutdown, async webhook is accepted and tracked.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-shutdown-async/trigger?token=wf-shutdown-secret&async=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Broadcast shutdown so subsequent async webhooks return HTTP 503.
+    shutdown_tx.send(true).unwrap();
+    let resp_503 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-shutdown-async/trigger?token=wf-shutdown-secret&async=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // In-flight tracked async webhook task drains cleanly on shutdown.
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(2))
+            .await,
+        "in-flight async workflow webhook task should drain cleanly"
+    );
+    let runs = state
+        .coord
+        .db
+        .list_workflow_runs("wf-shutdown-async", 10)
+        .await
+        .unwrap();
+    assert!(
+        runs.len() <= 1,
+        "second request during shutdown must not have executed a workflow run"
+    );
+}

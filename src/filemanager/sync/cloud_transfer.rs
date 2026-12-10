@@ -10,13 +10,47 @@ use crate::models::{AppConfig, DownstreamChangeEvent, DriveRecord, GoogleAccount
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn run_pooled_meta_downloads(
+pub(super) struct SyncTransferContext<'a> {
+    pub(super) coord: &'a SyncCoordinator,
+    pub(super) pipeline: &'a MetadataTransferPipeline,
+    pub(super) drive: &'a DriveRecord,
+    pub(super) acc: &'a GoogleAccount,
+    pub(super) base_task: &'a SyncTask,
+}
+
+fn build_meta_download_options(
     coord: &SyncCoordinator,
-    pipeline: &MetadataTransferPipeline,
-    drive: &DriveRecord,
-    acc: &GoogleAccount,
-    base_task: &SyncTask,
+    drive_id: String,
+    concurrency: usize,
+    allowed_roots: Arc<Vec<PathBuf>>,
+) -> MetaDownloadOptions {
+    let coord_lm = coord.clone();
+    let coord_rl = coord.clone();
+    MetaDownloadOptions {
+        drive_id,
+        concurrency,
+        control: None,
+        stream_to_path: true,
+        local_mount_resolver: Some(Arc::new(move |raw_src: &Path| {
+            resolve_allowed_existing_path_with_roots(
+                &coord_lm,
+                &raw_src.to_string_lossy(),
+                &allowed_roots,
+            )
+        })),
+        on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
+            let msg = format!(
+                "文件管理元数据并发拉取检测到连续 429 限流，自动降速：{} → {} 并发",
+                prev, next,
+            );
+            coord_rl.emit_log("WARN", "FileManager", msg);
+        })),
+        on_progress: None,
+    }
+}
+
+pub(super) async fn run_pooled_meta_downloads(
+    ctx: &SyncTransferContext<'_>,
     req: &FmSyncSelectedReq,
     allowed_roots: Arc<Vec<PathBuf>>,
     pending_dls: Vec<MetaDownloadItem>,
@@ -24,11 +58,11 @@ pub(super) async fn run_pooled_meta_downloads(
     events: &mut Vec<DownstreamChangeEvent>,
 ) {
     let (read_accts, read_pkey, read_strat, _pc, read_cd) =
-        coord.resolve_drive_read_pool(drive, acc).await;
+        ctx.coord.resolve_drive_read_pool(ctx.drive, ctx.acc).await;
     let read_projects = crate::gdrive::count_distinct_projects(&read_accts);
     let desired_conc = req.concurrency.filter(|c| *c > 0).unwrap_or_else(|| {
         let (cfg, cap) = if !req.task_id.trim().is_empty() {
-            (base_task.num_threads, base_task.meta_download_cap)
+            (ctx.base_task.num_threads, ctx.base_task.meta_download_cap)
         } else {
             (0, 0)
         };
@@ -47,37 +81,15 @@ pub(super) async fn run_pooled_meta_downloads(
         strategy: read_strat,
         cooldown_base_secs: read_cd,
     };
-    let coord_rl = coord.clone();
-    let coord_lm = coord.clone();
-    let dl_outcome = pipeline
-        .download_batch(
-            pending_dls,
-            &read_pool,
-            MetaDownloadOptions {
-                drive_id: drive.drive_id.clone(),
-                concurrency: desired_conc,
-                control: None,
-                stream_to_path: true,
-                local_mount_resolver: Some(Arc::new(move |raw_src: &Path| {
-                    resolve_allowed_existing_path_with_roots(
-                        &coord_lm,
-                        &raw_src.to_string_lossy(),
-                        &allowed_roots,
-                    )
-                })),
-                on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
-                    coord_rl.emit_log(
-                        "WARN",
-                        "FileManager",
-                        format!(
-                            "文件管理元数据并发拉取检测到连续 429 限流，自动降速：{} → {} 并发",
-                            prev, next
-                        ),
-                    );
-                })),
-                on_progress: None,
-            },
-        )
+    let options = build_meta_download_options(
+        ctx.coord,
+        ctx.drive.drive_id.clone(),
+        desired_conc,
+        allowed_roots,
+    );
+    let dl_outcome = ctx
+        .pipeline
+        .download_batch(pending_dls, &read_pool, options)
         .await;
 
     out.meta_downloaded += dl_outcome.downloaded;
@@ -99,16 +111,13 @@ pub(super) async fn run_pooled_meta_downloads(
 }
 
 pub(super) async fn run_pooled_meta_uploads(
-    coord: &SyncCoordinator,
-    pipeline: &MetadataTransferPipeline,
-    drive: &DriveRecord,
-    acc: &GoogleAccount,
-    base_task: &SyncTask,
+    ctx: &SyncTransferContext<'_>,
     pending_ups: Vec<MetaUploadItem>,
     out: &mut FmSyncSelectedResp,
 ) {
-    let (w_accts, w_pkey, w_strat, w_cd) = coord
-        .resolve_drive_write_pool(drive, acc, None, false)
+    let (w_accts, w_pkey, w_strat, w_cd) = ctx
+        .coord
+        .resolve_drive_write_pool(ctx.drive, ctx.acc, None, false)
         .await;
     if w_accts.is_empty() {
         for item in pending_ups {
@@ -121,9 +130,9 @@ pub(super) async fn run_pooled_meta_uploads(
         return;
     }
     let up_conc = SyncCoordinator::resolve_meta_upload_streams(
-        base_task.meta_upload_streams,
+        ctx.base_task.meta_upload_streams,
         w_accts.len(),
-        base_task.meta_upload_cap,
+        ctx.base_task.meta_upload_cap,
         pending_ups.len(),
     );
     let write_pool = MetaWritePool {
@@ -132,7 +141,8 @@ pub(super) async fn run_pooled_meta_uploads(
         strategy: w_strat,
         cooldown_base_secs: w_cd,
     };
-    let up_outcome = pipeline
+    let up_outcome = ctx
+        .pipeline
         .upload_batch(
             pending_ups,
             &write_pool,

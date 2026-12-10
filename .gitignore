@@ -6,6 +6,9 @@
 /web/node_modules/
 /web/dist/
 /web/.vite/
+/web/coverage/
+/web/playwright-report/
+/web/test-results/
 *.tsbuildinfo
 
 # Runtime data, databases, logs, and demo artifacts
