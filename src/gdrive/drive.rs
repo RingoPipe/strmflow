@@ -575,7 +575,7 @@ impl GoogleDriveHub {
         self.download_file_stream_from_url(acc, &url, file_id).await
     }
 
-    pub(super) async fn download_file_stream_from_url(
+    pub(in crate::gdrive) async fn download_file_stream_from_url(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -661,7 +661,7 @@ impl GoogleDriveHub {
             .await
     }
 
-    pub(super) async fn download_file_to_path_from_url(
+    pub(in crate::gdrive) async fn download_file_to_path_from_url(
         &self,
         acc: &GoogleAccount,
         url: &str,
@@ -837,7 +837,7 @@ impl GoogleDriveHub {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn upload_file_resumable_to_url(
+    pub(in crate::gdrive) async fn upload_file_resumable_to_url(
         &self,
         acc: &GoogleAccount,
         init_url: &str,
@@ -1529,7 +1529,7 @@ impl GoogleDriveHub {
         Ok(has)
     }
 
-    pub(super) fn parse_file_json(f: &serde_json::Value, drive_id: &str) -> Option<CloudNode> {
+    pub(in crate::gdrive) fn parse_file_json(f: &serde_json::Value, drive_id: &str) -> Option<CloudNode> {
         let id = f.get("id")?.as_str()?.to_string();
         let name = f.get("name")?.as_str().unwrap_or_default().to_string();
         let raw_mime = f
