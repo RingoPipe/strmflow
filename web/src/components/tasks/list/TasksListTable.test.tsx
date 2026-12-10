@@ -5,6 +5,7 @@ import type { ActiveJob } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
 import {
   installFetchRouter,
+  jsonResponse,
   makeAccount,
   makeDrive,
   makePool,
@@ -311,5 +312,27 @@ describe('TasksListTable', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('catches toggle and delete API failures and reports error toasts via notify', async () => {
+    const user = userEvent.setup();
+    const task = makeTask({ id: 'task-err', name: 'Failing Task', enabled: true });
+    installFetchRouter({
+      'PUT /api/tasks/task-err': () => jsonResponse({ error: '更新任务状态失败' }, 500),
+      'DELETE /api/tasks/task-err': () => jsonResponse({ error: '删除任务失败' }, 500),
+    });
+
+    const { props } = renderTable({ tasks: [task], filtered: [task] });
+
+    await user.click(screen.getByRole('switch', { name: '启用任务 Failing Task' }));
+    await waitFor(() => {
+      expect(props.notify).toHaveBeenCalledWith('error', '更新任务状态失败');
+    });
+
+    await user.click(screen.getByRole('button', { name: '删除任务 Failing Task' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(props.notify).toHaveBeenCalledWith('error', '删除任务失败');
+    });
   });
 });

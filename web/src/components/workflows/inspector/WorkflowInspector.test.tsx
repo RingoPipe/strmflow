@@ -91,7 +91,10 @@ describe('WorkflowInspector', () => {
 
     const labelInput = screen.getByDisplayValue('同步电影');
     fireEvent.change(labelInput, { target: { value: '同步剧集' } });
-    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ label: '同步剧集' });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith(
+      { label: '同步剧集' },
+      { coalesceKey: 'node:n2:label' }
+    );
 
     fireEvent.change(screen.getByLabelText('X 坐标'), { target: { value: '425.4' } });
     expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ x: 425 }, true);
@@ -156,7 +159,7 @@ describe('WorkflowInspector', () => {
     // Non-trigger node shows error policy selector
     const errorSelect = screen.getByDisplayValue('中止下游分支（默认）');
     await user.selectOptions(errorSelect, 'continue');
-    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ on_error: 'continue' });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ on_error: 'continue' }, true);
 
     // Delete node button invokes onDeleteNode
     await user.click(screen.getByRole('button', { name: '删除节点' }));

@@ -11,11 +11,15 @@ export const authApi = {
     return req<{ ok: boolean; username: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
+      skipUnauthorizedHandler: true,
     });
   },
   logout: () => {
     purgeLegacyStoredToken();
-    return req<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    return req<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      skipUnauthorizedHandler: true,
+    });
   },
   getOverview: (opts?: ApiRequestOptions) =>
     req<OverviewResp>('/api/overview', { signal: opts?.signal }),

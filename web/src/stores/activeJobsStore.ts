@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { authApi } from '../api/auth';
-import { isAbortError } from '../api/client';
+import { isAbortError, isUnauthorizedError } from '../api/client';
 import type { ActiveJob } from '../types';
 
 interface TrackedJobSnapshot {
@@ -118,7 +118,6 @@ function applyJobsSnapshot(jobs: ActiveJob[]): string[] {
 
 export async function pollActiveJobs(options: {
   signal?: AbortSignal;
-  onUnauthorized?: () => void;
   onCompletedJobs?: (completedKinds: string[]) => void;
 }): Promise<void> {
   const seq = ++reqSeq;
@@ -132,10 +131,7 @@ export async function pollActiveJobs(options: {
       options.onCompletedJobs?.(completedKinds);
     }
   } catch (err: unknown) {
-    if (isAbortError(err)) return;
-    if ((err as { message?: string })?.message === 'UNAUTHORIZED') {
-      options.onUnauthorized?.();
-    }
+    if (isAbortError(err) || isUnauthorizedError(err)) return;
   }
 }
 

@@ -159,7 +159,8 @@ describe('BatchRenameModal', () => {
     );
 
     expect(screen.getByText('智能批量重命名（已选 1 项 · 本地文件）')).toBeInTheDocument();
-    expect(await screen.findByText(/无效正则表达式 syntax error/)).toBeInTheDocument();
+    const previewAlert = await screen.findByRole('alert');
+    expect(previewAlert).toHaveTextContent(/无效正则表达式 syntax error/);
     expect(screen.getByRole('button', { name: /执行重命名/ })).toBeDisabled();
 
     // Trigger conflict preview
@@ -278,6 +279,7 @@ describe('BatchRenameModal', () => {
     });
 
     expect(screen.getByText('Show S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('正在生成重命名预览');
     expect(screen.getByRole('button', { name: /执行重命名 \(1\)/ })).toBeDisabled();
     expect(previewSpy).toHaveBeenCalledTimes(1);
 

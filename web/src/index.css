@@ -23,6 +23,31 @@
     --ink-badge: 51 65 85;
     --border-badge: 203 213 225;
 
+    /* Semantic status tokens (WCAG 2.2 AA >= 4.5:1) */
+    --ink-danger: 185 28 28;
+    --surface-danger: 254 242 242;
+    --surface-danger-hover: 254 226 226;
+    --border-danger: 252 165 165;
+    --surface-danger-solid: 185 28 28;
+
+    --ink-warning: 146 64 14;
+    --surface-warning: 255 251 235;
+    --surface-warning-hover: 254 243 199;
+    --border-warning: 252 211 77;
+    --surface-warning-solid: 146 64 14;
+
+    --ink-success: 4 120 87;
+    --surface-success: 236 253 245;
+    --surface-success-hover: 209 250 229;
+    --border-success: 110 231 183;
+    --surface-success-solid: 4 120 87;
+
+    --ink-info: 29 78 216;
+    --surface-info: 239 246 255;
+    --surface-info-hover: 219 234 254;
+    --border-info: 147 197 253;
+    --surface-info-solid: 29 78 216;
+
     /* Border contrast scale */
     --border-subtle: rgba(15, 23, 42, 0.06);
     --border-default: rgba(15, 23, 42, 0.1);
@@ -80,6 +105,31 @@
     --surface-badge: 39 39 42;
     --ink-badge: 228 228 231;
     --border-badge: 63 63 70;
+
+    /* Semantic status tokens (WCAG 2.2 AA >= 4.5:1) */
+    --ink-danger: 252 165 165;
+    --surface-danger: 69 10 10;
+    --surface-danger-hover: 127 29 29;
+    --border-danger: 153 27 27;
+    --surface-danger-solid: 185 28 28;
+
+    --ink-warning: 252 211 77;
+    --surface-warning: 69 26 3;
+    --surface-warning-hover: 120 53 15;
+    --border-warning: 146 64 14;
+    --surface-warning-solid: 146 64 14;
+
+    --ink-success: 110 231 183;
+    --surface-success: 2 44 34;
+    --surface-success-hover: 6 78 59;
+    --border-success: 6 95 70;
+    --surface-success-solid: 4 120 87;
+
+    --ink-info: 147 197 253;
+    --surface-info: 23 37 84;
+    --surface-info-hover: 30 58 138;
+    --border-info: 30 64 175;
+    --surface-info-solid: 29 78 216;
 
     /* Border contrast scale */
     --border-subtle: rgba(255, 255, 255, 0.06);

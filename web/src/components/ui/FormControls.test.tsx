@@ -67,7 +67,7 @@ describe('FormControls', () => {
       </FormRow>
     );
 
-    const group = screen.getByRole('group', { name: '通知事件' });
+    const group = screen.getByRole('group', { name: '通知事件（必填）' });
     expect(group.tagName).toBe('FIELDSET');
     expect(group).toHaveAccessibleDescription('可同时开启多项');
     expect(screen.getByRole('button', { name: '通知事件说明' })).toBeInTheDocument();
@@ -147,5 +147,60 @@ describe('FormControls', () => {
 
     await user.click(sw);
     expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it('wires FormRow error with role=alert, aria-invalid, merged aria-describedby, and error border across controls', async () => {
+    const { container } = render(
+      <form>
+        <FormRow label="站点地址" required extra="包含协议前缀" error="请输入合法的 URL">
+          <FieldInput defaultValue="invalid" />
+        </FormRow>
+        <FormRow label="日志级别" extra="调整日志输出" error="请选择有效级别">
+          <FieldSelect defaultValue="info">
+            <option value="info">INFO</option>
+          </FieldSelect>
+        </FormRow>
+        <FormRow label="排除关键词" extra="每行一个" error="关键词格式错误">
+          <FieldTextarea defaultValue="bad[" />
+        </FormRow>
+        <FormRow label="启用保护" extra="防止误删" error="必须开启保护">
+          <Switch checked={false} onChange={vi.fn()} label="开启" />
+        </FormRow>
+        <FormRow label="通知事件" group required extra="可多选" error="至少选择一项">
+          <Switch checked={false} onChange={vi.fn()} label="同步完成" />
+        </FormRow>
+      </form>
+    );
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(5);
+    expect(alerts[0]).toHaveTextContent('请输入合法的 URL');
+
+    const urlInput = screen.getByLabelText(/^站点地址/);
+    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+    expect(urlInput).toHaveAccessibleDescription('请输入合法的 URL 包含协议前缀');
+    expect(urlInput.className).toContain('!border-red-500');
+
+    const levelSelect = screen.getByLabelText('日志级别');
+    expect(levelSelect).toHaveAttribute('aria-invalid', 'true');
+    expect(levelSelect).toHaveAccessibleDescription('请选择有效级别 调整日志输出');
+    expect(levelSelect.className).toContain('!border-red-500');
+
+    const keywordsArea = screen.getByLabelText('排除关键词');
+    expect(keywordsArea).toHaveAttribute('aria-invalid', 'true');
+    expect(keywordsArea).toHaveAccessibleDescription('关键词格式错误 每行一个');
+    expect(keywordsArea.className).toContain('!border-red-500');
+
+    const sw = screen.getByRole('switch', { name: '启用保护 开启' });
+    expect(sw).toHaveAttribute('aria-invalid', 'true');
+    expect(sw).toHaveAccessibleDescription('必须开启保护 防止误删');
+
+    const group = screen.getByRole('group', { name: '通知事件（必填）' });
+    expect(group).toHaveAccessibleDescription('至少选择一项 可多选');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

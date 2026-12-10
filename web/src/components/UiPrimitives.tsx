@@ -7,6 +7,7 @@ export {
   btnSecondaryCls,
   btnGhostCls,
   btnDangerCls,
+  btnDangerToolbarCls,
   tableThCls,
   tableTdCls,
   stickyActionThCls,

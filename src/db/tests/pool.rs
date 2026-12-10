@@ -624,3 +624,67 @@ async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
     assert!(wal_bytes > 0, "WAL file should be non-empty after writes");
     assert!(wal_metric >= 0.0);
 }
+
+#[test]
+fn test_checkpoint_wal_reports_busy_under_active_reader_pool_snapshot_then_truncates() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("wal_contended.db");
+    let db_handle = Database::open(&db_path).unwrap();
+    let db = db_handle.blocking();
+
+    // Seed initial committed state so the reader pins an active WAL snapshot.
+    db.set_kv("wal_seed", "initial").unwrap();
+
+    // Acquire a ReaderPool connection and open a read transaction to pin the WAL read mark.
+    let reader_conn = db.inner.readers.acquire_with_metrics(false, false);
+    reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
+    let seed_count: i64 = reader_conn
+        .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
+        .unwrap();
+    assert!(seed_count >= 1);
+
+    // Append new WAL frames after the reader snapshot started so TRUNCATE cannot complete.
+    db.set_kv("wal_after_snapshot", "pending_in_wal").unwrap();
+
+    // Use a short busy_timeout for the contended probe so the test stays fast and deterministic.
+    {
+        let writer = db_handle.lock_writer_raw();
+        writer.execute_batch("PRAGMA busy_timeout = 50;").unwrap();
+    }
+    let (busy_contended, log_frames, _checkpointed) = db
+        .checkpoint_wal()
+        .expect("contended wal_checkpoint(TRUNCATE) should return busy status");
+    assert_eq!(
+        busy_contended, 1,
+        "checkpoint_wal must report busy == 1 while a ReaderPool snapshot is active"
+    );
+    assert!(
+        log_frames > 0,
+        "WAL must still contain frames while blocked by active reader snapshot"
+    );
+
+    // End the reader snapshot and return the connection to ReaderPool.
+    reader_conn.execute_batch("COMMIT").unwrap();
+    drop(reader_conn);
+
+    {
+        let writer = db_handle.lock_writer_raw();
+        writer.execute_batch("PRAGMA busy_timeout = 5000;").unwrap();
+    }
+    let (busy_after, _log_after, _checkpointed_after) = db
+        .checkpoint_wal()
+        .expect("uncontended wal_checkpoint(TRUNCATE) should succeed after reader drop");
+    assert_eq!(
+        busy_after, 0,
+        "checkpoint_wal must report busy == 0 once active ReaderPool snapshots finish"
+    );
+
+    let wal_path = db_path.with_extension("db-wal");
+    if wal_path.exists() {
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            0,
+            "WAL file must be truncated to 0 bytes after uncontended checkpoint"
+        );
+    }
+}

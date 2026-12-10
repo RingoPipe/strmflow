@@ -1,6 +1,7 @@
 import { Copy, Edit3, Trash2 } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
+import { runMutation } from '../../../utils/runMutation';
 import { btnDangerCls, btnGhostCls, stickyActionTdCls, useConfirm } from '../../UiPrimitives';
 import { DryRunMenu } from '../DryRunMenu';
 
@@ -11,6 +12,7 @@ export function TaskActionsCell({
   onEditTask,
   onCloneTask,
   onRefreshAll,
+  notify,
 }: {
   task: SyncTask;
   isTaskBusy: boolean;
@@ -18,6 +20,7 @@ export function TaskActionsCell({
   onEditTask: (task: SyncTask) => void;
   onCloneTask: (task: SyncTask) => void;
   onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const confirmDialog = useConfirm();
 
@@ -85,8 +88,10 @@ export function TaskActionsCell({
             ) {
               return;
             }
-            await tasksApi.deleteTask(task.id);
-            await onRefreshAll();
+            await runMutation(async () => {
+              await tasksApi.deleteTask(task.id);
+              await onRefreshAll();
+            }, notify);
           }}
           className={btnDangerCls}
           title="删除任务"

@@ -59,7 +59,12 @@ impl SyncCoordinator {
         let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
         let can_cancel = matches!(
             kind,
-            "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision" | "workflow"
+            "tree_pull"
+                | "task_sync"
+                | "drive_dedupe"
+                | "sa_provision"
+                | "workflow"
+                | "approval_execute"
         );
         let job = ActiveJob {
             id: id.clone(),
@@ -232,6 +237,32 @@ impl SyncCoordinator {
             );
         }
         self.wait_for_drain(timeout).await
+    }
+
+    pub async fn drain_background_tasks(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let mut pending = std::mem::take(&mut *self.background_tasks.lock());
+            if pending.is_empty() {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let drained = tokio::time::timeout(remaining, async {
+                while pending.join_next().await.is_some() {}
+            })
+            .await
+            .is_ok();
+            if !drained {
+                let rem_count = pending.len();
+                tracing::warn!(
+                    "Timed out waiting for {} background task(s) to exit; aborting remaining tasks",
+                    rem_count
+                );
+                pending.abort_all();
+                while pending.join_next().await.is_some() {}
+                return false;
+            }
+        }
     }
 
     pub fn update_job_progress(

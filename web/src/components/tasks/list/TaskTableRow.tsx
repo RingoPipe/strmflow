@@ -7,6 +7,7 @@ import type {
   SyncTriggerMode,
 } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
+import { runMutation } from '../../../utils/runMutation';
 import { Switch, tableTdCls } from '../../UiPrimitives';
 import { TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
@@ -61,9 +62,11 @@ export function TaskTableRow({
         <Switch
           checked={task.enabled}
           ariaLabel={`启用任务 ${task.name}`}
-          onChange={async (v) => {
-            await tasksApi.updateTask(task.id, { ...task, enabled: v });
-            await onRefreshAll();
+          onChange={(v) => {
+            void runMutation(async () => {
+              await tasksApi.updateTask(task.id, { ...task, enabled: v });
+              await onRefreshAll();
+            }, notify);
           }}
         />
       </td>
@@ -91,6 +94,7 @@ export function TaskTableRow({
         onEditTask={onEditTask}
         onCloneTask={onCloneTask}
         onRefreshAll={onRefreshAll}
+        notify={notify}
       />
     </tr>
   );

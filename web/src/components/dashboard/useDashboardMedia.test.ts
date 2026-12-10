@@ -50,20 +50,19 @@ describe('useDashboardMedia', () => {
     expect(getMediaSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('preserves previous snapshot on transient errors and invokes onUnauthorized on UNAUTHORIZED', async () => {
-    const onUnauthorized = vi.fn();
+  it('preserves previous snapshot on transient and UNAUTHORIZED errors', async () => {
     vi.spyOn(authApi, 'getDashboardMedia')
       .mockResolvedValueOnce(SNAPSHOT_1)
       .mockRejectedValueOnce(new Error('Network timeout'))
       .mockRejectedValueOnce(new Error('UNAUTHORIZED'));
 
-    const { result } = renderHook(() => useDashboardMedia(onUnauthorized));
+    const { result } = renderHook(() => useDashboardMedia());
 
     await waitFor(() => {
       expect(result.current.mediaData).toEqual(SNAPSHOT_1);
     });
 
-    // Transient error keeps previous mediaData and does not call onUnauthorized
+    // Transient error keeps previous mediaData
     await act(async () => {
       result.current.triggerMediaPoll();
     });
@@ -71,31 +70,27 @@ describe('useDashboardMedia', () => {
       expect(result.current.loadingMedia).toBe(false);
     });
     expect(result.current.mediaData).toEqual(SNAPSHOT_1);
-    expect(onUnauthorized).not.toHaveBeenCalled();
 
-    // UNAUTHORIZED triggers callback while preserving previous snapshot
+    // UNAUTHORIZED preserves previous snapshot and clears loading flag
     await act(async () => {
       result.current.triggerMediaPoll();
     });
     await waitFor(() => {
-      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(result.current.loadingMedia).toBe(false);
     });
     expect(result.current.mediaData).toEqual(SNAPSHOT_1);
-    expect(result.current.loadingMedia).toBe(false);
   });
 
-  it('ignores AbortError without calling onUnauthorized', async () => {
-    const onUnauthorized = vi.fn();
+  it('ignores AbortError cleanly without throwing', async () => {
     vi.spyOn(authApi, 'getDashboardMedia').mockRejectedValueOnce(
       new DOMException('aborted', 'AbortError')
     );
 
-    const { result } = renderHook(() => useDashboardMedia(onUnauthorized));
+    const { result } = renderHook(() => useDashboardMedia());
 
     await waitFor(() => {
       expect(result.current.loadingMedia).toBe(false);
     });
-    expect(onUnauthorized).not.toHaveBeenCalled();
     expect(result.current.mediaData).toBeNull();
   });
 });

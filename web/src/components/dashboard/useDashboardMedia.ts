@@ -1,35 +1,29 @@
 import { useCallback, useState } from 'react';
 import type { DashboardMediaResp } from '../../types';
 import { authApi } from '../../api/auth';
-import { isAbortError } from '../../api/client';
+import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
 
-export function useDashboardMedia(onUnauthorized?: () => void) {
+export function useDashboardMedia() {
   const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(null);
   const [loadingMedia, setLoadingMedia] = useState(true);
 
-  const loadMedia = useCallback(
-    async (signal: AbortSignal) => {
-      try {
-        setLoadingMedia(true);
-        const data = await authApi.getDashboardMedia({ signal });
-        if (!signal.aborted) {
-          setMediaData(data);
-        }
-      } catch (e: unknown) {
-        if (isAbortError(e)) return;
-        if ((e as { message?: string })?.message === 'UNAUTHORIZED') {
-          onUnauthorized?.();
-        }
-        // keep previous snapshot on transient failure
-      } finally {
-        if (!signal.aborted) {
-          setLoadingMedia(false);
-        }
+  const loadMedia = useCallback(async (signal: AbortSignal) => {
+    try {
+      setLoadingMedia(true);
+      const data = await authApi.getDashboardMedia({ signal });
+      if (!signal.aborted) {
+        setMediaData(data);
       }
-    },
-    [onUnauthorized]
-  );
+    } catch (e: unknown) {
+      if (isAbortError(e) || isUnauthorizedError(e)) return;
+      // keep previous snapshot on transient failure
+    } finally {
+      if (!signal.aborted) {
+        setLoadingMedia(false);
+      }
+    }
+  }, []);
 
   const { trigger: triggerMediaPoll } = useVisibilityPolling({
     intervalMs: 30000,
