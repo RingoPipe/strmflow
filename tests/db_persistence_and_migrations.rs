@@ -599,7 +599,7 @@ async fn test_account_and_pool_crud_import_and_membership_ordering_dedup() {
     assert_eq!(ids, vec!["acc_a", "acc_b"]);
 
     // 2. import_service_accounts_tx: auto-creates a pool preserving order.
-    let initial_items = vec![
+    let initial_items = [
         ServiceAccountImportItem {
             email: "sa-01@proj.iam.gserviceaccount.com".to_string(),
             default_label: "SA-01".to_string(),
@@ -638,7 +638,7 @@ async fn test_account_and_pool_crud_import_and_membership_ordering_dedup() {
 
     // Re-importing sa-01 with different casing updates in place without duplicating pool membership,
     // while sa-03 is appended at the end preserving order.
-    let second_items = vec![
+    let second_items = [
         ServiceAccountImportItem {
             email: "SA-01@PROJ.IAM.GSERVICEACCOUNT.COM".to_string(),
             default_label: "IgnoredNewLabel".to_string(),
@@ -984,7 +984,7 @@ async fn test_drive_and_sync_task_crud_token_and_self_uploads() {
     assert_eq!(finalized.pull_concurrency, 10);
     assert!(finalized.pull_calibrated_at.is_some());
 
-    let mut manual_drv = finalized.clone();
+    let mut manual_drv = finalized;
     manual_drv.pull_concurrency_mode = "manual".to_string();
     manual_drv.pull_concurrency = 4;
     db.upsert_drive(&manual_drv).await.unwrap();
@@ -1005,7 +1005,7 @@ async fn test_drive_and_sync_task_crud_token_and_self_uploads() {
     db.run_blocking_write(|wdb| wdb.record_self_upload("up_single", "md5_single"))
         .await
         .unwrap();
-    let batch_nodes = vec![
+    let batch_nodes = [
         make_file_node("up_b1", "drv_1", "drv_1", "Sub1.nfo", "md5_b1"),
         make_file_node("up_b2", "drv_1", "drv_1", "Sub2.nfo", "md5_b2"),
     ];
