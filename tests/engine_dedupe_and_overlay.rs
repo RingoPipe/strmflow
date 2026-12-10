@@ -92,8 +92,14 @@ struct DedupeHarness {
     gdrive: GoogleDriveHub,
     db: Database,
     mock_state: Arc<Mutex<DedupeMockState>>,
-    _server_handle: tokio::task::JoinHandle<()>,
+    server_handle: tokio::task::JoinHandle<()>,
     _temp_dir: TempDir,
+}
+
+impl Drop for DedupeHarness {
+    fn drop(&mut self) {
+        self.server_handle.abort();
+    }
 }
 
 async fn mock_dedupe_files_list(
@@ -192,7 +198,7 @@ impl DedupeHarness {
             gdrive,
             db,
             mock_state,
-            _server_handle: server_handle,
+            server_handle,
             _temp_dir: temp_dir,
         }
     }
@@ -711,7 +717,7 @@ async fn test_dedupe_dry_run_grouping_policies_and_empty_dirs() {
     // - Mismatched metadata siblings: Movie.nfo (100B old vs 50B new)
     // - Nested empty dirs: EmptyOuter/EmptyInner (both should be cleaned bottom-up)
     // - Out-of-scope duplicate in /MediaDrive/Other
-    let initial_nodes = vec![
+    let initial_nodes = [
         make_folder("drv_dd", "fld_m1", "drv_dd", "Movies", 1_700_000_000),
         make_folder("drv_dd", "fld_m2", "drv_dd", "Movies", 1_700_000_005),
         make_file(
@@ -963,7 +969,7 @@ async fn test_dedupe_dry_run_grouping_policies_and_empty_dirs() {
     // 3) Skip policy leaves both mismatched groups untouched and counts them.
     let opts_skip = DriveDedupeOptions {
         size_mismatch_policy: SizeMismatchPolicy::Skip,
-        ..opts_smart.clone()
+        ..opts_smart
     };
     let rep_skip = h
         .coord
@@ -1093,7 +1099,7 @@ async fn test_dedupe_write_access_and_read_only_lock_guardrails() {
 
     let spawn_err = h
         .coord
-        .spawn_reconcile_drive_duplicates("drv_guard", live_opts.clone())
+        .spawn_reconcile_drive_duplicates("drv_guard", live_opts)
         .await
         .expect_err("spawn_reconcile_drive_duplicates must reject read-only locked account");
     assert!(
