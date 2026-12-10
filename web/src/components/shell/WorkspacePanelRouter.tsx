@@ -80,20 +80,28 @@ export function ViewSkeleton() {
   );
 }
 
-interface WorkspacePanelRouterProps {
-  activeTab: ModuleTabKey;
+export interface WorkspaceBootstrapState {
   config: AppConfig | null;
-  bootstrapError: string | null;
-  bootstrapping: boolean;
-  onRetryBootstrap: () => void;
+  error: string | null;
+  loading: boolean;
+  onRetry: () => void;
+}
+
+export interface WorkspaceDomainData {
   accounts: GoogleAccount[];
   pools: AccountPool[];
   accountHealth: AccountHealthSnapshot[];
   accountDriveRoles: AccountDriveRole[];
   drives: DriveRecord[];
   tasks: SyncTask[];
-  presetTaskDraft: SyncTask | null;
-  presetDupDriveId: string;
+}
+
+export interface WorkspacePresets {
+  taskDraft: SyncTask | null;
+  dupDriveId: string;
+}
+
+export interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
   onUnauthorized: () => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
@@ -109,34 +117,44 @@ interface WorkspacePanelRouterProps {
   onOpenDriveDuplicates: (driveId: string) => void;
 }
 
+export interface WorkspacePanelRouterProps {
+  activeTab: ModuleTabKey;
+  bootstrap: WorkspaceBootstrapState;
+  domainData: WorkspaceDomainData;
+  presets: WorkspacePresets;
+  actions: WorkspaceRouterActions;
+}
+
 export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   activeTab,
-  config,
-  bootstrapError,
-  bootstrapping,
-  onRetryBootstrap,
-  accounts,
-  pools,
-  accountHealth,
-  accountDriveRoles,
-  drives,
-  tasks,
-  presetTaskDraft,
-  presetDupDriveId,
-  onNavigate,
-  onUnauthorized,
-  onSaveConfig,
-  onTriggerJobPoll,
-  onRefreshDashboard,
-  onRefreshAccounts,
-  onRefreshDrives,
-  onRefreshFiles,
-  onRefreshTasks,
-  onClearPresetDupDriveId,
-  onCreateTaskFromFolders,
-  onClearPresetDraft,
-  onOpenDriveDuplicates,
+  bootstrap,
+  domainData,
+  presets,
+  actions,
 }: WorkspacePanelRouterProps) {
+  const {
+    config,
+    error: bootstrapError,
+    loading: bootstrapping,
+    onRetry: onRetryBootstrap,
+  } = bootstrap;
+  const { accounts, pools, accountHealth, accountDriveRoles, drives, tasks } = domainData;
+  const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
+  const {
+    onNavigate,
+    onUnauthorized,
+    onSaveConfig,
+    onTriggerJobPoll,
+    onRefreshDashboard,
+    onRefreshAccounts,
+    onRefreshDrives,
+    onRefreshFiles,
+    onRefreshTasks,
+    onClearPresetDupDriveId,
+    onCreateTaskFromFolders,
+    onClearPresetDraft,
+    onOpenDriveDuplicates,
+  } = actions;
   if (!config) {
     if (bootstrapError) {
       return (
