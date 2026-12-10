@@ -337,7 +337,7 @@ export function BatchRenameModal({
         {previewErr && (
           <div
             role="alert"
-            className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300"
+            className="rounded-md border border-border-danger bg-surface-danger px-3 py-2 text-xs text-ink-danger"
           >
             {previewErr}
           </div>
@@ -358,11 +358,7 @@ export function BatchRenameModal({
               <div
                 key={r.id}
                 className={`grid grid-cols-[1fr_20px_1fr] items-center gap-2 px-3.5 py-2 text-xs ${
-                  r.conflict
-                    ? 'bg-red-50/70 dark:bg-red-950/30'
-                    : r.changed
-                      ? 'bg-blue-50/30 dark:bg-blue-950/15'
-                      : ''
+                  r.conflict ? 'bg-surface-danger' : r.changed ? 'bg-surface-info' : ''
                 }`}
               >
                 <div
@@ -376,9 +372,9 @@ export function BatchRenameModal({
                   <div
                     className={`truncate font-mono ${
                       r.conflict
-                        ? 'text-red-600 dark:text-red-400 font-semibold'
+                        ? 'text-ink-danger font-semibold'
                         : r.changed
-                          ? 'text-blue-700 dark:text-blue-300 font-medium'
+                          ? 'text-ink-info font-medium'
                           : 'text-ink-muted'
                     }`}
                     title={r.new_name}
@@ -386,9 +382,7 @@ export function BatchRenameModal({
                     {r.new_name}
                   </div>
                   {r.conflict && (
-                    <div className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">
-                      {r.conflict}
-                    </div>
+                    <div className="text-[11px] text-ink-danger mt-0.5">{r.conflict}</div>
                   )}
                 </div>
               </div>

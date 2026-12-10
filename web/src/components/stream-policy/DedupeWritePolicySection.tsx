@@ -82,11 +82,7 @@ export function DedupeWritePolicySection({
 
         <StreamPolicyWarning text={warningText} />
 
-        <div
-          className={`text-xs ${
-            writeBlocked ? 'text-amber-600 dark:text-amber-400' : 'text-ink-muted'
-          }`}
-        >
+        <div className={`text-xs ${writeBlocked ? 'text-ink-warning' : 'text-ink-muted'}`}>
           {writeSourceDesc} · 推荐上限 <span className="font-mono">{recWriteCap}</span> 流
         </div>
       </div>

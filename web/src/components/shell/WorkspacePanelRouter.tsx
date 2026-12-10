@@ -103,7 +103,6 @@ interface WorkspacePresets {
 
 interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
-  onUnauthorized: () => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
   onTriggerJobPoll: () => void;
   onRefreshDashboard: () => Promise<void>;
@@ -142,7 +141,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
   const {
     onNavigate,
-    onUnauthorized,
     onSaveConfig,
     onTriggerJobPoll,
     onRefreshDashboard,
@@ -202,7 +200,6 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
             tasks={tasks}
             onNavigate={onNavigate}
             onRefreshAll={onRefreshDashboard}
-            onUnauthorized={onUnauthorized}
             notify={notify}
           />
         )}

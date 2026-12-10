@@ -280,3 +280,151 @@ async fn test_spawn_background_schedulers_exits_on_shutdown_signal() {
         .expect("background scheduler should exit promptly after shutdown signal")
         .expect("background scheduler task should not panic");
 }
+
+#[tokio::test]
+async fn test_run_shutdown_sequence_stalled_scheduler_does_not_starve_downstream_drains() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_budget.db");
+    let db = Database::open(&db_path).unwrap();
+    db.set_kv("shutdown_budget_marker", "written")
+        .await
+        .unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+    // Simulate a stalled background scheduler task that never exits on its own.
+    let scheduler_handle = tokio::spawn(async move {
+        std::future::pending::<()>().await;
+    });
+
+    // Queue a webhook debouncer task that finishes promptly once shutdown is signalled.
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+    let events_wh = Arc::clone(&events);
+    webhook_tasks.lock().spawn(async move {
+        let _ = shutdown_rx.changed().await;
+        events_wh.lock().push("webhook_drained");
+    });
+
+    // Register an active coordinator job that exits cooperatively on cancellation.
+    let job_guard = coord.begin_job("task_sync", "t1", "Task 1", "sync", "running");
+    let job_ctrl = job_guard.control();
+    let events_job = Arc::clone(&events);
+    let job_handle = tokio::spawn(async move {
+        let _guard = job_guard;
+        job_ctrl.cancelled().await;
+        events_job.lock().push("coord_job_cancelled");
+    });
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_millis(800),
+        scheduler_max: Duration::from_millis(80),
+        webhook_max: Duration::from_millis(150),
+    };
+    let started = Instant::now();
+    let report = run_shutdown_sequence(
+        &shutdown_tx,
+        Some(started),
+        scheduler_handle,
+        &webhook_tasks,
+        &coord,
+        &db,
+        budgets,
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    job_handle.await.unwrap();
+
+    assert!(
+        report.scheduler_timed_out,
+        "stalled scheduler must hit its bounded budget and be aborted"
+    );
+    assert!(
+        !report.webhook_timed_out,
+        "webhook tasks must still drain cleanly after scheduler timeout"
+    );
+    assert!(
+        report.coord_drained,
+        "coordinator active jobs must still drain after scheduler timeout"
+    );
+    assert!(
+        matches!(report.wal_checkpoint, Some((0, _, _))),
+        "WAL checkpoint must succeed cleanly: {:?}",
+        report.wal_checkpoint
+    );
+    assert!(
+        elapsed < Duration::from_millis(750),
+        "shutdown sequence should complete quickly within bounded budgets, took {:?}",
+        elapsed
+    );
+
+    let recorded = events.lock().clone();
+    assert_eq!(recorded, vec!["webhook_drained", "coord_job_cancelled"]);
+    assert!(!coord.has_active_work());
+}
+
+#[tokio::test]
+async fn test_run_shutdown_sequence_flushes_logs_before_wal_checkpoint_truncates() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_order.db");
+    let db = Database::open(&db_path).unwrap();
+    db.set_kv("shutdown_order_marker", "val").await.unwrap();
+
+    let log_dir = tmp.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_allowed_local_roots(vec![tmp.path().to_path_buf()]);
+    let mut log_cfg = coord.logging_config();
+    log_cfg.log_dir = log_dir.to_string_lossy().to_string();
+    coord.update_logging_config(log_cfg);
+    coord.emit_log("INFO", "ShutdownTest", "buffered log before shutdown");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let scheduler_handle = spawn_background_schedulers(coord.clone(), shutdown_rx);
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_secs(2),
+        scheduler_max: Duration::from_millis(500),
+        webhook_max: Duration::from_millis(500),
+    };
+    let report = run_shutdown_sequence(
+        &shutdown_tx,
+        Some(Instant::now()),
+        scheduler_handle,
+        &webhook_tasks,
+        &coord,
+        &db,
+        budgets,
+    )
+    .await;
+
+    assert!(!report.scheduler_timed_out);
+    assert!(!report.webhook_timed_out);
+    assert!(report.coord_drained);
+    assert!(
+        matches!(report.wal_checkpoint, Some((0, _, _))),
+        "idle WAL checkpoint must report busy=0: {:?}",
+        report.wal_checkpoint
+    );
+
+    let wal_path = db_path.with_extension("db-wal");
+    if wal_path.exists() {
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            0,
+            "WAL file must be truncated to 0 bytes after shutdown checkpoint"
+        );
+    }
+}

@@ -269,4 +269,34 @@ describe('useEmbyPluginState', () => {
     expect(result.current.webhookCfg).toEqual(config.emby_webhook);
     expect(result.current.isWebhookDirty).toBe(false);
   });
+
+  it('catches errors from toggleServerEnabled and deleteServer and notifies error toast', async () => {
+    const user = userEvent.setup();
+    const server = makeServer();
+    const config = makeConfig({ emby_servers: [server] });
+    const onSaveConfig = vi
+      .fn<(next: AppConfig) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('切换 Emby 失败'))
+      .mockRejectedValueOnce(new Error('删除 Emby 失败'));
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.toggleServerEnabled(0, server, false);
+    });
+    expect(notify).toHaveBeenCalledWith('error', '切换 Emby 失败');
+
+    let deletePromise: Promise<void> | undefined;
+    act(() => {
+      deletePromise = result.current.deleteServer(0, server);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deletePromise;
+    });
+    expect(notify).toHaveBeenCalledWith('error', '删除 Emby 失败');
+  });
 });

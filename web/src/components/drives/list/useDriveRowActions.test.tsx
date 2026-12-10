@@ -226,5 +226,18 @@ describe('useDriveRowActions', () => {
     });
     expect(calls[0]).toMatchObject({ method: 'DELETE', url: '/api/drives/drv-1' });
     expect(ctrl.onRefreshAll).toHaveBeenCalledWith(['accounts']);
+
+    // Delete failure notifies error toast
+    installFetchRouter({
+      'DELETE /api/drives/drv-1': () => jsonResponse({ error: '移除网盘失败' }, 500),
+    });
+    act(() => {
+      deletePromise = result.current.onDeleteDrive(drive);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认移除' }));
+    await act(async () => {
+      await deletePromise;
+    });
+    expect(ctrl.notify).toHaveBeenCalledWith('error', '移除网盘失败');
   });
 });

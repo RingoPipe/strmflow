@@ -176,11 +176,19 @@ describe('NotifyPipelinesPanel', () => {
       expect(onSaveConfig).toHaveBeenCalledTimes(2);
     });
 
-    // Delete webhook row using accessible aria-label
+    // Delete webhook row: cancel first, then confirm
     await user.click(screen.getByRole('button', { name: '删除 Webhook Media Hook' }));
+    expect(await screen.findByText('删除下游 Webhook「Media Hook」？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByText('Media Hook')).toBeInTheDocument();
+    expect(onSaveConfig).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole('button', { name: '删除 Webhook Media Hook' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(screen.getByText('暂无下游 Webhook')).toBeInTheDocument();
     });
+    expect(onSaveConfig).toHaveBeenCalledTimes(3);
   });
 
   it('supports editing an existing webhook and toggling clear_secret', async () => {
@@ -215,5 +223,86 @@ describe('NotifyPipelinesPanel', () => {
     await user.click(telegramTab);
     await user.keyboard('{ArrowRight}');
     expect(wechatTab).toHaveFocus();
+  });
+
+  it('isolates unsaved channel edits when toggling, editing, or deleting webhooks and reports webhook errors', async () => {
+    const user = userEvent.setup();
+    const initialConfig = makeConfig({
+      telegram: { ...makeConfig().telegram, chat_id: 'live-chat-id' },
+      outbound_webhooks: [makeWebhook({ id: 'wh-1', name: 'Hook One', enabled: true })],
+    });
+    const onSaveConfig = vi.fn(async () => {});
+    const { notify } = renderNotifyPanel({ config: initialConfig, onSaveConfig });
+
+    // Edit Telegram Chat ID without saving
+    const chatIdInput = screen.getByLabelText(/Chat ID/);
+    await user.clear(chatIdInput);
+    await user.type(chatIdInput, 'unsaved-draft-chat');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    // Switch to webhook tab and toggle webhook enabled
+    await user.click(screen.getByRole('tab', { name: /下游业务 Webhook/ }));
+    await user.click(screen.getByRole('switch', { name: '启用 Webhook Hook One' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const togglePayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(togglePayload.outbound_webhooks[0].enabled).toBe(false);
+    expect(togglePayload.telegram.chat_id).toBe('live-chat-id');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    // Edit webhook via modal
+    await user.click(screen.getByRole('button', { name: '编辑 / 测试' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑下游 Webhook' });
+    const nameInput = within(dialog).getByLabelText(/名称/);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Hook Renamed');
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(2);
+    });
+    const editPayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[1][0] as AppConfig;
+    expect(editPayload.outbound_webhooks[0].name).toBe('Hook Renamed');
+    expect(editPayload.telegram.chat_id).toBe('live-chat-id');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    // Delete webhook with confirmation
+    await user.click(screen.getByRole('button', { name: '删除 Webhook Hook Renamed' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(3);
+    });
+    const deletePayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[2][0] as AppConfig;
+    expect(deletePayload.outbound_webhooks).toEqual([]);
+    expect(deletePayload.telegram.chat_id).toBe('live-chat-id');
+    expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
+
+    // Switch back to Telegram tab: unsaved edit is still preserved
+    await user.click(screen.getByRole('tab', { name: 'Telegram' }));
+    expect(screen.getByLabelText(/Chat ID/)).toHaveValue('unsaved-draft-chat');
+
+    // Saving channel config merges onto live config (preserving deleted outbound_webhooks)
+    await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(4);
+    });
+    const channelSavePayload = (onSaveConfig as ReturnType<typeof vi.fn>).mock
+      .calls[3][0] as AppConfig;
+    expect(channelSavePayload.telegram.chat_id).toBe('unsaved-draft-chat');
+    expect(channelSavePayload.outbound_webhooks).toEqual([]);
+
+    // Webhook toggle error reports toast via runMutation
+    onSaveConfig.mockRejectedValueOnce(new Error('Webhook 保存失败'));
+    const failingPanel = renderNotifyPanel({
+      config: makeConfig({ outbound_webhooks: [makeWebhook({ name: 'Fail Hook' })] }),
+      onSaveConfig,
+      notify,
+    });
+    const webhookTabs = failingPanel.getAllByRole('tab', { name: /下游业务 Webhook/ });
+    await user.click(webhookTabs[webhookTabs.length - 1]);
+    await user.click(screen.getByRole('switch', { name: '启用 Webhook Fail Hook' }));
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', 'Webhook 保存失败');
+    });
   });
 });

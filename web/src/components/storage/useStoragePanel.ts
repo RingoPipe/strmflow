@@ -6,6 +6,7 @@ import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useConfirm } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import {
   createDefaultAlistTarget,
   createDefaultMountCheck,
@@ -96,10 +97,14 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
   };
 
   const toggleRclone = async (idx: number, enabled: boolean) => {
-    await onSaveConfig({
-      ...config,
-      rclone_targets: toggleItemEnabledAt(config.rclone_targets, idx, enabled),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          rclone_targets: toggleItemEnabledAt(config.rclone_targets, idx, enabled),
+        }),
+      notify
+    );
   };
 
   const testRclone = async (rc: RcloneTarget) => {
@@ -121,10 +126,14 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
     ) {
       return;
     }
-    await onSaveConfig({
-      ...config,
-      rclone_targets: removeItemAt(config.rclone_targets, idx),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          rclone_targets: removeItemAt(config.rclone_targets, idx),
+        }),
+      notify
+    );
   };
 
   const openAddAlist = () => {
@@ -136,10 +145,14 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
   };
 
   const toggleAlist = async (idx: number, enabled: boolean) => {
-    await onSaveConfig({
-      ...config,
-      alist_targets: toggleItemEnabledAt(config.alist_targets, idx, enabled),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          alist_targets: toggleItemEnabledAt(config.alist_targets, idx, enabled),
+        }),
+      notify
+    );
   };
 
   const testAlist = async (al: AlistTarget) => {
@@ -161,10 +174,14 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
     ) {
       return;
     }
-    await onSaveConfig({
-      ...config,
-      alist_targets: removeItemAt(config.alist_targets, idx),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          alist_targets: removeItemAt(config.alist_targets, idx),
+        }),
+      notify
+    );
   };
 
   const openAddMount = () => {
@@ -176,10 +193,14 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
   };
 
   const toggleMount = async (idx: number, enabled: boolean) => {
-    await onSaveConfig({
-      ...config,
-      mount_checks: toggleItemEnabledAt(config.mount_checks, idx, enabled),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          mount_checks: toggleItemEnabledAt(config.mount_checks, idx, enabled),
+        }),
+      notify
+    );
   };
 
   const testMount = async (mount: CloudStatusRule) => {
@@ -192,10 +213,25 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
   };
 
   const deleteMount = async (idx: number) => {
-    await onSaveConfig({
-      ...config,
-      mount_checks: removeItemAt(config.mount_checks, idx),
-    });
+    const mount = config.mount_checks[idx];
+    const label = mount?.name ? `「${mount.name}」` : '';
+    if (
+      !(await confirmDialog({
+        title: '删除掉盘检测',
+        message: `删除掉盘检测${label}？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          mount_checks: removeItemAt(config.mount_checks, idx),
+        }),
+      notify
+    );
   };
 
   return {

@@ -59,7 +59,12 @@ impl SyncCoordinator {
         let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
         let can_cancel = matches!(
             kind,
-            "tree_pull" | "task_sync" | "drive_dedupe" | "sa_provision" | "workflow"
+            "tree_pull"
+                | "task_sync"
+                | "drive_dedupe"
+                | "sa_provision"
+                | "workflow"
+                | "approval_execute"
         );
         let job = ActiveJob {
             id: id.clone(),
