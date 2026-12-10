@@ -10,6 +10,7 @@ import type {
 import { accountsApi } from '../../api/accounts';
 import { drivesApi } from '../../api/drives';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import {
   Panel,
   Toolbar,
@@ -86,9 +87,11 @@ export function AccountsListTab({
 
   const handleResetHealth = useCallback(
     async (acc: GoogleAccount) => {
-      await accountsApi.resetAccountHealth(acc.id);
-      notify('info', `已重置「${acc.name}」的调度状态`);
-      await onRefreshAll();
+      await runMutation(async () => {
+        await accountsApi.resetAccountHealth(acc.id);
+        notify('info', `已重置「${acc.name}」的调度状态`);
+        await onRefreshAll();
+      }, notify);
     },
     [notify, onRefreshAll]
   );
@@ -144,9 +147,11 @@ export function AccountsListTab({
       ) {
         return;
       }
-      await accountsApi.deleteAccount(acc.id);
-      notify('info', '账号已删除并从号池移出');
-      await onRefreshAll();
+      await runMutation(async () => {
+        await accountsApi.deleteAccount(acc.id);
+        notify('info', '账号已删除并从号池移出');
+        await onRefreshAll();
+      }, notify);
     },
     [confirmDialog, notify, onRefreshAll]
   );

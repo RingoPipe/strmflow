@@ -2,11 +2,15 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react'
 import type { WorkflowNode } from '../../../types';
 import { FieldInput, FormField, IconButton, btnGhostCls, inputCls } from '../../UiPrimitives';
 import { getNodeMeta } from '../canvas/nodeCatalog';
+import type { CommitHistoryOptions } from '../useWorkflowHistory';
 import { nudgeCoordinate, parseNodeCoordinate } from './inspectorHelpers';
 
 interface NodePositionSectionProps {
   selectedNode: WorkflowNode;
-  onUpdateSelectedNode: (patch: Partial<WorkflowNode>, commitHistory?: boolean) => void;
+  onUpdateSelectedNode: (
+    patch: Partial<WorkflowNode>,
+    options?: boolean | CommitHistoryOptions
+  ) => void;
 }
 
 export function NodePositionSection({
@@ -30,7 +34,12 @@ export function NodePositionSection({
       >
         <FieldInput
           value={selectedNode.label}
-          onChange={(e) => onUpdateSelectedNode({ label: e.target.value })}
+          onChange={(e) =>
+            onUpdateSelectedNode(
+              { label: e.target.value },
+              { coalesceKey: `node:${selectedNode.id}:label` }
+            )
+          }
           className={inputCls}
         />
       </FormField>

@@ -64,7 +64,35 @@ struct CliArgs {
 }
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
+const SCHEDULER_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+const WEBHOOK_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug)]
+struct ShutdownBudgets {
+    total: Duration,
+    scheduler_max: Duration,
+    webhook_max: Duration,
+}
+
+impl Default for ShutdownBudgets {
+    fn default() -> Self {
+        Self {
+            total: SHUTDOWN_DRAIN_TIMEOUT,
+            scheduler_max: SCHEDULER_DRAIN_TIMEOUT,
+            webhook_max: WEBHOOK_DRAIN_TIMEOUT,
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Default)]
+struct ShutdownReport {
+    scheduler_timed_out: bool,
+    webhook_timed_out: bool,
+    coord_drained: bool,
+    wal_checkpoint: Option<(i64, i64, i64)>,
+}
 
 fn build_healthcheck_url(listen: &str) -> Result<String> {
     let addr: SocketAddr = listen.parse()?;
@@ -96,9 +124,13 @@ async fn run_healthcheck(listen: &str) -> Result<()> {
     }
 }
 
-async fn drain_join_set(tasks: &mut tokio::task::JoinSet<()>, timeout: Duration, label: &str) {
+async fn drain_join_set(
+    tasks: &mut tokio::task::JoinSet<()>,
+    timeout: Duration,
+    label: &str,
+) -> bool {
     if tasks.is_empty() {
-        return;
+        return true;
     }
     let drained = tokio::time::timeout(timeout, async {
         while tasks.join_next().await.is_some() {}
@@ -115,6 +147,95 @@ async fn drain_join_set(tasks: &mut tokio::task::JoinSet<()>, timeout: Duration,
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
+    drained
+}
+
+async fn run_shutdown_sequence(
+    shutdown_tx: &tokio::sync::watch::Sender<bool>,
+    shutdown_started_at: Option<Instant>,
+    mut scheduler_handle: tokio::task::JoinHandle<()>,
+    webhook_tasks: &Arc<Mutex<tokio::task::JoinSet<()>>>,
+    coord: &SyncCoordinator,
+    db: &Database,
+    budgets: ShutdownBudgets,
+) -> ShutdownReport {
+    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
+    let _ = shutdown_tx.send(true);
+    let drain_deadline = shutdown_started_at.unwrap_or_else(Instant::now) + budgets.total;
+
+    let remaining = || drain_deadline.saturating_duration_since(Instant::now());
+
+    // Bound scheduler drain so a stalled scheduler task cannot starve webhook or coordinator drains.
+    let scheduler_budget = remaining().min(budgets.scheduler_max);
+    let scheduler_timed_out = tokio::time::timeout(scheduler_budget, &mut scheduler_handle)
+        .await
+        .is_err();
+    if scheduler_timed_out {
+        tracing::warn!("Timed out waiting for background scheduler task; aborting");
+        scheduler_handle.abort();
+        let _ = scheduler_handle.await;
+    }
+
+    // Drain active Google Drive webhook debouncer tasks within their own bounded budget.
+    let mut pending_webhook_tasks = std::mem::take(&mut *webhook_tasks.lock());
+    let webhook_budget = remaining().min(budgets.webhook_max);
+    let webhook_timed_out = !drain_join_set(
+        &mut pending_webhook_tasks,
+        webhook_budget,
+        "webhook debouncer",
+    )
+    .await;
+
+    // Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
+    let coord_drained = coord.shutdown_drain(remaining()).await;
+    if !coord_drained {
+        tracing::warn!(
+            "Shutdown drain timeout reached while some jobs/workflows were still active"
+        );
+    }
+
+    // Flush and close buffered log writer before checkpointing SQLite.
+    coord.shutdown_log_writer().await;
+
+    // Checkpoint SQLite WAL so restarted containers see a clean, truncated WAL.
+    let wal_checkpoint = match db.checkpoint_wal().await {
+        Ok((busy, log_frames, checkpointed_frames)) => {
+            tracing::info!(
+                "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
+                busy,
+                log_frames,
+                checkpointed_frames
+            );
+            Some((busy, log_frames, checkpointed_frames))
+        }
+        Err(err) => {
+            tracing::warn!("SQLite WAL checkpoint failed during shutdown: {}", err);
+            None
+        }
+    };
+
+    ShutdownReport {
+        scheduler_timed_out,
+        webhook_timed_out,
+        coord_drained,
+        wal_checkpoint,
+    }
+}
+
+fn resolve_startup_log_level_override(
+    rust_log: Option<&str>,
+    cli_log_level: Option<&str>,
+) -> (Option<String>, EnvFilter) {
+    if let Some(raw) = rust_log.map(str::trim).filter(|v| !v.is_empty()) {
+        if let Ok(filter) = EnvFilter::try_new(raw) {
+            return (Some(raw.to_string()), filter);
+        }
+    }
+    if let Some(level) = cli_log_level.map(str::trim).filter(|v| !v.is_empty()) {
+        let filter = strmflow::logging::env_filter_from_log_level(level);
+        return (Some(level.to_string()), filter);
+    }
+    (None, EnvFilter::new("info"))
 }
 
 #[tokio::main]
@@ -129,14 +250,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let rust_log_env = EnvFilter::try_from_default_env().ok();
-    let has_explicit_log_level = rust_log_env.is_some() || args.log_level.is_some();
-    let initial_filter = rust_log_env.unwrap_or_else(|| {
-        args.log_level
-            .as_deref()
-            .map(strmflow::logging::env_filter_from_log_level)
-            .unwrap_or_else(|| EnvFilter::new("info"))
-    });
+    let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+    let (startup_log_level_override, initial_filter) =
+        resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
     let log_filter_reloader = strmflow::logging::init_tracing(args.log_format, initial_filter);
 
     let metrics_handle = strmflow::metrics::install_prometheus_recorder()?;
@@ -147,7 +263,7 @@ async fn main() -> Result<()> {
     let db = Database::open(&db_path)?;
     let cfg = db.load_config()?;
 
-    if !has_explicit_log_level {
+    if startup_log_level_override.is_none() {
         let _ = log_filter_reloader(strmflow::logging::env_filter_from_log_level(
             &cfg.logging.log_level,
         ));
@@ -163,10 +279,14 @@ async fn main() -> Result<()> {
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+    let mut coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
         .with_allowed_local_roots(args.allowed_local_roots.clone())
-        .with_log_filter_reloader(log_filter_reloader)
         .with_internal_event_sink(strmflow::workflow_internal_event_sink());
+    if let Some(level_override) = startup_log_level_override {
+        coord = coord.with_log_level_override(level_override);
+    } else {
+        coord = coord.with_log_filter_reloader(log_filter_reloader);
+    }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -238,51 +358,17 @@ async fn main() -> Result<()> {
     })
     .await?;
 
-    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
-    let _ = shutdown_tx.send(true);
-    let drain_deadline =
-        shutdown_started_at.lock().unwrap_or_else(Instant::now) + SHUTDOWN_DRAIN_TIMEOUT;
-
-    let remaining = || drain_deadline.saturating_duration_since(Instant::now());
-
-    // 1. Await background scheduler loop and its spawned jobs/cron workflows.
-    let mut scheduler_handle = scheduler_handle;
-    if tokio::time::timeout(remaining(), &mut scheduler_handle)
-        .await
-        .is_err()
-    {
-        tracing::warn!("Timed out waiting for background scheduler task; aborting");
-        scheduler_handle.abort();
-    }
-
-    // 2. Drain any active Google Drive webhook debouncer tasks.
-    let mut pending_webhook_tasks = std::mem::take(&mut *webhook_tasks.lock());
-    drain_join_set(&mut pending_webhook_tasks, remaining(), "webhook debouncer").await;
-
-    // 3. Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
-    if !coord.shutdown_drain(remaining()).await {
-        tracing::warn!(
-            "Shutdown drain timeout reached while some jobs/workflows were still active"
-        );
-    }
-
-    // 4. Flush and close buffered log writer before checkpointing SQLite.
-    coord.shutdown_log_writer().await;
-
-    // 5. Checkpoint SQLite WAL so restarted containers see a clean, truncated WAL.
-    match db.checkpoint_wal().await {
-        Ok((busy, log_frames, checkpointed_frames)) => {
-            tracing::info!(
-                "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
-                busy,
-                log_frames,
-                checkpointed_frames
-            );
-        }
-        Err(err) => {
-            tracing::warn!("SQLite WAL checkpoint failed during shutdown: {}", err);
-        }
-    }
+    let started_at = *shutdown_started_at.lock();
+    let _ = run_shutdown_sequence(
+        &shutdown_tx,
+        started_at,
+        scheduler_handle,
+        &webhook_tasks,
+        &coord,
+        &db,
+        ShutdownBudgets::default(),
+    )
+    .await;
 
     Ok(())
 }
@@ -549,7 +635,7 @@ fn spawn_background_schedulers(
             }
         }
 
-        drain_join_set(&mut scheduled_tasks, SHUTDOWN_DRAIN_TIMEOUT, "scheduled").await;
+        let _ = drain_join_set(&mut scheduled_tasks, SCHEDULER_DRAIN_TIMEOUT, "scheduled").await;
     })
 }
 
@@ -585,3 +671,33 @@ async fn shutdown_signal() {
 #[cfg(test)]
 #[path = "unit_tests/main.rs"]
 mod tests;
+
+#[cfg(test)]
+mod startup_log_level_tests {
+    use super::resolve_startup_log_level_override;
+
+    #[test]
+    fn test_resolve_startup_log_level_override_precedence_and_trimming() {
+        // RUST_LOG takes precedence over STRMFLOW_LOG_LEVEL=quiet
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some(" info "), Some("quiet"));
+        assert_eq!(override_lvl.as_deref(), Some("info"));
+        assert_eq!(filter.to_string(), "info");
+
+        // STRMFLOW_LOG_LEVEL / --log-level applies when RUST_LOG is unset or blank
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("   "), Some(" quiet "));
+        assert_eq!(override_lvl.as_deref(), Some("quiet"));
+        assert_eq!(filter.to_string(), "warn");
+
+        // Blank --log-level is treated as unset so SQLite config takes effect
+        let (override_lvl, filter) = resolve_startup_log_level_override(None, Some("  \t "));
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+
+        // Unset env and CLI yields no override
+        let (override_lvl, filter) = resolve_startup_log_level_override(None, None);
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+    }
+}

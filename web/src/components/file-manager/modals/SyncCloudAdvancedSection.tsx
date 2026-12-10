@@ -133,6 +133,8 @@ export function SyncCloudAdvancedSection({
       {state.result && (
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
           <div
+            role="status"
+            aria-live="polite"
             className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-slate-200 dark:border-zinc-800 ${
               state.result.dry_run
                 ? 'bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
@@ -167,6 +169,7 @@ export function SyncCloudAdvancedSection({
               {state.result.errors.map((err, i) => (
                 <div
                   key={`e-${i}`}
+                  role="alert"
                   className="px-3.5 py-1.5 text-red-600 dark:text-red-400 bg-red-50/40 dark:bg-red-950/20"
                 >
                   [失败] {err}

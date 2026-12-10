@@ -260,7 +260,7 @@ describe('StreamPolicyField', () => {
 
       expect(screen.getByTestId('custom-pool-selector')).toBeInTheDocument();
       expect(screen.getByText(/超过当前上限 6 流/)).toBeInTheDocument();
-      expect(screen.getByText(/写池：主号池（2 可写）/)).toHaveClass('text-amber-600');
+      expect(screen.getByText(/写池：主号池（2 可写）/)).toHaveClass('text-ink-warning');
 
       await user.click(screen.getByRole('button', { name: /高级上限/ }));
       const allowCheckbox = screen.getByRole('checkbox', {

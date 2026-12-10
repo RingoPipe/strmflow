@@ -2,27 +2,29 @@
 # Zero-dependency POSIX shell validator for Conventional Commits 1.0.0 headers.
 #
 # Usage:
-#   scripts/check-conventional-commit.sh --file <commit-msg-file>
-#   scripts/check-conventional-commit.sh --message <header-string>
-#   scripts/check-conventional-commit.sh --range <base..head>
+#   scripts/check-conventional-commit.sh [--strict] --file <commit-msg-file>
+#   scripts/check-conventional-commit.sh [--strict] --message <header-string>
+#   scripts/check-conventional-commit.sh [--strict] --range <base..head>
 #   scripts/check-conventional-commit.sh --self-test
-#   scripts/check-conventional-commit.sh <file-or-header-string>
-#   printf '%s\n' "feat(sync): example" | scripts/check-conventional-commit.sh
+#   scripts/check-conventional-commit.sh [--strict] <file-or-header-string>
+#   printf '%s\n' "feat(sync): example" | scripts/check-conventional-commit.sh [--strict]
 
 set -eu
 
 ALLOWED_TYPES='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
 SCOPE_SEGMENT='[A-Za-z0-9][A-Za-z0-9._/-]*'
 HEADER_REGEX="^(${ALLOWED_TYPES})(\(${SCOPE_SEGMENT}(,${SCOPE_SEGMENT})*\))?!?: [^[:space:]].*$"
+EXEMPT_REGEX="^(Merge branch '[^']+'( .+)?|Merge remote-tracking branch '[^']+'( .+)?|Merge pull request #[0-9]+( .+)?|Revert \".+\")$"
+STRICT_MODE=0
 
 print_usage() {
   cat >&2 <<'EOF'
 Usage:
-  check-conventional-commit.sh --file <path>
-  check-conventional-commit.sh --message <header>
-  check-conventional-commit.sh --range <base..head>
+  check-conventional-commit.sh [--strict] --file <path>
+  check-conventional-commit.sh [--strict] --message <header>
+  check-conventional-commit.sh [--strict] --range <base..head>
   check-conventional-commit.sh --self-test
-  check-conventional-commit.sh <file-or-header>
+  check-conventional-commit.sh [--strict] <file-or-header>
 EOF
 }
 
@@ -55,12 +57,12 @@ validate_header() {
     return 1
   fi
 
-  # Exempt automatic Git merge and revert headers.
-  case "$header" in
-    'Merge '*|'Revert '*)
+  # Exempt standard automatic Git merge and revert headers unless --strict is enabled.
+  if [ "$STRICT_MODE" -eq 0 ]; then
+    if printf '%s\n' "$header" | grep -Eq -- "$EXEMPT_REGEX"; then
       return 0
-      ;;
-  esac
+    fi
+  fi
 
   if printf '%s\n' "$header" | grep -Eq -- "$HEADER_REGEX"; then
     return 0
@@ -123,7 +125,7 @@ validate_range() {
 assert_valid() {
   header="$1"
   if ! validate_header "$header" "Self-test" >/dev/null 2>&1; then
-    printf '[FAIL] Self-test expected valid header to pass: %s\n' "$header" >&2
+    printf '[FAIL] Self-test expected valid header to pass (strict=%d): %s\n' "$STRICT_MODE" "$header" >&2
     return 1
   fi
 }
@@ -131,14 +133,17 @@ assert_valid() {
 assert_invalid() {
   header="$1"
   if validate_header "$header" "Self-test" >/dev/null 2>&1; then
-    printf '[FAIL] Self-test expected invalid header to fail: %s\n' "$header" >&2
+    printf '[FAIL] Self-test expected invalid header to fail (strict=%d): %s\n' "$STRICT_MODE" "$header" >&2
     return 1
   fi
 }
 
 run_self_test() {
+  saved_strict="$STRICT_MODE"
   failures=0
 
+  # Default mode: standard Conventional Commits and narrow automatic Git headers pass.
+  STRICT_MODE=0
   for header in \
     'feat(sync): handle incremental overflow' \
     'fix(db,engine): coordinate transactional updates' \
@@ -146,7 +151,11 @@ run_self_test() {
     'fix(db,engine)!: breaking multi-scope change' \
     'fix!: drop legacy config' \
     'ci: add conventional commits workflow' \
+    'revert: undo previous change' \
     "Merge branch 'main'" \
+    "Merge branch 'feat/ci' into main" \
+    "Merge remote-tracking branch 'origin/main'" \
+    'Merge pull request #42 from RingoPipe/ci-hardening' \
     'Revert "feat: old behavior"'
   do
     assert_valid "$header" || failures=$((failures + 1))
@@ -164,10 +173,38 @@ run_self_test() {
     'fix(,): only comma in scope' \
     'update readme' \
     'feat:   ' \
+    'Merge anything' \
+    'Revert anything' \
+    'Merge pull request #abc' \
+    'Revert ""' \
     ''
   do
     assert_invalid "$header" || failures=$((failures + 1))
   done
+
+  # Strict mode: Conventional Commits pass, all Merge/Revert exemptions are rejected.
+  STRICT_MODE=1
+  for header in \
+    'feat(sync): handle incremental overflow' \
+    'fix(db,engine): coordinate transactional updates' \
+    'revert: undo previous change'
+  do
+    assert_valid "$header" || failures=$((failures + 1))
+  done
+
+  for header in \
+    "Merge branch 'main'" \
+    "Merge branch 'feat/ci' into main" \
+    "Merge remote-tracking branch 'origin/main'" \
+    'Merge pull request #42 from RingoPipe/ci-hardening' \
+    'Revert "feat: old behavior"' \
+    'Merge anything' \
+    'Revert anything'
+  do
+    assert_invalid "$header" || failures=$((failures + 1))
+  done
+
+  STRICT_MODE="$saved_strict"
 
   if [ "$failures" -gt 0 ]; then
     printf '[FAIL] %d self-test case(s) failed.\n' "$failures" >&2
@@ -177,6 +214,18 @@ run_self_test() {
   printf '[OK] All Conventional Commits self-test cases passed.\n'
   return 0
 }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --strict)
+      STRICT_MODE=1
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 if [ $# -eq 0 ]; then
   if [ -t 0 ]; then

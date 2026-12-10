@@ -5,13 +5,20 @@ on:
     paths:
       - Dockerfile
       - docker-entrypoint.sh
+      - docker-compose.yml
       - .dockerignore
+      - build.rs
       - Cargo.toml
       - Cargo.lock
       - vendor/**
       - web/package.json
       - web/pnpm-lock.yaml
       - web/pnpm-workspace.yaml
+      - web/index.html
+      - web/vite.config.ts
+      - web/tsconfig.json
+      - web/tailwind.config.js
+      - web/postcss.config.js
       - src/**
       - web/src/**
       - .github/workflows/docker.yml
@@ -30,12 +37,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ci-checks:
+    name: CI Checks
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci-checks.yml
+    with:
+      run_windows: false
+      upload_web_dist: false
+
   docker-smoke-test:
     name: Docker Build & Smoke Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -48,8 +67,8 @@ jobs:
           load: true
           push: false
           tags: strmflow:ci-test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-amd64
+          cache-to: type=gha,mode=max,scope=docker-amd64
 
       - name: Smoke test container
         shell: bash
@@ -108,15 +127,32 @@ jobs:
             exit 1
           fi
 
-          # Verify graceful shutdown
+          # Verify graceful shutdown exits cleanly with code 0
           docker stop --time 15 "$CONTAINER_NAME" >/dev/null
+          EXIT_CODE="$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME")"
+          echo "Container exit code => ${EXIT_CODE}"
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "Expected graceful shutdown exit code 0, got ${EXIT_CODE}." >&2
+            exit 1
+          fi
           FAILED=0
 
   publish:
-    name: Publish Image to GHCR
-    needs: docker-smoke-test
+    name: Build, Smoke Test & Push (${{ matrix.arch }})
+    needs: [ci-checks, docker-smoke-test]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -134,22 +170,206 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Normalize image name
+        id: image
+        shell: bash
+        run: |
+          echo "name=$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=auto
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
-      - name: Build and push Docker image
+      - name: Build Docker image for smoke test
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+
+      - name: Smoke test native container (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CONTAINER_NAME="strmflow-release-smoke-${{ matrix.arch }}"
+          FAILED=1
+
+          cleanup() {
+            if [ "$FAILED" -ne 0 ]; then
+              echo "=== Container state ==="
+              docker inspect --format '{{json .State}}' "$CONTAINER_NAME" 2>/dev/null || true
+              echo "=== Container logs ==="
+              docker logs "$CONTAINER_NAME" 2>&1 || true
+            fi
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p 127.0.0.1:8686:8686 \
+            -e TZ=UTC \
+            "strmflow:release-test-${{ matrix.arch }}"
+
+          READY=0
+          for attempt in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME")" != "true" ]; then
+              echo "Container exited unexpectedly before becoming healthy." >&2
+              exit 1
+            fi
+
+            if docker exec "$CONTAINER_NAME" /usr/local/bin/strmflow --healthcheck; then
+              READY=1
+              echo "Healthcheck passed on attempt ${attempt}."
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "Timed out waiting for /usr/local/bin/strmflow --healthcheck to succeed." >&2
+            exit 1
+          fi
+
+          # Verify HTTP API responds cleanly on port 8686
+          AUTH_STATUS_BODY="$(curl -fsS http://127.0.0.1:8686/api/auth/status)"
+          echo "GET /api/auth/status => ${AUTH_STATUS_BODY}"
+
+          # Verify docker-entrypoint.sh dropped privileges to the default non-root user (UID 1000)
+          PROC_UID="$(docker exec "$CONTAINER_NAME" awk '/^Uid:/ { print $2 }' /proc/1/status)"
+          echo "Container PID 1 UID => ${PROC_UID}"
+          if [ "$PROC_UID" != "1000" ]; then
+            echo "Expected docker-entrypoint.sh to run strmflow as UID 1000, got UID ${PROC_UID}." >&2
+            exit 1
+          fi
+
+          # Verify graceful shutdown exits cleanly with code 0
+          docker stop --time 15 "$CONTAINER_NAME" >/dev/null
+          EXIT_CODE="$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME")"
+          echo "Container exit code => ${EXIT_CODE}"
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "Expected graceful shutdown exit code 0, got ${EXIT_CODE}." >&2
+            exit 1
+          fi
+          FAILED=0
+
+      - name: Push platform image by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+
+      - name: Export image digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="${{ steps.build.outputs.digest }}"
+          if [ -z "$digest" ]; then
+            echo "Missing pushed image digest." >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-manifest:
+    name: Merge Multi-Arch Manifest
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Create and push multi-arch manifest
+        shell: bash
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
+          TAG_ARGS=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              TAG_ARGS+=(-t "$tag")
+            fi
+          done <<< "$TAGS"
+
+          DIGEST_ARGS=()
+          for digest_file in /tmp/digests/*; do
+            if [ -f "$digest_file" ]; then
+              DIGEST_ARGS+=("${IMAGE_NAME}@sha256:$(basename "$digest_file")")
+            fi
+          done
+
+          if [ "${#TAG_ARGS[@]}" -eq 0 ] || [ "${#DIGEST_ARGS[@]}" -lt 2 ]; then
+            echo "Expected tags and at least 2 platform digests, got ${#TAG_ARGS[@]} tag args and ${#DIGEST_ARGS[@]} digests." >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${DIGEST_ARGS[@]}"
+
+      - name: Inspect published manifest
+        shell: bash
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
+          docker buildx imagetools inspect "$FIRST_TAG"

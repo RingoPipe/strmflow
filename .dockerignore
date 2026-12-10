@@ -13,3 +13,12 @@ data
 build.sh
 build.ps1
 docker-compose.yml
+tests/
+web/src/**/*.test.*
+web/src/test
+web/vitest.config.ts
+web/tsconfig.test.json
+web/eslint.config.js
+web/.prettierrc
+web/.prettierignore
+web/scripts
