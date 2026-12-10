@@ -1,10 +1,10 @@
-use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::models::{DriveRecord, GcpProjectBrief, GoogleAccount, OrgGroupBrief};
+use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, HashSet};
 
-impl SyncCoordinator {
+impl SaProvisionService {
     /// Lists active GCP projects for `gcp_account_id`. If `inspect_project_id` is given (or if there is <= 3 projects),
     /// enriches with `existing_sa_count` and `drive_api_enabled` so the UI can render anti-abuse warnings upfront.
     pub async fn list_gcp_projects_with_stats(

@@ -121,6 +121,15 @@ fn test_render_oauth_success_html_escapes_fields_and_uses_meta_refresh() {
     assert!(html.contains("Alice &lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
     assert!(html.contains("alice&amp;bob@example.com&#x27;&lt;&gt;"));
     assert!(!html.contains(r#"<img src=x onerror="alert(1)">"#));
+    assert!(html.contains(">Google 在线授权成功</h2>"));
+    assert!(!html.contains("🎉"));
+    assert!(!html.contains('！'));
+
+    let reauth_html = render_oauth_success_html(true, "Alice", "alice@example.com");
+    assert!(reauth_html.contains(r#"<meta http-equiv="refresh" content="2;url=/">"#));
+    assert!(reauth_html.contains(">Google 重新授权成功</h2>"));
+    assert!(!reauth_html.contains("🎉"));
+    assert!(!reauth_html.contains('！'));
 }
 
 #[test]
@@ -192,6 +201,8 @@ async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
         !body.contains(r#"<b data-marker="inert">probe</b>"#),
         "raw HTML markup must not appear in response body"
     );
+    assert!(body.contains("<h2>Google 授权被拒绝: "));
+    assert!(!body.contains('❌'));
 
     // 2. Missing code branch must return 400 BAD_REQUEST with CSP and nosniff headers
     let missing_code_resp = app
@@ -219,6 +230,15 @@ async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("nosniff")
     );
+    let missing_code_body = String::from_utf8(
+        axum::body::to_bytes(missing_code_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(missing_code_body.contains("<h2>缺少授权码 code 参数</h2>"));
+    assert!(!missing_code_body.contains('❌'));
 
     // 3. Missing state branch must return 400 BAD_REQUEST with CSP and nosniff headers
     let missing_state_resp = app
@@ -246,6 +266,15 @@ async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("nosniff")
     );
+    let missing_state_body = String::from_utf8(
+        axum::body::to_bytes(missing_state_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(missing_state_body.contains("<h2>无效或缺少 OAuth state 参数</h2>"));
+    assert!(!missing_state_body.contains('❌'));
 
     // 4. Unknown/invalid state branch must return 400 BAD_REQUEST with CSP and nosniff headers
     let invalid_state_resp = app
@@ -273,6 +302,15 @@ async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("nosniff")
     );
+    let invalid_state_body = String::from_utf8(
+        axum::body::to_bytes(invalid_state_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(invalid_state_body.contains("<h2>OAuth 授权状态无效、已过期或已被使用</h2>"));
+    assert!(!invalid_state_body.contains('❌'));
 
     // 5. Token exchange error branch (valid state with missing OAuth draft credentials) must carry security headers
     state.oauth_states.lock().insert(
@@ -306,6 +344,15 @@ async fn test_oauth_callback_escapes_error_and_sets_security_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("nosniff")
     );
+    let exchange_err_body = String::from_utf8(
+        axum::body::to_bytes(exchange_err_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(exchange_err_body.contains("<h2>OAuth 令牌交换失败</h2>"));
+    assert!(!exchange_err_body.contains('❌'));
 }
 
 async fn send_oauth_callback_request(state: ApiState, uri: &str) -> StatusCode {

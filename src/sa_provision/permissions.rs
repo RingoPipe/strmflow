@@ -1,16 +1,16 @@
-use crate::engine::SyncCoordinator;
 use crate::gdrive::GoogleDriveHub;
 use crate::models::{
     DriveAdminCheckItem, DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRevokeReport,
     SaProvisionRevokeReq, SaProvisionRunReport, SaProvisionStepLog, SaRevokeItem,
 };
 use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-impl SyncCoordinator {
+impl SaProvisionService {
     /// Pre-checks Shared Drives with `admin_account_id`: verifies `canManageMembers`, `domainUsersOnly`,
     /// current member count (vs Google 600 cap), group count, direct SA count, and overlap with `candidate_emails`.
     pub async fn check_drives_for_sa_provision(
