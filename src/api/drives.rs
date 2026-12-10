@@ -653,8 +653,9 @@ async fn import_existing_sqlite_tree(
     .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
 
     let account_id = req.account_id.clone();
+    type ImportedDriveBatch = (Vec<(DriveRecord, Vec<CloudNode>)>, usize);
     let (prepared, total_imported) = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(Vec<(DriveRecord, Vec<CloudNode>)>, usize)> {
+        move || -> anyhow::Result<ImportedDriveBatch> {
             // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
             // Imported snapshots should be closed or in rollback journal mode so SQLite
             // does not need to create WAL/SHM sidecar files.

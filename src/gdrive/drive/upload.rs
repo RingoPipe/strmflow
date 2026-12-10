@@ -161,7 +161,9 @@ impl GoogleDriveHub {
 
         let mut file = tokio::fs::File::open(req.source_path)
             .await
-            .with_context(|| format!("Failed to open local file '{}'", req.source_path.display()))?;
+            .with_context(|| {
+                format!("Failed to open local file '{}'", req.source_path.display())
+            })?;
         let total_size = file.metadata().await?.len();
         let mime = mime_guess::from_path(req.file_name)
             .first_or_octet_stream()
@@ -305,8 +307,9 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(anyhow::Error::new(e)
-                        .context("Resumable upload initiation network error"));
+                    return Err(
+                        anyhow::Error::new(e).context("Resumable upload initiation network error")
+                    );
                 }
             }
         }
@@ -375,8 +378,9 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(anyhow::Error::new(e)
-                        .context("Resumable empty file upload network error"));
+                    return Err(
+                        anyhow::Error::new(e).context("Resumable empty file upload network error")
+                    );
                 }
             }
         }

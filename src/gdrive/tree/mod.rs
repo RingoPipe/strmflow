@@ -2,9 +2,9 @@ mod runtime;
 mod shard;
 
 pub(in crate::gdrive) use runtime::ShardedPullRuntime;
-pub use shard::{PooledPullPlan, PooledPullResult, TimeShard};
 #[cfg(test)]
 pub(in crate::gdrive) use shard::ShardPullOutcome;
+pub use shard::{PooledPullPlan, PooledPullResult, TimeShard};
 
 use super::{
     count_distinct_projects, hard_tree_stream_cap, recommended_tree_stream_cap,

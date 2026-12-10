@@ -5,11 +5,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use strmflow::filemanager::{
-    delete_items, list_directory, open_raw_stream, preview_file, save_file_content,
-    transfer_items, FmDeleteReq, FmListQuery, FmPreviewQuery, FmSaveContentReq, FmTransferReq,
-    ACCESS_DENIED_PREFIX,
-};
+use strmflow::filemanager::{delete_items, list_directory, FmDeleteReq, FmListQuery};
 use strmflow::models::{CloudNode, FileManagerRoot};
 
 fn make_node(
@@ -159,7 +155,14 @@ async fn apply_changes_to_task_does_not_block_single_worker_timer() {
         &[
             make_node("f_shows", "drv_nb", "drv_nb", "Shows", true, 0),
             make_node("f_old", "drv_nb", "f_shows", "OldShow", true, 0),
-            make_node("v_old_1", "drv_nb", "f_old", "OldShow - S01E01.mkv", false, 1024),
+            make_node(
+                "v_old_1",
+                "drv_nb",
+                "f_old",
+                "OldShow - S01E01.mkv",
+                false,
+                1024,
+            ),
             make_node("f_keep", "drv_nb", "f_shows", "KeepShow", true, 0),
             make_node(
                 "v_del_single",
@@ -266,6 +269,10 @@ async fn apply_changes_to_task_does_not_block_single_worker_timer() {
 #[tokio::test]
 async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_escaping_symlinks() {
     use std::os::unix::fs::symlink;
+    use strmflow::filemanager::{
+        open_raw_stream, preview_file, save_file_content, transfer_items, FmPreviewQuery,
+        FmSaveContentReq, FmTransferReq, ACCESS_DENIED_PREFIX,
+    };
 
     let h = TestHarness::new().await;
     let media_tmp = tempfile::tempdir().unwrap();
@@ -323,12 +330,10 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         },
     )
     .await;
-    assert!(
-        list_outside
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
-    );
+    assert!(list_outside
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
 
     // 2. delete_items rejects escaping symlink & directory containing escaping symlink
     let del_link_err = delete_items(
@@ -340,12 +345,10 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         },
     )
     .await;
-    assert!(
-        del_link_err
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
-    );
+    assert!(del_link_err
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
     let del_tree_err = delete_items(
         &h.coord,
         &FmDeleteReq {
@@ -355,12 +358,10 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         },
     )
     .await;
-    assert!(
-        del_tree_err
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
-    );
+    assert!(del_tree_err
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
     assert!(outside_file.exists());
 
     // 3. transfer_items (copy & move) rejects directory containing escaping symlink
@@ -379,12 +380,10 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         false,
     )
     .await;
-    assert!(
-        copy_err
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
-    );
+    assert!(copy_err
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
 
     // 4. preview_file, save_file_content, and open_raw_stream reject escaping symlink & outside path
     let preview_err = preview_file(
@@ -396,12 +395,10 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         },
     )
     .await;
-    assert!(
-        preview_err
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
-    );
+    assert!(preview_err
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
 
     let save_err = save_file_content(
         &h.coord,
@@ -413,13 +410,14 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         },
     )
     .await;
-    assert!(
-        save_err
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
+    assert!(save_err
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
+    assert_eq!(
+        std::fs::read_to_string(&outside_file).unwrap(),
+        "TOP_SECRET"
     );
-    assert_eq!(std::fs::read_to_string(&outside_file).unwrap(), "TOP_SECRET");
 
     let raw_err = open_raw_stream(
         &h.coord,
@@ -430,10 +428,8 @@ async fn local_filemanager_endpoints_enforce_canonical_confinement_and_reject_es
         },
     )
     .await;
-    assert!(
-        raw_err
-            .unwrap_err()
-            .to_string()
-            .contains(ACCESS_DENIED_PREFIX)
-    );
+    assert!(raw_err
+        .unwrap_err()
+        .to_string()
+        .contains(ACCESS_DENIED_PREFIX));
 }

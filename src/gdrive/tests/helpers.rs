@@ -75,7 +75,11 @@ pub(super) async fn spawn_axum_mock_server(router: axum::Router) -> String {
     format!("http://{}", addr)
 }
 
-pub(super) fn make_sa_account_with_token_uri(id: &str, read_only: bool, token_uri: String) -> GoogleAccount {
+pub(super) fn make_sa_account_with_token_uri(
+    id: &str,
+    read_only: bool,
+    token_uri: String,
+) -> GoogleAccount {
     let mut rng = rand::thread_rng();
     let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
     let pem = pk
@@ -90,4 +94,3 @@ pub(super) fn make_sa_account_with_token_uri(id: &str, read_only: bool, token_ur
     acc.qps_limit = Some(100.0);
     acc
 }
-

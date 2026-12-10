@@ -27,7 +27,13 @@ impl GoogleDriveHub {
             s = s.replace("--", "-");
         }
         s = s.trim_matches('-').to_string();
-        if s.is_empty() || !s.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false) {
+        if s.is_empty()
+            || !s
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false)
+        {
             s = format!("sf-{}", s.trim_matches('-'));
             s = s.trim_matches('-').to_string();
         }

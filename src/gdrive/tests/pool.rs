@@ -15,31 +15,66 @@ fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
 
     // Failover always picks first healthy account
     let picked = hub
-        .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+        .select_from_pool(
+            "p1",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            false,
+        )
         .unwrap();
     assert_eq!(picked.id, "a1");
 
     // Require write skips read-only a1 & a2 and picks a3
     let w = hub
-        .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, true)
+        .select_from_pool(
+            "p1",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            true,
+        )
         .unwrap();
     assert_eq!(w.id, "a3");
 
     // Cooling down a1 shifts failover to a2
     hub.record_pool_error("a1", "d1", PoolErrorKind::RateLimited, 15, "HTTP 429");
     let picked2 = hub
-        .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+        .select_from_pool(
+            "p1",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            false,
+        )
         .unwrap();
     assert_eq!(picked2.id, "a2");
 
     // Drive denial isolates a2 only for drive d1 (still healthy for d2!)
     hub.record_pool_error("a2", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 404");
     let picked_d1 = hub
-        .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d1", &empty, false)
+        .select_from_pool(
+            "p1",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            false,
+        )
         .unwrap();
     assert_eq!(picked_d1.id, "a3");
     let picked_d2 = hub
-        .select_from_pool("p1", PoolScheduleStrategy::Failover, &accts, "d2", &empty, false)
+        .select_from_pool(
+            "p1",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d2",
+            &empty,
+            false,
+        )
         .unwrap();
     assert_eq!(picked_d2.id, "a2");
 
@@ -72,28 +107,55 @@ async fn test_pooled_wrappers_empty_pool_and_writable_guards() {
     assert!(dl_err.to_string().contains("号池内无可用账号"));
 
     let trash_err = hub
-        .trash_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1")
+        .trash_file_pooled(
+            std::slice::from_ref(&ro),
+            "p1",
+            PoolScheduleStrategy::RoundRobin,
+            60,
+            "d1",
+            "f1",
+        )
         .await
         .expect_err("read-only account must be skipped for trash_file_pooled");
     assert!(trash_err.to_string().contains("无可用可写账号执行回收操作"));
 
+    let ro_ctx = PoolCallCtx {
+        candidates: std::slice::from_ref(&ro),
+        pool_key: "p1",
+        strategy: PoolScheduleStrategy::RoundRobin,
+        cooldown_base_secs: 60,
+    };
     let rename_err = hub
-        .rename_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "n")
+        .rename_file_pooled(ro_ctx, "d1", "f1", "n")
         .await
         .expect_err("read-only account must be skipped for rename_file_pooled");
-    assert!(rename_err.to_string().contains("无可用可写账号执行改名操作"));
+    assert!(rename_err
+        .to_string()
+        .contains("无可用可写账号执行改名操作"));
 
     let move_err = hub
-        .move_file_parent_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "f1", "p0", "p1")
+        .move_file_parent_pooled(ro_ctx, "d1", "f1", "p0", "p1")
         .await
         .expect_err("read-only account must be skipped for move_file_parent_pooled");
     assert!(move_err.to_string().contains("无可用可写账号执行移动操作"));
 
     let upload_err = hub
-        .upload_metadata_file_pooled(std::slice::from_ref(&ro), "p1", PoolScheduleStrategy::RoundRobin, 60, "d1", "p0", None, "a.nfo", b"hi")
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&ro),
+            "p1",
+            PoolScheduleStrategy::RoundRobin,
+            60,
+            "d1",
+            "p0",
+            None,
+            "a.nfo",
+            b"hi",
+        )
         .await
         .expect_err("read-only account must be skipped for upload_metadata_file_pooled");
-    assert!(upload_err.to_string().contains("无可用可写账号执行元数据上传"));
+    assert!(upload_err
+        .to_string()
+        .contains("无可用可写账号执行元数据上传"));
 }
 
 #[tokio::test]
@@ -128,7 +190,9 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
                 async move {
                     tried.lock().push(acc.id.clone());
                     if acc.id == "p-a1" {
-                        Err(anyhow!("Google Drive API hard error HTTP 429: rateLimitExceeded"))
+                        Err(anyhow!(
+                            "Google Drive API hard error HTTP 429: rateLimitExceeded"
+                        ))
                     } else {
                         Ok(acc.id)
                     }
@@ -138,10 +202,16 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
         .await
         .unwrap();
     assert_eq!(res, "p-a2");
-    assert_eq!(*tried_ids.lock(), vec!["p-a1".to_string(), "p-a2".to_string()]);
+    assert_eq!(
+        *tried_ids.lock(),
+        vec!["p-a1".to_string(), "p-a2".to_string()]
+    );
     let snaps = hub.get_account_health_snapshots(&candidates);
     let snap_a1 = snaps.iter().find(|s| s.account_id == "p-a1").unwrap();
-    assert_eq!(snap_a1.status, "cooling", "a1 must be cooling down after RateLimited");
+    assert_eq!(
+        snap_a1.status, "cooling",
+        "a1 must be cooling down after RateLimited"
+    );
     assert!(snap_a1.cooldown_remaining_secs > 0);
 
     // 2. Fatal fast-fails on first account without trying second account
@@ -172,8 +242,14 @@ async fn test_execute_pooled_failover_cooldown_fatal_and_download_quota_confirma
         )
         .await
         .expect_err("Fatal error should fast-fail");
-    assert!(fatal_err.to_string().contains("unexpected fatal parse error"));
-    assert_eq!(fatal_tried.lock().len(), 1, "Fatal must not fail over to other accounts");
+    assert!(fatal_err
+        .to_string()
+        .contains("unexpected fatal parse error"));
+    assert_eq!(
+        fatal_tried.lock().len(),
+        1,
+        "Fatal must not fail over to other accounts"
+    );
 
     // 3. DownloadQuota stops after 2 accounts confirm (does NOT try 3rd account)
     hub.reset_accounts_health(&["p-a1".into(), "p-a2".into(), "p-a3".into()]);

@@ -44,32 +44,44 @@ fn test_build_time_shards_half_open_coverage() {
 
     // Strict upper-bound progress guard prevents infinite split when cursor didn't move below orig_end
     let tight = TimeShard::new(Some(1_700_000_000), Some(1_700_100_000), 0);
-    assert!(GoogleDriveHub::split_time_shard_remaining(
-        &tight,
-        1_700_000_000,
-        1_700_099_999,
-        2
-    )
-    .is_none());
+    assert!(
+        GoogleDriveHub::split_time_shard_remaining(&tight, 1_700_000_000, 1_700_099_999, 2)
+            .is_none()
+    );
 
     // Max depth guard stops splitting at depth 16
     let deep = TimeShard::new(Some(1_700_000_000), None, 16);
-    assert!(GoogleDriveHub::split_time_shard_remaining(
-        &deep,
-        1_700_000_000,
-        1_700_300_000,
-        2
-    )
-    .is_none());
+    assert!(
+        GoogleDriveHub::split_time_shard_remaining(&deep, 1_700_000_000, 1_700_300_000, 2)
+            .is_none()
+    );
 
     // Adaptive stream recommendations by drive scale (cold drives stay uncapped)
     assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(0), None);
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(15_800), Some(8));
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(58_149), Some(20));
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(200_000), Some(40));
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(418_210), Some(120));
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(800_000), Some(160));
-    assert_eq!(GoogleDriveHub::recommended_workers_for_nodes(1_500_000), Some(200));
+    assert_eq!(
+        GoogleDriveHub::recommended_workers_for_nodes(15_800),
+        Some(8)
+    );
+    assert_eq!(
+        GoogleDriveHub::recommended_workers_for_nodes(58_149),
+        Some(20)
+    );
+    assert_eq!(
+        GoogleDriveHub::recommended_workers_for_nodes(200_000),
+        Some(40)
+    );
+    assert_eq!(
+        GoogleDriveHub::recommended_workers_for_nodes(418_210),
+        Some(120)
+    );
+    assert_eq!(
+        GoogleDriveHub::recommended_workers_for_nodes(800_000),
+        Some(160)
+    );
+    assert_eq!(
+        GoogleDriveHub::recommended_workers_for_nodes(1_500_000),
+        Some(200)
+    );
 }
 
 #[test]
@@ -77,36 +89,72 @@ fn test_ramp_up_calibrator_scale_plateau_backoff_and_small_drive_fallback() {
     // 1. Scale-up with fast proportional ladder and 2-window plateau lock on a 20-stream cap
     let mut cal = RampUpCalibrator::new(20);
     assert_eq!(cal.current_workers, 2);
-    assert_eq!(cal.evaluate_window(2_000, 5, 4.0, 0), RampDecision::ScaleUp(4));
-    assert_eq!(cal.evaluate_window(3_900, 9, 4.0, 0), RampDecision::ScaleUp(8));
-    assert_eq!(cal.evaluate_window(7_200, 16, 4.0, 0), RampDecision::ScaleUp(12));
+    assert_eq!(
+        cal.evaluate_window(2_000, 5, 4.0, 0),
+        RampDecision::ScaleUp(4)
+    );
+    assert_eq!(
+        cal.evaluate_window(3_900, 9, 4.0, 0),
+        RampDecision::ScaleUp(8)
+    );
+    assert_eq!(
+        cal.evaluate_window(7_200, 16, 4.0, 0),
+        RampDecision::ScaleUp(12)
+    );
     // Flat window #1 holds to avoid noise false-lock
-    assert_eq!(cal.evaluate_window(7_300, 17, 4.0, 0), RampDecision::KeepMeasuring);
+    assert_eq!(
+        cal.evaluate_window(7_300, 17, 4.0, 0),
+        RampDecision::KeepMeasuring
+    );
     // Flat window #2 confirms plateau and locks back at best_workers = 8
-    assert_eq!(cal.evaluate_window(7_250, 17, 4.0, 0), RampDecision::PlateauLock(8));
+    assert_eq!(
+        cal.evaluate_window(7_250, 17, 4.0, 0),
+        RampDecision::PlateauLock(8)
+    );
     assert_eq!(cal.finalize_calibration(58_000, 22.0), (8, true));
 
     // 2. Meaningful rate-limit (>=3% or >=6 hits) immediately backs off one step and locks
     let mut cal_rl = RampUpCalibrator::new(20);
-    assert_eq!(cal_rl.evaluate_window(2_000, 5, 4.0, 0), RampDecision::ScaleUp(4));
-    assert_eq!(cal_rl.evaluate_window(4_000, 10, 4.0, 0), RampDecision::ScaleUp(8));
-    assert_eq!(cal_rl.evaluate_window(3_000, 8, 4.0, 1), RampDecision::BackoffAndLock(4));
+    assert_eq!(
+        cal_rl.evaluate_window(2_000, 5, 4.0, 0),
+        RampDecision::ScaleUp(4)
+    );
+    assert_eq!(
+        cal_rl.evaluate_window(4_000, 10, 4.0, 0),
+        RampDecision::ScaleUp(8)
+    );
+    assert_eq!(
+        cal_rl.evaluate_window(3_000, 8, 4.0, 1),
+        RampDecision::BackoffAndLock(4)
+    );
     assert_eq!(cal_rl.finalize_calibration(200_000, 14.0), (4, true));
 
     // 2b. Isolated <1% transient noise at high stream counts does NOT prematurely lock
     let mut cal_hi = RampUpCalibrator::new_with_start(16, 200);
-    assert_eq!(cal_hi.evaluate_window(50_000, 100, 4.0, 1), RampDecision::ScaleUp(32));
+    assert_eq!(
+        cal_hi.evaluate_window(50_000, 100, 4.0, 1),
+        RampDecision::ScaleUp(32)
+    );
 
     // 3. Fast/short drive finishing within <= 8.5s locks cleanly without chasing diminishing returns
     let mut cal_small = RampUpCalibrator::new_with_start(16, 200);
-    assert_eq!(cal_small.evaluate_window(12_000, 24, 4.0, 0), RampDecision::ScaleUp(32));
+    assert_eq!(
+        cal_small.evaluate_window(12_000, 24, 4.0, 0),
+        RampDecision::ScaleUp(32)
+    );
     assert_eq!(cal_small.finalize_calibration(16_000, 5.2), (32, true));
 
     // 3b. Medium/large drive (>8.5s) finishing mid-ramp before plateau/RL/cap returns finalized=false
     //     so baseline is saved and user can optionally trigger Round 2 from reached streams
     let mut cal_mid = RampUpCalibrator::new_with_start(16, 200);
-    assert_eq!(cal_mid.evaluate_window(20_000, 40, 4.0, 0), RampDecision::ScaleUp(32));
-    assert_eq!(cal_mid.evaluate_window(38_000, 76, 4.0, 0), RampDecision::ScaleUp(64));
+    assert_eq!(
+        cal_mid.evaluate_window(20_000, 40, 4.0, 0),
+        RampDecision::ScaleUp(32)
+    );
+    assert_eq!(
+        cal_mid.evaluate_window(38_000, 76, 4.0, 0),
+        RampDecision::ScaleUp(64)
+    );
     assert_eq!(cal_mid.finalize_calibration(250_000, 14.5), (64, false));
 
     // 4. Fast proportional ladder covers 16 -> 200 in 5 steps
@@ -240,15 +288,14 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     // Verify pull_full_drive_tree_pooled finalizer logic preserves Err(first_err)
     assert!(!cancelled_flag.load(Ordering::Relaxed));
     assert!(!ctrl.is_cancelled());
-    let final_res: Result<Option<()>> = if cancelled_flag.load(Ordering::Relaxed)
-        || ctrl.is_cancelled()
-    {
-        Ok(None)
-    } else if let Some(err) = first_err.lock().take() {
-        Err(err)
-    } else {
-        Ok(Some(()))
-    };
+    let final_res: Result<Option<()>> =
+        if cancelled_flag.load(Ordering::Relaxed) || ctrl.is_cancelled() {
+            Ok(None)
+        } else if let Some(err) = first_err.lock().take() {
+            Err(err)
+        } else {
+            Ok(Some(()))
+        };
     let err = final_res.expect_err("first_err must not be masked as Ok(None)");
     assert!(err.to_string().contains("sibling shard fatal error"));
 

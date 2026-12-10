@@ -47,7 +47,6 @@ pub(in crate::gdrive) struct ShardSplitCtx {
     pub(super) lo_hint: i64,
 }
 
-
 #[derive(Debug, Clone)]
 pub struct PooledPullPlan {
     /// Target stream count when `calibrate == false`, or starting stream count when `calibrate == true`.
@@ -133,7 +132,11 @@ impl GoogleDriveHub {
         }
         let next_depth = shard.depth.saturating_add(1);
         let mut sub_shards = Vec::with_capacity(boundaries.len() + 1);
-        sub_shards.push(TimeShard::new(shard.start_ts, Some(boundaries[0]), next_depth));
+        sub_shards.push(TimeShard::new(
+            shard.start_ts,
+            Some(boundaries[0]),
+            next_depth,
+        ));
         for w in boundaries.windows(2) {
             sub_shards.push(TimeShard::new(Some(w[0]), Some(w[1]), next_depth));
         }
@@ -368,7 +371,11 @@ impl GoogleDriveHub {
                 return Ok(ShardPullOutcome::PeerAborted);
             }
             let q = Self::build_shard_page_query(
-                &q_expr, drive_id, is_team_drive, use_order_by_desc, &page_token,
+                &q_expr,
+                drive_id,
+                is_team_drive,
+                use_order_by_desc,
+                &page_token,
             );
             let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
             let files_url = self.drive_v3_url("/files");
@@ -387,7 +394,12 @@ impl GoogleDriveHub {
             pages_in_shard += 1;
             Self::check_incomplete_search(&val, "分片全量拉树", pages_in_shard)?;
             let added = Self::collect_shard_page_nodes(
-                &val, drive_id, &mut out, &mut is_monotonic_desc, &mut prev_mtime, &mut min_seen_ts,
+                &val,
+                drive_id,
+                &mut out,
+                &mut is_monotonic_desc,
+                &mut prev_mtime,
+                &mut min_seen_ts,
             );
             let p_now = pages_counter.fetch_add(1, Ordering::Relaxed) + 1;
             let n_now = nodes_counter.fetch_add(added, Ordering::Relaxed) + added;

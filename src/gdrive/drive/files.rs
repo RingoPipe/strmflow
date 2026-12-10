@@ -82,7 +82,9 @@ impl GoogleDriveHub {
                 "Google Drive metadata upload returned non-success status"
             );
             match Self::extract_google_api_error_summary(&txt) {
-                Some(summary) => bail!("上传元数据文件失败 (HTTP {})：{}", status.as_u16(), summary),
+                Some(summary) => {
+                    bail!("上传元数据文件失败 (HTTP {})：{}", status.as_u16(), summary)
+                }
                 None => bail!("上传元数据文件失败 (HTTP {})", status.as_u16()),
             }
         }
@@ -108,7 +110,8 @@ impl GoogleDriveHub {
             q.push(("removeParents", old_parent_id.to_string()));
         }
         let url = self.api_url(&format!("/drive/v3/files/{}", file_id));
-        self.patch_json_with_retry(acc, &url, &q, &json!({})).await?;
+        self.patch_json_with_retry(acc, &url, &q, &json!({}))
+            .await?;
         Ok(())
     }
 
@@ -140,7 +143,6 @@ impl GoogleDriveHub {
             .await?;
         Ok(())
     }
-
 
     /// Live cloud folder listing: fetches all non-trashed direct children of `folder_id`.
     pub async fn list_live_folder_children(
@@ -306,7 +308,10 @@ impl GoogleDriveHub {
         Ok(has)
     }
 
-    pub(in crate::gdrive) fn parse_file_json(f: &serde_json::Value, drive_id: &str) -> Option<CloudNode> {
+    pub(in crate::gdrive) fn parse_file_json(
+        f: &serde_json::Value,
+        drive_id: &str,
+    ) -> Option<CloudNode> {
         let id = f.get("id")?.as_str()?.to_string();
         let name = f.get("name")?.as_str().unwrap_or_default().to_string();
         let raw_mime = f
@@ -377,7 +382,6 @@ impl GoogleDriveHub {
         })
     }
 
-
     /// Maps Google Drive `capabilities` object into `(role, can_read, can_upload, can_trash_move)`.
     pub fn classify_drive_capabilities(
         caps: &serde_json::Value,
@@ -385,9 +389,8 @@ impl GoogleDriveHub {
     ) -> (String, bool, bool, bool) {
         let b = |k: &str| caps.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         let can_manage = b("canManageMembers");
-        let can_trash = b("canTrashChildren")
-            || b("canDeleteChildren")
-            || b("canMoveChildrenWithinDrive");
+        let can_trash =
+            b("canTrashChildren") || b("canDeleteChildren") || b("canMoveChildrenWithinDrive");
         let can_add = b("canAddChildren");
         let can_comment = b("canComment");
         let can_edit = b("canEdit");

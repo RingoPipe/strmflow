@@ -137,11 +137,7 @@ pub(crate) async fn exec_http_request(
     cfg: &Value,
     ctx: &UpstreamContext,
 ) -> Result<NodeExecOutput> {
-    let url = cfg
-        .get("url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+    let url = cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
     if url.is_empty() {
         bail!("未配置 HTTP 请求 URL");
     }

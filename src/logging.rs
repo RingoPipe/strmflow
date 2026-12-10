@@ -50,11 +50,8 @@ pub fn env_filter_from_log_level(level: &str) -> EnvFilter {
 /// returning a type-erased handle that reloads the `EnvFilter` live at runtime.
 pub fn init_tracing(format: LogFormat, initial_filter: EnvFilter) -> LogFilterReloader {
     let (filter_layer, reload_handle) = tracing_subscriber::reload::Layer::new(initial_filter);
-    let reloader: LogFilterReloader = Arc::new(move |new_filter| {
-        reload_handle
-            .reload(new_filter)
-            .map_err(|e| e.to_string())
-    });
+    let reloader: LogFilterReloader =
+        Arc::new(move |new_filter| reload_handle.reload(new_filter).map_err(|e| e.to_string()));
 
     match format {
         LogFormat::Text => {
@@ -80,9 +77,7 @@ pub fn sanitize_request_path(uri: &Uri) -> &str {
     uri.path()
 }
 
-/// Builds the HTTP `TraceLayer` logging method, sanitized path, response status, and latency
-/// while never logging raw query strings, authorization headers, cookies, or webhook secrets.
-pub fn build_http_trace_layer<B>() -> TraceLayer<
+pub type HttpTraceLayer<B> = TraceLayer<
     SharedClassifier<ServerErrorsAsFailures>,
     fn(&Request<B>) -> Span,
     (),
@@ -90,7 +85,11 @@ pub fn build_http_trace_layer<B>() -> TraceLayer<
     (),
     (),
     fn(ServerErrorsFailureClass, Duration, &Span),
-> {
+>;
+
+/// Builds the HTTP `TraceLayer` logging method, sanitized path, response status, and latency
+/// while never logging raw query strings, authorization headers, cookies, or webhook secrets.
+pub fn build_http_trace_layer<B>() -> HttpTraceLayer<B> {
     fn make_span<B>(request: &Request<B>) -> Span {
         let method = request.method();
         let path = sanitize_request_path(request.uri());
@@ -173,6 +172,7 @@ pub(crate) struct OpenLogFile {
     current_size: u64,
 }
 
+#[cfg(test)]
 impl OpenLogFile {
     pub(crate) fn flush(&mut self) -> std::io::Result<()> {
         self.writer.flush()
@@ -258,9 +258,7 @@ pub(crate) fn write_log_entry_buffered(state: &mut Option<OpenLogFile>, entry: &
 
     if should_rotate {
         flush_and_drop_log_writer(state);
-        let active_path = entry
-            .log_dir
-            .join(format!("strmflow-{}.log", entry.date));
+        let active_path = entry.log_dir.join(format!("strmflow-{}.log", entry.date));
         if active_path.exists() {
             let rotated_path = next_rotation_path(&entry.log_dir, &entry.date);
             let _ = std::fs::rename(&active_path, &rotated_path);
@@ -333,8 +331,8 @@ pub fn cleanup_expired_logs_in_dir(
     }
     let today = now.date_naive();
     let retention_days_i64 = i64::try_from(retention_days).unwrap_or(i64::MAX);
-    let cutoff_sys: Option<SystemTime> =
-        SystemTime::from(now).checked_sub(Duration::from_secs(retention_days.saturating_mul(86400)));
+    let cutoff_sys: Option<SystemTime> = SystemTime::from(now)
+        .checked_sub(Duration::from_secs(retention_days.saturating_mul(86400)));
 
     if let Ok(rd) = std::fs::read_dir(log_dir) {
         for entry in rd.flatten() {
@@ -433,7 +431,8 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
                             if state.as_ref().is_some_and(|s| s.log_dir == log_dir) {
                                 flush_and_drop_log_writer(&mut state);
                             }
-                            let removed = cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
+                            let removed =
+                                cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
                             let _ = ack.send(removed);
                             break;
                         }
@@ -581,7 +580,8 @@ impl AsyncLogWriter {
         {
             let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
         }
-        if let Some(handle) = self.handle.lock().take() {
+        let handle = self.handle.lock().take();
+        if let Some(handle) = handle {
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = handle.join();
             })
@@ -716,7 +716,10 @@ mod tests {
     fn test_parse_log_file_date_and_cleanup_handle_multibyte_utf8_filenames() {
         // Byte index 10 falls inside a 3-byte UTF-8 character in "中文测试日志.log".
         assert_eq!(parse_log_file_date("strmflow-中文测试日志.log"), None);
-        assert_eq!(parse_log_file_date("strmflow-2026-03-10.log"), NaiveDate::from_ymd_opt(2026, 3, 10));
+        assert_eq!(
+            parse_log_file_date("strmflow-2026-03-10.log"),
+            NaiveDate::from_ymd_opt(2026, 3, 10)
+        );
 
         let tmp = tempfile::tempdir().unwrap();
         let log_dir = tmp.path().join("logs");
@@ -735,21 +738,31 @@ mod tests {
 
     #[test]
     fn test_should_run_log_retention_cleanup_matches_and_dedups_minute() {
-        let mut cfg = LoggingConfig::default();
-        cfg.cleanup_enabled = true;
-        cfg.cleanup_cron = "30 3 * * *".to_string();
+        let mut cfg = LoggingConfig {
+            cleanup_enabled: true,
+            cleanup_cron: "30 3 * * *".to_string(),
+            ..Default::default()
+        };
 
         let dt_match = Local.with_ymd_and_hms(2026, 3, 20, 3, 30, 10).unwrap();
         let dt_same_min = Local.with_ymd_and_hms(2026, 3, 20, 3, 30, 45).unwrap();
         let dt_other = Local.with_ymd_and_hms(2026, 3, 20, 3, 31, 0).unwrap();
 
         let mut last_min = None;
-        assert!(should_run_log_retention_cleanup(&cfg, &dt_match, &mut last_min));
+        assert!(should_run_log_retention_cleanup(
+            &cfg,
+            &dt_match,
+            &mut last_min
+        ));
         assert!(
             !should_run_log_retention_cleanup(&cfg, &dt_same_min, &mut last_min),
             "must not fire twice in the same local minute"
         );
-        assert!(!should_run_log_retention_cleanup(&cfg, &dt_other, &mut last_min));
+        assert!(!should_run_log_retention_cleanup(
+            &cfg,
+            &dt_other,
+            &mut last_min
+        ));
 
         cfg.cleanup_enabled = false;
         let mut last_min_disabled = None;

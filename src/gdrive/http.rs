@@ -43,17 +43,10 @@ impl GoogleDriveHub {
         }
         let wait = {
             let mut guard = self.state.lock();
-            let qps = acc
-                .qps_limit
-                .unwrap_or(guard.qps_limit)
-                .clamp(0.2, 500.0);
+            let qps = acc.qps_limit.unwrap_or(guard.qps_limit).clamp(0.2, 500.0);
             let min_interval = Duration::from_secs_f64(1.0 / qps);
             let now = Instant::now();
-            let next_slot = guard
-                .account_slots
-                .get(&acc.id)
-                .copied()
-                .unwrap_or(now);
+            let next_slot = guard.account_slots.get(&acc.id).copied().unwrap_or(now);
             if next_slot <= now {
                 guard
                     .account_slots
@@ -229,7 +222,11 @@ impl GoogleDriveHub {
                 }
             }
         }
-        bail!("{} max retries exceeded for {}", spec.exhaust_label, spec.url)
+        bail!(
+            "{} max retries exceeded for {}",
+            spec.exhaust_label,
+            spec.url
+        )
     }
 
     pub(in crate::gdrive) async fn get_json_with_retry(

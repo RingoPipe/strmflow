@@ -855,6 +855,50 @@ describe('FilePaneTable virtualization and memoized counts', () => {
         [ctrl.displayedEntries]
       );
 
+      const showGlobalPath = Boolean(ctrl.globalResults);
+      const viewFlags = useMemo(
+        () => ({
+          compact: false,
+          readOnly: ctrl.readOnly,
+          isGdrive: ctrl.isGdrive,
+          busyAction: ctrl.busyAction,
+          showGlobalPath,
+        }),
+        [ctrl.readOnly, ctrl.isGdrive, ctrl.busyAction, showGlobalPath]
+      );
+
+      const handlers = useMemo(
+        () => ({
+          measureElement: noopMeasure,
+          onRowSelect: ctrl.handleRowSelect,
+          onOpenEntry: ctrl.handleOpenEntry,
+          onStartRename: ctrl.handleStartRename,
+          onDeleteEntry: ctrl.handleDelete,
+          onOpenRowContextMenu: ctrl.openRowContextMenu,
+          onOpenRowContextMenuFromElement: ctrl.openRowContextMenuFromElement,
+          onCloseContextMenu: ctrl.closeContextMenu,
+          onRowDragStart: ctrl.handleRowDragStart,
+          onRowDragEnd: ctrl.handleRowDragEnd,
+          onDragOverTarget: ctrl.handleDragOverTarget,
+          onClearDropHighlight: ctrl.clearDropHighlightForKey,
+          onDropOnTarget: ctrl.handleDropOnTarget,
+        }),
+        [
+          ctrl.handleRowSelect,
+          ctrl.handleOpenEntry,
+          ctrl.handleStartRename,
+          ctrl.handleDelete,
+          ctrl.openRowContextMenu,
+          ctrl.openRowContextMenuFromElement,
+          ctrl.closeContextMenu,
+          ctrl.handleRowDragStart,
+          ctrl.handleRowDragEnd,
+          ctrl.handleDragOverTarget,
+          ctrl.clearDropHighlightForKey,
+          ctrl.handleDropOnTarget,
+        ]
+      );
+
       return (
         <table>
           <tbody>
@@ -864,26 +908,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
                 idx={idx}
                 entry={entry}
                 checked={ctrl.selectedIds.has(entry.id)}
-                compact={false}
-                readOnly={ctrl.readOnly}
-                isGdrive={ctrl.isGdrive}
-                busyAction={ctrl.busyAction}
-                showGlobalPath={Boolean(ctrl.globalResults)}
                 isDropFolder={false}
                 isMenuOpen={false}
-                measureElement={noopMeasure}
-                onRowSelect={ctrl.handleRowSelect}
-                onOpenEntry={ctrl.handleOpenEntry}
-                onStartRename={ctrl.handleStartRename}
-                onDeleteEntry={ctrl.handleDelete}
-                onOpenRowContextMenu={ctrl.openRowContextMenu}
-                onOpenRowContextMenuFromElement={ctrl.openRowContextMenuFromElement}
-                onCloseContextMenu={ctrl.closeContextMenu}
-                onRowDragStart={ctrl.handleRowDragStart}
-                onRowDragEnd={ctrl.handleRowDragEnd}
-                onDragOverTarget={ctrl.handleDragOverTarget}
-                onClearDropHighlight={ctrl.clearDropHighlightForKey}
-                onDropOnTarget={ctrl.handleDropOnTarget}
+                viewFlags={viewFlags}
+                handlers={handlers}
               />
             ))}
           </tbody>

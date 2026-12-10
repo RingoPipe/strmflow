@@ -61,12 +61,13 @@ fn test_sa_provision_helpers_scopes_ids_headroom_and_revoke_isolation() {
         GoogleDriveHub::oauth_scope_for_mode("readwrite"),
         "https://www.googleapis.com/auth/drive"
     );
-    assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder")
-        .contains("cloud-platform"));
-    assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
-        .contains("admin.directory.group"));
-    assert!(GoogleDriveHub::oauth_scope_for_mode("org_group_admin")
-        .contains("cloud-identity.groups"));
+    assert!(GoogleDriveHub::oauth_scope_for_mode("gcp_sa_builder").contains("cloud-platform"));
+    assert!(
+        GoogleDriveHub::oauth_scope_for_mode("org_group_admin").contains("admin.directory.group")
+    );
+    assert!(
+        GoogleDriveHub::oauth_scope_for_mode("org_group_admin").contains("cloud-identity.groups")
+    );
     let full = GoogleDriveHub::oauth_scope_for_mode("full_admin_all");
     assert!(full.contains("/auth/drive ") && full.contains("cloud-platform"));
 
@@ -129,7 +130,9 @@ fn test_sa_provision_helpers_scopes_ids_headroom_and_revoke_isolation() {
         403,
         r#"{"error":{"reason":"SERVICE_DISABLED","message":"Enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview?project=123"}}"#,
     );
-    assert!(disabled_err.contains("尚未启用") && disabled_err.contains("console.developers.google.com"));
+    assert!(
+        disabled_err.contains("尚未启用") && disabled_err.contains("console.developers.google.com")
+    );
 
     // 6. Cleanup safety guards: system SAs rejected, project ID inferred, free group URL, GCP display name sanitized
     assert!(GoogleDriveHub::is_user_managed_sa_email(
@@ -141,17 +144,19 @@ fn test_sa_provision_helpers_scopes_ids_headroom_and_revoke_isolation() {
     assert!(!GoogleDriveHub::is_user_managed_sa_email(
         "service-123456@gcp-sa-drive.iam.gserviceaccount.com"
     ));
-    assert!(!GoogleDriveHub::is_user_managed_sa_email(
-        "owner@gmail.com"
-    ));
+    assert!(!GoogleDriveHub::is_user_managed_sa_email("owner@gmail.com"));
     assert_eq!(
         GoogleDriveHub::extract_gcp_project_from_sa_email(
             "sf-node-01@demo-sa-pool.iam.gserviceaccount.com"
         ),
         Some("demo-sa-pool".to_string())
     );
-    assert!(GoogleDriveHub::is_free_google_group_email("My-Pool@GoogleGroups.com"));
-    assert!(!GoogleDriveHub::is_free_google_group_email("sa-pool@example.com"));
+    assert!(GoogleDriveHub::is_free_google_group_email(
+        "My-Pool@GoogleGroups.com"
+    ));
+    assert!(!GoogleDriveHub::is_free_google_group_email(
+        "sa-pool@example.com"
+    ));
     assert_eq!(
         GoogleDriveHub::free_google_group_manage_url("my-pool@googlegroups.com"),
         "https://groups.google.com/g/my-pool/members"

@@ -323,7 +323,12 @@ impl ShardedPullRuntime {
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                if rt.control.as_deref().map(|c| c.is_paused()).unwrap_or(false) {
+                if rt
+                    .control
+                    .as_deref()
+                    .map(|c| c.is_paused())
+                    .unwrap_or(false)
+                {
                     last_tick = Instant::now();
                     prev_nodes = rt.nodes_counter.load(Ordering::Relaxed);
                     prev_pages = rt.pages_counter.load(Ordering::Relaxed);
@@ -413,15 +418,19 @@ impl ShardedPullRuntime {
         }
     }
 
-    pub(in crate::gdrive) async fn drain_workers(&self, supervisor_handle: Option<tokio::task::JoinHandle<()>>) {
+    pub(in crate::gdrive) async fn drain_workers(
+        &self,
+        supervisor_handle: Option<tokio::task::JoinHandle<()>>,
+    ) {
         loop {
             let batch: Vec<tokio::task::JoinHandle<()>> = self.handles.lock().drain(..).collect();
             if batch.is_empty() {
                 if self.is_stopping() {
                     break;
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(100), self.done_notify.notified())
-                    .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(100), self.done_notify.notified())
+                        .await;
                 let still_empty = self.handles.lock().is_empty();
                 if still_empty
                     && self.active_workers.load(Ordering::SeqCst) == 0

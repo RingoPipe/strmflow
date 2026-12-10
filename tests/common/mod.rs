@@ -58,6 +58,9 @@ pub struct RequestGate {
     pub proceed: Arc<Notify>,
 }
 
+type StopHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
 #[derive(Default)]
 struct MockStateInner {
     requests: Vec<RecordedRequest>,
@@ -72,13 +75,7 @@ struct MockStateInner {
     changes_call_count: usize,
     files_gate: Option<RequestGate>,
     changes_gate: Option<RequestGate>,
-    on_stop_hook: Option<
-        Arc<
-            dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-                + Send
-                + Sync,
-        >,
-    >,
+    on_stop_hook: Option<StopHook>,
 }
 
 #[derive(Clone)]
@@ -460,7 +457,12 @@ impl TestHarness {
         acc
     }
 
-    pub async fn seed_drive(&self, drive_id: &str, account_id: &str, start_page_token: &str) -> DriveRecord {
+    pub async fn seed_drive(
+        &self,
+        drive_id: &str,
+        account_id: &str,
+        start_page_token: &str,
+    ) -> DriveRecord {
         let drv = DriveRecord {
             drive_id: drive_id.to_string(),
             account_id: account_id.to_string(),

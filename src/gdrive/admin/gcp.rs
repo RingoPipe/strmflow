@@ -211,7 +211,9 @@ impl GoogleDriveHub {
             "https://serviceusage.googleapis.com/v1/projects/{}/services/{}:enable",
             project_id, service_name
         );
-        let op = self.post_json_with_retry(acc, &url, &[], &json!({})).await?;
+        let op = self
+            .post_json_with_retry(acc, &url, &[], &json!({}))
+            .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Ok(());
         }

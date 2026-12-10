@@ -31,7 +31,9 @@ pub fn count_distinct_projects(accounts: &[GoogleAccount]) -> usize {
             let pid = acc.sa_project_id.trim();
             if !pid.is_empty() {
                 projects.insert(format!("gcp:{}", pid.to_ascii_lowercase()));
-            } else if let Some(inferred) = GoogleDriveHub::extract_gcp_project_from_sa_email(&acc.email) {
+            } else if let Some(inferred) =
+                GoogleDriveHub::extract_gcp_project_from_sa_email(&acc.email)
+            {
                 projects.insert(format!("gcp:{}", inferred.to_ascii_lowercase()));
             } else {
                 projects.insert(format!("sa:{}", acc.id));
@@ -92,7 +94,11 @@ pub fn hard_meta_download_stream_cap(n_accounts: usize) -> usize {
 }
 
 /// Auto-adaptive default metadata download streams within the effective cap.
-pub fn auto_meta_download_streams(n_accounts: usize, n_projects: usize, cap_override: usize) -> usize {
+pub fn auto_meta_download_streams(
+    n_accounts: usize,
+    n_projects: usize,
+    cap_override: usize,
+) -> usize {
     let hard = hard_meta_download_stream_cap(n_accounts);
     let cap = if cap_override > 0 {
         cap_override.clamp(1, hard)
@@ -202,7 +208,8 @@ impl RampUpCalibrator {
         //    ignoring isolated <1% transient Drive list noise at high stream counts.
         let total_attempts = delta_pages.saturating_add(delta_rate_limits).max(1);
         let meaningful_rl = delta_rate_limits > 0
-            && (delta_rate_limits >= 6 || delta_rate_limits.saturating_mul(100) >= total_attempts.saturating_mul(3));
+            && (delta_rate_limits >= 6
+                || delta_rate_limits.saturating_mul(100) >= total_attempts.saturating_mul(3));
         if meaningful_rl {
             self.locked = true;
             let safe_w = self
@@ -261,7 +268,11 @@ impl RampUpCalibrator {
     /// - Slower drive (>8.5s) finishing before hitting plateau, rate-limit, or `max_avail` ->
     ///   persist the highest verified stream count as active baseline with `finalized = false` so
     ///   normal pulls run stably at this speed and the user can optionally click "Continue probing".
-    pub fn finalize_calibration(&self, total_nodes_pulled: usize, elapsed_secs: f64) -> (usize, bool) {
+    pub fn finalize_calibration(
+        &self,
+        total_nodes_pulled: usize,
+        elapsed_secs: f64,
+    ) -> (usize, bool) {
         let cap = self.max_avail.max(1);
         if self.locked {
             return (self.best_workers.clamp(1, cap), true);
@@ -292,4 +303,3 @@ impl RampUpCalibrator {
         self.finalize_calibration(total_nodes_pulled, 5.0).0
     }
 }
-

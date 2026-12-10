@@ -18,7 +18,7 @@ pub use calibration::{
 #[allow(unused_imports)]
 pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
 #[allow(unused_imports)]
-pub use pool::{AccountCallGuard, PoolErrorKind};
+pub use pool::{AccountCallGuard, PoolCallCtx, PoolErrorKind};
 #[allow(unused_imports)]
 pub use tree::{PooledPullPlan, PooledPullResult, TimeShard};
 
@@ -207,8 +207,6 @@ struct CachedToken {
     access_token: String,
     obtained_at: Instant,
 }
-
-
 
 impl GoogleDriveHub {
     #[allow(dead_code)]
@@ -537,7 +535,6 @@ impl GoogleDriveHub {
         }
     }
 
-
     pub fn get_client(&self) -> Client {
         self.state.lock().client.clone()
     }
@@ -551,7 +548,6 @@ impl GoogleDriveHub {
         self.state.lock().retry_backoff_override_ms = Some(ms);
     }
 }
-
 
 #[cfg(test)]
 mod tests;

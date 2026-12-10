@@ -28,8 +28,6 @@ pub struct ParsedServiceAccountJson {
     pub client_id: String,
 }
 
-
-
 impl GoogleDriveHub {
     fn sign_service_account_jwt_with_key(
         signing_key: &SigningKey<Sha256>,
@@ -87,8 +85,8 @@ impl GoogleDriveHub {
             match val {
                 serde_json::Value::Array(arr) => {
                     for elem in arr {
-                        let parsed: ParsedServiceAccountJson = serde_json::from_value(elem)
-                            .context("SA 数组条目结构无效")?;
+                        let parsed: ParsedServiceAccountJson =
+                            serde_json::from_value(elem).context("SA 数组条目结构无效")?;
                         if !parsed.client_email.trim().is_empty()
                             && !parsed.private_key.trim().is_empty()
                         {
@@ -113,7 +111,6 @@ impl GoogleDriveHub {
         }
         Ok(results)
     }
-
 
     pub fn oauth_scope_for_mode(scope_mode: &str) -> &'static str {
         match scope_mode {
@@ -221,7 +218,9 @@ impl GoogleDriveHub {
             ])
             .send()
             .await
-            .context("连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）")?;
+            .context(
+                "连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）",
+            )?;
 
         let status = resp.status();
         let body = resp.text().await?;
@@ -240,7 +239,11 @@ impl GoogleDriveHub {
                 })
                 .filter(|s| !s.is_empty());
             match oauth_code {
-                Some(code) => bail!("OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})", status.as_u16(), code),
+                Some(code) => bail!(
+                    "OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})",
+                    status.as_u16(),
+                    code
+                ),
                 None => bail!("OAuth2 授权码换取令牌失败 (HTTP {})", status.as_u16()),
             }
         }
@@ -486,6 +489,4 @@ impl GoogleDriveHub {
             .unwrap_or_default()
             .to_string())
     }
-
-
 }

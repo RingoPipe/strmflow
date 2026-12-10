@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::metadata::{
     evaluate_alive_metadata, extract_shared_episode_or_base_prefix, is_paired_to_stem,
-    is_stream_tech_cache, AliveMetaDecision,
+    is_stream_tech_cache, AliveMetaDecision, AliveMetaInput,
 };
 use strmflow::models::{
     hash_password, is_password_hashed, is_truly_zero_byte_file, mask_email,
@@ -442,25 +442,80 @@ fn metadata_pairing_stem_boundary_tech_cache_and_shared_prefix() {
     let mut task = base_sync_task(StrmMode::Cloud, CloudLinkType::Alist);
     task.conflict_policy = MetaConflictPolicy::NewerWins;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 100, 200, false, true),
+        evaluate_alive_metadata(
+            &task,
+            AliveMetaInput {
+                cloud_exists: true,
+                local_exists: true,
+                same_content: false,
+                cloud_mtime: 100,
+                local_mtime: 200,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: true,
+            },
+        ),
         AliveMetaDecision::UploadOverwriteToCloud
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 100, 200, false, false),
+        evaluate_alive_metadata(
+            &task,
+            AliveMetaInput {
+                cloud_exists: true,
+                local_exists: true,
+                same_content: false,
+                cloud_mtime: 100,
+                local_mtime: 200,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: false,
+            },
+        ),
         AliveMetaDecision::NoOp
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 200, 100, false, true),
+        evaluate_alive_metadata(
+            &task,
+            AliveMetaInput {
+                cloud_exists: true,
+                local_exists: true,
+                same_content: false,
+                cloud_mtime: 200,
+                local_mtime: 100,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: true,
+            },
+        ),
         AliveMetaDecision::OverwriteLocalFromCloud
     );
 
     task.local_only_policy = MetaLocalOnlyPolicy::UploadToCloud;
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, true, true),
+        evaluate_alive_metadata(
+            &task,
+            AliveMetaInput {
+                cloud_exists: false,
+                local_exists: true,
+                same_content: false,
+                cloud_mtime: 0,
+                local_mtime: 100,
+                cloud_explicitly_deleted_event: true,
+                allowed_for_upload: true,
+            },
+        ),
         AliveMetaDecision::DeleteLocal
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, false, true),
+        evaluate_alive_metadata(
+            &task,
+            AliveMetaInput {
+                cloud_exists: false,
+                local_exists: true,
+                same_content: false,
+                cloud_mtime: 0,
+                local_mtime: 100,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: true,
+            },
+        ),
         AliveMetaDecision::UploadNewToCloud
     );
 }

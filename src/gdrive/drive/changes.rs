@@ -151,7 +151,11 @@ impl GoogleDriveHub {
         ];
         match self.get_json_with_retry(acc, &url, &q).await {
             Ok(val) => {
-                if val.get("trashed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if val
+                    .get("trashed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     return Ok(None);
                 }
                 if !Self::should_include_change_for_drive(drive_id, is_team_drive, Some(&val)) {
@@ -336,7 +340,11 @@ impl GoogleDriveHub {
                 "Changes.Watch registration returned non-success status"
             );
             match Self::extract_google_api_error_summary(&body) {
-                Some(summary) => bail!("注册 Google Push 通知通道失败 (HTTP {})：{}", status.as_u16(), summary),
+                Some(summary) => bail!(
+                    "注册 Google Push 通知通道失败 (HTTP {})：{}",
+                    status.as_u16(),
+                    summary
+                ),
                 None => bail!("注册 Google Push 通知通道失败 (HTTP {})", status.as_u16()),
             }
         }

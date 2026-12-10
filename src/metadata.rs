@@ -19,17 +19,29 @@ pub enum AliveMetaDecision {
     DeleteLocal,
 }
 
+/// State inputs for evaluating the Phase 1 Truth Table (`Cloud × Local`) for a single metadata file.
+#[derive(Debug, Clone, Copy)]
+pub struct AliveMetaInput {
+    pub cloud_exists: bool,
+    pub local_exists: bool,
+    pub same_content: bool,
+    pub cloud_mtime: i64,
+    pub local_mtime: i64,
+    pub cloud_explicitly_deleted_event: bool,
+    pub allowed_for_upload: bool,
+}
+
 /// Evaluates the exhaustive 5-state Phase 1 Truth Table (`Cloud × Local`)
-pub fn evaluate_alive_metadata(
-    task: &SyncTask,
-    cloud_exists: bool,
-    local_exists: bool,
-    same_content: bool,
-    cloud_mtime: i64,
-    local_mtime: i64,
-    cloud_explicitly_deleted_event: bool,
-    allowed_for_upload: bool,
-) -> AliveMetaDecision {
+pub fn evaluate_alive_metadata(task: &SyncTask, input: AliveMetaInput) -> AliveMetaDecision {
+    let AliveMetaInput {
+        cloud_exists,
+        local_exists,
+        same_content,
+        cloud_mtime,
+        local_mtime,
+        cloud_explicitly_deleted_event,
+        allowed_for_upload,
+    } = input;
     match (cloud_exists, local_exists) {
         // State 1: Cloud=No, Local=No
         (false, false) => AliveMetaDecision::NoOp,
@@ -1468,15 +1480,10 @@ mod tests {
         std::fs::write(&nfo, b"<ep/>").unwrap();
         std::fs::remove_file(&ep).unwrap();
 
-        let removed = gc_after_strms_deleted_batch_async(
-            root.to_path_buf(),
-            vec![ep],
-            false,
-            true,
-            false,
-        )
-        .await
-        .unwrap();
+        let removed =
+            gc_after_strms_deleted_batch_async(root.to_path_buf(), vec![ep], false, true, false)
+                .await
+                .unwrap();
         assert!(removed.iter().any(|p| p == &nfo));
         assert!(!nfo.exists());
     }

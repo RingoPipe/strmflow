@@ -144,7 +144,11 @@ async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
         if n == 1 {
             (500, r#"{"error":"server_error"}"#.to_string(), 10)
         } else {
-            (200, format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n), 10)
+            (
+                200,
+                format!(r#"{{"access_token":"recovered_tok_{}"}}"#, n),
+                10,
+            )
         }
     })
     .await;
@@ -208,8 +212,7 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
         "https://oauth2.googleapis.com/token"
     );
     assert_eq!(
-        crate::models::validate_google_token_uri("https://oauth2.googleapis.com/token")
-            .unwrap(),
+        crate::models::validate_google_token_uri("https://oauth2.googleapis.com/token").unwrap(),
         "https://oauth2.googleapis.com/token"
     );
     assert_eq!(
@@ -263,7 +266,8 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
             .await
             .expect_err("disallowed sa_token_uri must be rejected at runtime");
         assert!(
-            err.to_string().contains("Disallowed Service Account token_uri"),
+            err.to_string()
+                .contains("Disallowed Service Account token_uri"),
             "unexpected error for {}: {}",
             disallowed_uri,
             err

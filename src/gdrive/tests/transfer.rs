@@ -77,12 +77,7 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     // 1. Successful multi-chunk streaming download with atomic rename and zero leftover .part files
     let ok_target = tmp.path().join("nested").join("movie.bin");
     let written = hub
-        .download_file_to_path_from_url(
-            &acc,
-            &format!("http://{}/ok", addr),
-            "f-ok",
-            &ok_target,
-        )
+        .download_file_to_path_from_url(&acc, &format!("http://{}/ok", addr), "f-ok", &ok_target)
         .await
         .unwrap();
     assert_eq!(written as usize, payload.len());
@@ -173,7 +168,10 @@ async fn test_streaming_download_to_path_and_part_cleanup_on_failure_and_cancel(
     })
     .await
     .unwrap_or(false);
-    assert!(part_created, "expected .part file to be created before abort");
+    assert!(
+        part_created,
+        "expected .part file to be created before abort"
+    );
 
     handle.abort();
     let _ = handle.await;
@@ -298,12 +296,7 @@ async fn test_streaming_download_401_refresh_and_range_resume() {
     let tmp = tempfile::tempdir().unwrap();
     let target = tmp.path().join("resumed.bin");
     let written = hub
-        .download_file_to_path_from_url(
-            &acc,
-            &format!("http://{}/file", addr),
-            "f-resume",
-            &target,
-        )
+        .download_file_to_path_from_url(&acc, &format!("http://{}/file", addr), "f-resume", &target)
         .await
         .unwrap();
 
@@ -339,7 +332,9 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
             let hits = token_hits_srv.clone();
             async move {
                 hits.fetch_add(1, Ordering::SeqCst);
-                axum::Json(serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }))
+                axum::Json(
+                    serde_json::json!({ "access_token": "fresh-up-tok", "expires_in": 3600 }),
+                )
             }
         }),
     );
@@ -473,7 +468,11 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
     async fn put_stall_no_range(AxState(st): AxState<RecoveryState>) -> impl IntoResponse {
         st.stall_puts.fetch_add(1, Ordering::SeqCst);
         // 308 without Range header => 0 bytes committed => must not skip ahead or infinite loop
-        (StatusCode::PERMANENT_REDIRECT, HeaderMap::new(), String::new())
+        (
+            StatusCode::PERMANENT_REDIRECT,
+            HeaderMap::new(),
+            String::new(),
+        )
     }
 
     let state = RecoveryState::default();
@@ -752,7 +751,10 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     assert_eq!(updated.id, "up-multi");
     assert_eq!(*state.received.lock(), data);
     assert_eq!(state.ranges.lock().len(), 2);
-    assert_eq!(state.init_methods.lock().last().map(String::as_str), Some("PATCH"));
+    assert_eq!(
+        state.init_methods.lock().last().map(String::as_str),
+        Some("PATCH")
+    );
 
     // 4. 0-byte empty file uses Content-Range: bytes */0
     let empty_path = tmp.path().join("empty.txt");

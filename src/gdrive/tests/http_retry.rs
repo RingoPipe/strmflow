@@ -52,7 +52,11 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
     let res2 = hub
         .acquire_rate_slot_for_controlled(
             &acc2,
-            Some(RequestAbortCtx::new(None, Some(&done_flag), Some(&done_notify))),
+            Some(RequestAbortCtx::new(
+                None,
+                Some(&done_flag),
+                Some(&done_notify),
+            )),
         )
         .await;
     assert_eq!(res2, Err(AbortReason::PeerAborted));
@@ -65,7 +69,11 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
 #[tokio::test]
 async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
     let base_url = spawn_mock_http_server(|_| {
-        (429, r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(), 0)
+        (
+            429,
+            r#"{"error":{"message":"rateLimitExceeded"}}"#.to_string(),
+            0,
+        )
     })
     .await;
     let url = format!("{}/drive/v3/files", base_url);
@@ -123,7 +131,11 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
             &acc,
             &url,
             &[],
-            Some(RequestAbortCtx::new(None, Some(&done_flag), Some(&done_notify))),
+            Some(RequestAbortCtx::new(
+                None,
+                Some(&done_flag),
+                Some(&done_notify),
+            )),
         )
         .await
         .unwrap();
@@ -176,9 +188,15 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("");
                         if auth == "Bearer stale_tok" {
-                            (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
                         } else {
-                            (AxumStatus::OK, format!(r#"{{"ok":true,"auth":"{}"}}"#, auth))
+                            (
+                                AxumStatus::OK,
+                                format!(r#"{{"ok":true,"auth":"{}"}}"#, auth),
+                            )
                         }
                     }
                 }
@@ -194,7 +212,10 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("");
                         if auth == "Bearer stale_tok" {
-                            (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
                         } else {
                             (AxumStatus::OK, r#"{"patched":true}"#.to_string())
                         }
@@ -212,7 +233,10 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("");
                         if auth == "Bearer stale_tok" {
-                            (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
                         } else {
                             (AxumStatus::OK, r#"{"posted":true}"#.to_string())
                         }
@@ -230,7 +254,10 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("");
                         if auth == "Bearer stale_tok" {
-                            (AxumStatus::UNAUTHORIZED, r#"{"error":"expired"}"#.to_string())
+                            (
+                                AxumStatus::UNAUTHORIZED,
+                                r#"{"error":"expired"}"#.to_string(),
+                            )
                         } else {
                             (AxumStatus::NO_CONTENT, String::new())
                         }
@@ -244,7 +271,10 @@ async fn test_http_retry_401_refreshes_token_across_verbs_and_stops_after_limit(
                 let c = always_401_srv.clone();
                 async move {
                     c.fetch_add(1, Ordering::SeqCst);
-                    (AxumStatus::UNAUTHORIZED, r#"{"error":"invalid_credentials"}"#)
+                    (
+                        AxumStatus::UNAUTHORIZED,
+                        r#"{"error":"invalid_credentials"}"#,
+                    )
                 }
             }),
         );
@@ -394,8 +424,14 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     use axum::routing::{delete, patch, post};
 
     let router = axum::Router::new()
-        .route("/not-found", delete(|| async { (AxumStatus::NOT_FOUND, "gone") }))
-        .route("/empty-patch", patch(|| async { (AxumStatus::NO_CONTENT, "") }))
+        .route(
+            "/not-found",
+            delete(|| async { (AxumStatus::NOT_FOUND, "gone") }),
+        )
+        .route(
+            "/empty-patch",
+            patch(|| async { (AxumStatus::NO_CONTENT, "") }),
+        )
         .route(
             "/non-json-post",
             post(|| async { (AxumStatus::OK, "plain text ok") }),
@@ -416,7 +452,12 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // 1. patch_json_with_retry unconditionally rejects read_only_lock accounts
     let patch_err = hub
-        .patch_json_with_retry(&ro_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
+        .patch_json_with_retry(
+            &ro_acc,
+            &format!("{}/empty-patch", base_url),
+            &[],
+            &json!({}),
+        )
         .await
         .expect_err("read_only_lock must block patch_json_with_retry");
     assert!(patch_err.to_string().contains("只读保护"));
@@ -436,7 +477,12 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
 
     // 3. post_json_with_retry allows non-Drive endpoints (e.g. GCP IAM / loopback) even with read_only_lock
     let non_json_val = hub
-        .post_json_with_retry(&ro_acc, &format!("{}/non-json-post", base_url), &[], &json!({}))
+        .post_json_with_retry(
+            &ro_acc,
+            &format!("{}/non-json-post", base_url),
+            &[],
+            &json!({}),
+        )
         .await
         .unwrap();
     assert_eq!(non_json_val, json!({}));
@@ -452,7 +498,12 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
         },
     );
     let empty_patch_val = hub
-        .patch_json_with_retry(&rw_acc, &format!("{}/empty-patch", base_url), &[], &json!({}))
+        .patch_json_with_retry(
+            &rw_acc,
+            &format!("{}/empty-patch", base_url),
+            &[],
+            &json!({}),
+        )
         .await
         .unwrap();
     assert_eq!(empty_patch_val, json!({}));
@@ -491,7 +542,8 @@ fn test_format_google_api_hard_error_messages() {
         403,
         "SERVICE_DISABLED please enable at https://console.developers.google.com/apis/api/iam.googleapis.com/overview",
     );
-    assert!(disabled_with_link.contains("https://console.developers.google.com/apis/api/iam.googleapis.com/overview"));
+    assert!(disabled_with_link
+        .contains("https://console.developers.google.com/apis/api/iam.googleapis.com/overview"));
 
     let non_google = GoogleDriveHub::format_google_api_hard_error(
         "https://www.googleapis.com/drive/v3/files/drv1/permissions",
@@ -599,7 +651,9 @@ async fn test_http_retry_429_and_5xx_exhaustion_and_unified_patch_hard_error() {
         .delete_generic_with_retry(&acc, &format!("{}/always-503", base_url), &[])
         .await
         .expect_err("persistent DELETE 502 must exhaust retries");
-    assert!(err_del.to_string().contains("Google API DELETE max retries exceeded"));
+    assert!(err_del
+        .to_string()
+        .contains("Google API DELETE max retries exceeded"));
     assert_eq!(del_5xx_hits.load(Ordering::SeqCst), 6);
 
     // 4. patch_json_with_retry now uses unified format_google_api_hard_error
@@ -729,36 +783,17 @@ async fn test_transport_network_error_preserves_source_and_final_attempt_401_is_
 #[test]
 fn test_gdrive_hub_enforces_outbound_policy_on_proxy_and_reconfigure() {
     // Cloud metadata proxy is blocked unconditionally even in default mode
-    assert!(GoogleDriveHub::new_with_policy(
-        "http://169.254.169.254:80",
-        4.0,
-        false,
-        &[],
-    )
-    .is_err());
-    assert!(GoogleDriveHub::new_with_policy(
-        "http://metadata.google.internal:80",
-        4.0,
-        false,
-        &[],
-    )
-    .is_err());
+    assert!(
+        GoogleDriveHub::new_with_policy("http://169.254.169.254:80", 4.0, false, &[],).is_err()
+    );
+    assert!(
+        GoogleDriveHub::new_with_policy("http://metadata.google.internal:80", 4.0, false, &[],)
+            .is_err()
+    );
 
     // Loopback/private proxy is blocked in strict mode unless allowlisted
-    assert!(GoogleDriveHub::new_with_policy(
-        "http://127.0.0.1:7890",
-        4.0,
-        true,
-        &[],
-    )
-    .is_err());
-    assert!(GoogleDriveHub::new_with_policy(
-        "http://10.0.0.1:7890",
-        4.0,
-        true,
-        &[],
-    )
-    .is_err());
+    assert!(GoogleDriveHub::new_with_policy("http://127.0.0.1:7890", 4.0, true, &[],).is_err());
+    assert!(GoogleDriveHub::new_with_policy("http://10.0.0.1:7890", 4.0, true, &[],).is_err());
     assert!(GoogleDriveHub::new_with_policy(
         "http://10.0.0.1:7890",
         4.0,
@@ -776,6 +811,11 @@ fn test_gdrive_hub_enforces_outbound_policy_on_proxy_and_reconfigure() {
         .reconfigure("http://169.254.169.254:80", 8.0, false, &[])
         .is_err());
     assert!(hub
-        .reconfigure("http://192.168.1.5:7890", 8.0, true, &["192.168.1.5".to_string()])
+        .reconfigure(
+            "http://192.168.1.5:7890",
+            8.0,
+            true,
+            &["192.168.1.5".to_string()]
+        )
         .is_ok());
 }

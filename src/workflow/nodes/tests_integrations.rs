@@ -13,8 +13,11 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 fn make_test_coord(prefix: &str) -> (PathBuf, SyncCoordinator) {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_wf_{}_{}", prefix, Uuid::new_v4().simple()));
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_{}_{}",
+        prefix,
+        Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
@@ -136,7 +139,11 @@ async fn test_action_rclone_emby_and_notify_nodes() {
         coord.clone(),
         "WF".into(),
         "Manual".into(),
-        make_test_node("em2", "emby_refresh", json!({"target_path": "/media/movies"})),
+        make_test_node(
+            "em2",
+            "emby_refresh",
+            json!({"target_path": "/media/movies"}),
+        ),
         ctx.clone(),
         Arc::new(JobControl::new()),
     )
@@ -219,7 +226,11 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
         Arc::new(JobControl::new()),
     )
     .await;
-    assert_eq!(r_post.run.status, "success", "error: {:?}", r_post.run.error);
+    assert_eq!(
+        r_post.run.status, "success",
+        "error: {:?}",
+        r_post.run.error
+    );
     assert!(r_post.run.summary.contains("HTTP POST"));
     assert!(r_post.run.summary.contains("-> 200"));
 
@@ -244,7 +255,9 @@ async fn test_action_http_request_methods_headers_templates_and_errors() {
     assert_eq!(reqs.len(), 2);
     assert!(reqs[0].starts_with("POST /hook"));
     assert!(reqs[0].to_lowercase().contains("x-custom-token: abc123"));
-    assert!(reqs[0].to_lowercase().contains("content-type: application/json"));
+    assert!(reqs[0]
+        .to_lowercase()
+        .contains("content-type: application/json"));
     assert!(reqs[0].contains("{\"wf\":\"MyFlow\",\"created\":3}"));
     assert!(reqs[1].starts_with("DELETE /fail"));
 
