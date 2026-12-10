@@ -42,7 +42,7 @@ fn reference_baseline_search(
         };
         let rows = stmt.query_map(
             params![drive_id, pattern, fetch_cap],
-            BlockingReadDb::map_cloud_node_row,
+            crate::db::nodes::map_cloud_node_row,
         )?;
         let mut v = Vec::new();
         for r in rows {

@@ -8,23 +8,6 @@ impl BlockingReadDb {
         format!("\"{}\"", kw.replace('"', "\"\""))
     }
 
-    pub(super) fn map_cloud_node_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CloudNode> {
-        Ok(CloudNode {
-            id: r.get(0)?,
-            drive_id: r.get(1)?,
-            parent_id: r.get(2)?,
-            name: r.get(3)?,
-            mime_type: r.get(4)?,
-            is_dir: r.get::<_, i64>(5)? != 0,
-            size: r.get(6)?,
-            md5_checksum: r.get(7)?,
-            modified_time: r.get(8)?,
-            shortcut_target_id: r.get(9)?,
-            shortcut_target_mime: r.get(10)?,
-            trashed: r.get::<_, i64>(11)? != 0,
-        })
-    }
-
     /// Fast indexed search across `gd_nodes` inside a drive.
     /// `kind_filter`: "all" | "dir" | "video" | "subtitle" | "meta" | "image"
     pub fn search_drive_nodes(
@@ -90,7 +73,7 @@ impl BlockingReadDb {
             let mut stmt = conn.prepare_cached(sql)?;
             let rows = stmt.query_map(
                 params![fts_query, drive_id, pattern, fetch_cap],
-                Self::map_cloud_node_row,
+                super::nodes::map_cloud_node_row,
             )?;
             let mut v = Vec::new();
             for r in rows {
@@ -118,7 +101,7 @@ impl BlockingReadDb {
             let mut stmt = conn.prepare_cached(sql)?;
             let rows = stmt.query_map(
                 params![drive_id, pattern, fetch_cap],
-                Self::map_cloud_node_row,
+                super::nodes::map_cloud_node_row,
             )?;
             let mut v = Vec::new();
             for r in rows {
