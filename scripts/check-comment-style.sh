@@ -154,7 +154,7 @@ check_line() {
     '/*'*)
       is_block_comment=1
       ;;
-    '*'|'* '*|*"$TAB"*)
+    '*'|'* '*|'*'"$TAB"*)
       is_block_comment=1
       ;;
   esac
@@ -172,7 +172,7 @@ check_line() {
 
   # Rule 2: Numbered-step prefixes (// Step N, // Phase N, // Stage N, // 1.).
   if [ "$is_line_comment" -eq 1 ]; then
-    if printf '%s\n' "$trimmed" | grep -Eq -- '^//[[:space:]]*([Ss][Tt][Ee][Pp]|[Pp][Hh][Aa][Ss][Ee]|[Ss][Tt][Aa][Gg][Ee])[[:space:]]+[0-9]+([^[:alnum:]_]|$)'; then
+    if printf '%s\n' "$trimmed" | grep -Eq -- '^//[[:space:]]*([Ss][Tt][Ee][Pp]|[Pp][Hh][Aa][Ss][Ee]|[Ss][Tt][Aa][Gg][Ee])[[:space:]]+[0-9]+[[:space:]]*([:.(-]|$)'; then
       printf '[FAIL] %s:%s: numbered-step comment prefix: %s\n' \
         "$file_path" "$line_no" "$trimmed" >&2
       line_failed=1
@@ -239,10 +239,6 @@ validate_diff_stream() {
 validate_range() {
   rev_range="$1"
 
-  if ! git diff --quiet --exit-code --no-patch "$rev_range" -- 2>/dev/null; then
-    :
-  fi
-
   # Verify the revision range is valid before streaming diff output.
   if ! git diff --name-only "$rev_range" -- >/dev/null 2>&1; then
     printf '[FAIL] Invalid git diff range: %s\n' "$rev_range" >&2
@@ -295,6 +291,9 @@ run_self_test() {
   assert_line_passes "web/src/utils/streamCalibration.ts" "// Tree-list streams (files.list)" || failures=$((failures + 1))
   assert_line_passes "web/src/utils/streamCalibration.ts" "// 1.5x headroom factor for multi-project pools" || failures=$((failures + 1))
   assert_line_passes "web/src/App.tsx" "const el = ref.current!;" || failures=$((failures + 1))
+  assert_line_passes "src/api/system.rs" "    let s = \"a${TAB}------\";" || failures=$((failures + 1))
+  assert_line_passes "src/api/system.rs" "    let msg = \"a${TAB}done!\";" || failures=$((failures + 1))
+  assert_line_passes "src/engine/tree_pull.rs" "    // Phase 1 renames temporary files before publishing." || failures=$((failures + 1))
   assert_line_passes "docs/notes.md" "// Step 1: outside scoped directories!" || failures=$((failures + 1))
 
   # Invalid comments that MUST fail:
@@ -304,14 +303,17 @@ run_self_test() {
   assert_line_fails "src/api/tasks.rs" "// ━━━━━━ Section ━━━━━━" || failures=$((failures + 1))
   assert_line_fails "src/api/tasks.rs" "// ══════ Section ══════" || failures=$((failures + 1))
   assert_line_fails "src/models/sa.rs" "    // Step 1: initialize" || failures=$((failures + 1))
+  assert_line_fails "src/models/sa.rs" "    // Phase 2 - revoke permissions" || failures=$((failures + 1))
   assert_line_fails "src/models/sa.rs" "    // Phase 2: revoke permissions" || failures=$((failures + 1))
   assert_line_fails "src/models/sa.rs" "    // Stage 3: cleanup" || failures=$((failures + 1))
+  assert_line_fails "src/models/sa.rs" "    // Stage 3" || failures=$((failures + 1))
   assert_line_fails "web/src/utils/streamCalibration.ts" "// 1. Tree-list streams" || failures=$((failures + 1))
   assert_line_fails "tests/integration.rs" "    // 2. Verify database state" || failures=$((failures + 1))
   assert_line_fails "web/src/App.tsx" "      {/* Top navigation bar */}" || failures=$((failures + 1))
   assert_line_fails "src/engine/tree_pull.rs" "    // Never skip this check!" || failures=$((failures + 1))
   assert_line_fails "src/engine/incremental.rs" "    // 必须保留此检查！" || failures=$((failures + 1))
   assert_line_fails "web/src/App.tsx" "  /* Do not remove! */" || failures=$((failures + 1))
+  assert_line_fails "web/src/App.tsx" "  *${TAB}Do not remove!" || failures=$((failures + 1))
 
   # Verify diff parser extracts exact file paths and line numbers:
   sample_diff="$(cat <<'EOF'
