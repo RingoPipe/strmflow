@@ -149,10 +149,11 @@ fn process_meta_candidate(
     node: CloudNode,
     full_cp: String,
     rel: String,
-    out: &mut FmSyncSelectedResp,
-    pending_dls: &mut Vec<MetaDownloadItem>,
-    pending_ups: &mut Vec<MetaUploadItem>,
+    plan_out: &mut SyncPlanOutput,
 ) {
+    let out = &mut plan_out.out;
+    let pending_dls = &mut plan_out.pending_dls;
+    let pending_ups = &mut plan_out.pending_ups;
     let dst = match join_rel_path(&input.out_root, &rel).and_then(|p| {
         resolve_allowed_target_path_with_roots(
             &input.coord,
@@ -260,22 +261,24 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
             exclude_kw: parse_keywords(&input.base_task.exclude_keywords),
             min_bytes: (input.base_task.min_video_size_mb as i64) * 1024 * 1024,
         };
-        let mut out = FmSyncSelectedResp {
-            dry_run: input.dry_run,
-            output_dir: path_to_display_slash(&input.out_root),
-            succeeded: 0,
-            failed: 0,
-            strm_created: 0,
-            strm_updated: 0,
-            meta_downloaded: 0,
-            meta_uploaded: 0,
-            skipped: 0,
-            messages: Vec::new(),
-            errors: Vec::new(),
+        let mut plan_out = SyncPlanOutput {
+            out: FmSyncSelectedResp {
+                dry_run: input.dry_run,
+                output_dir: path_to_display_slash(&input.out_root),
+                succeeded: 0,
+                failed: 0,
+                strm_created: 0,
+                strm_updated: 0,
+                meta_downloaded: 0,
+                meta_uploaded: 0,
+                skipped: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+            events: Vec::new(),
+            pending_dls: Vec::new(),
+            pending_ups: Vec::new(),
         };
-        let mut events = Vec::new();
-        let mut pending_dls = Vec::new();
-        let mut pending_ups = Vec::new();
 
         let candidates = std::mem::take(&mut { input.candidates });
         let plan_ref = SyncPlanInput {
@@ -294,7 +297,7 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
             if is_excluded_by_keywords(&rel, &filters.exclude_kw)
                 || (plan_ref.base_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel))
             {
-                out.skipped += 1;
+                plan_out.out.skipped += 1;
                 continue;
             }
             let ext = file_ext_lower(&node.name);
@@ -305,8 +308,8 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
                     node,
                     full_cp,
                     &rel,
-                    &mut out,
-                    &mut events,
+                    &mut plan_out.out,
+                    &mut plan_out.events,
                 );
             } else if filters.meta_exts.contains(&ext) {
                 process_meta_candidate(
@@ -316,19 +319,12 @@ pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<S
                     node,
                     full_cp,
                     rel,
-                    &mut out,
-                    &mut pending_dls,
-                    &mut pending_ups,
+                    &mut plan_out,
                 );
             }
         }
 
-        Ok(SyncPlanOutput {
-            out,
-            events,
-            pending_dls,
-            pending_ups,
-        })
+        Ok(plan_out)
     })
     .await
     .map_err(|e| anyhow!("同步扫描与 STRM 写入任务异常: {}", e))?

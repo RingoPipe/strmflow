@@ -187,7 +187,7 @@ fn clean_empty_directories(
     deleted_paths: &mut HashSet<PathBuf>,
     resp: &mut FmLocalOrganizeResp,
 ) {
-    all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+    all_dirs.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
     for d in all_dirs {
         let is_empty_after = if dry_run {
             std::fs::read_dir(&d)

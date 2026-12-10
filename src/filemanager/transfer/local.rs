@@ -181,13 +181,20 @@ fn copy_local_recursive(
     Ok(())
 }
 
+struct LocalTransferItem {
+    raw: String,
+    src: PathBuf,
+    dst: PathBuf,
+    fname: OsString,
+}
+
 fn plan_local_transfers(
     coord: &SyncCoordinator,
     dst_dir: &Path,
     item_ids: &[String],
     is_move: bool,
     allowed_roots: &[PathBuf],
-) -> Result<Vec<(String, PathBuf, PathBuf, OsString)>> {
+) -> Result<Vec<LocalTransferItem>> {
     let mut plan = Vec::with_capacity(item_ids.len());
     for raw in item_ids {
         let src = resolve_allowed_existing_path_with_roots(coord, raw.trim(), allowed_roots)?;
@@ -206,36 +213,38 @@ fn plan_local_transfers(
             &dst_dir.join(&fname).to_string_lossy(),
             allowed_roots,
         )?;
-        plan.push((raw.clone(), src, dst, fname));
+        plan.push(LocalTransferItem {
+            raw: raw.clone(),
+            src,
+            dst,
+            fname,
+        });
     }
     Ok(plan)
 }
 
 fn execute_local_move_item(
     coord: &SyncCoordinator,
-    raw: &str,
-    src: &Path,
-    dst: &Path,
-    fname: &OsString,
+    item: &LocalTransferItem,
     src_is_dir: bool,
     allowed_roots: &[PathBuf],
     out: &mut FmOpResult,
 ) {
-    if src_is_dir && dst.starts_with(src) {
+    if src_is_dir && item.dst.starts_with(&item.src) {
         out.failed += 1;
         out.errors
-            .push(format!("不能将 '{}' 移动到自身子目录", raw));
+            .push(format!("不能将 '{}' 移动到自身子目录", item.raw));
         return;
     }
-    let res = match std::fs::rename(src, dst) {
+    let res = match std::fs::rename(&item.src, &item.dst) {
         Ok(_) => Ok(()),
         Err(_) => {
             // Cross-filesystem move fallback: copy + remove
-            copy_local_recursive(coord, src, dst, allowed_roots).and_then(|_| {
+            copy_local_recursive(coord, &item.src, &item.dst, allowed_roots).and_then(|_| {
                 if src_is_dir {
-                    std::fs::remove_dir_all(src)?;
+                    std::fs::remove_dir_all(&item.src)?;
                 } else {
-                    std::fs::remove_file(src)?;
+                    std::fs::remove_file(&item.src)?;
                 }
                 Ok(())
             })
@@ -245,11 +254,11 @@ fn execute_local_move_item(
         Ok(_) => {
             out.succeeded += 1;
             out.messages
-                .push(format!("已移动 {}", fname.to_string_lossy()));
+                .push(format!("已移动 {}", item.fname.to_string_lossy()));
         }
         Err(e) => {
             out.failed += 1;
-            out.errors.push(format!("移动 '{}' 失败: {}", raw, e));
+            out.errors.push(format!("移动 '{}' 失败: {}", item.raw, e));
         }
     }
 }
@@ -273,42 +282,33 @@ pub(super) async fn transfer_local_to_local(
         // Upfront validate every source and target path before mutating anything
         let plan = plan_local_transfers(&coord_c, &dst_dir, &item_ids, is_move, &allowed_roots)?;
 
-        for (raw, src, dst, fname) in plan {
-            if dst == src {
+        for item in plan {
+            if item.dst == item.src {
                 continue;
             }
-            if std::fs::symlink_metadata(&dst).is_ok() {
+            if std::fs::symlink_metadata(&item.dst).is_ok() {
                 out.failed += 1;
                 out.errors.push(format!(
                     "目标 '{}' 已存在，拒绝覆盖",
-                    fname.to_string_lossy()
+                    item.fname.to_string_lossy()
                 ));
                 continue;
             }
-            let src_is_dir = std::fs::symlink_metadata(&src)
+            let src_is_dir = std::fs::symlink_metadata(&item.src)
                 .map(|m| m.is_dir())
                 .unwrap_or(false);
             if is_move {
-                execute_local_move_item(
-                    &coord_c,
-                    &raw,
-                    &src,
-                    &dst,
-                    &fname,
-                    src_is_dir,
-                    &allowed_roots,
-                    &mut out,
-                );
+                execute_local_move_item(&coord_c, &item, src_is_dir, &allowed_roots, &mut out);
             } else {
-                match copy_local_recursive(&coord_c, &src, &dst, &allowed_roots) {
+                match copy_local_recursive(&coord_c, &item.src, &item.dst, &allowed_roots) {
                     Ok(_) => {
                         out.succeeded += 1;
                         out.messages
-                            .push(format!("已复制 {}", fname.to_string_lossy()));
+                            .push(format!("已复制 {}", item.fname.to_string_lossy()));
                     }
                     Err(e) => {
                         out.failed += 1;
-                        out.errors.push(format!("复制 '{}' 失败: {}", raw, e));
+                        out.errors.push(format!("复制 '{}' 失败: {}", item.raw, e));
                     }
                 }
             }
