@@ -86,6 +86,32 @@ struct LocalDeleteOutcome {
     events: Vec<DownstreamChangeEvent>,
 }
 
+struct TaskApplyEnv<'a> {
+    task: &'a SyncTask,
+    acc: &'a GoogleAccount,
+    drive: &'a DriveRecord,
+    rules: &'a TaskApplyRules,
+    dry_run: bool,
+}
+
+struct TaskClassifyCtx<'a> {
+    monitor_prefix: &'a str,
+    m_strm_root: &'a Path,
+    scoped_task: &'a SyncTask,
+    apply_snapshot: &'a IncrementalApplySnapshot,
+    rules: &'a TaskApplyRules,
+    dry_run: bool,
+}
+
+struct LocalDeleteConfig {
+    meta_exts: HashSet<String>,
+    protect_subs: bool,
+    direct_fastpath: bool,
+    enable_gc: bool,
+    clean_empty: bool,
+    dry_run: bool,
+}
+
 impl SyncCoordinator {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
@@ -208,18 +234,22 @@ impl SyncCoordinator {
 
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
         let rules = TaskApplyRules::from_task(task);
+        let env = TaskApplyEnv {
+            task,
+            acc,
+            drive,
+            rules: &rules,
+            dry_run,
+        };
         let mut plan = TaskApplyPlan::default();
 
         for mapping in &task.effective_mappings() {
-            self.classify_mapping_changes(
-                task,
-                drive,
+            Self::classify_mapping_changes(
+                &env,
                 mapping,
                 &base_strm_root,
                 changes,
                 apply_snapshot,
-                &rules,
-                dry_run,
                 &mut stats,
                 &mut plan,
             )
@@ -231,11 +261,7 @@ impl SyncCoordinator {
             .await?;
 
         self.execute_create_candidates(
-            task,
-            acc,
-            drive,
-            &rules,
-            dry_run,
+            &env,
             cached_read_pool,
             &mut stats,
             &mut plan,
@@ -259,30 +285,35 @@ impl SyncCoordinator {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn classify_mapping_changes(
-        &self,
-        task: &SyncTask,
-        drive: &DriveRecord,
+        env: &TaskApplyEnv<'_>,
         mapping: &TaskFolderMapping,
         base_strm_root: &Path,
         changes: &[ResolvedCloudChange],
         apply_snapshot: &IncrementalApplySnapshot,
-        rules: &TaskApplyRules,
-        dry_run: bool,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
-        let monitor_prefix = Self::normalize_monitor_prefix(&drive.drive_name, &mapping.cloud_path);
+        let monitor_prefix =
+            Self::normalize_monitor_prefix(&env.drive.drive_name, &mapping.cloud_path);
         let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &mapping.strm_sub_dir);
         plan.protected_roots
             .push(norm_slash_path(&m_strm_root.to_string_lossy()));
         plan.protected_roots.push(norm_slash_path(&monitor_prefix));
         plan.strm_roots.push(m_strm_root.clone());
 
-        let mut scoped_task = task.clone();
+        let mut scoped_task = env.task.clone();
         scoped_task.local_mount_root =
-            Self::resolve_mapping_mount_root(task, &drive.drive_name, mapping);
+            Self::resolve_mapping_mount_root(env.task, &env.drive.drive_name, mapping);
+
+        let ctx = TaskClassifyCtx {
+            monitor_prefix: &monitor_prefix,
+            m_strm_root: &m_strm_root,
+            scoped_task: &scoped_task,
+            apply_snapshot,
+            rules: env.rules,
+            dry_run: env.dry_run,
+        };
 
         for ch in changes {
             let old_rel = ch
@@ -297,61 +328,23 @@ impl SyncCoordinator {
             match (old_rel, new_rel) {
                 (None, None) => continue,
                 (None, Some(n_rel)) => {
-                    Self::classify_added_change(
-                        ch,
-                        n_rel,
-                        &monitor_prefix,
-                        &m_strm_root,
-                        &scoped_task,
-                        apply_snapshot,
-                        stats,
-                        plan,
-                    );
+                    Self::classify_added_change(ch, n_rel, &ctx, stats, plan);
                 }
                 (Some(o_rel), None) => {
-                    Self::classify_removed_change(
-                        ch,
-                        o_rel,
-                        &monitor_prefix,
-                        &m_strm_root,
-                        &scoped_task,
-                        apply_snapshot,
-                        rules,
-                        dry_run,
-                        stats,
-                        plan,
-                    )
-                    .await?;
+                    Self::classify_removed_change(ch, o_rel, &ctx, stats, plan).await?;
                 }
                 (Some(o_rel), Some(n_rel)) => {
-                    Self::classify_modified_change(
-                        ch,
-                        o_rel,
-                        n_rel,
-                        &monitor_prefix,
-                        &m_strm_root,
-                        &scoped_task,
-                        apply_snapshot,
-                        rules,
-                        dry_run,
-                        stats,
-                        plan,
-                    )
-                    .await?;
+                    Self::classify_modified_change(ch, o_rel, n_rel, &ctx, stats, plan).await?;
                 }
             }
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn classify_added_change(
         ch: &ResolvedCloudChange,
         n_rel: String,
-        monitor_prefix: &str,
-        m_strm_root: &Path,
-        scoped_task: &SyncTask,
-        apply_snapshot: &IncrementalApplySnapshot,
+        ctx: &TaskClassifyCtx<'_>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) {
@@ -361,8 +354,8 @@ impl SyncCoordinator {
                     node: node.clone(),
                     full_cloud_path: ch.new_path.clone().unwrap_or_default(),
                     rel_path: n_rel,
-                    mapping_strm_root: m_strm_root.to_path_buf(),
-                    scoped_task: scoped_task.clone(),
+                    mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                    scoped_task: ctx.scoped_task.clone(),
                 });
             }
             return;
@@ -370,9 +363,9 @@ impl SyncCoordinator {
 
         if !n_rel.is_empty() {
             Self::record_created_or_moved_dir(
-                m_strm_root,
+                ctx.m_strm_root,
                 &n_rel,
-                monitor_prefix,
+                ctx.monitor_prefix,
                 "Skipping unsafe new directory path in incremental sync",
                 stats,
                 plan,
@@ -381,28 +374,22 @@ impl SyncCoordinator {
         Self::enqueue_dir_subtree_candidates(
             &ch.file_id,
             &n_rel,
-            monitor_prefix,
-            m_strm_root,
-            scoped_task,
-            apply_snapshot,
+            ctx.monitor_prefix,
+            ctx.m_strm_root,
+            ctx.scoped_task,
+            ctx.apply_snapshot,
             plan,
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn classify_removed_change(
         ch: &ResolvedCloudChange,
         o_rel: String,
-        monitor_prefix: &str,
-        m_strm_root: &Path,
-        scoped_task: &SyncTask,
-        apply_snapshot: &IncrementalApplySnapshot,
-        rules: &TaskApplyRules,
-        dry_run: bool,
+        ctx: &TaskClassifyCtx<'_>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
-        if Self::has_surviving_sibling(ch, apply_snapshot) {
+        if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
             stats.duplicate_siblings_spared += 1;
             stats
                 .sample_actions
@@ -410,10 +397,10 @@ impl SyncCoordinator {
             return Ok(());
         }
 
-        let cloud_fp = format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
+        let cloud_fp = format!("{}/{}", ctx.monitor_prefix.trim_end_matches('/'), o_rel);
         if ch.is_dir {
             Self::enqueue_folder_delete_if_exists(
-                m_strm_root,
+                ctx.m_strm_root,
                 o_rel,
                 cloud_fp,
                 "Skipping unsafe folder delete path in incremental sync",
@@ -426,14 +413,14 @@ impl SyncCoordinator {
         }
 
         let ext = file_ext_lower(&ch.old_name);
-        if rules.strm_exts.contains(&ext) {
-            match target_strm_file_path(m_strm_root, &o_rel) {
+        if ctx.rules.strm_exts.contains(&ext) {
+            match target_strm_file_path(ctx.m_strm_root, &o_rel) {
                 Ok(sp) => {
                     if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
                         plan.pending_strm_deletes.push(PendingStrmDelete {
                             local_path: sp,
                             rel_label: o_rel,
-                            mapping_strm_root: m_strm_root.to_path_buf(),
+                            mapping_strm_root: ctx.m_strm_root.to_path_buf(),
                             cloud_full_path: cloud_fp,
                         });
                     }
@@ -447,8 +434,8 @@ impl SyncCoordinator {
                     stats.errors.push(format!("{}: {}", o_rel, e));
                 }
             }
-        } else if rules.meta_exts.contains(&ext) {
-            let local_meta = match Self::join_rel(m_strm_root, &o_rel) {
+        } else if ctx.rules.meta_exts.contains(&ext) {
+            let local_meta = match Self::join_rel(ctx.m_strm_root, &o_rel) {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!(
@@ -462,7 +449,7 @@ impl SyncCoordinator {
             };
             let local_meta_exists = tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
             let dec = evaluate_alive_metadata(
-                scoped_task,
+                ctx.scoped_task,
                 AliveMetaInput {
                     cloud_exists: false,
                     local_exists: local_meta_exists,
@@ -474,7 +461,7 @@ impl SyncCoordinator {
                 },
             );
             if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
-                if !dry_run {
+                if !ctx.dry_run {
                     let _ = tokio::fs::remove_file(&local_meta).await;
                 }
                 stats.meta_deleted_or_gc += 1;
@@ -492,35 +479,17 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn classify_modified_change(
         ch: &ResolvedCloudChange,
         o_rel: String,
         n_rel: String,
-        monitor_prefix: &str,
-        m_strm_root: &Path,
-        scoped_task: &SyncTask,
-        apply_snapshot: &IncrementalApplySnapshot,
-        rules: &TaskApplyRules,
-        dry_run: bool,
+        ctx: &TaskClassifyCtx<'_>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
         if o_rel != n_rel {
-            return Self::classify_moved_or_renamed_change(
-                ch,
-                o_rel,
-                n_rel,
-                monitor_prefix,
-                m_strm_root,
-                scoped_task,
-                apply_snapshot,
-                rules,
-                dry_run,
-                stats,
-                plan,
-            )
-            .await;
+            return Self::classify_moved_or_renamed_change(ch, o_rel, n_rel, ctx, stats, plan)
+                .await;
         }
         if ch.is_dir {
             return Ok(());
@@ -530,17 +499,25 @@ impl SyncCoordinator {
         };
 
         let ext = file_ext_lower(&node.name);
-        if rules.strm_exts.contains(&ext)
+        if ctx.rules.strm_exts.contains(&ext)
             && ((node.md5_checksum != ch.old_md5 && !node.md5_checksum.is_empty())
                 || node.size != ch.old_size)
         {
-            Self::refresh_wash_upgrade_strm(ch, node, &n_rel, m_strm_root, dry_run, stats, plan)
-                .await?;
-        } else if rules.meta_exts.contains(&ext) {
+            Self::refresh_wash_upgrade_strm(
+                ch,
+                node,
+                &n_rel,
+                ctx.m_strm_root,
+                ctx.dry_run,
+                stats,
+                plan,
+            )
+            .await?;
+        } else if ctx.rules.meta_exts.contains(&ext) {
             // Fast-skip pure permission/attribute touches on metadata files when
             // local file already exists and cloud md5/size did not change, avoiding
             // needless local disk MD5 hashing during permission storms.
-            let local_meta = match Self::join_rel(m_strm_root, &n_rel) {
+            let local_meta = match Self::join_rel(ctx.m_strm_root, &n_rel) {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!(
@@ -565,32 +542,26 @@ impl SyncCoordinator {
                     node: node.clone(),
                     full_cloud_path: ch.new_path.clone().unwrap_or_default(),
                     rel_path: n_rel,
-                    mapping_strm_root: m_strm_root.to_path_buf(),
-                    scoped_task: scoped_task.clone(),
+                    mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                    scoped_task: ctx.scoped_task.clone(),
                 });
             }
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn classify_moved_or_renamed_change(
         ch: &ResolvedCloudChange,
         o_rel: String,
         n_rel: String,
-        monitor_prefix: &str,
-        m_strm_root: &Path,
-        scoped_task: &SyncTask,
-        apply_snapshot: &IncrementalApplySnapshot,
-        rules: &TaskApplyRules,
-        dry_run: bool,
+        ctx: &TaskClassifyCtx<'_>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
-        let cloud_fp = format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
+        let cloud_fp = format!("{}/{}", ctx.monitor_prefix.trim_end_matches('/'), o_rel);
         if ch.is_dir {
             Self::enqueue_folder_delete_if_exists(
-                m_strm_root,
+                ctx.m_strm_root,
                 o_rel,
                 cloud_fp,
                 "Skipping unsafe old folder delete path on move/rename",
@@ -601,9 +572,9 @@ impl SyncCoordinator {
             .await?;
             if !n_rel.is_empty() {
                 Self::record_created_or_moved_dir(
-                    m_strm_root,
+                    ctx.m_strm_root,
                     &n_rel,
-                    monitor_prefix,
+                    ctx.monitor_prefix,
                     "Skipping unsafe new folder path on move/rename",
                     stats,
                     plan,
@@ -612,10 +583,10 @@ impl SyncCoordinator {
             Self::enqueue_dir_subtree_candidates(
                 &ch.file_id,
                 &n_rel,
-                monitor_prefix,
-                m_strm_root,
-                scoped_task,
-                apply_snapshot,
+                ctx.monitor_prefix,
+                ctx.m_strm_root,
+                ctx.scoped_task,
+                ctx.apply_snapshot,
                 plan,
             );
             return Ok(());
@@ -623,55 +594,42 @@ impl SyncCoordinator {
 
         // Surviving-sibling protection on rename/move: do NOT delete the old local
         // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
-        if Self::has_surviving_sibling(ch, apply_snapshot) {
+        if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
             stats.duplicate_siblings_spared += 1;
             stats
                 .sample_actions
                 .push(format!("[同名保护] 改名/移走保留旧位 '{}'", o_rel));
         } else {
-            Self::handle_moved_file_old_location(
-                ch,
-                o_rel,
-                cloud_fp,
-                m_strm_root,
-                rules,
-                dry_run,
-                stats,
-                plan,
-            )
-            .await?;
+            Self::handle_moved_file_old_location(ch, o_rel, cloud_fp, ctx, stats, plan).await?;
         }
         if let Some(ref node) = ch.new_node {
             plan.create_candidates.push(CreateCandidate {
                 node: node.clone(),
                 full_cloud_path: ch.new_path.clone().unwrap_or_default(),
                 rel_path: n_rel,
-                mapping_strm_root: m_strm_root.to_path_buf(),
-                scoped_task: scoped_task.clone(),
+                mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                scoped_task: ctx.scoped_task.clone(),
             });
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_moved_file_old_location(
         ch: &ResolvedCloudChange,
         o_rel: String,
         cloud_fp: String,
-        m_strm_root: &Path,
-        rules: &TaskApplyRules,
-        dry_run: bool,
+        ctx: &TaskClassifyCtx<'_>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
     ) -> Result<()> {
         let old_ext = file_ext_lower(&ch.old_name);
-        if rules.strm_exts.contains(&old_ext) {
-            match target_strm_file_path(m_strm_root, &o_rel) {
+        if ctx.rules.strm_exts.contains(&old_ext) {
+            match target_strm_file_path(ctx.m_strm_root, &o_rel) {
                 Ok(sp) => {
                     plan.pending_strm_deletes.push(PendingStrmDelete {
                         local_path: sp,
                         rel_label: o_rel,
-                        mapping_strm_root: m_strm_root.to_path_buf(),
+                        mapping_strm_root: ctx.m_strm_root.to_path_buf(),
                         cloud_full_path: cloud_fp,
                     });
                 }
@@ -684,8 +642,8 @@ impl SyncCoordinator {
                     stats.errors.push(format!("{}: {}", o_rel, e));
                 }
             }
-        } else if rules.meta_exts.contains(&old_ext) {
-            let old_meta = match Self::join_rel(m_strm_root, &o_rel) {
+        } else if ctx.rules.meta_exts.contains(&old_ext) {
+            let old_meta = match Self::join_rel(ctx.m_strm_root, &o_rel) {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!(
@@ -697,6 +655,7 @@ impl SyncCoordinator {
                     return Ok(());
                 }
             };
+            let dry_run = ctx.dry_run;
             let removed = tokio::task::spawn_blocking(move || {
                 if !old_meta.exists() {
                     return false;
@@ -977,12 +936,14 @@ impl SyncCoordinator {
         let del_res = Self::run_blocking_local_deletes(
             std::mem::take(&mut plan.pending_folder_deletes),
             std::mem::take(&mut plan.pending_strm_deletes),
-            rules.meta_exts.clone(),
-            task.protect_subtitles_on_delete,
-            task.direct_folder_delete_fastpath,
-            task.enable_paired_orphan_gc,
-            task.clean_empty_folders,
-            dry_run,
+            LocalDeleteConfig {
+                meta_exts: rules.meta_exts.clone(),
+                protect_subs: task.protect_subtitles_on_delete,
+                direct_fastpath: task.direct_folder_delete_fastpath,
+                enable_gc: task.enable_paired_orphan_gc,
+                clean_empty: task.clean_empty_folders,
+                dry_run,
+            },
         )
         .await?;
 
@@ -994,16 +955,10 @@ impl SyncCoordinator {
         Ok(None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_blocking_local_deletes(
         pending_folder_deletes: Vec<PendingFolderDelete>,
         pending_strm_deletes: Vec<PendingStrmDelete>,
-        meta_exts_bg: HashSet<String>,
-        protect_subs: bool,
-        direct_fastpath: bool,
-        enable_gc: bool,
-        clean_empty: bool,
-        dry_run: bool,
+        cfg: LocalDeleteConfig,
     ) -> Result<LocalDeleteOutcome> {
         tokio::task::spawn_blocking(move || -> Result<LocalDeleteOutcome> {
             let mut folders_fast_deleted = 0usize;
@@ -1020,10 +975,10 @@ impl SyncCoordinator {
                 let f_res = smart_delete_local_folder_subtree(
                     &item.mapping_strm_root,
                     &item.local_path,
-                    &meta_exts_bg,
-                    protect_subs,
-                    direct_fastpath,
-                    dry_run,
+                    &cfg.meta_exts,
+                    cfg.protect_subs,
+                    cfg.direct_fastpath,
+                    cfg.dry_run,
                 )?;
                 if f_res.used_direct_fastpath {
                     folders_fast_deleted += 1;
@@ -1056,7 +1011,7 @@ impl SyncCoordinator {
                 if !item.local_path.exists() {
                     continue;
                 }
-                if !dry_run {
+                if !cfg.dry_run {
                     let _ = std::fs::remove_file(&item.local_path);
                 }
                 strm_deleted += 1;
@@ -1069,7 +1024,7 @@ impl SyncCoordinator {
                     local_path: item.local_path.to_string_lossy().to_string(),
                     file_size: 0,
                 });
-                if enable_gc {
+                if cfg.enable_gc {
                     gc_batches_by_root
                         .entry(item.mapping_strm_root.clone())
                         .or_default()
@@ -1080,9 +1035,9 @@ impl SyncCoordinator {
                 if let Ok(gc_paths) = gc_after_strms_deleted_batch(
                     &m_strm_root,
                     &batch_paths,
-                    protect_subs,
-                    clean_empty,
-                    dry_run,
+                    cfg.protect_subs,
+                    cfg.clean_empty,
+                    cfg.dry_run,
                 ) {
                     meta_deleted_or_gc += gc_paths.len();
                 }
@@ -1100,14 +1055,9 @@ impl SyncCoordinator {
         .map_err(|e| anyhow!("执行本地删除任务异常: {}", e))?
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn execute_create_candidates(
         &self,
-        task: &SyncTask,
-        acc: &GoogleAccount,
-        drive: &DriveRecord,
-        rules: &TaskApplyRules,
-        dry_run: bool,
+        env: &TaskApplyEnv<'_>,
         cached_read_pool: &mut Option<ResolvedReadPool>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
@@ -1118,15 +1068,15 @@ impl SyncCoordinator {
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
 
         for cand in std::mem::take(&mut plan.create_candidates) {
-            if is_excluded_by_keywords(&cand.rel_path, &rules.exclude_kws) {
+            if is_excluded_by_keywords(&cand.rel_path, &env.rules.exclude_kws) {
                 continue;
             }
             if cand.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&cand.rel_path) {
                 continue;
             }
             let ext = file_ext_lower(&cand.node.name);
-            if rules.strm_exts.contains(&ext) {
-                if cand.node.size > 0 && cand.node.size < rules.min_bytes {
+            if env.rules.strm_exts.contains(&ext) {
+                if cand.node.size > 0 && cand.node.size < env.rules.min_bytes {
                     continue;
                 }
                 let strm_path = match target_strm_file_path(&cand.mapping_strm_root, &cand.rel_path)
@@ -1148,7 +1098,7 @@ impl SyncCoordinator {
                     strm_path.clone(),
                     link,
                     cand.scoped_task.force_overwrite_strm,
-                    dry_run,
+                    env.dry_run,
                 )
                 .await?;
                 Self::record_strm_write_outcome(
@@ -1160,17 +1110,17 @@ impl SyncCoordinator {
                     stats,
                     &mut candidate_events,
                 );
-            } else if rules.meta_exts.contains(&ext) {
+            } else if env.rules.meta_exts.contains(&ext) {
                 if let Some(dl_idx) = self
                     .stage_or_upload_cloud_meta_item(
                         &cand.scoped_task,
-                        acc,
+                        env.acc,
                         &cand.node,
                         &cand.full_cloud_path,
                         &cand.rel_path,
                         &cand.mapping_strm_root,
-                        &rules.upload_exts,
-                        dry_run,
+                        &env.rules.upload_exts,
+                        env.dry_run,
                         stats,
                         &mut pending_meta_dls,
                         &mut staged_meta_dsts,
@@ -1184,9 +1134,7 @@ impl SyncCoordinator {
         }
 
         self.flush_pending_meta_downloads(
-            task,
-            acc,
-            drive,
+            env,
             pending_meta_dls,
             candidate_events,
             cached_read_pool,
@@ -1236,12 +1184,9 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn flush_pending_meta_downloads(
         &self,
-        task: &SyncTask,
-        acc: &GoogleAccount,
-        drive: &DriveRecord,
+        env: &TaskApplyEnv<'_>,
         pending_meta_dls: Vec<PendingMetaDl>,
         candidate_events: Vec<CandidateEventSlot>,
         cached_read_pool: &mut Option<ResolvedReadPool>,
@@ -1258,16 +1203,19 @@ impl SyncCoordinator {
         }
 
         if cached_read_pool.is_none() {
-            *cached_read_pool = Some(self.resolve_drive_read_pool_cached(drive, acc).await);
+            *cached_read_pool = Some(
+                self.resolve_drive_read_pool_cached(env.drive, env.acc)
+                    .await,
+            );
         }
         let read_pool = cached_read_pool.as_ref().expect("cached read pool");
         let mut dl_outcome = self
             .run_concurrent_meta_downloads(
                 pending_meta_dls,
-                &drive.drive_id,
+                &env.drive.drive_id,
                 read_pool,
-                task.num_threads,
-                task.meta_download_cap,
+                env.task.num_threads,
+                env.task.meta_download_cap,
                 None,
                 None,
             )

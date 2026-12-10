@@ -88,6 +88,16 @@ struct TaskApplyAggregate {
     uploaded_meta_nodes: Vec<CloudNode>,
 }
 
+struct IncrementalRunCtx<'a> {
+    drive_id: &'a str,
+    tasks: &'a [SyncTask],
+    cfg: &'a AppConfig,
+    trigger_source: &'a str,
+    dry_run: bool,
+    inc_job_id: Option<&'a str>,
+    parent_ctrl: Option<&'a JobControl>,
+}
+
 impl SyncCoordinator {
     pub(super) fn build_incremental_apply_snapshot(
         db: &BlockingReadDb,
@@ -255,19 +265,20 @@ impl SyncCoordinator {
         let mut inc_guard = Some(lock_mutex_cancellable(&inc_lock, parent_ctrl).await?);
         let lock = self.lock_for_drive(drive_id);
 
+        let run_ctx = IncrementalRunCtx {
+            drive_id,
+            tasks: &tasks,
+            cfg: &cfg,
+            trigger_source,
+            dry_run,
+            inc_job_id: inc_job_id.as_deref(),
+            parent_ctrl,
+        };
+
         const MAX_CAS_ATTEMPTS: usize = 3;
         for _attempt in 0..MAX_CAS_ATTEMPTS {
             let mut window = match self
-                .fetch_and_stage_incremental_window(
-                    drive_id,
-                    &tasks,
-                    &cfg,
-                    trigger_source,
-                    dry_run,
-                    inc_job_id.as_deref(),
-                    parent_ctrl,
-                    &lock,
-                )
+                .fetch_and_stage_incremental_window(&run_ctx, &lock)
                 .await?
             {
                 IncrementalWindowOutcome::Retry => continue,
@@ -276,15 +287,7 @@ impl SyncCoordinator {
                     // Release `drive_incremental_locks` BEFORE two-phase lockless full-tree pull.
                     drop(inc_guard.take());
                     return self
-                        .handle_incremental_backlog_overflow(
-                            drive_id,
-                            &drive_name,
-                            &tasks,
-                            trigger_source,
-                            inc_job_id.as_deref(),
-                            parent_ctrl,
-                            &err,
-                        )
+                        .handle_incremental_backlog_overflow(&run_ctx, &drive_name, &err)
                         .await;
                 }
                 IncrementalWindowOutcome::Ready(w) => *w,
@@ -310,14 +313,7 @@ impl SyncCoordinator {
             };
 
             let agg = self
-                .apply_changes_to_all_tasks(
-                    &tasks,
-                    &window,
-                    &apply_snapshot,
-                    &cfg,
-                    trigger_source,
-                    dry_run,
-                )
+                .apply_changes_to_all_tasks(&run_ctx, &window, &apply_snapshot)
                 .await?;
 
             if !dry_run {
@@ -389,21 +385,14 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn fetch_and_stage_incremental_window(
         &self,
-        drive_id: &str,
-        tasks: &[SyncTask],
-        cfg: &AppConfig,
-        trigger_source: &str,
-        dry_run: bool,
-        inc_job_id: Option<&str>,
-        parent_ctrl: Option<&JobControl>,
+        ctx: &IncrementalRunCtx<'_>,
         lock: &tokio::sync::Mutex<()>,
     ) -> Result<IncrementalWindowOutcome> {
         let (drive, acc, watch_acc) = {
-            let _drive_guard = lock_mutex_cancellable(lock, parent_ctrl).await?;
-            self.load_drive_and_watch_accounts(drive_id).await?
+            let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
+            self.load_drive_and_watch_accounts(ctx.drive_id).await?
         };
         let base_token = drive.start_page_token.clone();
 
@@ -412,16 +401,16 @@ impl SyncCoordinator {
                 &drive,
                 &watch_acc,
                 &base_token,
-                dry_run,
-                trigger_source,
-                inc_job_id,
+                ctx.dry_run,
+                ctx.trigger_source,
+                ctx.inc_job_id,
             )
             .await;
         let (new_token, raw_changes) = match fetch_res {
             Ok(pair) => pair,
             Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
                 crate::metrics::record_sync_incremental_overflow();
-                if trigger_source == "PreTreeSyncCatchup" {
+                if ctx.trigger_source == "PreTreeSyncCatchup" {
                     return Err(e);
                 }
                 return Ok(IncrementalWindowOutcome::Overflow {
@@ -433,10 +422,10 @@ impl SyncCoordinator {
         };
 
         if raw_changes.is_empty() {
-            if !dry_run && new_token != base_token {
-                let _drive_guard = lock_mutex_cancellable(lock, parent_ctrl).await?;
+            if !ctx.dry_run && new_token != base_token {
+                let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
                 if !self
-                    .advance_empty_incremental_token_cas(drive_id, &base_token, &new_token)
+                    .advance_empty_incremental_token_cas(ctx.drive_id, &base_token, &new_token)
                     .await?
                 {
                     return Ok(IncrementalWindowOutcome::Retry);
@@ -444,7 +433,7 @@ impl SyncCoordinator {
             }
             self.emit_log(
                 "INFO",
-                trigger_source,
+                ctx.trigger_source,
                 format!(
                     "网盘 '{}' 无新增变更 (Token={})",
                     drive.drive_name, new_token
@@ -455,27 +444,27 @@ impl SyncCoordinator {
 
         let raw_len = raw_changes.len();
         let Some(pass1) = ({
-            let _drive_guard = lock_mutex_cancellable(lock, parent_ctrl).await?;
-            self.stage_incremental_pass1(drive_id, &base_token, raw_changes)
+            let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
+            self.stage_incremental_pass1(ctx.drive_id, &base_token, raw_changes)
                 .await?
         }) else {
             return Ok(IncrementalWindowOutcome::Retry);
         };
         self.report_pass1_progress(
             &drive.drive_name,
-            trigger_source,
-            inc_job_id,
+            ctx.trigger_source,
+            ctx.inc_job_id,
             raw_len,
             pass1.coalesced_len,
         );
 
         let (mut overlay, initial_node_ids) = self
-            .backfill_missing_ancestors(&drive, &watch_acc, &pass1.staged_alive, dry_run)
+            .backfill_missing_ancestors(&drive, &watch_acc, &pass1.staged_alive, ctx.dry_run)
             .await?;
         let Some(pass3) = ({
-            let _drive_guard = lock_mutex_cancellable(lock, parent_ctrl).await?;
+            let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
             self.resolve_staged_changes_pass3(
-                drive_id,
+                ctx.drive_id,
                 &base_token,
                 &mut overlay,
                 pass1.staged_alive,
@@ -488,7 +477,7 @@ impl SyncCoordinator {
         };
 
         let defer_token_advance = pass3.orphan_alive_count > 0;
-        if pass3.orphan_alive_count > 0 && !dry_run {
+        if pass3.orphan_alive_count > 0 && !ctx.dry_run {
             self.emit_log(
                 "WARN",
                 "TreeHealth",
@@ -501,15 +490,7 @@ impl SyncCoordinator {
         let (rclone_hints, alist_refresh_paths) =
             Self::collect_refresh_hints(&pass3.resolved_changes);
         let Some(deferred_rclone_alist) = self
-            .maybe_run_sync_rclone_barrier(
-                drive_id,
-                &base_token,
-                tasks,
-                cfg,
-                dry_run,
-                &rclone_hints,
-                &alist_refresh_paths,
-            )
+            .maybe_run_sync_rclone_barrier(ctx, &base_token, &rclone_hints, &alist_refresh_paths)
             .await?
         else {
             return Ok(IncrementalWindowOutcome::Retry);
@@ -721,26 +702,21 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_incremental_backlog_overflow(
         &self,
-        drive_id: &str,
+        ctx: &IncrementalRunCtx<'_>,
         drive_name: &str,
-        tasks: &[SyncTask],
-        trigger_source: &str,
-        inc_job_id: Option<&str>,
-        parent_ctrl: Option<&JobControl>,
         overflow_err: &anyhow::Error,
     ) -> Result<Vec<SyncExecutionStats>> {
         self.emit_log(
             "WARN",
-            trigger_source,
+            ctx.trigger_source,
             format!(
                 "网盘 '{}' 待追平云端变更超过 20,000 条（{}），自动切换为多流并发重建目录树以快速推进游标...",
                 drive_name, overflow_err
             ),
         );
-        if let Some(jid) = inc_job_id {
+        if let Some(jid) = ctx.inc_job_id {
             self.update_job_progress(
                 jid,
                 "待追平变更超 2 万条，切换为多流并发重建目录树...".to_string(),
@@ -750,22 +726,22 @@ impl SyncCoordinator {
         }
         let _ = self
             .pull_drive_full_tree_two_phase_with_control(
-                drive_id,
-                inc_job_id,
+                ctx.drive_id,
+                ctx.inc_job_id,
                 false,
                 false,
                 false,
-                parent_ctrl,
+                ctx.parent_ctrl,
             )
             .await?
             .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
 
         let mut reconciled = Vec::new();
-        for t in tasks {
-            if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+        for t in ctx.tasks {
+            if ctx.parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
                 bail!("任务已取消");
             }
-            if let Some(jid) = inc_job_id {
+            if let Some(jid) = ctx.inc_job_id {
                 self.update_job_progress(
                     jid,
                     format!("目录树重建完成，正在对账任务「{}」...", t.name),
@@ -773,8 +749,9 @@ impl SyncCoordinator {
                     None,
                 );
             }
-            let task_existing_job =
-                inc_job_id.and_then(|jid| self.get_job_control(jid).map(|c| (jid.to_string(), c)));
+            let task_existing_job = ctx
+                .inc_job_id
+                .and_then(|jid| self.get_job_control(jid).map(|c| (jid.to_string(), c)));
             match Box::pin(self.run_task_full_sync_core(
                 &t.id,
                 SyncTriggerMode::FullTree,
@@ -791,7 +768,7 @@ impl SyncCoordinator {
                 Err(err) => {
                     self.emit_log(
                         "WARN",
-                        trigger_source,
+                        ctx.trigger_source,
                         format!(
                             "网盘 '{}' 溢出重建后对账任务 '{}' 失败: {}",
                             drive_name, t.name, err
@@ -1211,30 +1188,26 @@ impl SyncCoordinator {
         (rclone_hints, alist_refresh_paths)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn maybe_run_sync_rclone_barrier(
         &self,
-        drive_id: &str,
+        ctx: &IncrementalRunCtx<'_>,
         base_token: &str,
-        tasks: &[SyncTask],
-        cfg: &AppConfig,
-        dry_run: bool,
         rclone_hints: &[RcloneRefreshHint],
         alist_refresh_paths: &[(String, bool)],
     ) -> Result<Option<bool>> {
-        if dry_run || rclone_hints.is_empty() {
+        if ctx.dry_run || rclone_hints.is_empty() {
             return Ok(Some(false));
         }
-        if !should_use_sync_rclone_barrier(tasks, cfg) {
+        if !should_use_sync_rclone_barrier(ctx.tasks, ctx.cfg) {
             return Ok(Some(true));
         }
         // Run Rclone barrier wait + Alist refresh OUTSIDE `drive_locks` while ensuring
         // Rclone barrier completes BEFORE local-mount tasks read from mount.
-        self.dispatch_rclone_and_alist_refresh(cfg, rclone_hints, alist_refresh_paths, true)
+        self.dispatch_rclone_and_alist_refresh(ctx.cfg, rclone_hints, alist_refresh_paths, true)
             .await;
         let cur_token = self
             .db
-            .get_drive(drive_id)
+            .get_drive(ctx.drive_id)
             .await?
             .map(|d| d.start_page_token)
             .unwrap_or_default();
@@ -1274,15 +1247,11 @@ impl SyncCoordinator {
             .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn apply_changes_to_all_tasks(
         &self,
-        tasks: &[SyncTask],
+        ctx: &IncrementalRunCtx<'_>,
         window: &StagedIncrementalWindow,
         apply_snapshot: &IncrementalApplySnapshot,
-        cfg: &AppConfig,
-        trigger_source: &str,
-        dry_run: bool,
     ) -> Result<TaskApplyAggregate> {
         let mut all_reports = Vec::new();
         let mut task_updates: Vec<(SyncTask, SyncExecutionStats)> = Vec::new();
@@ -1291,7 +1260,7 @@ impl SyncCoordinator {
         let mut uploaded_meta_nodes: Vec<CloudNode> = Vec::new();
         let mut cached_read_pool: Option<ResolvedReadPool> = None;
 
-        for mut task in tasks.iter().cloned() {
+        for mut task in ctx.tasks.iter().cloned() {
             let (rep, pd, maybe_batch, mut up_nodes) = self
                 .apply_changes_to_task_with_pool_snapshot(
                     &task,
@@ -1299,9 +1268,9 @@ impl SyncCoordinator {
                     &window.drive,
                     &window.resolved_changes,
                     apply_snapshot,
-                    cfg,
-                    trigger_source,
-                    dry_run,
+                    ctx.cfg,
+                    ctx.trigger_source,
+                    ctx.dry_run,
                     &mut cached_read_pool,
                 )
                 .await?;
@@ -1323,11 +1292,11 @@ impl SyncCoordinator {
                 || rep.wash_upgrades_refreshed > 0
                 || rep.circuit_breaker_triggered
                 || !rep.errors.is_empty();
-            if !dry_run && has_effective_activity {
+            if !ctx.dry_run && has_effective_activity {
                 task.last_run_at = Some(Utc::now());
                 task.last_status = format!(
                     "{}: +{} / ~{} / -{} STRM",
-                    trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
+                    ctx.trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
                 );
                 task_updates.push((task, rep.clone()));
             }

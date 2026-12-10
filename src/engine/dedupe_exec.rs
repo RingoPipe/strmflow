@@ -52,6 +52,50 @@ struct DedupePoolConfig {
     eff_conc: usize,
 }
 
+struct DedupeRunCtx<'a> {
+    drive: &'a DriveRecord,
+    pool: &'a DedupePoolConfig,
+    opts: &'a DriveDedupeOptions,
+    control: Option<&'a JobControl>,
+    job_id: Option<&'a str>,
+}
+
+struct MovedChild {
+    id: String,
+    name: String,
+    is_dir: bool,
+    path: String,
+}
+
+struct DirMergeTarget<'a> {
+    pid: &'a str,
+    name: &'a str,
+    group_path: &'a str,
+    primary_id: &'a str,
+}
+
+struct DirMergeWork {
+    dir_groups: HashMap<(String, String), HashSet<String>>,
+    worklist: BTreeSet<(usize, String, String, String)>,
+}
+
+struct FilePlanGroup<'a> {
+    ppath: &'a str,
+    pid: &'a str,
+    name: &'a str,
+    fpath: &'a str,
+}
+
+struct FilePlanAcc {
+    sibling_names_cache: HashMap<String, HashSet<String>>,
+    planned_file_ops: Vec<PlannedFileOp>,
+    planned_removed_ids: HashSet<String>,
+}
+
+fn path_in_scope(scope_prefix: &str, scope_child_prefix: &str, path: &str) -> bool {
+    path == scope_prefix || path.starts_with(scope_child_prefix)
+}
+
 struct DedupeGraphState {
     drive_id: String,
     scope_prefix: String,
@@ -105,7 +149,7 @@ impl DedupeGraphState {
     }
 
     fn in_scope(&self, path: &str) -> bool {
-        path == self.scope_prefix || path.starts_with(&self.scope_child_prefix)
+        path_in_scope(&self.scope_prefix, &self.scope_child_prefix, path)
     }
 
     fn strictly_under_scope(&self, path: &str) -> bool {
@@ -128,45 +172,45 @@ impl DedupeGraphState {
     }
 
     /// Shared in-memory graph update for a moved child in Step 1 (used by both dry-run and live paths).
-    #[allow(clippy::too_many_arguments)]
     fn apply_moved_child(
         &mut self,
-        child_id: String,
-        child_name: String,
-        child_is_dir: bool,
-        child_path: String,
+        child: MovedChild,
         sec_id: &str,
         primary_id: &str,
-        dir_groups: &mut HashMap<(String, String), HashSet<String>>,
-        worklist: &mut BTreeSet<(usize, String, String, String)>,
+        work: &mut DirMergeWork,
     ) {
-        if let Some(entry) = self.nodes_map.get_mut(&child_id) {
+        if let Some(entry) = self.nodes_map.get_mut(&child.id) {
             entry.parent_id = primary_id.to_string();
         }
         if let Some(sec_set) = self.children_by_parent.get_mut(sec_id) {
-            sec_set.remove(&child_id);
+            sec_set.remove(&child.id);
         }
         self.children_by_parent
             .entry(primary_id.to_string())
             .or_default()
-            .insert(child_id.clone());
+            .insert(child.id.clone());
 
-        if child_is_dir && !self.failed_dirs.contains(&child_id) {
-            let old_key = (sec_id.to_string(), child_name.clone());
-            if let Some(old_group) = dir_groups.get_mut(&old_key) {
-                old_group.remove(&child_id);
+        if child.is_dir && !self.failed_dirs.contains(&child.id) {
+            let old_key = (sec_id.to_string(), child.name.clone());
+            if let Some(old_group) = work.dir_groups.get_mut(&old_key) {
+                old_group.remove(&child.id);
                 if old_group.is_empty() {
-                    dir_groups.remove(&old_key);
+                    work.dir_groups.remove(&old_key);
                 }
             }
-            let new_key = (primary_id.to_string(), child_name.clone());
-            let new_group = dir_groups.entry(new_key).or_default();
-            new_group.insert(child_id.clone());
+            let new_key = (primary_id.to_string(), child.name.clone());
+            let new_group = work.dir_groups.entry(new_key).or_default();
+            new_group.insert(child.id.clone());
             if new_group.len() > 1 {
                 let (prim_path, prim_depth) = self.resolve_path(primary_id);
-                let sub_group_path = format!("{}/{}", prim_path.trim_end_matches('/'), child_name);
+                let sub_group_path = format!("{}/{}", prim_path.trim_end_matches('/'), child.name);
                 if self.in_scope(&sub_group_path) {
-                    worklist.insert((prim_depth, prim_path, child_name, primary_id.to_string()));
+                    work.worklist.insert((
+                        prim_depth,
+                        prim_path,
+                        child.name,
+                        primary_id.to_string(),
+                    ));
                 }
             }
         }
@@ -174,8 +218,8 @@ impl DedupeGraphState {
         self.report.children_moved += 1;
         self.push_action(
             "move_child",
-            child_path,
-            child_id,
+            child.path,
+            child.id,
             format!("从重复目录 {} 移入主目录 {}", sec_id, primary_id),
         );
     }
@@ -289,17 +333,21 @@ impl DedupeGraphState {
 
     fn count_remaining_duplicate_groups(&mut self) -> usize {
         let mut rem_groups: HashMap<(String, String, bool), usize> = HashMap::new();
-        let node_list: Vec<CloudNode> = self.nodes_map.values().cloned().collect();
-        for n in &node_list {
-            if n.id == self.drive_id {
+        let Self {
+            drive_id,
+            scope_prefix,
+            scope_child_prefix,
+            nodes_map,
+            path_cache,
+            ..
+        } = self;
+        for n in nodes_map.values() {
+            if n.id == *drive_id {
                 continue;
             }
-            let (npath, _) = SyncCoordinator::resolve_node_path_with_dir_cache(
-                &self.nodes_map,
-                &mut self.path_cache,
-                n,
-            );
-            if !self.in_scope(&npath) {
+            let (npath, _) =
+                SyncCoordinator::resolve_node_path_with_dir_cache(nodes_map, path_cache, n);
+            if !path_in_scope(scope_prefix, scope_child_prefix, &npath) {
                 continue;
             }
             *rem_groups
@@ -343,9 +391,16 @@ impl SyncCoordinator {
             eff_conc: write_conc.max(1),
         };
 
+        let ctx = DedupeRunCtx {
+            drive,
+            pool: &pool,
+            opts,
+            control,
+            job_id,
+        };
+
         if opts.merge_duplicate_dirs {
-            self.run_dedupe_merge_dirs(drive, &pool, opts, control, &mut state)
-                .await?;
+            self.run_dedupe_merge_dirs(&ctx, &mut state).await?;
         }
 
         let (mut planned_file_ops, planned_removed_ids) =
@@ -358,16 +413,8 @@ impl SyncCoordinator {
             );
         }
         if !planned_file_ops.is_empty() && !Self::is_dedupe_cancelled(control) {
-            self.execute_planned_file_ops(
-                drive,
-                &pool,
-                opts,
-                control,
-                job_id,
-                planned_file_ops,
-                &mut state,
-            )
-            .await?;
+            self.execute_planned_file_ops(&ctx, planned_file_ops, &mut state)
+                .await?;
         }
 
         if opts.clean_empty_dirs {
@@ -395,10 +442,7 @@ impl SyncCoordinator {
 
     async fn run_dedupe_merge_dirs(
         &self,
-        drive: &DriveRecord,
-        pool: &DedupePoolConfig,
-        opts: &DriveDedupeOptions,
-        control: Option<&JobControl>,
+        ctx: &DedupeRunCtx<'_>,
         state: &mut DedupeGraphState,
     ) -> Result<()> {
         let mut dir_groups: HashMap<(String, String), HashSet<String>> = HashMap::new();
@@ -426,12 +470,16 @@ impl SyncCoordinator {
             worklist.insert((pdepth, ppath, name.clone(), pid.clone()));
         }
 
+        let mut work = DirMergeWork {
+            dir_groups,
+            worklist,
+        };
         let mut passes = 0usize;
         while passes < 20_000 {
-            let Some((_depth, ppath, name, pid)) = worklist.pop_first() else {
+            let Some((_depth, ppath, name, pid)) = work.worklist.pop_first() else {
                 break;
             };
-            let mut ids: Vec<String> = match dir_groups.get(&(pid.clone(), name.clone())) {
+            let mut ids: Vec<String> = match work.dir_groups.get(&(pid.clone(), name.clone())) {
                 Some(set) if set.len() > 1 => set
                     .iter()
                     .filter(|id| {
@@ -446,10 +494,10 @@ impl SyncCoordinator {
             }
             passes += 1;
 
-            if Self::is_dedupe_cancelled(control) {
+            if Self::is_dedupe_cancelled(ctx.control) {
                 break;
             }
-            if let Some(ctrl) = control {
+            if let Some(ctrl) = ctx.control {
                 if ctrl.wait_if_paused_or_cancelled().await {
                     break;
                 }
@@ -467,23 +515,16 @@ impl SyncCoordinator {
             let primary_id = ids[0].clone();
             let secondary_ids: Vec<String> = ids[1..].to_vec();
             let mut merged_any_secondary = false;
+            let target = DirMergeTarget {
+                pid: &pid,
+                name: &name,
+                group_path: &group_path,
+                primary_id: &primary_id,
+            };
 
             for sec_id in secondary_ids {
                 if self
-                    .merge_single_secondary_dir(
-                        drive,
-                        pool,
-                        opts,
-                        control,
-                        &pid,
-                        &name,
-                        &group_path,
-                        &primary_id,
-                        sec_id,
-                        &mut dir_groups,
-                        &mut worklist,
-                        state,
-                    )
+                    .merge_single_secondary_dir(ctx, &target, sec_id, &mut work, state)
                     .await?
                 {
                     merged_any_secondary = true;
@@ -508,20 +549,12 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn merge_single_secondary_dir(
         &self,
-        drive: &DriveRecord,
-        pool: &DedupePoolConfig,
-        opts: &DriveDedupeOptions,
-        control: Option<&JobControl>,
-        pid: &str,
-        name: &str,
-        group_path: &str,
-        primary_id: &str,
+        ctx: &DedupeRunCtx<'_>,
+        target: &DirMergeTarget<'_>,
         sec_id: String,
-        dir_groups: &mut HashMap<(String, String), HashSet<String>>,
-        worklist: &mut BTreeSet<(usize, String, String, String)>,
+        work: &mut DirMergeWork,
         state: &mut DedupeGraphState,
     ) -> Result<bool> {
         let sec_children: Vec<CloudNode> = state
@@ -534,54 +567,56 @@ impl SyncCoordinator {
             })
             .unwrap_or_default();
 
-        let all_moved_ok = if opts.dry_run {
+        let all_moved_ok = if ctx.opts.dry_run {
             for child in sec_children {
-                let child_path = format!("{}/{}", group_path, child.name);
+                let child_path = format!("{}/{}", target.group_path, child.name);
                 state.apply_moved_child(
-                    child.id,
-                    child.name,
-                    child.is_dir,
-                    child_path,
+                    MovedChild {
+                        id: child.id,
+                        name: child.name,
+                        is_dir: child.is_dir,
+                        path: child_path,
+                    },
                     &sec_id,
-                    primary_id,
-                    dir_groups,
-                    worklist,
+                    target.primary_id,
+                    work,
                 );
             }
             true
         } else if !sec_children.is_empty() {
-            self.move_secondary_dir_children_live(
-                drive,
-                pool,
-                control,
-                group_path,
-                primary_id,
-                &sec_id,
-                sec_children,
-                dir_groups,
-                worklist,
-                state,
-            )
-            .await?
+            self.move_secondary_dir_children_live(ctx, target, &sec_id, sec_children, work, state)
+                .await?
         } else {
             true
         };
 
         if !all_moved_ok {
             state.failed_dirs.insert(sec_id.clone());
-            if let Some(g) = dir_groups.get_mut(&(pid.to_string(), name.to_string())) {
+            if let Some(g) = work
+                .dir_groups
+                .get_mut(&(target.pid.to_string(), target.name.to_string()))
+            {
                 g.remove(&sec_id);
             }
             return Ok(false);
         }
 
-        if !opts.dry_run
+        if !ctx.opts.dry_run
             && !self
-                .verify_and_trash_secondary_dir(drive, pool, group_path, &sec_id, state)
+                .verify_and_trash_secondary_dir(
+                    ctx.drive,
+                    ctx.pool,
+                    target.group_path,
+                    &sec_id,
+                    state,
+                )
                 .await
         {
             state.failed_dirs.insert(sec_id.clone());
-            if let Some(g) = dir_groups.get_mut(&(pid.to_string(), name.to_string())) {
+            if let Some(g) = work
+                .dir_groups
+                .get_mut(&(target.pid.to_string(), target.name.to_string()))
+            {
                 g.remove(&sec_id);
             }
             return Ok(false);
@@ -590,42 +625,40 @@ impl SyncCoordinator {
         state.nodes_map.remove(&sec_id);
         state.path_cache.remove(&sec_id);
         state.children_by_parent.remove(&sec_id);
-        if let Some(parent_children) = state.children_by_parent.get_mut(pid) {
+        if let Some(parent_children) = state.children_by_parent.get_mut(target.pid) {
             parent_children.remove(&sec_id);
         }
-        if let Some(g) = dir_groups.get_mut(&(pid.to_string(), name.to_string())) {
+        if let Some(g) = work
+            .dir_groups
+            .get_mut(&(target.pid.to_string(), target.name.to_string()))
+        {
             g.remove(&sec_id);
         }
         state.report.duplicate_dirs_trashed += 1;
         state.push_action(
             "trash_dup_dir",
-            group_path.to_string(),
+            target.group_path.to_string(),
             sec_id,
-            format!("已合并进主目录 {} 并移入回收站", primary_id),
+            format!("已合并进主目录 {} 并移入回收站", target.primary_id),
         );
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn move_secondary_dir_children_live(
         &self,
-        drive: &DriveRecord,
-        pool: &DedupePoolConfig,
-        control: Option<&JobControl>,
-        group_path: &str,
-        primary_id: &str,
+        ctx: &DedupeRunCtx<'_>,
+        target: &DirMergeTarget<'_>,
         sec_id: &str,
         sec_children: Vec<CloudNode>,
-        dir_groups: &mut HashMap<(String, String), HashSet<String>>,
-        worklist: &mut BTreeSet<(usize, String, String, String)>,
+        work: &mut DirMergeWork,
         state: &mut DedupeGraphState,
     ) -> Result<bool> {
         let mut all_moved_ok = true;
-        let sem = Arc::new(Semaphore::new(pool.eff_conc.min(sec_children.len())));
+        let sem = Arc::new(Semaphore::new(ctx.pool.eff_conc.min(sec_children.len())));
         let mut handles = Vec::with_capacity(sec_children.len());
         for child in sec_children {
             let permit = sem.clone().acquire_owned().await?;
-            if let Some(ctrl) = control {
+            if let Some(ctrl) = ctx.control {
                 if ctrl.wait_if_paused_or_cancelled().await {
                     drop(permit);
                     all_moved_ok = false;
@@ -633,14 +666,14 @@ impl SyncCoordinator {
                 }
             }
             let hub = self.gdrive.clone();
-            let w_accts = pool.write_accts.clone();
-            let w_pk = pool.write_pkey.clone();
-            let w_strat = pool.write_strat;
-            let w_cd = pool.write_cd;
-            let did = drive.drive_id.clone();
+            let w_accts = ctx.pool.write_accts.clone();
+            let w_pk = ctx.pool.write_pkey.clone();
+            let w_strat = ctx.pool.write_strat;
+            let w_cd = ctx.pool.write_cd;
+            let did = ctx.drive.drive_id.clone();
             let s_id = sec_id.to_string();
-            let p_id = primary_id.to_string();
-            let gp = group_path.to_string();
+            let p_id = target.primary_id.to_string();
+            let gp = target.group_path.to_string();
             let child_is_dir = child.is_dir;
             let child_name = child.name.clone();
             handles.push(tokio::spawn(async move {
@@ -670,21 +703,22 @@ impl SyncCoordinator {
             match res {
                 Ok(()) => {
                     state.apply_moved_child(
-                        cid,
-                        child_name,
-                        child_is_dir,
-                        child_path,
+                        MovedChild {
+                            id: cid,
+                            name: child_name,
+                            is_dir: child_is_dir,
+                            path: child_path,
+                        },
                         sec_id,
-                        primary_id,
-                        dir_groups,
-                        worklist,
+                        target.primary_id,
+                        work,
                     );
                 }
                 Err(e) => {
                     all_moved_ok = false;
                     state.report.errors.push(format!(
                         "移动子节点 '{}' ({}) 到主目录 {} 失败: {}",
-                        child_path, cid, primary_id, e
+                        child_path, cid, target.primary_id, e
                     ));
                 }
             }
@@ -758,9 +792,6 @@ impl SyncCoordinator {
         control: Option<&JobControl>,
         state: &mut DedupeGraphState,
     ) -> (Vec<PlannedFileOp>, HashSet<String>) {
-        let mut planned_file_ops: Vec<PlannedFileOp> = Vec::new();
-        let mut planned_removed_ids: HashSet<String> = HashSet::new();
-
         let mut file_groups: HashMap<(String, String), Vec<CloudNode>> = HashMap::new();
         for n in state.nodes_map.values() {
             if n.id == state.drive_id || n.is_dir {
@@ -786,7 +817,11 @@ impl SyncCoordinator {
         }
         dup_file_groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
 
-        let mut sibling_names_cache: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut acc = FilePlanAcc {
+            sibling_names_cache: HashMap::new(),
+            planned_file_ops: Vec::new(),
+            planned_removed_ids: HashSet::new(),
+        };
 
         for (ppath, pid, name, list) in dup_file_groups {
             if Self::is_dedupe_cancelled(control) {
@@ -803,8 +838,8 @@ impl SyncCoordinator {
                     &fpath,
                     zero_files,
                     !normal_files.is_empty(),
-                    &mut planned_file_ops,
-                    &mut planned_removed_ids,
+                    &mut acc.planned_file_ops,
+                    &mut acc.planned_removed_ids,
                 );
                 if normal_files.is_empty() {
                     continue;
@@ -840,8 +875,8 @@ impl SyncCoordinator {
                 }
                 let kept = &normal_files[0];
                 for dup in &normal_files[1..] {
-                    planned_removed_ids.insert(dup.id.clone());
-                    planned_file_ops.push(PlannedFileOp::Trash {
+                    acc.planned_removed_ids.insert(dup.id.clone());
+                    acc.planned_file_ops.push(PlannedFileOp::Trash {
                         node_id: dup.id.clone(),
                         fpath: fpath.clone(),
                         hint_path: ppath.clone(),
@@ -858,21 +893,16 @@ impl SyncCoordinator {
                     });
                 }
             } else {
-                Self::plan_size_mismatch_group(
-                    opts,
-                    &ppath,
-                    &pid,
-                    &name,
-                    &fpath,
-                    &mut normal_files,
-                    &mut sibling_names_cache,
-                    &mut planned_file_ops,
-                    &mut planned_removed_ids,
-                    state,
-                );
+                let group = FilePlanGroup {
+                    ppath: &ppath,
+                    pid: &pid,
+                    name: &name,
+                    fpath: &fpath,
+                };
+                Self::plan_size_mismatch_group(opts, &group, &mut normal_files, &mut acc, state);
             }
         }
-        (planned_file_ops, planned_removed_ids)
+        (acc.planned_file_ops, acc.planned_removed_ids)
     }
 
     fn plan_duplicate_zero_byte_files(
@@ -939,22 +969,16 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn plan_size_mismatch_group(
         opts: &DriveDedupeOptions,
-        ppath: &str,
-        pid: &str,
-        name: &str,
-        fpath: &str,
+        group: &FilePlanGroup<'_>,
         normal_files: &mut [CloudNode],
-        sibling_names_cache: &mut HashMap<String, HashSet<String>>,
-        planned_file_ops: &mut Vec<PlannedFileOp>,
-        planned_removed_ids: &mut HashSet<String>,
+        acc: &mut FilePlanAcc,
         state: &mut DedupeGraphState,
     ) {
         let effective_policy = match opts.size_mismatch_policy {
             SizeMismatchPolicy::SmartByType => {
-                if Self::is_video_filename_for_dedupe(name) {
+                if Self::is_video_filename_for_dedupe(group.name) {
                     SizeMismatchPolicy::KeepLargest
                 } else {
                     SizeMismatchPolicy::KeepNewestValid
@@ -978,11 +1002,11 @@ impl SyncCoordinator {
                     "保留最新且正常"
                 };
                 for dup in &normal_files[1..] {
-                    planned_removed_ids.insert(dup.id.clone());
-                    planned_file_ops.push(PlannedFileOp::Trash {
+                    acc.planned_removed_ids.insert(dup.id.clone());
+                    acc.planned_file_ops.push(PlannedFileOp::Trash {
                         node_id: dup.id.clone(),
-                        fpath: fpath.to_string(),
-                        hint_path: ppath.to_string(),
+                        fpath: group.fpath.to_string(),
+                        hint_path: group.ppath.to_string(),
                         hint_is_dir: true,
                         hint_is_deleted: false,
                         action_kind: "trash_older_file",
@@ -1008,11 +1032,11 @@ impl SyncCoordinator {
                     "大小不同"
                 };
                 for dup in &normal_files[1..] {
-                    planned_removed_ids.insert(dup.id.clone());
-                    planned_file_ops.push(PlannedFileOp::Trash {
+                    acc.planned_removed_ids.insert(dup.id.clone());
+                    acc.planned_file_ops.push(PlannedFileOp::Trash {
                         node_id: dup.id.clone(),
-                        fpath: fpath.to_string(),
-                        hint_path: ppath.to_string(),
+                        fpath: group.fpath.to_string(),
+                        hint_path: group.ppath.to_string(),
                         hint_is_dir: true,
                         hint_is_deleted: false,
                         action_kind: "trash_smaller_file",
@@ -1030,16 +1054,17 @@ impl SyncCoordinator {
             }
             SizeMismatchPolicy::RenameKeepAll => {
                 let kept = &normal_files[0];
-                let existing_sibling_names = sibling_names_cache
-                    .entry(pid.to_string())
-                    .or_insert_with(|| state.collect_sibling_names(pid));
+                let existing_sibling_names = acc
+                    .sibling_names_cache
+                    .entry(group.pid.to_string())
+                    .or_insert_with(|| state.collect_sibling_names(group.pid));
                 for dup in &normal_files[1..] {
                     let new_name = Self::make_conflict_rename(&dup.name, existing_sibling_names);
                     existing_sibling_names.insert(new_name.clone());
-                    planned_file_ops.push(PlannedFileOp::Rename {
+                    acc.planned_file_ops.push(PlannedFileOp::Rename {
                         node_id: dup.id.clone(),
-                        fpath: fpath.to_string(),
-                        ppath: ppath.to_string(),
+                        fpath: group.fpath.to_string(),
+                        ppath: group.ppath.to_string(),
                         new_name: new_name.clone(),
                         detail: format!(
                             "大小不同 ({} vs {})，安全改名为 '{}' 共存",
@@ -1067,7 +1092,7 @@ impl SyncCoordinator {
                     .join(" / ");
                 state.push_action(
                     "skip_mismatch",
-                    fpath.to_string(),
+                    group.fpath.to_string(),
                     kept.id.clone(),
                     format!("大小不同已跳过，留待人工核对：{}", sizes_desc),
                 );
@@ -1081,17 +1106,23 @@ impl SyncCoordinator {
         state: &mut DedupeGraphState,
     ) {
         let mut zero_candidates: Vec<(String, String)> = Vec::new();
-        let node_list: Vec<CloudNode> = state.nodes_map.values().cloned().collect();
-        for n in &node_list {
-            if n.id == state.drive_id
+        let DedupeGraphState {
+            drive_id,
+            scope_prefix,
+            scope_child_prefix,
+            nodes_map,
+            path_cache,
+            ..
+        } = state;
+        for n in nodes_map.values() {
+            if n.id == *drive_id
                 || planned_removed_ids.contains(&n.id)
                 || !is_truly_zero_byte_file(n)
             {
                 continue;
             }
-            let (fpath, _) =
-                Self::resolve_node_path_with_dir_cache(&state.nodes_map, &mut state.path_cache, n);
-            if !state.in_scope(&fpath) {
+            let (fpath, _) = Self::resolve_node_path_with_dir_cache(nodes_map, path_cache, n);
+            if !path_in_scope(scope_prefix, scope_child_prefix, &fpath) {
                 continue;
             }
             zero_candidates.push((fpath, n.id.clone()));
@@ -1113,18 +1144,13 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn execute_planned_file_ops(
         &self,
-        drive: &DriveRecord,
-        pool: &DedupePoolConfig,
-        opts: &DriveDedupeOptions,
-        control: Option<&JobControl>,
-        job_id: Option<&str>,
+        ctx: &DedupeRunCtx<'_>,
         planned_file_ops: Vec<PlannedFileOp>,
         state: &mut DedupeGraphState,
     ) -> Result<()> {
-        if opts.dry_run {
+        if ctx.opts.dry_run {
             for op in planned_file_ops {
                 state.apply_file_op_success(op);
             }
@@ -1132,9 +1158,9 @@ impl SyncCoordinator {
         }
 
         let total_ops = planned_file_ops.len();
-        let batch_conc = pool.eff_conc.min(total_ops);
-        let w_count = pool.write_accts.len();
-        if let Some(jid) = job_id {
+        let batch_conc = ctx.pool.eff_conc.min(total_ops);
+        let w_count = ctx.pool.write_accts.len();
+        if let Some(jid) = ctx.job_id {
             self.update_job_progress(
                 jid,
                 format!(
@@ -1152,20 +1178,20 @@ impl SyncCoordinator {
 
         for op in planned_file_ops {
             let permit = sem.clone().acquire_owned().await?;
-            if let Some(ctrl) = control {
+            if let Some(ctrl) = ctx.control {
                 if ctrl.wait_if_paused_or_cancelled().await {
                     drop(permit);
                     break;
                 }
             }
             let hub = self.gdrive.clone();
-            let w_accts = pool.write_accts.clone();
-            let w_pk = pool.write_pkey.clone();
-            let w_strat = pool.write_strat;
-            let w_cd = pool.write_cd;
-            let did = drive.drive_id.clone();
+            let w_accts = ctx.pool.write_accts.clone();
+            let w_pk = ctx.pool.write_pkey.clone();
+            let w_strat = ctx.pool.write_strat;
+            let w_cd = ctx.pool.write_cd;
+            let did = ctx.drive.drive_id.clone();
             let coord = self.clone();
-            let jid_owned = job_id.map(|s| s.to_string());
+            let jid_owned = ctx.job_id.map(|s| s.to_string());
             let dc = done_cnt.clone();
 
             handles.push(tokio::spawn(async move {

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+#[derive(Clone)]
 struct FullSyncRules {
     strm_exts: HashSet<String>,
     meta_exts: HashSet<String>,
@@ -103,9 +104,80 @@ struct FullTreeReconcileOutcome {
     pending_meta_ups: Vec<MetaUploadItem>,
 }
 
+struct LocalOnlyMetaItem {
+    local_path: PathBuf,
+    rel_path: String,
+    ext: String,
+    cloud_path: String,
+}
+
 struct OrphanScanResult {
     stale_strms: Vec<(PathBuf, PathBuf)>,
-    local_only_metas: Vec<(PathBuf, String, String, String)>,
+    local_only_metas: Vec<LocalOnlyMetaItem>,
+}
+
+struct FullSyncRunCtx<'a> {
+    mode: SyncTriggerMode,
+    mode_label: &'a str,
+    friendly_action: &'a str,
+    dry_run: bool,
+    duplicate_policy: DuplicateStrmPolicy,
+    skip_empty_history: bool,
+    drive_lock_held: bool,
+    rules: &'a FullSyncRules,
+    task_job_id: &'a str,
+    task_ctrl: &'a Arc<JobControl>,
+}
+
+struct TreeMappingTarget<'a> {
+    drive: &'a DriveRecord,
+    acc: &'a GoogleAccount,
+    mapping: &'a TaskFolderMapping,
+    m_strm_root: &'a Path,
+}
+
+struct LocalScanCtx {
+    coord: SyncCoordinator,
+    ctrl: Arc<JobControl>,
+    job_id: String,
+    task_name: String,
+    scoped_task: SyncTask,
+    mount_root: PathBuf,
+    m_strm_root: PathBuf,
+    rules: FullSyncRules,
+    dry_run: bool,
+    skip_empty_history: bool,
+    cur_scanned: usize,
+    cur_last_report: Instant,
+    base_strm_created: usize,
+    sample_room: usize,
+}
+
+struct TreeReconcileCtx {
+    coord: SyncCoordinator,
+    ctrl: Arc<JobControl>,
+    job_id: String,
+    scoped_task: SyncTask,
+    m_strm_root: PathBuf,
+    monitor_prefix: String,
+    root_folder_id: String,
+    rules: FullSyncRules,
+    dry_run: bool,
+    duplicate_policy: DuplicateStrmPolicy,
+    base_strm_created: usize,
+    sample_room: usize,
+    conflict_room: usize,
+}
+
+struct MetaUploadBatchCfg<'a> {
+    drive: &'a DriveRecord,
+    acc: &'a GoogleAccount,
+    meta_upload_streams: usize,
+    meta_upload_cap: usize,
+    drive_lock_held: bool,
+    task_ctrl: &'a Arc<JobControl>,
+    empty_pool_error: &'a str,
+    record_sample_actions: bool,
 }
 
 impl SyncCoordinator {
@@ -196,6 +268,18 @@ impl SyncCoordinator {
         }
 
         let rules = FullSyncRules::from_task(&task);
+        let run_ctx = FullSyncRunCtx {
+            mode,
+            mode_label,
+            friendly_action,
+            dry_run,
+            duplicate_policy,
+            skip_empty_history,
+            drive_lock_held,
+            rules: &rules,
+            task_job_id: &task_job_id,
+            task_ctrl: &task_ctrl,
+        };
         let mappings = task.effective_mappings();
         let mut snapshot = self
             .load_full_sync_snapshot(
@@ -210,17 +294,10 @@ impl SyncCoordinator {
 
         self.reconcile_full_sync_mappings(
             &task,
-            mode,
-            dry_run,
-            duplicate_policy,
-            skip_empty_history,
-            drive_lock_held,
+            &run_ctx,
             &base_strm_root,
-            &rules,
             &mappings,
             &mut snapshot,
-            &task_job_id,
-            &task_ctrl,
             &mut state,
         )
         .await?;
@@ -239,30 +316,16 @@ impl SyncCoordinator {
         .await?;
         self.reconcile_local_only_metadata(
             &task,
-            &rules,
-            dry_run,
-            drive_lock_held,
+            &run_ctx,
             &snapshot,
             orphans.local_only_metas,
-            &task_ctrl,
             &mut state,
         )
         .await?;
 
         state.stats.duration_ms = t0.elapsed().as_millis();
-        self.finalize_full_sync_run(
-            &mut task,
-            cfg,
-            mode,
-            mode_label,
-            friendly_action,
-            dry_run,
-            skip_empty_history,
-            drive_lock_held,
-            &task_ctrl,
-            state,
-        )
-        .await
+        self.finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
+            .await
     }
 
     fn full_sync_friendly_action(
@@ -424,21 +487,13 @@ impl SyncCoordinator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn reconcile_full_sync_mappings(
         &self,
         task: &SyncTask,
-        mode: SyncTriggerMode,
-        dry_run: bool,
-        duplicate_policy: DuplicateStrmPolicy,
-        skip_empty_history: bool,
-        drive_lock_held: bool,
+        ctx: &FullSyncRunCtx<'_>,
         base_strm_root: &Path,
-        rules: &FullSyncRules,
         mappings: &[TaskFolderMapping],
         snapshot: &mut FullSyncSnapshot,
-        task_job_id: &str,
-        task_ctrl: &Arc<JobControl>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
         let drive_name_str = snapshot
@@ -448,12 +503,12 @@ impl SyncCoordinator {
             .unwrap_or("");
 
         for (m_idx, m) in mappings.iter().enumerate() {
-            if task_ctrl.is_cancelled() {
+            if ctx.task_ctrl.is_cancelled() {
                 state.was_cancelled = true;
                 break;
             }
             let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &m.strm_sub_dir);
-            if !dry_run {
+            if !ctx.dry_run {
                 let root_to_create = m_strm_root.clone();
                 tokio::task::spawn_blocking(move || std::fs::create_dir_all(&root_to_create))
                     .await
@@ -469,19 +524,9 @@ impl SyncCoordinator {
             scoped_task.local_mount_root =
                 Self::resolve_mapping_mount_root(task, drive_name_str, m);
 
-            if mode == SyncTriggerMode::FullLocal {
-                self.run_full_local_mapping_scan(
-                    task,
-                    &scoped_task,
-                    &m_strm_root,
-                    rules,
-                    dry_run,
-                    skip_empty_history,
-                    task_job_id,
-                    task_ctrl,
-                    state,
-                )
-                .await?;
+            if ctx.mode == SyncTriggerMode::FullLocal {
+                self.run_full_local_mapping_scan(task, &scoped_task, &m_strm_root, ctx, state)
+                    .await?;
             } else {
                 let drive = snapshot
                     .maybe_drive
@@ -496,20 +541,18 @@ impl SyncCoordinator {
                     .get_mut(m_idx)
                     .and_then(|slot| slot.take())
                     .ok_or_else(|| anyhow!("目录树快照缺失"))?;
+                let target = TreeMappingTarget {
+                    drive,
+                    acc,
+                    mapping: m,
+                    m_strm_root: &m_strm_root,
+                };
                 self.run_full_tree_mapping_reconcile(
                     task,
                     &scoped_task,
-                    drive,
-                    acc,
-                    m,
-                    &m_strm_root,
+                    &target,
                     preloaded,
-                    rules,
-                    dry_run,
-                    duplicate_policy,
-                    drive_lock_held,
-                    task_job_id,
-                    task_ctrl,
+                    ctx,
                     state,
                 )
                 .await?;
@@ -518,17 +561,12 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_full_local_mapping_scan(
         &self,
         task: &SyncTask,
         scoped_task: &SyncTask,
         m_strm_root: &Path,
-        rules: &FullSyncRules,
-        dry_run: bool,
-        skip_empty_history: bool,
-        task_job_id: &str,
-        task_ctrl: &Arc<JobControl>,
+        ctx: &FullSyncRunCtx<'_>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
         let mount_root_str = scoped_task.local_mount_root.trim().to_string();
@@ -540,50 +578,33 @@ impl SyncCoordinator {
         }
         let mount_root = PathBuf::from(&mount_root_str);
         self.update_job_progress(
-            task_job_id,
+            ctx.task_job_id,
             format!("正在扫描本地目录 {}...", mount_root.display()),
             state.scanned_entries_total,
             None,
         );
 
-        let coord_bg = self.clone();
-        let ctrl_bg = task_ctrl.clone();
-        let job_id_bg = task_job_id.to_string();
-        let task_name_bg = task.name.clone();
-        let scoped_task_bg = scoped_task.clone();
-        let m_strm_root_bg = m_strm_root.to_path_buf();
-        let strm_exts_bg = rules.strm_exts.clone();
-        let meta_exts_bg = rules.meta_exts.clone();
-        let exclude_kws_bg = rules.exclude_kws.clone();
-        let min_bytes = rules.min_bytes;
-        let cur_scanned = state.scanned_entries_total;
-        let cur_last_report = state.last_progress_report;
-        let base_strm_created = state.stats.strm_created;
-        let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+        let scan_ctx = LocalScanCtx {
+            coord: self.clone(),
+            ctrl: ctx.task_ctrl.clone(),
+            job_id: ctx.task_job_id.to_string(),
+            task_name: task.name.clone(),
+            scoped_task: scoped_task.clone(),
+            mount_root,
+            m_strm_root: m_strm_root.to_path_buf(),
+            rules: ctx.rules.clone(),
+            dry_run: ctx.dry_run,
+            skip_empty_history: ctx.skip_empty_history,
+            cur_scanned: state.scanned_entries_total,
+            cur_last_report: state.last_progress_report,
+            base_strm_created: state.stats.strm_created,
+            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+        };
 
-        let scan_res = tokio::task::spawn_blocking(move || {
-            Self::scan_full_local_blocking(
-                &coord_bg,
-                &ctrl_bg,
-                &job_id_bg,
-                &task_name_bg,
-                &scoped_task_bg,
-                &mount_root,
-                &m_strm_root_bg,
-                &strm_exts_bg,
-                &meta_exts_bg,
-                &exclude_kws_bg,
-                min_bytes,
-                dry_run,
-                skip_empty_history,
-                cur_scanned,
-                cur_last_report,
-                base_strm_created,
-                sample_room,
-            )
-        })
-        .await
-        .map_err(|e| anyhow!("本地扫描任务异常: {}", e))??;
+        let scan_res =
+            tokio::task::spawn_blocking(move || Self::scan_full_local_blocking(scan_ctx))
+                .await
+                .map_err(|e| anyhow!("本地扫描任务异常: {}", e))??;
 
         state.was_cancelled = scan_res.was_cancelled;
         state.scanned_entries_total = scan_res.scanned_entries_total;
@@ -603,30 +624,11 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn scan_full_local_blocking(
-        coord: &SyncCoordinator,
-        ctrl: &JobControl,
-        job_id: &str,
-        task_name: &str,
-        scoped_task: &SyncTask,
-        mount_root: &Path,
-        m_strm_root: &Path,
-        strm_exts: &HashSet<String>,
-        meta_exts: &HashSet<String>,
-        exclude_kws: &[String],
-        min_bytes: i64,
-        dry_run: bool,
-        skip_empty_history: bool,
-        mut cur_scanned: usize,
-        mut cur_last_report: Instant,
-        base_strm_created: usize,
-        sample_room: usize,
-    ) -> Result<FullLocalScanOutcome> {
-        if !mount_root.exists() {
+    fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLocalScanOutcome> {
+        if !ctx.mount_root.exists() {
             bail!(
                 "本地扫描模式要求有效的挂载源目录，当前 '{}' 不存在",
-                scoped_task.local_mount_root
+                ctx.scoped_task.local_mount_root
             );
         }
         let mut local_cancelled = false;
@@ -639,27 +641,32 @@ impl SyncCoordinator {
         let mut local_expected_strm_paths: HashSet<PathBuf> = HashSet::new();
         let mut local_expected_meta_paths: HashSet<PathBuf> = HashSet::new();
 
-        for entry in WalkDir::new(mount_root).into_iter().flatten() {
-            if ctrl.is_cancelled() {
+        for entry in WalkDir::new(&ctx.mount_root).into_iter().flatten() {
+            if ctx.ctrl.is_cancelled() {
                 local_cancelled = true;
                 break;
             }
-            cur_scanned += 1;
-            if cur_scanned.is_multiple_of(250)
-                || cur_last_report.elapsed() >= Duration::from_secs(3)
+            ctx.cur_scanned += 1;
+            if ctx.cur_scanned.is_multiple_of(250)
+                || ctx.cur_last_report.elapsed() >= Duration::from_secs(3)
             {
-                cur_last_report = Instant::now();
+                ctx.cur_last_report = Instant::now();
                 let phase_msg = format!(
                     "已扫描 {} 项（新建 {} STRM）",
-                    cur_scanned,
-                    base_strm_created + local_strm_created
+                    ctx.cur_scanned,
+                    ctx.base_strm_created + local_strm_created
                 );
-                coord.update_job_progress(job_id, phase_msg.clone(), cur_scanned, None);
-                if !skip_empty_history {
-                    coord.emit_log(
+                ctx.coord.update_job_progress(
+                    &ctx.job_id,
+                    phase_msg.clone(),
+                    ctx.cur_scanned,
+                    None,
+                );
+                if !ctx.skip_empty_history {
+                    ctx.coord.emit_log(
                         "INFO",
                         "TaskSync",
-                        format!("任务 '{}' 本地扫描进度：{}", task_name, phase_msg),
+                        format!("任务 '{}' 本地扫描进度：{}", ctx.task_name, phase_msg),
                     );
                 }
             }
@@ -667,12 +674,12 @@ impl SyncCoordinator {
                 continue;
             }
             let full_src = entry.path();
-            let Ok(rel_os) = full_src.strip_prefix(mount_root) else {
+            let Ok(rel_os) = full_src.strip_prefix(&ctx.mount_root) else {
                 continue;
             };
             let rel_path = rel_os.to_string_lossy().replace('\\', "/");
-            if is_excluded_by_keywords(&rel_path, exclude_kws)
-                || (scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
+            if is_excluded_by_keywords(&rel_path, &ctx.rules.exclude_kws)
+                || (ctx.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
             {
                 continue;
             }
@@ -680,11 +687,11 @@ impl SyncCoordinator {
             let ext = file_ext_lower(&fname);
             let fsize = entry.metadata().map(|md| md.len() as i64).unwrap_or(0);
 
-            if strm_exts.contains(&ext) {
-                if fsize > 0 && fsize < min_bytes {
+            if ctx.rules.strm_exts.contains(&ext) {
+                if fsize > 0 && fsize < ctx.rules.min_bytes {
                     continue;
                 }
-                let sp = match target_strm_file_path(m_strm_root, &rel_path) {
+                let sp = match target_strm_file_path(&ctx.m_strm_root, &rel_path) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe STRM path in local full sync");
@@ -693,12 +700,17 @@ impl SyncCoordinator {
                     }
                 };
                 local_expected_strm_paths.insert(sp.clone());
-                let link = build_strm_content(scoped_task, &full_src.to_string_lossy(), &rel_path);
-                match write_strm_if_changed(&sp, &link, scoped_task.force_overwrite_strm, dry_run)?
-                {
+                let link =
+                    build_strm_content(&ctx.scoped_task, &full_src.to_string_lossy(), &rel_path);
+                match write_strm_if_changed(
+                    &sp,
+                    &link,
+                    ctx.scoped_task.force_overwrite_strm,
+                    ctx.dry_run,
+                )? {
                     StrmWriteOutcome::Created => {
                         local_strm_created += 1;
-                        if local_sample_actions.len() < sample_room {
+                        if local_sample_actions.len() < ctx.sample_room {
                             local_sample_actions.push(format!("[+STRM] {}", rel_path));
                         }
                         local_downstream_events.push(DownstreamChangeEvent {
@@ -713,15 +725,12 @@ impl SyncCoordinator {
                     StrmWriteOutcome::Updated => local_strm_updated += 1,
                     StrmWriteOutcome::Unchanged => {}
                 }
-            } else if meta_exts.contains(&ext) {
+            } else if ctx.rules.meta_exts.contains(&ext) {
                 let copied = Self::reconcile_full_local_meta_file(
-                    scoped_task,
-                    m_strm_root,
+                    &ctx,
                     &rel_path,
-                    full_src,
                     &entry,
                     fsize,
-                    dry_run,
                     &mut local_expected_meta_paths,
                     &mut local_errors,
                 )?;
@@ -733,8 +742,8 @@ impl SyncCoordinator {
 
         Ok(FullLocalScanOutcome {
             was_cancelled: local_cancelled,
-            scanned_entries_total: cur_scanned,
-            last_progress_report: cur_last_report,
+            scanned_entries_total: ctx.cur_scanned,
+            last_progress_report: ctx.cur_last_report,
             strm_created: local_strm_created,
             strm_updated: local_strm_updated,
             meta_downloaded: local_meta_downloaded,
@@ -746,19 +755,15 @@ impl SyncCoordinator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reconcile_full_local_meta_file(
-        scoped_task: &SyncTask,
-        m_strm_root: &Path,
+        ctx: &LocalScanCtx,
         rel_path: &str,
-        full_src: &Path,
         entry: &walkdir::DirEntry,
         fsize: i64,
-        dry_run: bool,
         expected_meta_paths: &mut HashSet<PathBuf>,
         errors: &mut Vec<String>,
     ) -> Result<bool> {
-        let dst_meta = match Self::join_rel(m_strm_root, rel_path) {
+        let dst_meta = match Self::join_rel(&ctx.m_strm_root, rel_path) {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe metadata path in local full sync");
@@ -786,7 +791,7 @@ impl SyncCoordinator {
             .unwrap_or(0);
 
         let dec = evaluate_alive_metadata(
-            scoped_task,
+            &ctx.scoped_task,
             AliveMetaInput {
                 cloud_exists: true,
                 local_exists: dst_exists,
@@ -801,11 +806,11 @@ impl SyncCoordinator {
             dec,
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud
         ) {
-            if !dry_run {
+            if !ctx.dry_run {
                 if let Some(p) = dst_meta.parent() {
                     std::fs::create_dir_all(p)?;
                 }
-                std::fs::copy(full_src, &dst_meta)?;
+                std::fs::copy(entry.path(), &dst_meta)?;
             }
             return Ok(true);
         }
@@ -861,71 +866,49 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_full_tree_mapping_reconcile(
         &self,
         task: &SyncTask,
         scoped_task: &SyncTask,
-        drive: &DriveRecord,
-        acc: &GoogleAccount,
-        mapping: &TaskFolderMapping,
-        m_strm_root: &Path,
+        target: &TreeMappingTarget<'_>,
         preloaded: PreloadedSubtree,
-        rules: &FullSyncRules,
-        dry_run: bool,
-        duplicate_policy: DuplicateStrmPolicy,
-        drive_lock_held: bool,
-        task_job_id: &str,
-        task_ctrl: &Arc<JobControl>,
+        ctx: &FullSyncRunCtx<'_>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
-        let monitor_prefix = Self::normalize_monitor_prefix(&drive.drive_name, &mapping.cloud_path);
+        let monitor_prefix =
+            Self::normalize_monitor_prefix(&target.drive.drive_name, &target.mapping.cloud_path);
         let subtree_total = preloaded.items.len();
         self.update_job_progress(
-            task_job_id,
+            ctx.task_job_id,
             format!("正在对账 {} 个目录树节点...", subtree_total),
             0,
             Some(subtree_total),
         );
 
         let dup_index = Self::build_subtree_duplicate_index(&preloaded.items);
-        let coord_bg = self.clone();
-        let ctrl_bg = task_ctrl.clone();
-        let job_id_bg = task_job_id.to_string();
-        let scoped_task_bg = scoped_task.clone();
-        let m_strm_root_bg = m_strm_root.to_path_buf();
-        let strm_exts_bg = rules.strm_exts.clone();
-        let meta_exts_bg = rules.meta_exts.clone();
-        let upload_exts_bg = rules.upload_exts.clone();
-        let exclude_kws_bg = rules.exclude_kws.clone();
-        let min_bytes = rules.min_bytes;
-        let base_strm_created = state.stats.strm_created;
-        let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
-        let conflict_room = 200usize.saturating_sub(state.stats.duplicate_conflicts.len());
+        let tree_ctx = TreeReconcileCtx {
+            coord: self.clone(),
+            ctrl: ctx.task_ctrl.clone(),
+            job_id: ctx.task_job_id.to_string(),
+            scoped_task: scoped_task.clone(),
+            m_strm_root: target.m_strm_root.to_path_buf(),
+            monitor_prefix,
+            root_folder_id: preloaded.root_folder_id,
+            rules: ctx.rules.clone(),
+            dry_run: ctx.dry_run,
+            duplicate_policy: ctx.duplicate_policy,
+            base_strm_created: state.stats.strm_created,
+            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            conflict_room: 200usize.saturating_sub(state.stats.duplicate_conflicts.len()),
+        };
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
         let exp_metas_bg = std::mem::take(&mut state.expected_meta_paths);
 
         let reconcile = tokio::task::spawn_blocking(move || {
             Self::reconcile_full_tree_blocking(
-                &coord_bg,
-                &ctrl_bg,
-                &job_id_bg,
-                &scoped_task_bg,
-                &m_strm_root_bg,
-                &monitor_prefix,
-                &preloaded.root_folder_id,
+                tree_ctx,
                 preloaded.items,
-                &dup_index,
-                &strm_exts_bg,
-                &meta_exts_bg,
-                &upload_exts_bg,
-                &exclude_kws_bg,
-                min_bytes,
-                dry_run,
-                duplicate_policy,
-                base_strm_created,
-                sample_room,
-                conflict_room,
+                dup_index,
                 exp_strms_bg,
                 exp_metas_bg,
             )
@@ -951,19 +934,21 @@ impl SyncCoordinator {
 
         if !state.was_cancelled && !reconcile.pending_meta_dls.is_empty() {
             if state.cached_read_pool.is_none() {
-                state.cached_read_pool =
-                    Some(self.resolve_drive_read_pool_cached(drive, acc).await);
+                state.cached_read_pool = Some(
+                    self.resolve_drive_read_pool_cached(target.drive, target.acc)
+                        .await,
+                );
             }
             let read_pool = state.cached_read_pool.as_ref().expect("cached read pool");
             let dl_outcome = self
                 .run_concurrent_meta_downloads(
                     reconcile.pending_meta_dls,
-                    &drive.drive_id,
+                    &target.drive.drive_id,
                     read_pool,
                     scoped_task.num_threads,
                     scoped_task.meta_download_cap,
-                    Some(task_job_id),
-                    Some(task_ctrl),
+                    Some(ctx.task_job_id),
+                    Some(ctx.task_ctrl),
                 )
                 .await;
             state.was_cancelled = dl_outcome.was_cancelled;
@@ -977,15 +962,18 @@ impl SyncCoordinator {
         if !state.was_cancelled && !reconcile.pending_meta_ups.is_empty() {
             self.upload_pending_metadata_batch(
                 task,
-                drive,
-                acc,
+                MetaUploadBatchCfg {
+                    drive: target.drive,
+                    acc: target.acc,
+                    meta_upload_streams: scoped_task.meta_upload_streams,
+                    meta_upload_cap: scoped_task.meta_upload_cap,
+                    drive_lock_held: ctx.drive_lock_held,
+                    task_ctrl: ctx.task_ctrl,
+                    empty_pool_error:
+                        "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
+                    record_sample_actions: false,
+                },
                 reconcile.pending_meta_ups,
-                scoped_task.meta_upload_streams,
-                scoped_task.meta_upload_cap,
-                drive_lock_held,
-                task_ctrl,
-                "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
-                false,
                 &mut state.stats,
                 Some(&mut state.was_cancelled),
             )
@@ -994,109 +982,91 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reconcile_full_tree_blocking(
-        coord: &SyncCoordinator,
-        ctrl: &JobControl,
-        job_id: &str,
-        scoped_task: &SyncTask,
-        m_strm_root: &Path,
-        monitor_prefix: &str,
-        root_folder_id: &str,
+        ctx: TreeReconcileCtx,
         subtree_items: Vec<(CloudNode, String)>,
-        dup_index: &SubtreeDuplicateIndex,
-        strm_exts: &HashSet<String>,
-        meta_exts: &HashSet<String>,
-        upload_exts: &HashSet<String>,
-        exclude_kws: &[String],
-        min_bytes: i64,
-        dry_run: bool,
-        duplicate_policy: DuplicateStrmPolicy,
-        base_strm_created: usize,
-        sample_room: usize,
-        conflict_room: usize,
-        mut exp_strms: HashSet<PathBuf>,
-        mut exp_metas: HashSet<PathBuf>,
+        dup_index: SubtreeDuplicateIndex,
+        exp_strms: HashSet<PathBuf>,
+        exp_metas: HashSet<PathBuf>,
     ) -> Result<FullTreeReconcileOutcome> {
         let subtree_total = subtree_items.len();
-        let mut local_cancelled = false;
-        let mut local_strm_created = 0usize;
-        let mut local_strm_updated = 0usize;
-        let mut local_meta_downloaded = 0usize;
-        let mut local_meta_uploaded = 0usize;
-        let mut local_dup_skipped = 0usize;
-        let mut local_dup_conflicts: Vec<DuplicateStrmConflict> = Vec::new();
-        let mut local_sample_actions: Vec<String> = Vec::new();
-        let mut local_errors: Vec<String> = Vec::new();
-        let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
-        let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
-        let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
+        let mut out = FullTreeReconcileOutcome {
+            was_cancelled: false,
+            strm_created: 0,
+            strm_updated: 0,
+            meta_downloaded: 0,
+            meta_uploaded: 0,
+            duplicate_conflicts_skipped: 0,
+            duplicate_conflicts: Vec::new(),
+            sample_actions: Vec::new(),
+            errors: Vec::new(),
+            downstream_events: Vec::new(),
+            expected_strm_paths: exp_strms,
+            expected_meta_paths: exp_metas,
+            pending_meta_dls: Vec::new(),
+            pending_meta_ups: Vec::new(),
+        };
 
         for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
-            if ctrl.is_cancelled() {
-                local_cancelled = true;
+            if ctx.ctrl.is_cancelled() {
+                out.was_cancelled = true;
                 break;
             }
             if (idx + 1).is_multiple_of(300) {
-                coord.update_job_progress(
-                    job_id,
+                ctx.coord.update_job_progress(
+                    &ctx.job_id,
                     format!(
                         "已对账 {}/{} 个节点（新建 {} STRM）",
                         idx + 1,
                         subtree_total,
-                        base_strm_created + local_strm_created
+                        ctx.base_strm_created + out.strm_created
                     ),
                     idx + 1,
                     Some(subtree_total),
                 );
             }
             if node.is_dir
-                || is_excluded_by_keywords(&rel_path, exclude_kws)
-                || (scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
+                || is_excluded_by_keywords(&rel_path, &ctx.rules.exclude_kws)
+                || (ctx.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
             {
                 continue;
             }
-            let full_cp = format!("{}/{}", monitor_prefix.trim_end_matches('/'), rel_path);
+            let full_cp = format!("{}/{}", ctx.monitor_prefix.trim_end_matches('/'), rel_path);
             let ext = file_ext_lower(&node.name);
-            if strm_exts.contains(&ext) {
-                if node.size > 0 && node.size < min_bytes {
+            if ctx.rules.strm_exts.contains(&ext) {
+                if node.size > 0 && node.size < ctx.rules.min_bytes {
                     continue;
                 }
-                let sp = match target_strm_file_path(m_strm_root, &rel_path) {
+                let sp = match target_strm_file_path(&ctx.m_strm_root, &rel_path) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe STRM path in cloud full sync");
-                        local_errors.push(format!("{}: {}", rel_path, e));
+                        out.errors.push(format!("{}: {}", rel_path, e));
                         continue;
                     }
                 };
-                if !exp_strms.insert(sp.clone()) {
+                if !out.expected_strm_paths.insert(sp.clone()) {
                     continue;
                 }
                 if Self::should_skip_duplicate_conflict(
-                    &node,
-                    &rel_path,
-                    &sp,
-                    root_folder_id,
-                    dup_index,
-                    duplicate_policy,
-                    conflict_room,
-                    sample_room,
-                    &mut local_dup_conflicts,
-                    &mut local_sample_actions,
+                    &ctx, &node, &rel_path, &sp, &dup_index, &mut out,
                 ) {
-                    local_dup_skipped += 1;
+                    out.duplicate_conflicts_skipped += 1;
                     continue;
                 }
-                let link = build_strm_content(scoped_task, &full_cp, &rel_path);
-                match write_strm_if_changed(&sp, &link, scoped_task.force_overwrite_strm, dry_run)?
-                {
+                let link = build_strm_content(&ctx.scoped_task, &full_cp, &rel_path);
+                match write_strm_if_changed(
+                    &sp,
+                    &link,
+                    ctx.scoped_task.force_overwrite_strm,
+                    ctx.dry_run,
+                )? {
                     StrmWriteOutcome::Created => {
-                        local_strm_created += 1;
-                        if local_sample_actions.len() < sample_room {
-                            local_sample_actions.push(format!("[+STRM] {}", rel_path));
+                        out.strm_created += 1;
+                        if out.sample_actions.len() < ctx.sample_room {
+                            out.sample_actions.push(format!("[+STRM] {}", rel_path));
                         }
-                        local_downstream_events.push(DownstreamChangeEvent {
+                        out.downstream_events.push(DownstreamChangeEvent {
                             action: "create".into(),
                             media_kind: "strm".into(),
                             is_dir: false,
@@ -1105,66 +1075,29 @@ impl SyncCoordinator {
                             file_size: node.size,
                         });
                     }
-                    StrmWriteOutcome::Updated => local_strm_updated += 1,
+                    StrmWriteOutcome::Updated => out.strm_updated += 1,
                     StrmWriteOutcome::Unchanged => {}
                 }
-            } else if meta_exts.contains(&ext) {
-                Self::reconcile_full_tree_meta_item(
-                    scoped_task,
-                    m_strm_root,
-                    node,
-                    full_cp,
-                    rel_path,
-                    &ext,
-                    upload_exts,
-                    dry_run,
-                    sample_room,
-                    &mut exp_metas,
-                    &mut local_meta_downloaded,
-                    &mut local_meta_uploaded,
-                    &mut local_sample_actions,
-                    &mut local_errors,
-                    &mut pending_meta_dls,
-                    &mut pending_meta_ups,
-                );
+            } else if ctx.rules.meta_exts.contains(&ext) {
+                Self::reconcile_full_tree_meta_item(&ctx, node, full_cp, rel_path, &ext, &mut out);
             }
         }
 
-        Ok(FullTreeReconcileOutcome {
-            was_cancelled: local_cancelled,
-            strm_created: local_strm_created,
-            strm_updated: local_strm_updated,
-            meta_downloaded: local_meta_downloaded,
-            meta_uploaded: local_meta_uploaded,
-            duplicate_conflicts_skipped: local_dup_skipped,
-            duplicate_conflicts: local_dup_conflicts,
-            sample_actions: local_sample_actions,
-            errors: local_errors,
-            downstream_events: local_downstream_events,
-            expected_strm_paths: exp_strms,
-            expected_meta_paths: exp_metas,
-            pending_meta_dls,
-            pending_meta_ups,
-        })
+        Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn should_skip_duplicate_conflict(
+        ctx: &TreeReconcileCtx,
         node: &CloudNode,
         rel_path: &str,
         sp: &Path,
-        root_folder_id: &str,
         dup_index: &SubtreeDuplicateIndex,
-        duplicate_policy: DuplicateStrmPolicy,
-        conflict_room: usize,
-        sample_room: usize,
-        local_dup_conflicts: &mut Vec<DuplicateStrmConflict>,
-        local_sample_actions: &mut Vec<String>,
+        out: &mut FullTreeReconcileOutcome,
     ) -> bool {
         let mut dup_reason: Option<(&'static str, String, usize)> = None;
         let mut cur_parent = node.parent_id.as_str();
         let mut hop_guard = 0usize;
-        while !cur_parent.is_empty() && cur_parent != root_folder_id && hop_guard < 64 {
+        while !cur_parent.is_empty() && cur_parent != ctx.root_folder_id && hop_guard < 64 {
             hop_guard += 1;
             if let Some((dir_rel, cnt)) = dup_index.dup_dir_by_id.get(cur_parent) {
                 dup_reason = Some(("duplicate_dir", dir_rel.clone(), *cnt));
@@ -1185,9 +1118,9 @@ impl SyncCoordinator {
         if sp.exists() {
             return false;
         }
-        let skipped = duplicate_policy == DuplicateStrmPolicy::Skip;
-        if local_dup_conflicts.len() < conflict_room {
-            local_dup_conflicts.push(DuplicateStrmConflict {
+        let skipped = ctx.duplicate_policy == DuplicateStrmPolicy::Skip;
+        if out.duplicate_conflicts.len() < ctx.conflict_room {
+            out.duplicate_conflicts.push(DuplicateStrmConflict {
                 rel_path: rel_path.to_string(),
                 conflict_kind: kind.to_string(),
                 conflict_target: target,
@@ -1195,40 +1128,30 @@ impl SyncCoordinator {
                 skipped,
             });
         }
-        if skipped && local_sample_actions.len() < sample_room {
-            local_sample_actions.push(format!("[跳过重名冲突] {}", rel_path));
+        if skipped && out.sample_actions.len() < ctx.sample_room {
+            out.sample_actions
+                .push(format!("[跳过重名冲突] {}", rel_path));
         }
         skipped
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reconcile_full_tree_meta_item(
-        scoped_task: &SyncTask,
-        m_strm_root: &Path,
+        ctx: &TreeReconcileCtx,
         node: CloudNode,
         full_cp: String,
         rel_path: String,
         ext: &str,
-        upload_exts: &HashSet<String>,
-        dry_run: bool,
-        sample_room: usize,
-        exp_metas: &mut HashSet<PathBuf>,
-        local_meta_downloaded: &mut usize,
-        local_meta_uploaded: &mut usize,
-        local_sample_actions: &mut Vec<String>,
-        local_errors: &mut Vec<String>,
-        pending_meta_dls: &mut Vec<PendingMetaDl>,
-        pending_meta_ups: &mut Vec<MetaUploadItem>,
+        out: &mut FullTreeReconcileOutcome,
     ) {
-        let dst_meta = match Self::join_rel(m_strm_root, &rel_path) {
+        let dst_meta = match Self::join_rel(&ctx.m_strm_root, &rel_path) {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe metadata path in cloud full sync");
-                local_errors.push(format!("{}: {}", rel_path, e));
+                out.errors.push(format!("{}: {}", rel_path, e));
                 return;
             }
         };
-        if !exp_metas.insert(dst_meta.clone()) {
+        if !out.expected_meta_paths.insert(dst_meta.clone()) {
             return;
         }
         let local_exists = dst_meta.exists();
@@ -1248,9 +1171,9 @@ impl SyncCoordinator {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let can_upload = upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
+        let can_upload = ctx.rules.upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
         let dec = evaluate_alive_metadata(
-            scoped_task,
+            &ctx.scoped_task,
             AliveMetaInput {
                 cloud_exists: true,
                 local_exists,
@@ -1263,31 +1186,31 @@ impl SyncCoordinator {
         );
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
-                if dry_run {
-                    *local_meta_downloaded += 1;
-                    if local_sample_actions.len() < sample_room {
-                        local_sample_actions.push(format!("[+元数据] {}", rel_path));
+                if ctx.dry_run {
+                    out.meta_downloaded += 1;
+                    if out.sample_actions.len() < ctx.sample_room {
+                        out.sample_actions.push(format!("[+元数据] {}", rel_path));
                     }
                 } else {
-                    let use_local_mount = scoped_task.meta_download_source
+                    let use_local_mount = ctx.scoped_task.meta_download_source
                         == MetaDownloadSource::LocalMount
-                        && !scoped_task.local_mount_root.trim().is_empty();
-                    pending_meta_dls.push(PendingMetaDl {
+                        && !ctx.scoped_task.local_mount_root.trim().is_empty();
+                    out.pending_meta_dls.push(PendingMetaDl {
                         node,
                         full_cp,
                         rel_path,
                         dst: dst_meta,
-                        local_mount_root: scoped_task.local_mount_root.clone(),
+                        local_mount_root: ctx.scoped_task.local_mount_root.clone(),
                         use_local_mount,
                         is_overwrite: dec == AliveMetaDecision::OverwriteLocalFromCloud,
                     });
                 }
             }
             AliveMetaDecision::UploadOverwriteToCloud => {
-                if dry_run {
-                    *local_meta_uploaded += 1;
+                if ctx.dry_run {
+                    out.meta_uploaded += 1;
                 } else {
-                    pending_meta_ups.push(MetaUploadItem {
+                    out.pending_meta_ups.push(MetaUploadItem {
                         drive_id: node.drive_id.clone(),
                         parent_id: node.parent_id.clone(),
                         existing_file_id: Some(node.id.clone()),
@@ -1303,32 +1226,25 @@ impl SyncCoordinator {
 
     /// Shared helper for uploading pending metadata batches (used by both FullTree overwrite
     /// uploads and local-only new metadata uploads) and committing uploaded nodes under `drive_locks`.
-    #[allow(clippy::too_many_arguments)]
     async fn upload_pending_metadata_batch(
         &self,
         task: &SyncTask,
-        drive: &DriveRecord,
-        acc: &GoogleAccount,
+        cfg: MetaUploadBatchCfg<'_>,
         items: Vec<MetaUploadItem>,
-        meta_upload_streams: usize,
-        meta_upload_cap: usize,
-        drive_lock_held: bool,
-        task_ctrl: &Arc<JobControl>,
-        empty_pool_error: &str,
-        record_sample_actions: bool,
         stats: &mut SyncExecutionStats,
         was_cancelled: Option<&mut bool>,
     ) -> Result<()> {
-        let (w_accts, w_pkey, w_strat, w_cd) =
-            self.resolve_drive_write_pool(drive, acc, None, false).await;
+        let (w_accts, w_pkey, w_strat, w_cd) = self
+            .resolve_drive_write_pool(cfg.drive, cfg.acc, None, false)
+            .await;
         if w_accts.is_empty() {
-            stats.errors.push(empty_pool_error.to_string());
+            stats.errors.push(cfg.empty_pool_error.to_string());
             return Ok(());
         }
         let up_conc = Self::resolve_meta_upload_streams(
-            meta_upload_streams,
+            cfg.meta_upload_streams,
             w_accts.len(),
-            meta_upload_cap,
+            cfg.meta_upload_cap,
             items.len(),
         );
         let write_pool = MetaWritePool {
@@ -1346,7 +1262,7 @@ impl SyncCoordinator {
                     concurrency: up_conc,
                     use_resumable: false,
                     upsert_node_immediately: false,
-                    control: Some(task_ctrl.clone()),
+                    control: Some(cfg.task_ctrl.clone()),
                 },
             )
             .await;
@@ -1358,7 +1274,7 @@ impl SyncCoordinator {
         let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
         for (rel_s, up_node) in up_outcome.uploaded_items {
             stats.meta_uploaded += 1;
-            if record_sample_actions && stats.sample_actions.len() < 40 {
+            if cfg.record_sample_actions && stats.sample_actions.len() < 40 {
                 stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
             }
             uploaded_nodes.push(up_node);
@@ -1367,9 +1283,9 @@ impl SyncCoordinator {
             stats.errors.push(err);
         }
         if !uploaded_nodes.is_empty() {
-            let _commit_guard = if !task.drive_id.is_empty() && !drive_lock_held {
+            let _commit_guard = if !task.drive_id.is_empty() && !cfg.drive_lock_held {
                 let lock = self.lock_for_drive(&task.drive_id);
-                Some(lock_mutex_owned_cancellable(lock, Some(task_ctrl)).await?)
+                Some(lock_mutex_owned_cancellable(lock, Some(cfg.task_ctrl)).await?)
             } else {
                 None
             };
@@ -1436,7 +1352,7 @@ impl SyncCoordinator {
         ctrl: &JobControl,
     ) -> (OrphanScanResult, bool) {
         let mut stale_strms: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut local_only_metas: Vec<(PathBuf, String, String, String)> = Vec::new();
+        let mut local_only_metas: Vec<LocalOnlyMetaItem> = Vec::new();
         let mut cancelled = false;
         for (m_strm_root, m_cloud_path) in roots {
             if ctrl.is_cancelled() {
@@ -1457,12 +1373,19 @@ impl SyncCoordinator {
                 let p = entry.path().to_path_buf();
                 let fname = entry.file_name().to_string_lossy();
                 let ext = file_ext_lower(&fname);
-                if ext == ".strm" && !expected_strms.contains(&p) {
-                    stale_strms.push((p, m_strm_root.clone()));
+                if ext == ".strm" {
+                    if !expected_strms.contains(&p) {
+                        stale_strms.push((p, m_strm_root.clone()));
+                    }
                 } else if meta_exts.contains(&ext) && !expected_metas.contains(&p) {
                     if let Ok(rel_os) = p.strip_prefix(m_strm_root) {
                         let rel_s = rel_os.to_string_lossy().replace('\\', "/");
-                        local_only_metas.push((p, rel_s, ext, m_cloud_path.clone()));
+                        local_only_metas.push(LocalOnlyMetaItem {
+                            local_path: p,
+                            rel_path: rel_s,
+                            ext,
+                            cloud_path: m_cloud_path.clone(),
+                        });
                     }
                 }
             }
@@ -1608,16 +1531,12 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn reconcile_local_only_metadata(
         &self,
         task: &SyncTask,
-        rules: &FullSyncRules,
-        dry_run: bool,
-        drive_lock_held: bool,
+        ctx: &FullSyncRunCtx<'_>,
         snapshot: &FullSyncSnapshot,
-        local_only_metas: Vec<(PathBuf, String, String, String)>,
-        task_ctrl: &Arc<JobControl>,
+        local_only_metas: Vec<LocalOnlyMetaItem>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
         let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
@@ -1629,15 +1548,16 @@ impl SyncCoordinator {
             tokio::task::spawn_blocking(move || {
                 local_only_metas
                     .into_iter()
-                    .filter(|(lp, _, _, _)| lp.exists())
+                    .filter(|item| item.local_path.exists())
                     .collect::<Vec<_>>()
             })
             .await
             .map_err(|e| anyhow!("检查本地多余元数据状态任务异常: {}", e))?
         };
 
-        for (lp, rel_s, ext, m_cloud_path) in existing_local_only_metas {
-            let can_upload = rules.upload_exts.contains(&ext) && !is_stream_tech_cache(&rel_s);
+        for item in existing_local_only_metas {
+            let can_upload =
+                ctx.rules.upload_exts.contains(&item.ext) && !is_stream_tech_cache(&item.rel_path);
             let dec = evaluate_alive_metadata(
                 task,
                 AliveMetaInput {
@@ -1652,15 +1572,13 @@ impl SyncCoordinator {
             );
             match dec {
                 AliveMetaDecision::DeleteLocal => {
-                    local_metas_to_delete.push((lp, rel_s));
+                    local_metas_to_delete.push((item.local_path, item.rel_path));
                 }
                 AliveMetaDecision::UploadNewToCloud => {
                     self.stage_local_only_meta_upload(
                         snapshot,
-                        lp,
-                        rel_s,
-                        &m_cloud_path,
-                        dry_run,
+                        item,
+                        ctx.dry_run,
                         &mut state.stats,
                         &mut pending_local_uploads,
                     )
@@ -1672,6 +1590,7 @@ impl SyncCoordinator {
 
         if !local_metas_to_delete.is_empty() {
             let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+            let dry_run = ctx.dry_run;
             let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
                 let mut cnt = 0usize;
                 let mut samples = Vec::new();
@@ -1696,15 +1615,18 @@ impl SyncCoordinator {
             if let (Some(ref drive), Some(ref acc)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) {
                 self.upload_pending_metadata_batch(
                     task,
-                    drive,
-                    acc,
+                    MetaUploadBatchCfg {
+                        drive,
+                        acc,
+                        meta_upload_streams: task.meta_upload_streams,
+                        meta_upload_cap: task.meta_upload_cap,
+                        drive_lock_held: ctx.drive_lock_held,
+                        task_ctrl: ctx.task_ctrl,
+                        empty_pool_error:
+                            "本地新增元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
+                        record_sample_actions: true,
+                    },
                     pending_local_uploads,
-                    task.meta_upload_streams,
-                    task.meta_upload_cap,
-                    drive_lock_held,
-                    task_ctrl,
-                    "本地新增元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
-                    true,
                     &mut state.stats,
                     None,
                 )
@@ -1714,13 +1636,10 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn stage_local_only_meta_upload(
         &self,
         snapshot: &FullSyncSnapshot,
-        lp: PathBuf,
-        rel_s: String,
-        m_cloud_path: &str,
+        item: LocalOnlyMetaItem,
         dry_run: bool,
         stats: &mut SyncExecutionStats,
         pending_local_uploads: &mut Vec<MetaUploadItem>,
@@ -1728,14 +1647,14 @@ impl SyncCoordinator {
         let (Some(ref drive), Some(_)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) else {
             return;
         };
-        let parent_rel = Path::new(&rel_s)
+        let parent_rel = Path::new(&item.rel_path)
             .parent()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
         let full_parent_cp = if parent_rel.is_empty() {
-            m_cloud_path.to_string()
+            item.cloud_path
         } else {
-            format!("{}/{}", m_cloud_path.trim_end_matches('/'), parent_rel)
+            format!("{}/{}", item.cloud_path.trim_end_matches('/'), parent_rel)
         };
         let Ok(Some(parent_fid)) = self
             .db
@@ -1747,10 +1666,13 @@ impl SyncCoordinator {
         if dry_run {
             stats.meta_uploaded += 1;
             if stats.sample_actions.len() < 40 {
-                stats.sample_actions.push(format!("[拟上传] {}", rel_s));
+                stats
+                    .sample_actions
+                    .push(format!("[拟上传] {}", item.rel_path));
             }
         } else {
-            let fname = lp
+            let fname = item
+                .local_path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
@@ -1759,28 +1681,21 @@ impl SyncCoordinator {
                 parent_id: parent_fid,
                 existing_file_id: None,
                 file_name: fname,
-                rel_path: rel_s,
-                src: lp,
+                rel_path: item.rel_path,
+                src: item.local_path,
             });
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn finalize_full_sync_run(
         &self,
         task: &mut SyncTask,
         cfg: AppConfig,
-        mode: SyncTriggerMode,
-        mode_label: &str,
-        friendly_action: &str,
-        dry_run: bool,
-        skip_empty_history: bool,
-        drive_lock_held: bool,
-        task_ctrl: &Arc<JobControl>,
+        ctx: &FullSyncRunCtx<'_>,
         state: FullSyncRunState,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let stats = state.stats;
-        if !dry_run && stats.duplicate_conflicts_skipped > 0 {
+        if !ctx.dry_run && stats.duplicate_conflicts_skipped > 0 {
             self.emit_log(
                 "WARN",
                 "DuplicateGuard",
@@ -1791,7 +1706,7 @@ impl SyncCoordinator {
             );
         }
 
-        if dry_run {
+        if ctx.dry_run {
             return Ok((stats, None));
         }
 
@@ -1806,18 +1721,9 @@ impl SyncCoordinator {
             || stats.circuit_breaker_triggered
             || !stats.errors.is_empty();
 
-        if !skip_empty_history || has_effective_activity {
-            self.persist_full_sync_status_and_events(
-                task,
-                mode,
-                mode_label,
-                friendly_action,
-                drive_lock_held,
-                state.was_cancelled,
-                task_ctrl,
-                &stats,
-            )
-            .await?;
+        if !ctx.skip_empty_history || has_effective_activity {
+            self.persist_full_sync_status_and_events(task, ctx, state.was_cancelled, &stats)
+                .await?;
         }
 
         let pending_downstream = self
@@ -1833,28 +1739,23 @@ impl SyncCoordinator {
         Ok((stats, pending_downstream))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn persist_full_sync_status_and_events(
         &self,
         task: &mut SyncTask,
-        mode: SyncTriggerMode,
-        mode_label: &str,
-        friendly_action: &str,
-        drive_lock_held: bool,
+        ctx: &FullSyncRunCtx<'_>,
         was_cancelled: bool,
-        task_ctrl: &Arc<JobControl>,
         stats: &SyncExecutionStats,
     ) -> Result<()> {
         task.last_run_at = Some(Utc::now());
         task.last_status = if was_cancelled {
             format!(
                 "{} (已手动停止): +{} / -0 STRM ({}ms)",
-                mode_label, stats.strm_created, stats.duration_ms
+                ctx.mode_label, stats.strm_created, stats.duration_ms
             )
         } else if stats.duplicate_conflicts_skipped > 0 {
             format!(
                 "{}: +{} / -{} STRM, 跳过重名冲突 {} ({}ms)",
-                mode_label,
+                ctx.mode_label,
                 stats.strm_created,
                 stats.strm_deleted,
                 stats.duplicate_conflicts_skipped,
@@ -1863,18 +1764,18 @@ impl SyncCoordinator {
         } else {
             format!(
                 "{}: +{} / -{} STRM ({}ms)",
-                mode_label, stats.strm_created, stats.strm_deleted, stats.duration_ms
+                ctx.mode_label, stats.strm_created, stats.strm_deleted, stats.duration_ms
             )
         };
         {
-            let _commit_guard = if !task.drive_id.is_empty() && !drive_lock_held {
+            let _commit_guard = if !task.drive_id.is_empty() && !ctx.drive_lock_held {
                 let lock = self.lock_for_drive(&task.drive_id);
                 if was_cancelled {
                     tokio::time::timeout(Duration::from_millis(250), lock.lock_owned())
                         .await
                         .ok()
                 } else {
-                    Some(lock_mutex_owned_cancellable(lock, Some(task_ctrl)).await?)
+                    Some(lock_mutex_owned_cancellable(lock, Some(ctx.task_ctrl)).await?)
                 }
             } else {
                 None
@@ -1891,7 +1792,7 @@ impl SyncCoordinator {
                 .await;
         }
 
-        let sync_mode = match mode {
+        let sync_mode = match ctx.mode {
             SyncTriggerMode::FullTree => "full_tree",
             SyncTriggerMode::FullLocal => "full_local",
             SyncTriggerMode::IncrementalApi => "incremental",
@@ -1909,7 +1810,7 @@ impl SyncCoordinator {
             format!(
                 "任务 '{}' 「{}」完成：+{} / -{} STRM，元数据 +{}/-{}，耗时 {}ms",
                 task.name,
-                friendly_action,
+                ctx.friendly_action,
                 stats.strm_created,
                 stats.strm_deleted,
                 stats.meta_downloaded,
@@ -1929,7 +1830,7 @@ impl SyncCoordinator {
             serde_json::json!({
                 "task_id": task.id,
                 "task_name": task.name,
-                "mode": mode_label,
+                "mode": ctx.mode_label,
                 "strm_created": stats.strm_created,
                 "strm_deleted": stats.strm_deleted,
             }),
