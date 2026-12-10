@@ -1,7 +1,7 @@
 import type { FmEntry } from '../../../types';
 import { formatGlobalSearchSummary } from './toolbarHelpers';
 
-export interface ToolbarStatusBannersProps {
+interface ToolbarStatusBannersProps {
   globalResults: {
     query: string;
     truncated: boolean;

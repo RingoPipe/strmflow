@@ -30,7 +30,7 @@ export const MODULE_TAB_LABELS: Record<ModuleTabKey, string> = {
   logs: '运行日志',
 };
 
-export interface NavItem {
+interface NavItem {
   key: ModuleTabKey;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -42,7 +42,7 @@ export interface NavGroup {
   items: NavItem[];
 }
 
-export interface NavCounts {
+interface NavCounts {
   accounts: number;
   drives: number;
   tasks: number;

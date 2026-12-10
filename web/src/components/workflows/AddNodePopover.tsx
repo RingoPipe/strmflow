@@ -174,7 +174,6 @@ export function AddNodePopover({ onAddNode }: { onAddNode: (kind: string) => voi
             alignLeft ? 'left-0' : 'right-0'
           }`}
         >
-          {/* Search input with Esc hint */}
           <div className="relative">
             <Search
               aria-hidden="true"

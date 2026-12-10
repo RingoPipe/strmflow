@@ -8,7 +8,7 @@ import {
   resolveConditionRule,
 } from './inspectorHelpers';
 
-export interface ControlConfigEditorProps {
+interface ControlConfigEditorProps {
   selectedNode: WorkflowNode;
   onUpdateConfig: (patch: Record<string, unknown>) => void;
 }

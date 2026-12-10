@@ -24,16 +24,15 @@ export function OAuthScopeReauthSection({
   onManualReauthExchange,
 }: OAuthScopeReauthSectionProps) {
   return (
-    <div className="mt-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-3">
+    <div className="mt-3 border-t border-slate-200 dark:border-zinc-800 pt-3 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
             OAuth 授权权限范围
           </div>
-          <div className="text-[11px] text-ink-muted">
-            开启或关闭任意权限后，点击「保存并生成授权链接」即可通过 Google
-            重新授权原位生效（保留当前账号 ID 与网盘/号池绑定）
-          </div>
+          <p className="text-xs text-ink-muted">
+            调整权限后点击「保存并生成授权链接」原位重新授权，保留账号 ID 与绑定关系。
+          </p>
         </div>
         {editPermsChanged && (
           <span className="rounded-full bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">

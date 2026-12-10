@@ -14,7 +14,7 @@ export interface WiringState {
   hasDragged: boolean;
 }
 
-export interface DragPreview {
+interface DragPreview {
   id: string;
   x: number;
   y: number;

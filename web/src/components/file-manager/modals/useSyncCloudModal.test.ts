@@ -258,14 +258,17 @@ describe('useSyncCloudModal', () => {
         concurrency: 1,
       })
     );
-    expect(notify).toHaveBeenLastCalledWith('info', '预演完成：预计 STRM +3/~1，元数据 ↓2/↑0');
+    expect(notify).toHaveBeenLastCalledWith(
+      'info',
+      '预演完成：预计 STRM +3/~1，元数据下载 2/上传 0'
+    );
     expect(onDone).not.toHaveBeenCalled();
 
     // 2. Live sync full success
     await act(async () => {
       await result.current.runSync(false);
     });
-    expect(notify).toHaveBeenLastCalledWith('success', '同步完成：STRM +3/~1，元数据 ↓2/↑1');
+    expect(notify).toHaveBeenLastCalledWith('success', '同步完成：STRM +3/~1，元数据下载 2/上传 1');
     expect(onDone).toHaveBeenCalledTimes(1);
 
     // 3. Live sync partial failure

@@ -3,7 +3,7 @@ import { FormRow } from '../../UiPrimitives';
 import { POOL_MODAL_AUTH_MODES, WIZARD_AUTH_MODES } from './saAuthHelpers';
 import type { SaAuthModeVariant } from './types';
 
-export interface AuthModeSelectorProps {
+interface AuthModeSelectorProps {
   variant: SaAuthModeVariant;
   authMode: SaProvisionAuthMode;
   onAuthModeChange: (mode: SaProvisionAuthMode) => void;

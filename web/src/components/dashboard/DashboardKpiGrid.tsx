@@ -1,4 +1,4 @@
-import { FolderSync, Radio, Sparkles, Tv } from 'lucide-react';
+import { Activity, FolderSync, Radio, Tv } from 'lucide-react';
 import type { AppConfig, DashboardMediaResp, ModuleTabKey, OverviewResp } from '../../types';
 
 interface DashboardKpiGridProps {
@@ -56,7 +56,7 @@ export function DashboardKpiGrid({
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-ink-muted">今日媒体变更</span>
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 ring-1 ring-inset ring-emerald-500/15 transition-transform duration-200 group-hover:scale-105">
-            <Sparkles className="h-4 w-4" />
+            <Activity className="h-4 w-4" />
           </span>
         </div>
         <div className="mt-3 flex items-baseline gap-3 font-mono text-2xl font-bold tracking-tight tabular-nums">

@@ -109,7 +109,7 @@ describe('SaAuthSections', () => {
 
     it('renders manual drive grant notice copy', () => {
       render(<ManualDriveGrantNotice />);
-      expect(screen.getByText(/当前未填写共享盘管理员账号/)).toBeInTheDocument();
+      expect(screen.getByText(/未选共享盘管理员时跳过自动授权/)).toBeInTheDocument();
     });
   });
 
@@ -331,7 +331,7 @@ describe('SaAuthSections', () => {
         </TooltipProvider>
       );
 
-      expect(screen.getByText(/当前未填写共享盘管理员账号/)).toBeInTheDocument();
+      expect(screen.getByText(/未选共享盘管理员时跳过自动授权/)).toBeInTheDocument();
     });
   });
 });

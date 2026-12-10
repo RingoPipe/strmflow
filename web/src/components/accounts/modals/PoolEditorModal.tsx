@@ -78,7 +78,8 @@ export function PoolEditorModal({
         </FormRow>
         <FormRow
           label="API 调度策略"
-          tip="最小并发+健康优先会自动避开繁忙和慢响应账号；轮询均匀分发；主备故障转移平时只用首个健康号，撞限流才切备用号"
+          tip="选择号池内账号的请求分发方式"
+          extra="最小并发优先避开繁忙账号；轮询均匀分发；主备仅在限流时切换。"
         >
           <FieldSelect
             value={editingPool.strategy}
@@ -97,7 +98,8 @@ export function PoolEditorModal({
         </FormRow>
         <FormRow
           label="429 冷却基准（秒）"
-          tip="触发 429 限流后的首次冷却秒数，连续触发将指数退避拉长"
+          tip="触发 429 后的首次冷却秒数"
+          extra="连续触发 429 限流时将指数退避拉长冷却时间。"
         >
           <FieldInput
             type="number"
@@ -115,7 +117,7 @@ export function PoolEditorModal({
         </FormRow>
         <FormRow
           label={`成员账号 (${editingPool.account_ids.length})`}
-          tip="请确保勾选的账号或 SA 组均已被加入目标共享盘的成员列表"
+          tip="所选账号需已加入目标共享盘"
           group
         >
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">

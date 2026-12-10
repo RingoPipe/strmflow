@@ -67,7 +67,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         stages={[
           {
             id: 'stage-1',
-            title: '阶段 1 · 收回共享盘直加权限',
+            title: '收回共享盘直加权限',
             description: '仅收回所选 SA 的个人直加记录，不会把任何群组踢出共享盘。',
             checked: revokeDrive,
             onToggle: (checked) => {
@@ -121,7 +121,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           },
           {
             id: 'stage-2',
-            title: '阶段 2 · 从群组移出所选 SA',
+            title: '从群组移出所选 SA',
             description:
               '域名组织群组支持 API 自动移出；免费 @googlegroups.com 群组提供直达管理页手动勾选移除。',
             checked: removeOrgMembers,
@@ -184,7 +184,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           },
           {
             id: 'stage-3',
-            title: '阶段 3 · 删除 GCP 云端 SA（保留项目）',
+            title: '删除 GCP 云端 SA（保留项目）',
             description: `仅永久删除所选的 ${selectedSas.length} 个云端 Service Account，不影响 GCP 项目与其他 SA。`,
             checked: deleteGcpSas,
             onToggle: (checked) => {
@@ -211,7 +211,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           },
           {
             id: 'stage-4',
-            title: '阶段 4 · 删除本地 SA 并自动移出所有所属号池',
+            title: '删除本地 SA 并自动移出所有所属号池',
             description:
               '同步删除本地凭证、角色缓存，并自动从所属号池移出避免悬空残留；仍自动保护网盘主账号/Watch 监听账号，且不删号池本身。',
             checked: deleteLocalSas,

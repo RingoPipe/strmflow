@@ -367,7 +367,6 @@ function AppShell() {
 
   return (
     <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
-      {/* 跳转至主内容（键盘焦点可见） */}
       <a
         href="#main-content"
         onClick={(e) => {
@@ -380,13 +379,10 @@ function AppShell() {
         跳至主内容
       </a>
 
-      {/* 后台任务状态变更播报器（常驻挂载，不播报 1 秒计时器） */}
       <JobStatusAnnouncer />
 
-      {/* 右上角提示（常驻挂载 alert 与 status 实时区域） */}
       <ToastViewport />
 
-      {/* 桌面端侧边栏 + 移动端抽屉导航 */}
       <AppNavigation
         activeTab={activeTab}
         hasUnsavedChanges={hasUnsavedChanges}
@@ -400,7 +396,6 @@ function AppShell() {
         approvalCount={approvals.length}
       />
 
-      {/* 右侧工作区 */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
         <AppHeader
           activeNavGroup={activeNav.group}

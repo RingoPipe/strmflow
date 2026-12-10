@@ -60,7 +60,7 @@ export function AccountCredentialsSection({ editingAcc, onPatch }: AccountCreden
           </FormRow>
         </>
       )}
-      <FormRow label="单号 QPS 上限" tip="留空则继承系统设置中的全局 Google QPS 上限">
+      <FormRow label="单号 QPS 上限" tip="留空继承系统设置全局 QPS">
         <FieldInput
           type="number"
           step="0.5"
@@ -83,7 +83,8 @@ export function AccountCredentialsSection({ editingAcc, onPatch }: AccountCreden
       </FormRow>
       <FormRow
         label="只读保护"
-        tip="开启后仅允许读取，禁止修改或删除网盘文件；关闭后需确保凭证本身具备读写权限"
+        tip="开启后仅允许读取，禁止修改删除"
+        extra="关闭后需确保凭证本身具备网盘读写权限。"
       >
         <div className="pt-1">
           <Switch

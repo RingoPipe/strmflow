@@ -344,7 +344,7 @@ describe('PoolListSection', () => {
       cooldown_base_secs: pool.cooldown_base_secs,
     });
 
-    await user.click(screen.getByTitle('删除号池（可选同步删除本地 SA 或前往全链路云端清理）'));
+    await user.click(screen.getByTitle('删除号池或前往云端清理'));
     expect(ctrl.setDeletingPool).toHaveBeenCalledWith(pool);
     expect(ctrl.setDeletePoolIncludeLocalSas).toHaveBeenCalledWith(false);
   });

@@ -202,7 +202,6 @@ export const AppNavigation = memo(function AppNavigation({
 
   return (
     <>
-      {/* 左侧固定导航栏（桌面端） */}
       <aside className="hidden lg:flex w-60 shrink-0 h-full border-r border-slate-200/85 dark:border-zinc-800/90 surface-sidebar flex-col">
         <SidebarBody
           scope="desktop"
@@ -214,7 +213,6 @@ export const AppNavigation = memo(function AppNavigation({
         />
       </aside>
 
-      {/* 移动端侧边抽屉导航（Radix Dialog 焦点锁定 + 平滑进出场动画） */}
       <Dialog.Root open={mobileNavOpen} onOpenChange={onMobileNavOpenChange}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] lg:hidden data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />

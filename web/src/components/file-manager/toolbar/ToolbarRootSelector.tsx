@@ -3,7 +3,7 @@ import type { FmListResp, FmStorageMedium } from '../../../types';
 import { FilterSelect, btnGhostCls, selectInlineCls } from '../../UiPrimitives';
 import { formatMediumOptionLabel } from './toolbarHelpers';
 
-export interface ToolbarRootSelectorProps {
+interface ToolbarRootSelectorProps {
   paneLabel?: string;
   isActivePane: boolean;
   isGdrive: boolean;
@@ -127,7 +127,7 @@ export function ToolbarRootSelector({
               type="button"
               disabled={loading}
               onClick={onLiveRefresh}
-              title="调用 Google Drive API 实时拉取当前目录并同步本地目录树"
+              title="实时拉取当前目录并同步本地树"
               className={`${btnGhostCls} lg:h-7 text-[11px]`}
             >
               <Radio className="h-3 w-3 text-blue-500" />
@@ -135,7 +135,7 @@ export function ToolbarRootSelector({
             </button>
             <label
               className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-zinc-400 cursor-pointer select-none pl-1"
-              title="开启后每次进入云端目录均实时查询 Google API"
+              title="进入云端目录时实时查询 API"
             >
               <input
                 type="checkbox"

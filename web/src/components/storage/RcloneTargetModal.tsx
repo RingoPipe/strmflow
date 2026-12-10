@@ -22,7 +22,7 @@ import {
   parseTimeoutSeconds,
 } from './storageHelpers';
 
-export interface RcloneTargetModalProps {
+interface RcloneTargetModalProps {
   editing: ConfigArrayModalState<RcloneTarget>;
   sharedRegexMappings: RegexMappingRule[];
   onChange: (next: ConfigArrayModalState<RcloneTarget>) => void;

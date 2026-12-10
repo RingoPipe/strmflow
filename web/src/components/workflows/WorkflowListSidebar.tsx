@@ -1,4 +1,4 @@
-import { Plus, Sparkles } from 'lucide-react';
+import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
 import { btnSecondaryCls } from '../UiPrimitives';
 import { buildStarterTemplate } from './starterTemplates';
@@ -35,7 +35,7 @@ export function WorkflowListSidebar({
             onClick={onToggleTemplates}
             className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
           >
-            <Sparkles className="h-3 w-3 text-blue-600" /> 模板
+            <LayoutTemplate className="h-3 w-3 text-blue-600" /> 模板
           </button>
           <button
             type="button"
@@ -90,7 +90,7 @@ export function WorkflowListSidebar({
               onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
               className={btnSecondaryCls}
             >
-              <Sparkles className="h-3.5 w-3.5" /> 导入示例模板
+              <LayoutTemplate className="h-3.5 w-3.5" /> 导入示例模板
             </button>
           </div>
         ) : (

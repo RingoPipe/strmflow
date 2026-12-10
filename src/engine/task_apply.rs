@@ -12,11 +12,105 @@ use crate::strm::*;
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
+
+struct PendingStrmDelete {
+    local_path: PathBuf,
+    rel_label: String,
+    mapping_strm_root: PathBuf,
+    cloud_full_path: String,
+}
+
+struct PendingFolderDelete {
+    local_path: PathBuf,
+    rel_label: String,
+    est_strm_count: usize,
+    mapping_strm_root: PathBuf,
+    cloud_full_path: String,
+}
+
+struct CreateCandidate {
+    node: CloudNode,
+    full_cloud_path: String,
+    rel_path: String,
+    mapping_strm_root: PathBuf,
+    scoped_task: SyncTask,
+}
+
+enum CandidateEventSlot {
+    Ready(DownstreamChangeEvent),
+    PendingMeta(usize),
+}
+
+struct TaskApplyRules {
+    strm_exts: HashSet<String>,
+    meta_exts: HashSet<String>,
+    upload_exts: HashSet<String>,
+    exclude_kws: Vec<String>,
+    min_bytes: i64,
+}
+
+impl TaskApplyRules {
+    fn from_task(task: &SyncTask) -> Self {
+        Self {
+            strm_exts: parse_ext_set(&task.strm_exts),
+            meta_exts: parse_ext_set(&task.meta_exts),
+            upload_exts: parse_ext_set(&task.upload_meta_whitelist),
+            exclude_kws: parse_keywords(&task.exclude_keywords),
+            min_bytes: (task.min_video_size_mb as i64) * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Default)]
+struct TaskApplyPlan {
+    pending_strm_deletes: Vec<PendingStrmDelete>,
+    pending_folder_deletes: Vec<PendingFolderDelete>,
+    create_candidates: Vec<CreateCandidate>,
+    created_or_moved_dirs: Vec<(PathBuf, String)>,
+    protected_roots: Vec<String>,
+    downstream_events: Vec<DownstreamChangeEvent>,
+    strm_roots: Vec<PathBuf>,
+    extra_broadcasts: Vec<PendingBroadcast>,
+}
+
+struct LocalDeleteOutcome {
+    folders_fast_deleted: usize,
+    strm_deleted: usize,
+    meta_deleted_or_gc: usize,
+    sample_actions: Vec<String>,
+    events: Vec<DownstreamChangeEvent>,
+}
+
+struct TaskApplyEnv<'a> {
+    task: &'a SyncTask,
+    acc: &'a GoogleAccount,
+    drive: &'a DriveRecord,
+    rules: &'a TaskApplyRules,
+    dry_run: bool,
+}
+
+struct TaskClassifyCtx<'a> {
+    monitor_prefix: &'a str,
+    m_strm_root: &'a Path,
+    scoped_task: &'a SyncTask,
+    apply_snapshot: &'a IncrementalApplySnapshot,
+    rules: &'a TaskApplyRules,
+    dry_run: bool,
+}
+
+struct LocalDeleteConfig {
+    meta_exts: HashSet<String>,
+    protect_subs: bool,
+    direct_fastpath: bool,
+    enable_gc: bool,
+    clean_empty: bool,
+    dry_run: bool,
+}
 
 impl SyncCoordinator {
     #[cfg(test)]
@@ -129,8 +223,6 @@ impl SyncCoordinator {
         Vec<CloudNode>,
     )> {
         let t0 = Instant::now();
-        let mut extra_broadcasts: Vec<PendingBroadcast> = Vec::new();
-        let mut deferred_pending_approval: Option<PendingApprovalBatch> = None;
         let mut deferred_uploaded_nodes: Vec<CloudNode> = Vec::new();
         let mut stats = SyncExecutionStats {
             task_id: task.id.clone(),
@@ -141,542 +233,652 @@ impl SyncCoordinator {
         };
 
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
-        let strm_exts = parse_ext_set(&task.strm_exts);
-        let meta_exts = parse_ext_set(&task.meta_exts);
-        let upload_exts = parse_ext_set(&task.upload_meta_whitelist);
-        let exclude_kws = parse_keywords(&task.exclude_keywords);
-        let min_bytes = (task.min_video_size_mb as i64) * 1024 * 1024;
-        let mappings = task.effective_mappings();
+        let rules = TaskApplyRules::from_task(task);
+        let env = TaskApplyEnv {
+            task,
+            acc,
+            drive,
+            rules: &rules,
+            dry_run,
+        };
+        let mut plan = TaskApplyPlan::default();
 
-        // (local_strm_path, rel_label, mapping_strm_root, cloud_full_path)
-        let mut pending_strm_deletes: Vec<(PathBuf, String, PathBuf, String)> = Vec::new();
-        // (local_folder_path, rel_label, est_count, mapping_strm_root, cloud_full_path)
-        let mut pending_folder_deletes: Vec<(PathBuf, String, usize, PathBuf, String)> = Vec::new();
-        // (node, full_cloud_path, rel_path, mapping_strm_root, scoped_task)
-        let mut create_candidates: Vec<(CloudNode, String, String, PathBuf, SyncTask)> = Vec::new();
-        // (local_dir_path, cloud_full_path) for folder-level downstream coalescing
-        let mut created_or_moved_dirs: Vec<(PathBuf, String)> = Vec::new();
-        let mut protected_roots: Vec<String> = Vec::new();
-        let mut downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
-        let mut strm_roots: Vec<PathBuf> = Vec::new();
+        for mapping in &task.effective_mappings() {
+            Self::classify_mapping_changes(
+                &env,
+                mapping,
+                &base_strm_root,
+                changes,
+                apply_snapshot,
+                &mut stats,
+                &mut plan,
+            )
+            .await?;
+        }
 
-        for m in &mappings {
-            let monitor_prefix = Self::normalize_monitor_prefix(&drive.drive_name, &m.cloud_path);
-            let m_strm_root = Self::resolve_mapping_strm_root(&base_strm_root, &m.strm_sub_dir);
-            protected_roots.push(norm_slash_path(&m_strm_root.to_string_lossy()));
-            protected_roots.push(norm_slash_path(&monitor_prefix));
-            strm_roots.push(m_strm_root.clone());
+        let deferred_pending_approval = self
+            .execute_or_guard_planned_deletes(task, &rules, dry_run, &mut stats, &mut plan)
+            .await?;
 
-            let mut scoped_task = task.clone();
-            scoped_task.local_mount_root =
-                Self::resolve_mapping_mount_root(task, &drive.drive_name, m);
+        self.execute_create_candidates(
+            &env,
+            cached_read_pool,
+            &mut stats,
+            &mut plan,
+            &mut deferred_uploaded_nodes,
+        )
+        .await?;
 
-            for ch in changes {
-                let old_rel = ch
-                    .old_path
-                    .as_deref()
-                    .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
-                let new_rel = ch
-                    .new_path
-                    .as_deref()
-                    .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+        Self::append_created_or_moved_dir_events(&mut plan).await?;
 
-                match (old_rel, new_rel) {
-                    (None, None) => continue,
+        stats.duration_ms = t0.elapsed().as_millis();
 
-                    (None, Some(n_rel)) => {
-                        if ch.is_dir {
-                            if !n_rel.is_empty() {
-                                match Self::join_rel(&m_strm_root, &n_rel) {
-                                    Ok(new_local_dir) => {
-                                        let new_cloud_dir = format!(
-                                            "{}/{}",
-                                            monitor_prefix.trim_end_matches('/'),
-                                            n_rel
-                                        );
-                                        created_or_moved_dirs.push((new_local_dir, new_cloud_dir));
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            rel = %n_rel,
-                                            error = %e,
-                                            "Skipping unsafe new directory path in incremental sync"
-                                        );
-                                        stats.errors.push(format!("{}: {}", n_rel, e));
-                                    }
-                                }
-                            }
-                            if let Some(descendants) = apply_snapshot.dir_subtrees.get(&ch.file_id)
-                            {
-                                for (d_node, sub_rel) in descendants {
-                                    if !d_node.is_dir {
-                                        let combined_rel = if n_rel.is_empty() {
-                                            sub_rel.clone()
-                                        } else {
-                                            format!("{}/{}", n_rel.trim_end_matches('/'), sub_rel)
-                                        };
-                                        let full_cp = format!(
-                                            "{}/{}",
-                                            monitor_prefix.trim_end_matches('/'),
-                                            combined_rel
-                                        );
-                                        create_candidates.push((
-                                            d_node.clone(),
-                                            full_cp,
-                                            combined_rel,
-                                            m_strm_root.clone(),
-                                            scoped_task.clone(),
-                                        ));
-                                    }
-                                }
-                            }
-                        } else if let Some(ref node) = ch.new_node {
-                            let full_cp = ch.new_path.clone().unwrap_or_default();
-                            create_candidates.push((
-                                node.clone(),
-                                full_cp,
-                                n_rel,
-                                m_strm_root.clone(),
-                                scoped_task.clone(),
-                            ));
-                        }
-                    }
+        let pending_downstream = self
+            .build_task_apply_downstream(task, drive, cfg, dry_run, &stats, plan)
+            .await;
 
-                    (Some(o_rel), None) => {
-                        if !ch.old_parent_id.is_empty() && !ch.old_name.is_empty() {
-                            let has_sibling = apply_snapshot
-                                .surviving_siblings
-                                .get(&(
-                                    ch.old_parent_id.clone(),
-                                    ch.old_name.clone(),
-                                    ch.file_id.clone(),
-                                ))
-                                .copied()
-                                .unwrap_or(false);
-                            if has_sibling {
-                                stats.duplicate_siblings_spared += 1;
-                                stats
-                                    .sample_actions
-                                    .push(format!("[同名保护] 忽略删除 '{}'", o_rel));
-                                continue;
-                            }
-                        }
+        Ok((
+            stats,
+            pending_downstream,
+            deferred_pending_approval,
+            deferred_uploaded_nodes,
+        ))
+    }
 
-                        let cloud_fp =
-                            format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
-                        if ch.is_dir {
-                            match Self::join_rel(&m_strm_root, &o_rel) {
-                                Ok(local_folder) => {
-                                    let folder_check = local_folder.clone();
-                                    let est_opt = tokio::task::spawn_blocking(move || {
-                                        if folder_check.exists() {
-                                            Some(count_surviving_main_strms(&folder_check))
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .await
-                                    .map_err(|e| {
-                                        anyhow!("统计待删目录 STRM 数量任务异常: {}", e)
-                                    })?;
-                                    if let Some(est_strms) = est_opt {
-                                        pending_folder_deletes.push((
-                                            local_folder,
-                                            o_rel,
-                                            est_strms,
-                                            m_strm_root.clone(),
-                                            cloud_fp,
-                                        ));
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        rel = %o_rel,
-                                        error = %e,
-                                        "Skipping unsafe folder delete path in incremental sync"
-                                    );
-                                    stats.errors.push(format!("{}: {}", o_rel, e));
-                                }
-                            }
-                        } else {
-                            let ext = file_ext_lower(&ch.old_name);
-                            if strm_exts.contains(&ext) {
-                                match target_strm_file_path(&m_strm_root, &o_rel) {
-                                    Ok(sp) => {
-                                        if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
-                                            pending_strm_deletes.push((
-                                                sp,
-                                                o_rel,
-                                                m_strm_root.clone(),
-                                                cloud_fp,
-                                            ));
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            rel = %o_rel,
-                                            error = %e,
-                                            "Skipping unsafe STRM delete path in incremental sync"
-                                        );
-                                        stats.errors.push(format!("{}: {}", o_rel, e));
-                                    }
-                                }
-                            } else if meta_exts.contains(&ext) {
-                                let local_meta = match Self::join_rel(&m_strm_root, &o_rel) {
-                                    Ok(p) => p,
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            rel = %o_rel,
-                                            error = %e,
-                                            "Skipping unsafe metadata delete path in incremental sync"
-                                        );
-                                        stats.errors.push(format!("{}: {}", o_rel, e));
-                                        continue;
-                                    }
-                                };
-                                let local_meta_exists =
-                                    tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
-                                let dec = evaluate_alive_metadata(
-                                    &scoped_task,
-                                    AliveMetaInput {
-                                        cloud_exists: false,
-                                        local_exists: local_meta_exists,
-                                        same_content: false,
-                                        cloud_mtime: 0,
-                                        local_mtime: 0,
-                                        cloud_explicitly_deleted_event: true,
-                                        allowed_for_upload: false,
-                                    },
-                                );
-                                if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
-                                    if !dry_run {
-                                        let _ = tokio::fs::remove_file(&local_meta).await;
-                                    }
-                                    stats.meta_deleted_or_gc += 1;
-                                    stats.sample_actions.push(format!("[-元数据] {}", o_rel));
-                                    downstream_events.push(DownstreamChangeEvent {
-                                        action: "delete".into(),
-                                        media_kind: "metadata".into(),
-                                        is_dir: false,
-                                        cloud_rel_path: ch.old_path.clone().unwrap_or_default(),
-                                        local_path: local_meta.to_string_lossy().to_string(),
-                                        file_size: 0,
-                                    });
-                                }
-                            }
-                        }
-                    }
+    async fn classify_mapping_changes(
+        env: &TaskApplyEnv<'_>,
+        mapping: &TaskFolderMapping,
+        base_strm_root: &Path,
+        changes: &[ResolvedCloudChange],
+        apply_snapshot: &IncrementalApplySnapshot,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        let monitor_prefix =
+            Self::normalize_monitor_prefix(&env.drive.drive_name, &mapping.cloud_path);
+        let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &mapping.strm_sub_dir);
+        plan.protected_roots
+            .push(norm_slash_path(&m_strm_root.to_string_lossy()));
+        plan.protected_roots.push(norm_slash_path(&monitor_prefix));
+        plan.strm_roots.push(m_strm_root.clone());
 
-                    (Some(o_rel), Some(n_rel)) => {
-                        if o_rel != n_rel {
-                            let cloud_fp =
-                                format!("{}/{}", monitor_prefix.trim_end_matches('/'), o_rel);
-                            if ch.is_dir {
-                                // Surviving-sibling protection on directory rename/move: do NOT delete the old local
-                                // folder if another live cloud sibling still occupies `(old_parent_id, old_name)`!
-                                let has_old_sibling = !ch.old_parent_id.is_empty()
-                                    && !ch.old_name.is_empty()
-                                    && apply_snapshot
-                                        .surviving_siblings
-                                        .get(&(
-                                            ch.old_parent_id.clone(),
-                                            ch.old_name.clone(),
-                                            ch.file_id.clone(),
-                                        ))
-                                        .copied()
-                                        .unwrap_or(false);
-                                if has_old_sibling {
-                                    stats.duplicate_siblings_spared += 1;
-                                    stats.sample_actions.push(format!(
-                                        "[同名保护] 改名/移走保留旧目录 '{}'",
-                                        o_rel
-                                    ));
-                                } else {
-                                    match Self::join_rel(&m_strm_root, &o_rel) {
-                                        Ok(old_folder) => {
-                                            let folder_check = old_folder.clone();
-                                            let est_opt = tokio::task::spawn_blocking(move || {
-                                                if folder_check.exists() {
-                                                    Some(count_surviving_main_strms(&folder_check))
-                                                } else {
-                                                    None
-                                                }
-                                            })
-                                            .await
-                                            .map_err(|e| {
-                                                anyhow!("统计迁移旧目录 STRM 数量任务异常: {}", e)
-                                            })?;
-                                            if let Some(est) = est_opt {
-                                                pending_folder_deletes.push((
-                                                    old_folder,
-                                                    o_rel,
-                                                    est,
-                                                    m_strm_root.clone(),
-                                                    cloud_fp,
-                                                ));
-                                            }
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                rel = %o_rel,
-                                                error = %e,
-                                                "Skipping unsafe old folder delete path on move/rename"
-                                            );
-                                            stats.errors.push(format!("{}: {}", o_rel, e));
-                                        }
-                                    }
-                                }
-                                if !n_rel.is_empty() {
-                                    match Self::join_rel(&m_strm_root, &n_rel) {
-                                        Ok(new_local_dir) => {
-                                            let new_cloud_dir = format!(
-                                                "{}/{}",
-                                                monitor_prefix.trim_end_matches('/'),
-                                                n_rel
-                                            );
-                                            created_or_moved_dirs
-                                                .push((new_local_dir, new_cloud_dir));
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                rel = %n_rel,
-                                                error = %e,
-                                                "Skipping unsafe new folder path on move/rename"
-                                            );
-                                            stats.errors.push(format!("{}: {}", n_rel, e));
-                                        }
-                                    }
-                                }
-                                if let Some(descendants) =
-                                    apply_snapshot.dir_subtrees.get(&ch.file_id)
-                                {
-                                    for (d_node, sub_rel) in descendants {
-                                        if !d_node.is_dir {
-                                            let combined_rel = if n_rel.is_empty() {
-                                                sub_rel.clone()
-                                            } else {
-                                                format!(
-                                                    "{}/{}",
-                                                    n_rel.trim_end_matches('/'),
-                                                    sub_rel
-                                                )
-                                            };
-                                            let full_cp = format!(
-                                                "{}/{}",
-                                                monitor_prefix.trim_end_matches('/'),
-                                                combined_rel
-                                            );
-                                            create_candidates.push((
-                                                d_node.clone(),
-                                                full_cp,
-                                                combined_rel,
-                                                m_strm_root.clone(),
-                                                scoped_task.clone(),
-                                            ));
-                                        }
-                                    }
-                                }
-                            } else {
-                                // Surviving-sibling protection on rename/move: do NOT delete the old local
-                                // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
-                                let has_old_sibling = !ch.old_parent_id.is_empty()
-                                    && !ch.old_name.is_empty()
-                                    && apply_snapshot
-                                        .surviving_siblings
-                                        .get(&(
-                                            ch.old_parent_id.clone(),
-                                            ch.old_name.clone(),
-                                            ch.file_id.clone(),
-                                        ))
-                                        .copied()
-                                        .unwrap_or(false);
-                                if has_old_sibling {
-                                    stats.duplicate_siblings_spared += 1;
-                                    stats
-                                        .sample_actions
-                                        .push(format!("[同名保护] 改名/移走保留旧位 '{}'", o_rel));
-                                } else {
-                                    let old_ext = file_ext_lower(&ch.old_name);
-                                    if strm_exts.contains(&old_ext) {
-                                        match target_strm_file_path(&m_strm_root, &o_rel) {
-                                            Ok(sp) => {
-                                                pending_strm_deletes.push((
-                                                    sp,
-                                                    o_rel,
-                                                    m_strm_root.clone(),
-                                                    cloud_fp,
-                                                ));
-                                            }
-                                            Err(e) => {
-                                                tracing::warn!(
-                                                    rel = %o_rel,
-                                                    error = %e,
-                                                    "Skipping unsafe old STRM delete path on move/rename"
-                                                );
-                                                stats.errors.push(format!("{}: {}", o_rel, e));
-                                            }
-                                        }
-                                    } else if meta_exts.contains(&old_ext) {
-                                        match Self::join_rel(&m_strm_root, &o_rel) {
-                                            Ok(old_meta) => {
-                                                let removed =
-                                                    tokio::task::spawn_blocking(move || {
-                                                        if old_meta.exists() {
-                                                            if !dry_run {
-                                                                let _ =
-                                                                    std::fs::remove_file(&old_meta);
-                                                            }
-                                                            true
-                                                        } else {
-                                                            false
-                                                        }
-                                                    })
-                                                    .await
-                                                    .map_err(|e| {
-                                                        anyhow!("清理迁移旧元数据任务异常: {}", e)
-                                                    })?;
-                                                if removed {
-                                                    stats.meta_deleted_or_gc += 1;
-                                                }
-                                            }
-                                            Err(e) => {
-                                                tracing::warn!(
-                                                    rel = %o_rel,
-                                                    error = %e,
-                                                    "Skipping unsafe old metadata delete path on move/rename"
-                                                );
-                                                stats.errors.push(format!("{}: {}", o_rel, e));
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(ref node) = ch.new_node {
-                                    create_candidates.push((
-                                        node.clone(),
-                                        ch.new_path.clone().unwrap_or_default(),
-                                        n_rel,
-                                        m_strm_root.clone(),
-                                        scoped_task.clone(),
-                                    ));
-                                }
-                            }
-                        } else if !ch.is_dir {
-                            if let Some(ref node) = ch.new_node {
-                                let ext = file_ext_lower(&node.name);
-                                if strm_exts.contains(&ext)
-                                    && ((node.md5_checksum != ch.old_md5
-                                        && !node.md5_checksum.is_empty())
-                                        || node.size != ch.old_size)
-                                {
-                                    let sp = match target_strm_file_path(&m_strm_root, &n_rel) {
-                                        Ok(p) => p,
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                rel = %n_rel,
-                                                error = %e,
-                                                "Skipping unsafe wash-upgrade STRM path"
-                                            );
-                                            stats.errors.push(format!("{}: {}", n_rel, e));
-                                            continue;
-                                        }
-                                    };
-                                    let sp_bg = sp.clone();
-                                    let refreshed = tokio::task::spawn_blocking(move || {
-                                        if !sp_bg.exists() {
-                                            return false;
-                                        }
-                                        if !dry_run {
-                                            if let Ok(c) = std::fs::read(&sp_bg) {
-                                                let _ = std::fs::write(&sp_bg, c);
-                                            }
-                                            if let (Some(pdir), Some(stem)) = (
-                                                sp_bg.parent(),
-                                                sp_bg.file_stem().and_then(|s| s.to_str()),
-                                            ) {
-                                                if let Ok(rd) = std::fs::read_dir(pdir) {
-                                                    for e in rd.flatten() {
-                                                        let fnm = e
-                                                            .file_name()
-                                                            .to_string_lossy()
-                                                            .to_string();
-                                                        if is_paired_to_stem(&fnm, stem)
-                                                            && is_stream_tech_cache(&fnm)
-                                                        {
-                                                            let _ = std::fs::remove_file(e.path());
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        true
-                                    })
-                                    .await
-                                    .map_err(|e| anyhow!("洗版刷新本地 STRM 任务异常: {}", e))?;
-                                    if refreshed {
-                                        stats.wash_upgrades_refreshed += 1;
-                                        stats.sample_actions.push(format!("[洗版刷新] {}", n_rel));
-                                        downstream_events.push(DownstreamChangeEvent {
-                                            action: "wash_upgrade".into(),
-                                            media_kind: "strm".into(),
-                                            is_dir: false,
-                                            cloud_rel_path: ch.new_path.clone().unwrap_or_default(),
-                                            local_path: sp.to_string_lossy().to_string(),
-                                            file_size: node.size,
-                                        });
-                                    }
-                                } else if meta_exts.contains(&ext) {
-                                    // Fast-skip pure permission/attribute touches on metadata files when
-                                    // local file already exists and cloud md5/size did not change, avoiding
-                                    // needless local disk MD5 hashing during permission storms.
-                                    let local_meta = match Self::join_rel(&m_strm_root, &n_rel) {
-                                        Ok(p) => p,
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                rel = %n_rel,
-                                                error = %e,
-                                                "Skipping unsafe metadata path in incremental sync"
-                                            );
-                                            stats.errors.push(format!("{}: {}", n_rel, e));
-                                            continue;
-                                        }
-                                    };
-                                    let cloud_unchanged = !node.md5_checksum.is_empty()
-                                        && node.md5_checksum == ch.old_md5
-                                        && node.size == ch.old_size;
-                                    let local_exists = if cloud_unchanged {
-                                        tokio::fs::try_exists(&local_meta).await.unwrap_or(false)
-                                    } else {
-                                        false
-                                    };
-                                    if !(local_exists && cloud_unchanged) {
-                                        create_candidates.push((
-                                            node.clone(),
-                                            ch.new_path.clone().unwrap_or_default(),
-                                            n_rel,
-                                            m_strm_root.clone(),
-                                            scoped_task.clone(),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
+        let mut scoped_task = env.task.clone();
+        scoped_task.local_mount_root =
+            Self::resolve_mapping_mount_root(env.task, &env.drive.drive_name, mapping);
+
+        let ctx = TaskClassifyCtx {
+            monitor_prefix: &monitor_prefix,
+            m_strm_root: &m_strm_root,
+            scoped_task: &scoped_task,
+            apply_snapshot,
+            rules: env.rules,
+            dry_run: env.dry_run,
+        };
+
+        for ch in changes {
+            let old_rel = ch
+                .old_path
+                .as_deref()
+                .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+            let new_rel = ch
+                .new_path
+                .as_deref()
+                .and_then(|p| Self::strip_monitor_scope(p, &monitor_prefix));
+
+            match (old_rel, new_rel) {
+                (None, None) => continue,
+                (None, Some(n_rel)) => {
+                    Self::classify_added_change(ch, n_rel, &ctx, stats, plan);
+                }
+                (Some(o_rel), None) => {
+                    Self::classify_removed_change(ch, o_rel, &ctx, stats, plan).await?;
+                }
+                (Some(o_rel), Some(n_rel)) => {
+                    Self::classify_modified_change(ch, o_rel, n_rel, &ctx, stats, plan).await?;
                 }
             }
         }
+        Ok(())
+    }
 
-        let planned_strm_deletes: usize = pending_strm_deletes.len()
-            + pending_folder_deletes
+    fn classify_added_change(
+        ch: &ResolvedCloudChange,
+        n_rel: String,
+        ctx: &TaskClassifyCtx<'_>,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) {
+        if !ch.is_dir {
+            if let Some(ref node) = ch.new_node {
+                plan.create_candidates.push(CreateCandidate {
+                    node: node.clone(),
+                    full_cloud_path: ch.new_path.clone().unwrap_or_default(),
+                    rel_path: n_rel,
+                    mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                    scoped_task: ctx.scoped_task.clone(),
+                });
+            }
+            return;
+        }
+
+        if !n_rel.is_empty() {
+            Self::record_created_or_moved_dir(
+                ctx.m_strm_root,
+                &n_rel,
+                ctx.monitor_prefix,
+                "Skipping unsafe new directory path in incremental sync",
+                stats,
+                plan,
+            );
+        }
+        Self::enqueue_dir_subtree_candidates(
+            &ch.file_id,
+            &n_rel,
+            ctx.monitor_prefix,
+            ctx.m_strm_root,
+            ctx.scoped_task,
+            ctx.apply_snapshot,
+            plan,
+        );
+    }
+
+    async fn classify_removed_change(
+        ch: &ResolvedCloudChange,
+        o_rel: String,
+        ctx: &TaskClassifyCtx<'_>,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
+            stats.duplicate_siblings_spared += 1;
+            stats
+                .sample_actions
+                .push(format!("[同名保护] 忽略删除 '{}'", o_rel));
+            return Ok(());
+        }
+
+        let cloud_fp = format!("{}/{}", ctx.monitor_prefix.trim_end_matches('/'), o_rel);
+        if ch.is_dir {
+            Self::enqueue_folder_delete_if_exists(
+                ctx.m_strm_root,
+                o_rel,
+                cloud_fp,
+                "Skipping unsafe folder delete path in incremental sync",
+                "统计待删目录 STRM 数量任务异常",
+                stats,
+                plan,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let ext = file_ext_lower(&ch.old_name);
+        if ctx.rules.strm_exts.contains(&ext) {
+            match target_strm_file_path(ctx.m_strm_root, &o_rel) {
+                Ok(sp) => {
+                    if tokio::fs::try_exists(&sp).await.unwrap_or(false) {
+                        plan.pending_strm_deletes.push(PendingStrmDelete {
+                            local_path: sp,
+                            rel_label: o_rel,
+                            mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                            cloud_full_path: cloud_fp,
+                        });
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %o_rel,
+                        error = %e,
+                        "Skipping unsafe STRM delete path in incremental sync"
+                    );
+                    stats.errors.push(format!("{}: {}", o_rel, e));
+                }
+            }
+        } else if ctx.rules.meta_exts.contains(&ext) {
+            let local_meta = match Self::join_rel(ctx.m_strm_root, &o_rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %o_rel,
+                        error = %e,
+                        "Skipping unsafe metadata delete path in incremental sync"
+                    );
+                    stats.errors.push(format!("{}: {}", o_rel, e));
+                    return Ok(());
+                }
+            };
+            let local_meta_exists = tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
+            let dec = evaluate_alive_metadata(
+                ctx.scoped_task,
+                AliveMetaInput {
+                    cloud_exists: false,
+                    local_exists: local_meta_exists,
+                    same_content: false,
+                    cloud_mtime: 0,
+                    local_mtime: 0,
+                    cloud_explicitly_deleted_event: true,
+                    allowed_for_upload: false,
+                },
+            );
+            if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
+                if !ctx.dry_run {
+                    let _ = tokio::fs::remove_file(&local_meta).await;
+                }
+                stats.meta_deleted_or_gc += 1;
+                stats.sample_actions.push(format!("[-元数据] {}", o_rel));
+                plan.downstream_events.push(DownstreamChangeEvent {
+                    action: "delete".into(),
+                    media_kind: "metadata".into(),
+                    is_dir: false,
+                    cloud_rel_path: ch.old_path.clone().unwrap_or_default(),
+                    local_path: local_meta.to_string_lossy().to_string(),
+                    file_size: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn classify_modified_change(
+        ch: &ResolvedCloudChange,
+        o_rel: String,
+        n_rel: String,
+        ctx: &TaskClassifyCtx<'_>,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        if o_rel != n_rel {
+            return Self::classify_moved_or_renamed_change(ch, o_rel, n_rel, ctx, stats, plan)
+                .await;
+        }
+        if ch.is_dir {
+            return Ok(());
+        }
+        let Some(ref node) = ch.new_node else {
+            return Ok(());
+        };
+
+        let ext = file_ext_lower(&node.name);
+        if ctx.rules.strm_exts.contains(&ext)
+            && ((node.md5_checksum != ch.old_md5 && !node.md5_checksum.is_empty())
+                || node.size != ch.old_size)
+        {
+            Self::refresh_wash_upgrade_strm(
+                ch,
+                node,
+                &n_rel,
+                ctx.m_strm_root,
+                ctx.dry_run,
+                stats,
+                plan,
+            )
+            .await?;
+        } else if ctx.rules.meta_exts.contains(&ext) {
+            // Fast-skip pure permission/attribute touches on metadata files when
+            // local file already exists and cloud md5/size did not change, avoiding
+            // needless local disk MD5 hashing during permission storms.
+            let local_meta = match Self::join_rel(ctx.m_strm_root, &n_rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %n_rel,
+                        error = %e,
+                        "Skipping unsafe metadata path in incremental sync"
+                    );
+                    stats.errors.push(format!("{}: {}", n_rel, e));
+                    return Ok(());
+                }
+            };
+            let cloud_unchanged = !node.md5_checksum.is_empty()
+                && node.md5_checksum == ch.old_md5
+                && node.size == ch.old_size;
+            let local_exists = if cloud_unchanged {
+                tokio::fs::try_exists(&local_meta).await.unwrap_or(false)
+            } else {
+                false
+            };
+            if !(local_exists && cloud_unchanged) {
+                plan.create_candidates.push(CreateCandidate {
+                    node: node.clone(),
+                    full_cloud_path: ch.new_path.clone().unwrap_or_default(),
+                    rel_path: n_rel,
+                    mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                    scoped_task: ctx.scoped_task.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn classify_moved_or_renamed_change(
+        ch: &ResolvedCloudChange,
+        o_rel: String,
+        n_rel: String,
+        ctx: &TaskClassifyCtx<'_>,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        let cloud_fp = format!("{}/{}", ctx.monitor_prefix.trim_end_matches('/'), o_rel);
+        if ch.is_dir {
+            // Surviving-sibling protection on directory rename/move: preserve the old local
+            // folder if another live cloud sibling still occupies `(old_parent_id, old_name)`.
+            if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
+                stats.duplicate_siblings_spared += 1;
+                stats
+                    .sample_actions
+                    .push(format!("[同名保护] 改名/移走保留旧目录 '{}'", o_rel));
+            } else {
+                Self::enqueue_folder_delete_if_exists(
+                    ctx.m_strm_root,
+                    o_rel,
+                    cloud_fp,
+                    "Skipping unsafe old folder delete path on move/rename",
+                    "统计迁移旧目录 STRM 数量任务异常",
+                    stats,
+                    plan,
+                )
+                .await?;
+            }
+            if !n_rel.is_empty() {
+                Self::record_created_or_moved_dir(
+                    ctx.m_strm_root,
+                    &n_rel,
+                    ctx.monitor_prefix,
+                    "Skipping unsafe new folder path on move/rename",
+                    stats,
+                    plan,
+                );
+            }
+            Self::enqueue_dir_subtree_candidates(
+                &ch.file_id,
+                &n_rel,
+                ctx.monitor_prefix,
+                ctx.m_strm_root,
+                ctx.scoped_task,
+                ctx.apply_snapshot,
+                plan,
+            );
+            return Ok(());
+        }
+
+        // Surviving-sibling protection on rename/move: do NOT delete the old local
+        // STRM/meta if another live cloud duplicate still occupies `(old_parent_id, old_name)`!
+        if Self::has_surviving_sibling(ch, ctx.apply_snapshot) {
+            stats.duplicate_siblings_spared += 1;
+            stats
+                .sample_actions
+                .push(format!("[同名保护] 改名/移走保留旧位 '{}'", o_rel));
+        } else {
+            Self::handle_moved_file_old_location(ch, o_rel, cloud_fp, ctx, stats, plan).await?;
+        }
+        if let Some(ref node) = ch.new_node {
+            plan.create_candidates.push(CreateCandidate {
+                node: node.clone(),
+                full_cloud_path: ch.new_path.clone().unwrap_or_default(),
+                rel_path: n_rel,
+                mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                scoped_task: ctx.scoped_task.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn handle_moved_file_old_location(
+        ch: &ResolvedCloudChange,
+        o_rel: String,
+        cloud_fp: String,
+        ctx: &TaskClassifyCtx<'_>,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        let old_ext = file_ext_lower(&ch.old_name);
+        if ctx.rules.strm_exts.contains(&old_ext) {
+            match target_strm_file_path(ctx.m_strm_root, &o_rel) {
+                Ok(sp) => {
+                    plan.pending_strm_deletes.push(PendingStrmDelete {
+                        local_path: sp,
+                        rel_label: o_rel,
+                        mapping_strm_root: ctx.m_strm_root.to_path_buf(),
+                        cloud_full_path: cloud_fp,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %o_rel,
+                        error = %e,
+                        "Skipping unsafe old STRM delete path on move/rename"
+                    );
+                    stats.errors.push(format!("{}: {}", o_rel, e));
+                }
+            }
+        } else if ctx.rules.meta_exts.contains(&old_ext) {
+            let old_meta = match Self::join_rel(ctx.m_strm_root, &o_rel) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        rel = %o_rel,
+                        error = %e,
+                        "Skipping unsafe old metadata delete path on move/rename"
+                    );
+                    stats.errors.push(format!("{}: {}", o_rel, e));
+                    return Ok(());
+                }
+            };
+            let dry_run = ctx.dry_run;
+            let removed = tokio::task::spawn_blocking(move || {
+                if !old_meta.exists() {
+                    return false;
+                }
+                if !dry_run {
+                    let _ = std::fs::remove_file(&old_meta);
+                }
+                true
+            })
+            .await
+            .map_err(|e| anyhow!("清理迁移旧元数据任务异常: {}", e))?;
+            if removed {
+                stats.meta_deleted_or_gc += 1;
+            }
+        }
+        Ok(())
+    }
+
+    async fn refresh_wash_upgrade_strm(
+        ch: &ResolvedCloudChange,
+        node: &CloudNode,
+        n_rel: &str,
+        m_strm_root: &Path,
+        dry_run: bool,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        let sp = match target_strm_file_path(m_strm_root, n_rel) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(
+                    rel = %n_rel,
+                    error = %e,
+                    "Skipping unsafe wash-upgrade STRM path"
+                );
+                stats.errors.push(format!("{}: {}", n_rel, e));
+                return Ok(());
+            }
+        };
+        let sp_bg = sp.clone();
+        let refreshed = tokio::task::spawn_blocking(move || {
+            if !sp_bg.exists() {
+                return false;
+            }
+            if dry_run {
+                return true;
+            }
+            if let Ok(c) = std::fs::read(&sp_bg) {
+                let _ = std::fs::write(&sp_bg, c);
+            }
+            let (Some(pdir), Some(stem)) =
+                (sp_bg.parent(), sp_bg.file_stem().and_then(|s| s.to_str()))
+            else {
+                return true;
+            };
+            if let Ok(rd) = std::fs::read_dir(pdir) {
+                for e in rd.flatten() {
+                    let fnm = e.file_name().to_string_lossy().to_string();
+                    if is_paired_to_stem(&fnm, stem) && is_stream_tech_cache(&fnm) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            true
+        })
+        .await
+        .map_err(|e| anyhow!("洗版刷新本地 STRM 任务异常: {}", e))?;
+
+        if refreshed {
+            stats.wash_upgrades_refreshed += 1;
+            stats.sample_actions.push(format!("[洗版刷新] {}", n_rel));
+            plan.downstream_events.push(DownstreamChangeEvent {
+                action: "wash_upgrade".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path: ch.new_path.clone().unwrap_or_default(),
+                local_path: sp.to_string_lossy().to_string(),
+                file_size: node.size,
+            });
+        }
+        Ok(())
+    }
+
+    fn has_surviving_sibling(
+        ch: &ResolvedCloudChange,
+        apply_snapshot: &IncrementalApplySnapshot,
+    ) -> bool {
+        !ch.old_parent_id.is_empty()
+            && !ch.old_name.is_empty()
+            && apply_snapshot
+                .surviving_siblings
+                .get(&(
+                    ch.old_parent_id.clone(),
+                    ch.old_name.clone(),
+                    ch.file_id.clone(),
+                ))
+                .copied()
+                .unwrap_or(false)
+    }
+
+    fn record_created_or_moved_dir(
+        m_strm_root: &Path,
+        n_rel: &str,
+        monitor_prefix: &str,
+        warn_msg: &str,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) {
+        match Self::join_rel(m_strm_root, n_rel) {
+            Ok(new_local_dir) => {
+                let new_cloud_dir = format!("{}/{}", monitor_prefix.trim_end_matches('/'), n_rel);
+                plan.created_or_moved_dirs
+                    .push((new_local_dir, new_cloud_dir));
+            }
+            Err(e) => {
+                tracing::warn!(rel = %n_rel, error = %e, "{}", warn_msg);
+                stats.errors.push(format!("{}: {}", n_rel, e));
+            }
+        }
+    }
+
+    fn enqueue_dir_subtree_candidates(
+        file_id: &str,
+        n_rel: &str,
+        monitor_prefix: &str,
+        m_strm_root: &Path,
+        scoped_task: &SyncTask,
+        apply_snapshot: &IncrementalApplySnapshot,
+        plan: &mut TaskApplyPlan,
+    ) {
+        let Some(descendants) = apply_snapshot.dir_subtrees.get(file_id) else {
+            return;
+        };
+        for (d_node, sub_rel) in descendants {
+            if d_node.is_dir {
+                continue;
+            }
+            let combined_rel = if n_rel.is_empty() {
+                sub_rel.clone()
+            } else {
+                format!("{}/{}", n_rel.trim_end_matches('/'), sub_rel)
+            };
+            let full_cp = format!("{}/{}", monitor_prefix.trim_end_matches('/'), combined_rel);
+            plan.create_candidates.push(CreateCandidate {
+                node: d_node.clone(),
+                full_cloud_path: full_cp,
+                rel_path: combined_rel,
+                mapping_strm_root: m_strm_root.to_path_buf(),
+                scoped_task: scoped_task.clone(),
+            });
+        }
+    }
+
+    async fn enqueue_folder_delete_if_exists(
+        m_strm_root: &Path,
+        o_rel: String,
+        cloud_fp: String,
+        warn_msg: &str,
+        err_prefix: &str,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<()> {
+        match Self::join_rel(m_strm_root, &o_rel) {
+            Ok(local_folder) => {
+                let folder_check = local_folder.clone();
+                let est_opt = tokio::task::spawn_blocking(move || {
+                    if folder_check.exists() {
+                        Some(count_surviving_main_strms(&folder_check))
+                    } else {
+                        None
+                    }
+                })
+                .await
+                .map_err(|e| anyhow!("{}: {}", err_prefix, e))?;
+                if let Some(est_strms) = est_opt {
+                    plan.pending_folder_deletes.push(PendingFolderDelete {
+                        local_path: local_folder,
+                        rel_label: o_rel,
+                        est_strm_count: est_strms,
+                        mapping_strm_root: m_strm_root.to_path_buf(),
+                        cloud_full_path: cloud_fp,
+                    });
+                }
+            }
+            Err(e) => {
+                tracing::warn!(rel = %o_rel, error = %e, "{}", warn_msg);
+                stats.errors.push(format!("{}: {}", o_rel, e));
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute_or_guard_planned_deletes(
+        &self,
+        task: &SyncTask,
+        rules: &TaskApplyRules,
+        dry_run: bool,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+    ) -> Result<Option<PendingApprovalBatch>> {
+        let planned_strm_deletes: usize = plan.pending_strm_deletes.len()
+            + plan
+                .pending_folder_deletes
                 .iter()
-                .map(|(_, _, c, _, _)| *c)
+                .map(|d| d.est_strm_count)
                 .sum::<usize>();
         let planned_strm_creates: usize = stats.strm_created
-            + create_candidates
+            + plan
+                .create_candidates
                 .iter()
-                .filter(|(node, _, _, _, _)| {
-                    !node.is_dir
-                        && strm_exts.contains(&file_ext_lower(&node.name))
-                        && (node.size == 0 || node.size >= min_bytes)
+                .filter(|c| {
+                    !c.node.is_dir
+                        && rules.strm_exts.contains(&file_ext_lower(&c.node.name))
+                        && (c.node.size == 0 || c.node.size >= rules.min_bytes)
                 })
                 .count();
 
@@ -685,6 +887,7 @@ impl SyncCoordinator {
             && planned_strm_deletes > 0
             && planned_strm_deletes > planned_strm_creates;
         let total_existing_strms = if need_circuit_breaker_check {
+            let strm_roots = std::mem::take(&mut plan.strm_roots);
             tokio::task::spawn_blocking(move || {
                 strm_roots
                     .iter()
@@ -697,7 +900,7 @@ impl SyncCoordinator {
             0
         };
 
-        if let Some(reason) = if !need_circuit_breaker_check {
+        let trigger_reason = if !need_circuit_breaker_check {
             None
         } else {
             Self::should_trigger_circuit_breaker(
@@ -708,219 +911,229 @@ impl SyncCoordinator {
                 planned_strm_creates,
                 total_existing_strms,
             )
-        } {
+        };
+
+        if let Some(reason) = trigger_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
                 reason,
-                delete_strm_paths: pending_strm_deletes
+                delete_strm_paths: plan
+                    .pending_strm_deletes
                     .iter()
-                    .map(|(p, _, _, _)| p.to_string_lossy().to_string())
+                    .map(|d| d.local_path.to_string_lossy().to_string())
                     .collect(),
-                delete_folder_paths: pending_folder_deletes
+                delete_folder_paths: plan
+                    .pending_folder_deletes
                     .iter()
-                    .map(|(p, _, _, _, _)| p.to_string_lossy().to_string())
+                    .map(|d| d.local_path.to_string_lossy().to_string())
                     .collect(),
             };
             stats.circuit_breaker_triggered = true;
             stats.pending_approval_id = Some(batch.id.clone());
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
-            extra_broadcasts.push(PendingBroadcast {
+            plan.extra_broadcasts.push(PendingBroadcast {
                 event_kind: "circuit_breaker".into(),
                 title: "StrmFlow 删除阈值拦截告警".into(),
                 body: batch.reason.clone(),
             });
-            deferred_pending_approval = Some(batch);
-        } else {
-            let meta_exts_bg = meta_exts.clone();
-            let protect_subs = task.protect_subtitles_on_delete;
-            let direct_fastpath = task.direct_folder_delete_fastpath;
-            let enable_gc = task.enable_paired_orphan_gc;
-            let clean_empty = task.clean_empty_folders;
-            type DeleteBatchOutcome =
-                (usize, usize, usize, Vec<String>, Vec<DownstreamChangeEvent>);
-            let del_res = tokio::task::spawn_blocking(move || -> Result<DeleteBatchOutcome> {
-                let mut folders_fast_deleted = 0usize;
-                let mut strm_deleted = 0usize;
-                let mut meta_deleted_or_gc = 0usize;
-                let mut sample_actions: Vec<String> = Vec::new();
-                let mut events: Vec<DownstreamChangeEvent> = Vec::new();
-                let mut covered_folders: Vec<PathBuf> = Vec::new();
+            return Ok(Some(batch));
+        }
 
-                for (folder_path, o_rel, _, m_strm_root, cloud_fp) in &pending_folder_deletes {
-                    if !folder_path.exists() {
-                        continue;
-                    }
-                    let f_res = smart_delete_local_folder_subtree(
-                        m_strm_root,
-                        folder_path,
-                        &meta_exts_bg,
-                        protect_subs,
-                        direct_fastpath,
-                        dry_run,
-                    )?;
-                    if f_res.used_direct_fastpath {
-                        folders_fast_deleted += 1;
-                    }
-                    strm_deleted += f_res.deleted_strm_count;
-                    meta_deleted_or_gc += f_res.deleted_meta_count;
-                    covered_folders.push(folder_path.clone());
-                    sample_actions.push(format!(
-                        "[-目录] {} (-{} STRM)",
-                        o_rel, f_res.deleted_strm_count
-                    ));
-                    events.push(DownstreamChangeEvent {
-                        action: "delete".into(),
-                        media_kind: "folder".into(),
-                        is_dir: true,
-                        cloud_rel_path: cloud_fp.clone(),
-                        local_path: folder_path.to_string_lossy().to_string(),
-                        file_size: 0,
-                    });
-                }
+        let del_res = Self::run_blocking_local_deletes(
+            std::mem::take(&mut plan.pending_folder_deletes),
+            std::mem::take(&mut plan.pending_strm_deletes),
+            LocalDeleteConfig {
+                meta_exts: rules.meta_exts.clone(),
+                protect_subs: task.protect_subtitles_on_delete,
+                direct_fastpath: task.direct_folder_delete_fastpath,
+                enable_gc: task.enable_paired_orphan_gc,
+                clean_empty: task.clean_empty_folders,
+                dry_run,
+            },
+        )
+        .await?;
 
-                let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-                for (sp, o_rel, m_strm_root, cloud_fp) in &pending_strm_deletes {
-                    if covered_folders.iter().any(|cf| sp.starts_with(cf)) {
-                        continue;
-                    }
-                    if sp.exists() {
-                        if !dry_run {
-                            let _ = std::fs::remove_file(sp);
-                        }
-                        strm_deleted += 1;
-                        sample_actions.push(format!("[-STRM] {}", o_rel));
-                        events.push(DownstreamChangeEvent {
-                            action: "delete".into(),
-                            media_kind: "strm".into(),
-                            is_dir: false,
-                            cloud_rel_path: cloud_fp.clone(),
-                            local_path: sp.to_string_lossy().to_string(),
-                            file_size: 0,
-                        });
-                        if enable_gc {
-                            gc_batches_by_root
-                                .entry(m_strm_root.clone())
-                                .or_default()
-                                .push(sp.clone());
-                        }
-                    }
-                }
-                for (m_strm_root, batch_paths) in gc_batches_by_root {
-                    if let Ok(gc_paths) = gc_after_strms_deleted_batch(
-                        &m_strm_root,
-                        &batch_paths,
-                        protect_subs,
-                        clean_empty,
-                        dry_run,
-                    ) {
-                        meta_deleted_or_gc += gc_paths.len();
-                    }
-                }
+        stats.folders_fast_deleted += del_res.folders_fast_deleted;
+        stats.strm_deleted += del_res.strm_deleted;
+        stats.meta_deleted_or_gc += del_res.meta_deleted_or_gc;
+        stats.sample_actions.extend(del_res.sample_actions);
+        plan.downstream_events.extend(del_res.events);
+        Ok(None)
+    }
 
-                Ok((
-                    folders_fast_deleted,
-                    strm_deleted,
-                    meta_deleted_or_gc,
-                    sample_actions,
-                    events,
-                ))
+    async fn run_blocking_local_deletes(
+        pending_folder_deletes: Vec<PendingFolderDelete>,
+        pending_strm_deletes: Vec<PendingStrmDelete>,
+        cfg: LocalDeleteConfig,
+    ) -> Result<LocalDeleteOutcome> {
+        tokio::task::spawn_blocking(move || -> Result<LocalDeleteOutcome> {
+            let mut folders_fast_deleted = 0usize;
+            let mut strm_deleted = 0usize;
+            let mut meta_deleted_or_gc = 0usize;
+            let mut sample_actions: Vec<String> = Vec::new();
+            let mut events: Vec<DownstreamChangeEvent> = Vec::new();
+            let mut covered_folders: Vec<PathBuf> = Vec::new();
+
+            for item in &pending_folder_deletes {
+                if !item.local_path.exists() {
+                    continue;
+                }
+                let f_res = smart_delete_local_folder_subtree(
+                    &item.mapping_strm_root,
+                    &item.local_path,
+                    &cfg.meta_exts,
+                    cfg.protect_subs,
+                    cfg.direct_fastpath,
+                    cfg.dry_run,
+                )?;
+                if f_res.used_direct_fastpath {
+                    folders_fast_deleted += 1;
+                }
+                strm_deleted += f_res.deleted_strm_count;
+                meta_deleted_or_gc += f_res.deleted_meta_count;
+                covered_folders.push(item.local_path.clone());
+                sample_actions.push(format!(
+                    "[-目录] {} (-{} STRM)",
+                    item.rel_label, f_res.deleted_strm_count
+                ));
+                events.push(DownstreamChangeEvent {
+                    action: "delete".into(),
+                    media_kind: "folder".into(),
+                    is_dir: true,
+                    cloud_rel_path: item.cloud_full_path.clone(),
+                    local_path: item.local_path.to_string_lossy().to_string(),
+                    file_size: 0,
+                });
+            }
+
+            let mut gc_batches_by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+            for item in &pending_strm_deletes {
+                if covered_folders
+                    .iter()
+                    .any(|cf| item.local_path.starts_with(cf))
+                {
+                    continue;
+                }
+                if !item.local_path.exists() {
+                    continue;
+                }
+                if !cfg.dry_run {
+                    let _ = std::fs::remove_file(&item.local_path);
+                }
+                strm_deleted += 1;
+                sample_actions.push(format!("[-STRM] {}", item.rel_label));
+                events.push(DownstreamChangeEvent {
+                    action: "delete".into(),
+                    media_kind: "strm".into(),
+                    is_dir: false,
+                    cloud_rel_path: item.cloud_full_path.clone(),
+                    local_path: item.local_path.to_string_lossy().to_string(),
+                    file_size: 0,
+                });
+                if cfg.enable_gc {
+                    gc_batches_by_root
+                        .entry(item.mapping_strm_root.clone())
+                        .or_default()
+                        .push(item.local_path.clone());
+                }
+            }
+            for (m_strm_root, batch_paths) in gc_batches_by_root {
+                if let Ok(gc_paths) = gc_after_strms_deleted_batch(
+                    &m_strm_root,
+                    &batch_paths,
+                    cfg.protect_subs,
+                    cfg.clean_empty,
+                    cfg.dry_run,
+                ) {
+                    meta_deleted_or_gc += gc_paths.len();
+                }
+            }
+
+            Ok(LocalDeleteOutcome {
+                folders_fast_deleted,
+                strm_deleted,
+                meta_deleted_or_gc,
+                sample_actions,
+                events,
             })
-            .await
-            .map_err(|e| anyhow!("执行本地删除任务异常: {}", e))??;
+        })
+        .await
+        .map_err(|e| anyhow!("执行本地删除任务异常: {}", e))?
+    }
 
-            stats.folders_fast_deleted += del_res.0;
-            stats.strm_deleted += del_res.1;
-            stats.meta_deleted_or_gc += del_res.2;
-            stats.sample_actions.extend(del_res.3);
-            downstream_events.extend(del_res.4);
-        }
-
-        enum CandidateEventSlot {
-            Ready(DownstreamChangeEvent),
-            PendingMeta(usize),
-        }
+    async fn execute_create_candidates(
+        &self,
+        env: &TaskApplyEnv<'_>,
+        cached_read_pool: &mut Option<ResolvedReadPool>,
+        stats: &mut SyncExecutionStats,
+        plan: &mut TaskApplyPlan,
+        deferred_uploaded_nodes: &mut Vec<CloudNode>,
+    ) -> Result<()> {
         let mut candidate_events: Vec<CandidateEventSlot> = Vec::new();
         let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
 
-        for (node, full_cp, rel_path, m_strm_root, scoped_task) in create_candidates {
-            if is_excluded_by_keywords(&rel_path, &exclude_kws) {
+        for cand in std::mem::take(&mut plan.create_candidates) {
+            if is_excluded_by_keywords(&cand.rel_path, &env.rules.exclude_kws) {
                 continue;
             }
-            if scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path) {
+            if cand.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&cand.rel_path) {
                 continue;
             }
-            let ext = file_ext_lower(&node.name);
-            if strm_exts.contains(&ext) {
-                if node.size > 0 && node.size < min_bytes {
+            let ext = file_ext_lower(&cand.node.name);
+            if env.rules.strm_exts.contains(&ext) {
+                if cand.node.size > 0 && cand.node.size < env.rules.min_bytes {
                     continue;
                 }
-                let strm_path = match target_strm_file_path(&m_strm_root, &rel_path) {
+                let strm_path = match target_strm_file_path(&cand.mapping_strm_root, &cand.rel_path)
+                {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(
-                            rel = %rel_path,
+                            rel = %cand.rel_path,
                             error = %e,
                             "Skipping unsafe STRM path in incremental sync"
                         );
-                        stats.errors.push(format!("{}: {}", rel_path, e));
+                        stats.errors.push(format!("{}: {}", cand.rel_path, e));
                         continue;
                     }
                 };
-                let link = build_strm_content(&scoped_task, &full_cp, &rel_path);
-                match write_strm_if_changed_async(
+                let link =
+                    build_strm_content(&cand.scoped_task, &cand.full_cloud_path, &cand.rel_path);
+                let outcome = write_strm_if_changed_async(
                     strm_path.clone(),
                     link,
-                    scoped_task.force_overwrite_strm,
-                    dry_run,
+                    cand.scoped_task.force_overwrite_strm,
+                    env.dry_run,
                 )
-                .await?
-                {
-                    StrmWriteOutcome::Created => {
-                        stats.strm_created += 1;
-                        if stats.sample_actions.len() < 40 {
-                            stats.sample_actions.push(format!("[+STRM] {}", rel_path));
-                        }
-                        candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
-                            action: "create".into(),
-                            media_kind: "strm".into(),
-                            is_dir: false,
-                            cloud_rel_path: full_cp,
-                            local_path: strm_path.to_string_lossy().to_string(),
-                            file_size: node.size,
-                        }));
-                    }
-                    StrmWriteOutcome::Updated => {
-                        stats.strm_updated += 1;
-                        candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
-                            action: "create".into(),
-                            media_kind: "strm".into(),
-                            is_dir: false,
-                            cloud_rel_path: full_cp,
-                            local_path: strm_path.to_string_lossy().to_string(),
-                            file_size: node.size,
-                        }));
-                    }
-                    StrmWriteOutcome::Unchanged => {}
-                }
-            } else if meta_exts.contains(&ext) {
+                .await?;
+                Self::record_strm_write_outcome(
+                    outcome,
+                    cand.full_cloud_path,
+                    cand.rel_path,
+                    strm_path,
+                    cand.node.size,
+                    stats,
+                    &mut candidate_events,
+                );
+            } else if env.rules.meta_exts.contains(&ext) {
                 if let Some(dl_idx) = self
                     .stage_or_upload_cloud_meta_item(
-                        &scoped_task,
-                        acc,
-                        &node,
-                        &full_cp,
-                        &rel_path,
-                        &m_strm_root,
-                        &upload_exts,
-                        dry_run,
-                        &mut stats,
+                        &cand.scoped_task,
+                        env.acc,
+                        &cand.node,
+                        &cand.full_cloud_path,
+                        &cand.rel_path,
+                        &cand.mapping_strm_root,
+                        &env.rules.upload_exts,
+                        env.dry_run,
+                        stats,
                         &mut pending_meta_dls,
                         &mut staged_meta_dsts,
-                        &mut deferred_uploaded_nodes,
+                        deferred_uploaded_nodes,
                     )
                     .await
                 {
@@ -929,96 +1142,164 @@ impl SyncCoordinator {
             }
         }
 
-        if !pending_meta_dls.is_empty() {
-            if cached_read_pool.is_none() {
-                *cached_read_pool = Some(self.resolve_drive_read_pool_cached(drive, acc).await);
-            }
-            let read_pool = cached_read_pool.as_ref().expect("cached read pool");
-            let mut dl_outcome = self
-                .run_concurrent_meta_downloads(
-                    pending_meta_dls,
-                    &drive.drive_id,
-                    read_pool,
-                    task.num_threads,
-                    task.meta_download_cap,
-                    None,
-                    None,
-                )
-                .await;
-            stats.meta_downloaded += dl_outcome.downloaded;
-            stats.errors.extend(dl_outcome.errors);
-            for slot in candidate_events {
-                match slot {
-                    CandidateEventSlot::Ready(ev) => downstream_events.push(ev),
-                    CandidateEventSlot::PendingMeta(idx) => {
-                        if let Some(ev) = dl_outcome.events.get_mut(idx).and_then(|o| o.take()) {
-                            downstream_events.push(ev);
-                        }
-                    }
+        self.flush_pending_meta_downloads(
+            env,
+            pending_meta_dls,
+            candidate_events,
+            cached_read_pool,
+            stats,
+            &mut plan.downstream_events,
+        )
+        .await;
+        Ok(())
+    }
+
+    fn record_strm_write_outcome(
+        outcome: StrmWriteOutcome,
+        full_cp: String,
+        rel_path: String,
+        strm_path: PathBuf,
+        file_size: i64,
+        stats: &mut SyncExecutionStats,
+        candidate_events: &mut Vec<CandidateEventSlot>,
+    ) {
+        match outcome {
+            StrmWriteOutcome::Created => {
+                stats.strm_created += 1;
+                if stats.sample_actions.len() < 40 {
+                    stats.sample_actions.push(format!("[+STRM] {}", rel_path));
                 }
+                candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
+                    action: "create".into(),
+                    media_kind: "strm".into(),
+                    is_dir: false,
+                    cloud_rel_path: full_cp,
+                    local_path: strm_path.to_string_lossy().to_string(),
+                    file_size,
+                }));
             }
-        } else {
+            StrmWriteOutcome::Updated => {
+                stats.strm_updated += 1;
+                candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
+                    action: "create".into(),
+                    media_kind: "strm".into(),
+                    is_dir: false,
+                    cloud_rel_path: full_cp,
+                    local_path: strm_path.to_string_lossy().to_string(),
+                    file_size,
+                }));
+            }
+            StrmWriteOutcome::Unchanged => {}
+        }
+    }
+
+    async fn flush_pending_meta_downloads(
+        &self,
+        env: &TaskApplyEnv<'_>,
+        pending_meta_dls: Vec<PendingMetaDl>,
+        candidate_events: Vec<CandidateEventSlot>,
+        cached_read_pool: &mut Option<ResolvedReadPool>,
+        stats: &mut SyncExecutionStats,
+        downstream_events: &mut Vec<DownstreamChangeEvent>,
+    ) {
+        if pending_meta_dls.is_empty() {
             for slot in candidate_events {
                 if let CandidateEventSlot::Ready(ev) = slot {
                     downstream_events.push(ev);
                 }
             }
+            return;
         }
 
-        if !created_or_moved_dirs.is_empty() {
-            let existing_dirs = tokio::task::spawn_blocking(move || {
-                created_or_moved_dirs
-                    .into_iter()
-                    .filter(|(local_dir, _)| local_dir.exists())
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .map_err(|e| anyhow!("检查目录状态任务异常: {}", e))?;
-            for (local_dir, cloud_dir) in existing_dirs {
-                downstream_events.push(DownstreamChangeEvent {
-                    action: "create".into(),
-                    media_kind: "folder".into(),
-                    is_dir: true,
-                    cloud_rel_path: cloud_dir,
-                    local_path: local_dir.to_string_lossy().to_string(),
-                    file_size: 0,
-                });
+        if cached_read_pool.is_none() {
+            *cached_read_pool = Some(
+                self.resolve_drive_read_pool_cached(env.drive, env.acc)
+                    .await,
+            );
+        }
+        let read_pool = cached_read_pool.as_ref().expect("cached read pool");
+        let mut dl_outcome = self
+            .run_concurrent_meta_downloads(
+                pending_meta_dls,
+                &env.drive.drive_id,
+                read_pool,
+                env.task.num_threads,
+                env.task.meta_download_cap,
+                None,
+                None,
+            )
+            .await;
+        stats.meta_downloaded += dl_outcome.downloaded;
+        stats.errors.extend(dl_outcome.errors);
+        for slot in candidate_events {
+            match slot {
+                CandidateEventSlot::Ready(ev) => downstream_events.push(ev),
+                CandidateEventSlot::PendingMeta(idx) => {
+                    if let Some(ev) = dl_outcome.events.get_mut(idx).and_then(|o| o.take()) {
+                        downstream_events.push(ev);
+                    }
+                }
             }
         }
+    }
 
-        stats.duration_ms = t0.elapsed().as_millis();
+    async fn append_created_or_moved_dir_events(plan: &mut TaskApplyPlan) -> Result<()> {
+        let created_or_moved_dirs = std::mem::take(&mut plan.created_or_moved_dirs);
+        if created_or_moved_dirs.is_empty() {
+            return Ok(());
+        }
+        let existing_dirs = tokio::task::spawn_blocking(move || {
+            created_or_moved_dirs
+                .into_iter()
+                .filter(|(local_dir, _)| local_dir.exists())
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| anyhow!("检查目录状态任务异常: {}", e))?;
+        for (local_dir, cloud_dir) in existing_dirs {
+            plan.downstream_events.push(DownstreamChangeEvent {
+                action: "create".into(),
+                media_kind: "folder".into(),
+                is_dir: true,
+                cloud_rel_path: cloud_dir,
+                local_path: local_dir.to_string_lossy().to_string(),
+                file_size: 0,
+            });
+        }
+        Ok(())
+    }
 
-        let pending_downstream =
-            if !dry_run && (!downstream_events.is_empty() || !extra_broadcasts.is_empty()) {
-                if !downstream_events.is_empty() {
-                    self.record_downstream_media_activities(
-                        task,
-                        &downstream_events,
-                        stats.meta_deleted_or_gc,
-                    )
-                    .await;
-                }
-                Some(PendingTaskDownstream {
-                    cfg: cfg.clone(),
-                    task_name: task.name.clone(),
-                    drive_id: drive.drive_id.clone(),
-                    protected_roots,
-                    downstream_events,
-                    summary_title: "StrmFlow 增量同步通知".into(),
-                    broadcast_event: "realtime_strm".into(),
-                    broadcast_title: "StrmFlow 实时同步播报".into(),
-                    stats: stats.clone(),
-                    extra_broadcasts,
-                })
-            } else {
-                None
-            };
-
-        Ok((
-            stats,
-            pending_downstream,
-            deferred_pending_approval,
-            deferred_uploaded_nodes,
-        ))
+    async fn build_task_apply_downstream(
+        &self,
+        task: &SyncTask,
+        drive: &DriveRecord,
+        cfg: &AppConfig,
+        dry_run: bool,
+        stats: &SyncExecutionStats,
+        plan: TaskApplyPlan,
+    ) -> Option<PendingTaskDownstream> {
+        if dry_run || (plan.downstream_events.is_empty() && plan.extra_broadcasts.is_empty()) {
+            return None;
+        }
+        if !plan.downstream_events.is_empty() {
+            self.record_downstream_media_activities(
+                task,
+                &plan.downstream_events,
+                stats.meta_deleted_or_gc,
+            )
+            .await;
+        }
+        Some(PendingTaskDownstream {
+            cfg: cfg.clone(),
+            task_name: task.name.clone(),
+            drive_id: drive.drive_id.clone(),
+            protected_roots: plan.protected_roots,
+            downstream_events: plan.downstream_events,
+            summary_title: "StrmFlow 增量同步通知".into(),
+            broadcast_event: "realtime_strm".into(),
+            broadcast_title: "StrmFlow 实时同步播报".into(),
+            stats: stats.clone(),
+            extra_broadcasts: plan.extra_broadcasts,
+        })
     }
 }

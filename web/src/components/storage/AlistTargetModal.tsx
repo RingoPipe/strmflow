@@ -12,7 +12,7 @@ import {
 import { PathRulesEditor } from '../editors/RuleEditors';
 import { getAlistTokenPlaceholder, getAlistTokenTip } from './storageHelpers';
 
-export interface AlistTargetModalProps {
+interface AlistTargetModalProps {
   editing: ConfigArrayModalState<AlistTarget>;
   onChange: (next: ConfigArrayModalState<AlistTarget>) => void;
   onClose: () => void;

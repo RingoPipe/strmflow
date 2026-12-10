@@ -110,7 +110,7 @@ export function PoolCleanupDetailedReport({
         report.local_sas_deleted === 0 &&
         !report.pool_deleted && (
           <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400 leading-relaxed">
-            云端 SA 已删除，本地记录尚未清理；可勾选上方阶段 4
+            云端 SA 已删除，本地记录尚未清理；可勾选上方「StrmFlow 本地记录清理」
             继续清理，或在号池删除弹窗中同步清理本地 SA。
           </div>
         )}

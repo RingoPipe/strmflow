@@ -2,7 +2,7 @@ import type { DriveRecord, SyncTask, WorkflowNode } from '../../../types';
 import { Switch, inputCls, selectCls } from '../../UiPrimitives';
 import { resolveDedupeFlag, resolveTaskSyncMode } from './inspectorHelpers';
 
-export interface SyncConfigEditorProps {
+interface SyncConfigEditorProps {
   selectedNode: WorkflowNode;
   drives: DriveRecord[];
   tasks: SyncTask[];
