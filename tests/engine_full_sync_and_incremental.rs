@@ -1397,7 +1397,8 @@ async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
     ];
     h.db.replace_drive_tree(&drv, &nodes).await.unwrap();
 
-    let mount_dir = h.temp_dir.path().join("mount_up");
+    let mount_tmp = tempfile::TempDir::new().unwrap();
+    let mount_dir = mount_tmp.path().join("mount_up");
     std::fs::create_dir_all(mount_dir.join("ShowA")).unwrap();
     std::fs::write(
         mount_dir.join("ShowA").join("ep1.mkv"),
@@ -1503,7 +1504,8 @@ async fn test_local_only_meta_staging_eliminates_per_file_sqlite_round_trips() {
     h.seed_account("acc_perf").await;
     let drv = h.seed_drive("drv_perf", "acc_perf", "tok_perf").await;
 
-    let mount_dir = h.temp_dir.path().join("mount_perf");
+    let mount_tmp = tempfile::TempDir::new().unwrap();
+    let mount_dir = mount_tmp.path().join("mount_perf");
     let mut nodes = vec![make_folder_node(
         "fld_root", "drv_perf", "drv_perf", "Library",
     )];

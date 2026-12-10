@@ -347,6 +347,7 @@ async fn test_http_task_folder_mapping_local_mount_path_confinement() {
         .unwrap();
     assert_eq!(seed_resp.status(), StatusCode::OK);
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut disallowed_paths: Vec<(&str, String)> = vec![
         ("protected system directory", "/etc".into()),
         (
