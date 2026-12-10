@@ -32,8 +32,100 @@ pub use types::*;
 
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
-use crate::models::{DriveRecord, GoogleAccount, PoolScheduleStrategy};
-use anyhow::{bail, Result};
+use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
+use anyhow::{anyhow, bail, Result};
+
+fn validate_cloud_id(raw_id: &str, label: &str) -> Result<String> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '&' | '%')
+        })
+    {
+        bail!(
+            "{}非法的{} '{}'（不能为空或包含空白、控制字符或路径/URL特殊字符）",
+            ACCESS_DENIED_PREFIX,
+            label,
+            raw_id
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+fn ensure_cloud_node_belongs_to_drive(node: &CloudNode, expected_drive_id: &str) -> Result<()> {
+    if node.drive_id != expected_drive_id {
+        bail!(
+            "{}云端节点 '{}' 属于网盘 '{}'，与请求网盘 '{}' 不匹配",
+            ACCESS_DENIED_PREFIX,
+            node.id,
+            node.drive_id,
+            expected_drive_id
+        );
+    }
+    Ok(())
+}
+
+fn ensure_cloud_item_mutable_in_drive(
+    db: &crate::db::BlockingReadDb,
+    raw_item_id: &str,
+    expected_drive_id: &str,
+) -> Result<CloudNode> {
+    let item_id = validate_cloud_id(raw_item_id, "云端节点 ID")?;
+    if item_id == expected_drive_id || item_id.eq_ignore_ascii_case("root") {
+        bail!(
+            "{}禁止重命名或删除网盘根目录 '{}'",
+            ACCESS_DENIED_PREFIX,
+            item_id
+        );
+    }
+    let node = db.get_node(&item_id)?.ok_or_else(|| {
+        anyhow!(
+            "{}云端节点 '{}' 不存在或未同步到网盘 '{}'",
+            ACCESS_DENIED_PREFIX,
+            item_id,
+            expected_drive_id
+        )
+    })?;
+    ensure_cloud_node_belongs_to_drive(&node, expected_drive_id)?;
+    Ok(node)
+}
+
+fn resolve_cloud_folder_in_drive(
+    db: &crate::db::BlockingReadDb,
+    raw_folder_id: &str,
+    expected_drive_id: &str,
+) -> Result<String> {
+    let trimmed = raw_folder_id.trim();
+    if trimmed.is_empty() || trimmed == expected_drive_id {
+        return Ok(expected_drive_id.to_string());
+    }
+    let folder_id = validate_cloud_id(trimmed, "云端目录 ID")?;
+    if folder_id.eq_ignore_ascii_case("root") {
+        bail!(
+            "{}云端目录 '{}' 不属于网盘 '{}'",
+            ACCESS_DENIED_PREFIX,
+            folder_id,
+            expected_drive_id
+        );
+    }
+    let node = db.get_node(&folder_id)?.ok_or_else(|| {
+        anyhow!(
+            "{}目标云端目录 '{}' 不存在或未同步到网盘 '{}'",
+            ACCESS_DENIED_PREFIX,
+            folder_id,
+            expected_drive_id
+        )
+    })?;
+    ensure_cloud_node_belongs_to_drive(&node, expected_drive_id)?;
+    if !node.is_dir {
+        bail!(
+            "{}目标云端节点 '{}' 不是目录",
+            ACCESS_DENIED_PREFIX,
+            folder_id
+        );
+    }
+    Ok(node.id)
+}
 
 async fn notify_rclone_paths(coord: &SyncCoordinator, hints: Vec<RcloneRefreshHint>) {
     if hints.is_empty() {

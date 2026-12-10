@@ -178,7 +178,34 @@ async fn test_cloud_write_paths_enforce_read_only_lock_and_writable_pool() {
         shortcut_target_mime: String::new(),
         trashed: false,
     };
-    db.replace_drive_tree(&ro_drive, &[node]).await.unwrap();
+    let ro_folder = CloudNode {
+        id: "folder-ro".into(),
+        drive_id: "drv-ro".into(),
+        parent_id: "drv-ro".into(),
+        name: "ProtectedDir".into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        ..node.clone()
+    };
+    db.replace_drive_tree(&ro_drive, &[node, ro_folder])
+        .await
+        .unwrap();
+    let rw_node = CloudNode {
+        id: "node-rw".into(),
+        drive_id: "drv-rw".into(),
+        parent_id: "drv-rw".into(),
+        name: "rw.nfo".into(),
+        mime_type: "text/plain".into(),
+        is_dir: false,
+        size: 8,
+        md5_checksum: String::new(),
+        modified_time: 1000,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.replace_drive_tree(&rw_drive, &[rw_node]).await.unwrap();
 
     let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
@@ -379,6 +406,318 @@ async fn test_cloud_write_paths_enforce_read_only_lock_and_writable_pool() {
         err
     );
 
+    // 8b) Spoofed writable drive_id="drv-rw" targeting node-1 (owned by drv-ro) must be rejected
+    // across delete_items, rename_item, execute_batch_rename, and save_file_content.
+    let err = delete_items(
+        &coord,
+        &FmDeleteReq {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            item_ids: vec!["node-1".into()],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "spoofed delete_items must be rejected: {}",
+        err
+    );
+
+    let err = rename_item(
+        &coord,
+        &FmRenameReq {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            item_id: "node-1".into(),
+            new_name: "spoofed.nfo".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "spoofed rename_item must be rejected: {}",
+        err
+    );
+
+    let err = execute_batch_rename(
+        &coord,
+        &FmBatchRenameExecuteReq {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            items: vec![FmBatchRenamePreviewRow {
+                id: "node-1".into(),
+                old_name: "movie.nfo".into(),
+                new_name: "spoofed_batch.nfo".into(),
+                changed: true,
+                conflict: None,
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "spoofed execute_batch_rename must be rejected: {}",
+        err
+    );
+
+    let err = save_file_content(
+        &coord,
+        &FmSaveContentReq {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            item_id: "node-1".into(),
+            content: "spoofed edit".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "spoofed save_file_content must be rejected: {}",
+        err
+    );
+
+    // Malformed URL-injection IDs, trailing-space IDs, cache-miss IDs, and drive-root IDs
+    // must all fail closed with ACCESS_DENIED_PREFIX across cloud write endpoints.
+    for bad_id in [
+        "node-1#bypass",
+        "node-1?x=1",
+        "node-1 ",
+        "../node-1",
+        "unindexed-node",
+        "drv-rw",
+        "root",
+        "ROOT",
+    ] {
+        let err = delete_items(
+            &coord,
+            &FmDeleteReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-rw".into(),
+                item_ids: vec![bad_id.into()],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "delete_items must reject '{}': {}",
+            bad_id,
+            err
+        );
+
+        let err = rename_item(
+            &coord,
+            &FmRenameReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-rw".into(),
+                item_id: bad_id.into(),
+                new_name: "injected.nfo".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "rename_item must reject '{}': {}",
+            bad_id,
+            err
+        );
+
+        let err = execute_batch_rename(
+            &coord,
+            &FmBatchRenameExecuteReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-rw".into(),
+                items: vec![FmBatchRenamePreviewRow {
+                    id: bad_id.into(),
+                    old_name: "movie.nfo".into(),
+                    new_name: "injected_batch.nfo".into(),
+                    changed: true,
+                    conflict: None,
+                }],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "execute_batch_rename must reject '{}': {}",
+            bad_id,
+            err
+        );
+
+        let err = save_file_content(
+            &coord,
+            &FmSaveContentReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-rw".into(),
+                item_id: bad_id.into(),
+                content: "injected".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "save_file_content must reject '{}': {}",
+            bad_id,
+            err
+        );
+    }
+
+    // Cloud destination folder IDs on mkdir, cloud->cloud transfer, and local->cloud upload
+    // must belong to the authorized writable destination drive (fail-closed on foreign/missing/injected IDs).
+    for bad_dst_folder in [
+        "folder-ro",
+        "drv-ro",
+        "folder-ro#bypass",
+        "unindexed-folder",
+        "root",
+        "node-rw",
+    ] {
+        let err = mkdir(
+            &coord,
+            &FmMkdirReq {
+                medium: "gdrive".into(),
+                drive_id: "drv-rw".into(),
+                parent_id: bad_dst_folder.into(),
+                parent_path: String::new(),
+                name: "InjectedDir".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "mkdir must reject foreign/invalid parent_id '{}': {}",
+            bad_dst_folder,
+            err
+        );
+
+        let err = transfer_items(
+            &coord,
+            &FmTransferReq {
+                src_medium: "gdrive".into(),
+                src_drive_id: "drv-rw".into(),
+                item_ids: vec!["node-rw".into()],
+                dst_medium: "gdrive".into(),
+                dst_drive_id: "drv-rw".into(),
+                dst_folder_id: bad_dst_folder.into(),
+                dst_path: String::new(),
+                delete_source: false,
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "cloud->cloud transfer must reject foreign/invalid dst_folder_id '{}': {}",
+            bad_dst_folder,
+            err
+        );
+
+        let err = transfer_items(
+            &coord,
+            &FmTransferReq {
+                src_medium: "local".into(),
+                src_drive_id: String::new(),
+                item_ids: vec![local_file.to_string_lossy().to_string()],
+                dst_medium: "gdrive".into(),
+                dst_drive_id: "drv-rw".into(),
+                dst_folder_id: bad_dst_folder.into(),
+                dst_path: String::new(),
+                delete_source: false,
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_access_denied_error(&err.to_string()),
+            "local->cloud upload must reject foreign/invalid dst_folder_id '{}': {}",
+            bad_dst_folder,
+            err
+        );
+    }
+
+    // Defense-in-depth: cloud read/preview/raw-stream/list/download paths must also reject foreign drive nodes.
+    let err = preview_file(
+        &coord,
+        &FmPreviewQuery {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            item_id: "node-1".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "preview_file must reject cross-drive node: {}",
+        err
+    );
+
+    let err = open_raw_stream(
+        &coord,
+        &FmPreviewQuery {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            item_id: "node-1".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "open_raw_stream must reject cross-drive node: {}",
+        err
+    );
+
+    let err = list_directory(
+        &coord,
+        &FmListQuery {
+            medium: "gdrive".into(),
+            drive_id: "drv-rw".into(),
+            folder_id: "folder-ro".into(),
+            path: String::new(),
+            live: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "list_directory must reject cross-drive folder_id: {}",
+        err
+    );
+
+    let err = transfer_items(
+        &coord,
+        &FmTransferReq {
+            src_medium: "gdrive".into(),
+            src_drive_id: "drv-rw".into(),
+            item_ids: vec!["node-1".into()],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_folder_id: String::new(),
+            dst_path: root.to_string_lossy().to_string(),
+            delete_source: false,
+        },
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "cloud->local download must reject cross-drive node: {}",
+        err
+    );
+
     // 9) Binding a pool with a writable account allows resolve_drive_writable_pool_or_err to succeed
     db.upsert_pool(&AccountPool {
         id: "pool-rw".into(),
@@ -400,6 +739,302 @@ async fn test_cloud_write_paths_enforce_read_only_lock_and_writable_pool() {
             .unwrap();
     assert_eq!(accts.len(), 1);
     assert_eq!(accts[0].id, "acc-rw");
+}
+
+#[tokio::test]
+async fn test_local_write_guards_block_root_mutation_trailing_slash_symlink_and_cyclic_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed_root = tmp.path().join("allowed");
+    let move_dst_root = tmp.path().join("move_dst");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed_root).unwrap();
+    std::fs::create_dir_all(&move_dst_root).unwrap();
+
+    let keep_file = allowed_root.join("keep.txt");
+    std::fs::write(&keep_file, "keep").unwrap();
+
+    let db = Database::open(&data_dir.join("guards.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Allowed".into(),
+        path: allowed_root.to_string_lossy().to_string(),
+    });
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r2".into(),
+        name: "MoveDst".into(),
+        path: move_dst_root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    // Read-only browse/listing of configured allowed_root must continue to succeed
+    let listed = list_directory(
+        &coord,
+        &FmListQuery {
+            medium: "local".into(),
+            drive_id: String::new(),
+            folder_id: String::new(),
+            path: allowed_root.to_string_lossy().to_string(),
+            live: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed.entries.len(), 1);
+
+    // Mutating configured allowed_root itself must be rejected with ACCESS_DENIED_PREFIX
+    let root_str = allowed_root.to_string_lossy().to_string();
+
+    let err = delete_items(
+        &coord,
+        &FmDeleteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![root_str.clone()],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "delete allowed_root must be denied: {}",
+        err
+    );
+    assert!(allowed_root.exists());
+
+    let err = rename_item(
+        &coord,
+        &FmRenameReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_id: root_str.clone(),
+            new_name: "renamed_root".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "rename allowed_root must be denied: {}",
+        err
+    );
+    assert!(allowed_root.exists());
+
+    let err = execute_batch_rename(
+        &coord,
+        &FmBatchRenameExecuteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![FmBatchRenamePreviewRow {
+                id: root_str.clone(),
+                old_name: "allowed".into(),
+                new_name: "renamed_root_batch".into(),
+                changed: true,
+                conflict: None,
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "batch rename allowed_root must be denied: {}",
+        err
+    );
+    assert!(allowed_root.exists());
+
+    let err = transfer_items(
+        &coord,
+        &FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![root_str.clone()],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_folder_id: String::new(),
+            dst_path: move_dst_root.to_string_lossy().to_string(),
+            delete_source: false,
+        },
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "move allowed_root must be denied: {}",
+        err
+    );
+    assert!(allowed_root.exists());
+
+    // Mutating an ancestor directory of a nested configured root must also be rejected
+    let nested_ancestor = allowed_root.join("strm");
+    let nested_root = nested_ancestor.join("anime");
+    let sibling_dir = nested_ancestor.join("movies");
+    std::fs::create_dir_all(&nested_root).unwrap();
+    std::fs::create_dir_all(&sibling_dir).unwrap();
+    let mut cfg_nested = coord.db.load_config().unwrap();
+    cfg_nested.file_manager_roots.push(FileManagerRoot {
+        id: "r-nested".into(),
+        name: "NestedAnime".into(),
+        path: nested_root.to_string_lossy().to_string(),
+    });
+    coord.db.save_config(&cfg_nested).await.unwrap();
+
+    let ancestor_str = nested_ancestor.to_string_lossy().to_string();
+    let err = delete_items(
+        &coord,
+        &FmDeleteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![ancestor_str.clone()],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "delete ancestor of nested root must be denied: {}",
+        err
+    );
+    assert!(nested_root.exists());
+
+    let err = rename_item(
+        &coord,
+        &FmRenameReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_id: ancestor_str.clone(),
+            new_name: "strm_renamed".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "rename ancestor of nested root must be denied: {}",
+        err
+    );
+    assert!(nested_root.exists());
+
+    let err = transfer_items(
+        &coord,
+        &FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![ancestor_str],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_folder_id: String::new(),
+            dst_path: move_dst_root.to_string_lossy().to_string(),
+            delete_source: false,
+        },
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        is_access_denied_error(&err.to_string()),
+        "move ancestor of nested root must be denied: {}",
+        err
+    );
+    assert!(nested_root.exists());
+
+    // Sibling directory under the ancestor (not containing any configured root) remains mutable
+    let del_sib = delete_items(
+        &coord,
+        &FmDeleteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_ids: vec![sibling_dir.to_string_lossy().to_string()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(del_sib.succeeded, 1);
+    assert!(!sibling_dir.exists());
+
+    // Unix-specific trailing-slash symlink deletion & cyclic in-root symlink copy guards
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // Trailing-slash directory symlink delete must remove only the symlink and preserve target contents
+        let target_dir = allowed_root.join("real_target");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target_file = target_dir.join("precious.mkv");
+        std::fs::write(&target_file, "DO_NOT_DELETE").unwrap();
+        let link_dir = allowed_root.join("link_dir");
+        symlink(&target_dir, &link_dir).unwrap();
+
+        let del_res = delete_items(
+            &coord,
+            &FmDeleteReq {
+                medium: "local".into(),
+                drive_id: String::new(),
+                item_ids: vec![format!("{}/", link_dir.to_string_lossy())],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_res.succeeded, 1);
+        assert_eq!(del_res.failed, 0);
+        assert!(
+            std::fs::symlink_metadata(&link_dir).is_err(),
+            "symlink itself must be removed"
+        );
+        assert!(target_dir.exists(), "target directory must be preserved");
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "DO_NOT_DELETE",
+            "files inside symlink target directory must be preserved"
+        );
+
+        // Cyclic in-root symlink copy must abort cleanly without infinite recursion
+        let cyclic_src = allowed_root.join("cyclic_src");
+        let cyclic_sub = cyclic_src.join("sub");
+        std::fs::create_dir_all(&cyclic_sub).unwrap();
+        std::fs::write(cyclic_sub.join("a.txt"), "hello").unwrap();
+        let loop_link = cyclic_sub.join("loop_to_parent");
+        symlink(&cyclic_src, &loop_link).unwrap();
+
+        let copy_dst = allowed_root.join("cyclic_dst");
+        std::fs::create_dir_all(&copy_dst).unwrap();
+        let copy_res = transfer_items(
+            &coord,
+            &FmTransferReq {
+                src_medium: "local".into(),
+                src_drive_id: String::new(),
+                item_ids: vec![cyclic_src.to_string_lossy().to_string()],
+                dst_medium: "local".into(),
+                dst_drive_id: String::new(),
+                dst_folder_id: String::new(),
+                dst_path: copy_dst.to_string_lossy().to_string(),
+                delete_source: false,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(copy_res.succeeded, 0);
+        assert_eq!(copy_res.failed, 1);
+        assert!(
+            !copy_res.errors.is_empty(),
+            "cyclic symlink copy must record an error"
+        );
+        assert!(
+            !copy_dst
+                .join("cyclic_src")
+                .join("sub")
+                .join("loop_to_parent")
+                .exists(),
+            "cyclic symlink destination directory must not be created"
+        );
+    }
 }
 
 #[tokio::test]

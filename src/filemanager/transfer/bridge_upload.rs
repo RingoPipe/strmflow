@@ -2,7 +2,9 @@ use super::super::security::{
     collect_allowed_local_roots, resolve_allowed_existing_path_with_roots,
 };
 use super::super::types::{FmOpResult, FmTransferReq};
-use super::super::{notify_rclone_paths, resolve_drive_writable_pool_or_err};
+use super::super::{
+    notify_rclone_paths, resolve_cloud_folder_in_drive, resolve_drive_writable_pool_or_err,
+};
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{GoogleAccount, PoolScheduleStrategy};
@@ -141,7 +143,8 @@ pub(super) async fn transfer_local_to_cloud(
     mut out: FmOpResult,
 ) -> Result<FmOpResult> {
     let dst_drive_id_q = req.dst_drive_id.trim().to_string();
-    let (dst_drive, dst_acc) = coord
+    let dst_folder_id_q = req.dst_folder_id.clone();
+    let (dst_drive, dst_acc, dst_fid) = coord
         .db
         .run_blocking(move |db| {
             let dst_drive = db
@@ -150,16 +153,13 @@ pub(super) async fn transfer_local_to_cloud(
             let dst_acc = db
                 .get_account(&dst_drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
-            Ok((dst_drive, dst_acc))
+            let dst_fid =
+                resolve_cloud_folder_in_drive(&db, &dst_folder_id_q, &dst_drive.drive_id)?;
+            Ok((dst_drive, dst_acc, dst_fid))
         })
         .await?;
     let (w_accts, w_pkey, w_strat, w_cd) =
         resolve_drive_writable_pool_or_err(coord, &dst_drive, &dst_acc, false, "上传文件").await?;
-    let dst_fid = if req.dst_folder_id.trim().is_empty() {
-        dst_drive.drive_id.clone()
-    } else {
-        req.dst_folder_id.trim().to_string()
-    };
 
     let (upload_jobs, plan_failed, plan_errors) =
         plan_local_upload_jobs(coord, &req.item_ids).await?;
