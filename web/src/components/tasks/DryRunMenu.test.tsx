@@ -89,18 +89,21 @@ describe('DryRunMenu', () => {
     expect(screen.queryByRole('menuitem', { name: '演练 · 扫本地挂载' })).not.toBeInTheDocument();
   });
 
-  it('restores focus to trigger on Escape and closes without bouncing focus on Tab', async () => {
+  it('restores focus to trigger on Escape and moves focus to adjacent controls on Tab/Shift+Tab', async () => {
     const user = userEvent.setup();
     const task = makeTask({ drive_id: 'drv-1' });
 
     render(
       <div>
+        <button type="button">前置按钮</button>
         <DryRunMenu task={task} onRunDryRun={vi.fn()} />
         <button type="button">后续按钮</button>
       </div>
     );
 
+    const prevButton = screen.getByRole('button', { name: '前置按钮' });
     const trigger = screen.getByRole('button', { name: /演练/ });
+    const nextButton = screen.getByRole('button', { name: '后续按钮' });
 
     // Escape restores focus to trigger
     await user.click(trigger);
@@ -111,13 +114,31 @@ describe('DryRunMenu', () => {
       expect(trigger).toHaveFocus();
     });
 
-    // Tab closes menu without bouncing focus back to trigger
+    // Tab closes menu and moves focus to the next tabbable button (never document.body)
     await user.click(trigger);
     expect(screen.getByRole('menu')).toBeInTheDocument();
     await user.keyboard('{Tab}');
     await waitFor(() => {
       expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(nextButton).toHaveFocus();
     });
-    expect(trigger).not.toHaveFocus();
+
+    // Shift+Tab closes menu and moves focus to the previous tabbable button
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(prevButton).toHaveFocus();
+    });
+  });
+
+  it('forwards disabled state to Radix DropdownMenu.Trigger so data-disabled is emitted', () => {
+    const task = makeTask({ drive_id: 'drv-1' });
+    render(<DryRunMenu task={task} disabled onRunDryRun={vi.fn()} />);
+
+    const trigger = screen.getByRole('button', { name: /演练/ });
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute('data-disabled', '');
   });
 });

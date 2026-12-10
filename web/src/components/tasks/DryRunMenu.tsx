@@ -16,6 +16,7 @@ export function DryRunMenu({
 }) {
   return (
     <PopoverMenu
+      disabled={disabled}
       trigger={
         <button type="button" disabled={disabled} className={btnGhostCls}>
           演练 <ChevronDown className="h-3 w-3" aria-hidden="true" />

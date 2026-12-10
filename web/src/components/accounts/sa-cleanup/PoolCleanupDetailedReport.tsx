@@ -259,7 +259,9 @@ export function PoolCleanupDetailedReport({
       )}
 
       {report.local_sas.length > 0 && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto">
+        <div
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        >
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr>
