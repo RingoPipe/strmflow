@@ -3,22 +3,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeDrive, makeTask, makeWorkflow } from '../../test/fixtures';
 import type { WorkflowDefinition } from '../../types';
 import { useWorkflowGraphActions } from './useWorkflowGraphActions';
+import type { CommitHistoryOptions } from './useWorkflowHistory';
 
 function createHarness(initialDraft: WorkflowDefinition | null = makeWorkflow()) {
   let currentDraft = initialDraft;
   const setSelectedNodeId = vi.fn();
   const setSelectedEdgeId = vi.fn();
   const setRightMode = vi.fn();
-  const commitHistory = vi.fn((updater: (prev: WorkflowDefinition) => WorkflowDefinition) => {
-    if (currentDraft) {
-      currentDraft = updater(currentDraft);
+  const commitHistory = vi.fn(
+    (
+      updater: (prev: WorkflowDefinition) => WorkflowDefinition,
+      _options?: CommitHistoryOptions
+    ) => {
+      if (currentDraft) {
+        currentDraft = updater(currentDraft);
+      }
     }
-  });
-  const updatePresent = vi.fn((updater: (prev: WorkflowDefinition) => WorkflowDefinition) => {
-    if (currentDraft) {
-      currentDraft = updater(currentDraft);
-    }
-  });
+  );
 
   return {
     getDraft: () => currentDraft,
@@ -26,7 +27,6 @@ function createHarness(initialDraft: WorkflowDefinition | null = makeWorkflow())
     setSelectedEdgeId,
     setRightMode,
     commitHistory,
-    updatePresent,
   };
 }
 
@@ -61,7 +61,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
@@ -98,7 +97,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: nullHarness.setSelectedEdgeId,
         setRightMode: nullHarness.setRightMode,
         commitHistory: nullHarness.commitHistory,
-        updatePresent: nullHarness.updatePresent,
       })
     );
 
@@ -120,7 +118,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
@@ -131,7 +128,7 @@ describe('useWorkflowGraphActions', () => {
     expect(h.getDraft()!.edges).toHaveLength(1);
   });
 
-  it('routes updateSelectedNode to updatePresent by default and commitHistory when pushHistory=true', () => {
+  it('routes updateSelectedNode and updateSelectedNodeConfig through commitHistory with coalescing options', () => {
     const draft = makeWorkflow();
     const h = createHarness(draft);
     const { result } = renderHook(() =>
@@ -145,28 +142,40 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
     act(() => {
-      result.current.updateSelectedNode({ label: '新标签' });
+      result.current.updateSelectedNode({ label: '新标签' }, { coalesceKey: 'node:n1:label' });
     });
-    expect(h.updatePresent).toHaveBeenCalledTimes(1);
-    expect(h.commitHistory).not.toHaveBeenCalled();
+    expect(h.commitHistory).toHaveBeenCalledTimes(1);
+    expect(h.commitHistory).toHaveBeenLastCalledWith(expect.any(Function), {
+      coalesceKey: 'node:n1:label',
+    });
     expect(h.getDraft()!.nodes[0].label).toBe('新标签');
 
     act(() => {
       result.current.updateSelectedNode({ on_error: 'continue' }, true);
     });
-    expect(h.commitHistory).toHaveBeenCalledTimes(1);
+    expect(h.commitHistory).toHaveBeenCalledTimes(2);
+    expect(h.commitHistory).toHaveBeenLastCalledWith(expect.any(Function), undefined);
     expect(h.getDraft()!.nodes[0].on_error).toBe('continue');
 
     act(() => {
       result.current.updateSelectedNodeConfig({ cron: '0 6 * * *' });
     });
-    expect(h.updatePresent).toHaveBeenCalledTimes(2);
+    expect(h.commitHistory).toHaveBeenCalledTimes(3);
+    expect(h.commitHistory).toHaveBeenLastCalledWith(expect.any(Function), {
+      coalesceKey: 'node:n1:config:cron',
+    });
     expect(h.getDraft()!.nodes[0].config).toEqual({ cron: '0 6 * * *' });
+
+    act(() => {
+      result.current.updateSelectedNodeConfig({ dry_run: true });
+    });
+    expect(h.commitHistory).toHaveBeenCalledTimes(4);
+    expect(h.commitHistory).toHaveBeenLastCalledWith(expect.any(Function), undefined);
+    expect(h.getDraft()!.nodes[0].config).toEqual({ cron: '0 6 * * *', dry_run: true });
   });
 
   it('ignores updateSelectedNode and updateSelectedNodeConfig when no node is selected', () => {
@@ -183,7 +192,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
@@ -192,7 +200,6 @@ describe('useWorkflowGraphActions', () => {
       result.current.updateSelectedNodeConfig({ cron: '* * * * *' });
     });
     expect(h.commitHistory).not.toHaveBeenCalled();
-    expect(h.updatePresent).not.toHaveBeenCalled();
   });
 
   it('moves nodes only when coordinates change and skips missing or unchanged nodes', () => {
@@ -209,7 +216,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
@@ -275,7 +281,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
@@ -354,7 +359,6 @@ describe('useWorkflowGraphActions', () => {
         setSelectedEdgeId: h.setSelectedEdgeId,
         setRightMode: h.setRightMode,
         commitHistory: h.commitHistory,
-        updatePresent: h.updatePresent,
       })
     );
 
@@ -402,7 +406,6 @@ describe('useWorkflowGraphActions', () => {
           setSelectedEdgeId: h.setSelectedEdgeId,
           setRightMode: h.setRightMode,
           commitHistory: h.commitHistory,
-          updatePresent: h.updatePresent,
         }),
       {
         initialProps: {

@@ -77,7 +77,6 @@ export function WorkflowCanvas({
     zoomBy,
     fitView,
     scheduleFitViewAfterLayout,
-    handleWheel,
   } = useCanvasViewport({ nodes, onMoveNode, announce });
 
   const displayNodeById = useMemo(() => {
@@ -263,7 +262,6 @@ export function WorkflowCanvas({
           startPan(e.clientX, e.clientY);
         }
       }}
-      onWheel={handleWheel}
       className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset"
       style={{
         backgroundImage: 'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',

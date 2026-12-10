@@ -490,16 +490,23 @@ export function useCanvasViewport({
     }
   }, [pendingFitVersion, nodes, fitView]);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.08 : 0.92;
         zoomAtClientPoint(zoomRef.current * factor, e.clientX, e.clientY);
       }
-    },
-    [zoomAtClientPoint]
-  );
+    };
+
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', onWheel);
+    };
+  }, [zoomAtClientPoint]);
 
   const displayNodes = useMemo(() => {
     if (!dragPreview) return nodes;
@@ -523,6 +530,5 @@ export function useCanvasViewport({
     zoomBy,
     fitView,
     scheduleFitViewAfterLayout,
-    handleWheel,
   };
 }
