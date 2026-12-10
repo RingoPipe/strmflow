@@ -88,6 +88,8 @@ function batchRenameReducer(state: BatchRenameState, action: BatchRenameAction):
           ...state.rule,
           [action.field]: action.value,
         },
+        loading: true,
+        previewErr: '',
       };
     case 'PREVIEW_START':
       return { ...state, loading: true, previewErr: '' };
@@ -153,8 +155,8 @@ export function useBatchRename({
 
   useEffect(() => {
     let cancelled = false;
+    dispatch({ type: 'PREVIEW_START' });
     const timer = setTimeout(async () => {
-      dispatch({ type: 'PREVIEW_START' });
       try {
         const res = await api.fmBatchRenamePreview({
           medium,
@@ -182,7 +184,9 @@ export function useBatchRename({
   const changedCount = rows.filter((r) => r.changed).length;
 
   const handleExecute = async () => {
-    if (conflictCount > 0 || changedCount === 0) return;
+    if (executing || loading || Boolean(previewErr) || conflictCount > 0 || changedCount === 0) {
+      return;
+    }
     dispatch({ type: 'EXECUTE_START' });
     try {
       const res = await api.fmBatchRenameExecute({

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../../api';
@@ -7,6 +7,7 @@ import type { FmOpResult } from '../../../types';
 import { BatchRenameModal } from './BatchRenameModal';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -224,5 +225,72 @@ describe('BatchRenameModal', () => {
       expect(onDone).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('disables execute immediately during the 180ms debounce window while keeping prior rows visible', async () => {
+    vi.useFakeTimers();
+    const previewSpy = vi
+      .spyOn(api, 'fmBatchRenamePreview')
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          old_name: 'a.mkv',
+          new_name: 'Show S01E01.mkv',
+          changed: true,
+          conflict: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          old_name: 'a.mkv',
+          new_name: 'Updated S01E01.mkv',
+          changed: true,
+          conflict: null,
+        },
+      ]);
+    const executeSpy = vi.spyOn(api, 'fmBatchRenameExecute');
+
+    render(
+      <BatchRenameModal
+        medium="local"
+        driveId=""
+        items={[makeFmEntry({ id: 'f1', name: 'a.mkv' })]}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    const execBtn = screen.getByRole('button', { name: /执行重命名/ });
+    expect(execBtn).toBeDisabled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+
+    expect(screen.getByText('Show S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /执行重命名 \(1\)/ })).toBeEnabled();
+
+    // Edit rule -> execute disables immediately before the 180ms debounce expires, keeping prior row visible
+    fireEvent.change(screen.getByPlaceholderText(/例如：葬送的芙莉莲/), {
+      target: { value: 'Updated' },
+    });
+
+    expect(screen.getByText('Show S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /执行重命名 \(1\)/ })).toBeDisabled();
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /执行重命名 \(1\)/ }));
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    // After 180ms debounce expires, fresh preview renders and re-enables execute
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+
+    expect(previewSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Updated S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /执行重命名 \(1\)/ })).toBeEnabled();
   });
 });
