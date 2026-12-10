@@ -96,7 +96,7 @@ async fn test_full_tree_sync_filtering_stale_cleanup_and_dry_run_isolation() {
     h.db.upsert_task(&task).await.unwrap();
 
     // Seed drive tree with valid media, filtered items, and metadata.
-    let nodes = vec![
+    let nodes = [
         make_folder_node("fld_movies", "drv_full", "drv_full", "Movies"),
         make_folder_node("fld_bdmv", "drv_full", "fld_movies", "BDMV"),
         make_folder_node("fld_stream", "drv_full", "fld_bdmv", "STREAM"),
@@ -308,7 +308,7 @@ async fn test_full_local_sync_filtering_stale_cleanup_and_dry_run_isolation() {
         vec![0u8; 2 * 1024 * 1024],
     )
     .unwrap();
-    std::fs::write(mount_dir.join("Drama").join("Tiny.mkv"), vec![0u8; 100]).unwrap();
+    std::fs::write(mount_dir.join("Drama").join("Tiny.mkv"), [0u8; 100]).unwrap();
     std::fs::write(
         mount_dir.join("Drama").join("Show_Trailer.mkv"),
         vec![0u8; 2 * 1024 * 1024],
@@ -378,7 +378,7 @@ async fn test_incremental_create_rename_cross_folder_move_and_delete() {
     h.db.upsert_task(&task).await.unwrap();
 
     // Initial tree: /MediaDrive/Library/{Inbox, Archive} with Inbox/Initial.mkv
-    let init_nodes = vec![
+    let init_nodes = [
         make_folder_node("fld_lib", "drv_inc", "drv_inc", "Library"),
         make_folder_node("fld_inbox", "drv_inc", "fld_lib", "Inbox"),
         make_folder_node("fld_archive", "drv_inc", "fld_lib", "Archive"),
@@ -768,6 +768,14 @@ async fn test_tree_pull_multipage_pagination_and_error_recovery() {
 //    disabled accounts, failover routing, and write-role filtering
 // ============================================================================
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[derive(Default)]
 struct PoolAuthMockState {
     seen_bearers: Mutex<Vec<String>>,
@@ -804,9 +812,9 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         .with_state(mock_state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let _srv = tokio::spawn(async move {
+    let _srv = AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
     let base_url = format!("http://{}", addr);
 
     let temp_dir = TempDir::new().unwrap();
