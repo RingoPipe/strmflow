@@ -3,13 +3,13 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { CarrierSummary } from '../../utils/streamCalibration';
-import {
-  StreamPolicyField,
-  type DedupeWriteStreamPolicyProps,
-  type MetaDownloadStreamPolicyProps,
-  type MetaUploadStreamPolicyProps,
-  type TreePullStreamPolicyProps,
-} from '../StreamPolicyField';
+import { StreamPolicyField } from './StreamPolicyFieldView';
+import type {
+  DedupeWriteStreamPolicyProps,
+  MetaDownloadStreamPolicyProps,
+  MetaUploadStreamPolicyProps,
+  TreePullStreamPolicyProps,
+} from './streamPolicyTypes';
 import { TooltipProvider } from '../UiPrimitives';
 
 const poolCarrier: CarrierSummary = {

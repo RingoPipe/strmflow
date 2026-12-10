@@ -1,5 +1,5 @@
 import type { AccountHealthSnapshot, PoolScheduleStrategy } from '../../types';
-export { formatNodeScale } from '../../utils/formatters';
+export { formatNodeScale } from '../../utils/format';
 export { DriveRoleBadge, driveRoleMeta } from '../accounts/DriveRoleBadge';
 
 export interface PoolScalePreset {

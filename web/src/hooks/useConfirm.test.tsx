@@ -2,8 +2,7 @@ import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { ConfirmProvider } from '../components/ui/ConfirmDialog';
-import { useConfirm, type ConfirmOptions } from './useConfirm';
+import { ConfirmProvider, useConfirm, type ConfirmOptions } from '../components/ui/ConfirmDialog';
 
 function ConfirmHarness({
   options,

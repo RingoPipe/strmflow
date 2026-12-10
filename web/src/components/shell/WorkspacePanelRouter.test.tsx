@@ -51,7 +51,7 @@ vi.mock('../TasksPanel', () => ({
     return <div data-testid="panel-tasks">TasksPanel</div>;
   },
 }));
-vi.mock('../WorkflowsPanel', () => ({
+vi.mock('../workflows', () => ({
   WorkflowsPanel: (props: Record<string, unknown>) => {
     panelCalls.workflows(props);
     return <div data-testid="panel-workflows">WorkflowsPanel</div>;
@@ -69,7 +69,7 @@ vi.mock('../EmbyPluginPanel', () => ({
     return <div data-testid="panel-emby">EmbyPluginPanel</div>;
   },
 }));
-vi.mock('../NotifyPipelinesPanel', () => ({
+vi.mock('../notify-pipelines', () => ({
   NotifyPipelinesPanel: (props: Record<string, unknown>) => {
     panelCalls.notify(props);
     return <div data-testid="panel-notify">NotifyPipelinesPanel</div>;
@@ -81,7 +81,7 @@ vi.mock('../LogsCenterPanel', () => ({
     return <div data-testid={`panel-logs-${String(props.mode)}`}>LogsCenterPanel</div>;
   },
 }));
-vi.mock('../SystemSettingsPanel', () => ({
+vi.mock('../system-settings', () => ({
   SystemSettingsPanel: (props: Record<string, unknown>) => {
     panelCalls.settings(props);
     return <div data-testid="panel-settings">SystemSettingsPanel</div>;

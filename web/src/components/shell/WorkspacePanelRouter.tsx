@@ -27,7 +27,7 @@ const FileManagerPanel = lazy(() =>
 );
 const TasksPanel = lazy(() => import('../TasksPanel').then((m) => ({ default: m.TasksPanel })));
 const WorkflowsPanel = lazy(() =>
-  import('../WorkflowsPanel').then((m) => ({ default: m.WorkflowsPanel }))
+  import('../workflows').then((m) => ({ default: m.WorkflowsPanel }))
 );
 const StoragePanel = lazy(() =>
   import('../StoragePanel').then((m) => ({ default: m.StoragePanel }))
@@ -36,13 +36,13 @@ const EmbyPluginPanel = lazy(() =>
   import('../EmbyPluginPanel').then((m) => ({ default: m.EmbyPluginPanel }))
 );
 const NotifyPipelinesPanel = lazy(() =>
-  import('../NotifyPipelinesPanel').then((m) => ({ default: m.NotifyPipelinesPanel }))
+  import('../notify-pipelines').then((m) => ({ default: m.NotifyPipelinesPanel }))
 );
 const LogsCenterPanel = lazy(() =>
   import('../LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
 );
 const SystemSettingsPanel = lazy(() =>
-  import('../SystemSettingsPanel').then((m) => ({ default: m.SystemSettingsPanel }))
+  import('../system-settings').then((m) => ({ default: m.SystemSettingsPanel }))
 );
 
 export function ViewSkeleton() {

@@ -1,1 +1,0 @@
-export { formatNodeScale } from './format';
