@@ -54,6 +54,14 @@ pub(super) fn should_use_bulk_fts5_rebuild_for_delete(
 
 impl Database {
     pub(super) fn migrate_on_conn(conn: &Connection) -> Result<bool> {
+        Self::apply_base_schema_ddl(conn)?;
+        Self::apply_incremental_column_migrations(conn);
+        Self::backfill_media_activity_if_empty(conn)?;
+        let fts5_trigram_enabled = Self::init_gd_nodes_fts5(conn);
+        Ok(fts5_trigram_enabled)
+    }
+
+    fn apply_base_schema_ddl(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS app_kv (
                 key TEXT PRIMARY KEY,
@@ -190,6 +198,10 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_account_drive_roles_drive
                 ON gd_account_drive_roles(drive_id);",
         )?;
+        Ok(())
+    }
+
+    fn apply_incremental_column_migrations(conn: &Connection) {
         let _ = conn.execute(
             "ALTER TABLE gd_drives ADD COLUMN remark TEXT NOT NULL DEFAULT ''",
             [],
@@ -218,59 +230,62 @@ impl Database {
             "ALTER TABLE gd_drives ADD COLUMN pull_stream_cap INTEGER NOT NULL DEFAULT 0",
             [],
         );
-        // One-time lightweight backfill from existing sync_history if media_activity is empty
+    }
+
+    /// One-time lightweight backfill from existing `sync_history` if `media_activity` is empty.
+    fn backfill_media_activity_if_empty(conn: &Connection) -> Result<()> {
         let ma_cnt: i64 = conn
             .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
             .unwrap_or(0);
-        if ma_cnt == 0 {
-            let mut stmt = conn
-                .prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200")?;
-            let rows: Vec<(String, String)> = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                .filter_map(|r| r.ok())
-                .collect();
-            drop(stmt);
-            for (ts, js) in rows {
-                if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
-                    if st.dry_run {
+        if ma_cnt != 0 {
+            return Ok(());
+        }
+        let mut stmt =
+            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        for (ts, js) in rows {
+            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+                if st.dry_run {
+                    continue;
+                }
+                for act in &st.sample_actions {
+                    let (kind, raw_path) = if let Some(rest) = act.strip_prefix("[+STRM] ") {
+                        ("added", rest)
+                    } else if let Some(rest) = act.strip_prefix("[-STRM] ") {
+                        ("deleted", rest)
+                    } else if let Some(rest) = act.strip_prefix("[-目录] ") {
+                        ("folder_deleted", rest.split(" (-").next().unwrap_or(rest))
+                    } else if let Some(rest) = act.strip_prefix("[整目录删除] ") {
+                        ("folder_deleted", rest)
+                    } else if let Some(rest) = act.strip_prefix("[同名保护] ") {
+                        ("spared", rest)
+                    } else {
                         continue;
-                    }
-                    for act in &st.sample_actions {
-                        let (kind, raw_path) = if let Some(rest) = act.strip_prefix("[+STRM] ") {
-                            ("added", rest)
-                        } else if let Some(rest) = act.strip_prefix("[-STRM] ") {
-                            ("deleted", rest)
-                        } else if let Some(rest) = act.strip_prefix("[-目录] ") {
-                            ("folder_deleted", rest.split(" (-").next().unwrap_or(rest))
-                        } else if let Some(rest) = act.strip_prefix("[整目录删除] ") {
-                            ("folder_deleted", rest)
-                        } else if let Some(rest) = act.strip_prefix("[同名保护] ") {
-                            ("spared", rest)
-                        } else {
-                            continue;
-                        };
-                        let (title, ep, fname) = parse_media_title_and_episode(raw_path);
-                        let _ = conn.execute(
-                            "INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, episode_label, file_name, rel_path, file_size, meta_gc_count)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
-                            params![
-                                ts,
-                                st.task_id,
-                                st.task_name,
-                                kind,
-                                title,
-                                ep,
-                                fname,
-                                raw_path,
-                                if kind == "deleted" { st.meta_deleted_or_gc as i64 } else { 0 }
-                            ],
-                        );
-                    }
+                    };
+                    let (title, ep, fname) = parse_media_title_and_episode(raw_path);
+                    let _ = conn.execute(
+                        "INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, episode_label, file_name, rel_path, file_size, meta_gc_count)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                        params![
+                            ts,
+                            st.task_id,
+                            st.task_name,
+                            kind,
+                            title,
+                            ep,
+                            fname,
+                            raw_path,
+                            if kind == "deleted" { st.meta_deleted_or_gc as i64 } else { 0 }
+                        ],
+                    );
                 }
             }
         }
-        let fts5_trigram_enabled = Self::init_gd_nodes_fts5(conn);
-        Ok(fts5_trigram_enabled)
+        Ok(())
     }
 
     pub(super) fn init_gd_nodes_fts5(conn: &Connection) -> bool {
