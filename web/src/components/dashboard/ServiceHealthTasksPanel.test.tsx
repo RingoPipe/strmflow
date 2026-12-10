@@ -120,10 +120,13 @@ describe('ServiceHealthTasksPanel', () => {
     );
 
     // Health pills
-    expect(screen.getByRole('button', { name: 'Google 3' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '哨兵 1' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Rclone 1' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Emby 1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Google 3 · 已配置' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '哨兵 1 · 已启用' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rclone 1 · 已启用' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Emby 1 · 在线' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Local Mount Sync · 已停用' })).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-status-icon="on"]').length).toBeGreaterThan(0);
+    expect(container.querySelectorAll('[data-status-icon="off"]').length).toBeGreaterThan(0);
 
     // Task rows
     expect(screen.getByText('cd2')).toBeInTheDocument();
@@ -137,10 +140,10 @@ describe('ServiceHealthTasksPanel', () => {
     expect(screen.getByText('就绪')).toBeInTheDocument();
 
     // Health pill navigation
-    await user.click(screen.getByRole('button', { name: 'Google 3' }));
-    await user.click(screen.getByRole('button', { name: '哨兵 1' }));
-    await user.click(screen.getByRole('button', { name: 'Rclone 1' }));
-    await user.click(screen.getByRole('button', { name: 'Emby 1' }));
+    await user.click(screen.getByRole('button', { name: 'Google 3 · 已配置' }));
+    await user.click(screen.getByRole('button', { name: '哨兵 1 · 已启用' }));
+    await user.click(screen.getByRole('button', { name: 'Rclone 1 · 已启用' }));
+    await user.click(screen.getByRole('button', { name: 'Emby 1 · 在线' }));
     await user.click(screen.getByRole('button', { name: '运行日志' }));
 
     expect(onNavigate).toHaveBeenNthCalledWith(1, 'accounts');
@@ -151,7 +154,7 @@ describe('ServiceHealthTasksPanel', () => {
 
     // Clicking task button navigates once (stopPropagation prevents duplicate row click)
     onNavigate.mockClear();
-    await user.click(screen.getByRole('button', { name: 'Anime Cloud Sync' }));
+    await user.click(screen.getByRole('button', { name: 'Anime Cloud Sync · 已启用' }));
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('tasks');
 
@@ -179,6 +182,10 @@ describe('ServiceHealthTasksPanel', () => {
       />
     );
 
+    expect(screen.getByRole('button', { name: 'Google 0 · 未配置' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '哨兵 0 · 未启用' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rclone 0 · 未启用' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Emby 0 · 未连接' })).toBeInTheDocument();
     expect(screen.getByText('暂未配置同步任务')).toBeInTheDocument();
   });
 });
