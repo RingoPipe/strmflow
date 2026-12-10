@@ -1,4 +1,12 @@
-import { Suspense, lazy, memo } from 'react';
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useState,
+  type ComponentType,
+  type LazyExoticComponent,
+} from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import type {
   AccountDriveRole,
@@ -14,36 +22,80 @@ import type {
 import type { AppDomainKey } from '../../hooks/useAppDomains';
 import { notify } from '../../stores/toastStore';
 import { Skeleton, btnPrimaryCls } from '../UiPrimitives';
+import { PanelErrorBoundary } from './PanelErrorBoundary';
+import { MODULE_TAB_LABELS } from './navConfig';
 
-const DashboardPanel = lazy(() =>
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface RetryableLazyComponent<T extends ComponentType<any>> {
+  getComponent: () => LazyExoticComponent<T>;
+  reset: () => void;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function createRetryableLazy<T extends ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+): RetryableLazyComponent<T> {
+  let Component = lazy(loader);
+  return {
+    getComponent: () => Component,
+    reset: () => {
+      Component = lazy(loader);
+    },
+  };
+}
+
+const dashboardPanelLoader = createRetryableLazy(() =>
   import('../DashboardPanel').then((m) => ({ default: m.DashboardPanel }))
 );
-const OAuthStudioPanel = lazy(() =>
+const oauthStudioPanelLoader = createRetryableLazy(() =>
   import('../OAuthStudioPanel').then((m) => ({ default: m.OAuthStudioPanel }))
 );
-const DrivesPanel = lazy(() => import('../DrivesPanel').then((m) => ({ default: m.DrivesPanel })));
-const FileManagerPanel = lazy(() =>
+const drivesPanelLoader = createRetryableLazy(() =>
+  import('../DrivesPanel').then((m) => ({ default: m.DrivesPanel }))
+);
+const fileManagerPanelLoader = createRetryableLazy(() =>
   import('../FileManagerPanel').then((m) => ({ default: m.FileManagerPanel }))
 );
-const TasksPanel = lazy(() => import('../TasksPanel').then((m) => ({ default: m.TasksPanel })));
-const WorkflowsPanel = lazy(() =>
+const tasksPanelLoader = createRetryableLazy(() =>
+  import('../TasksPanel').then((m) => ({ default: m.TasksPanel }))
+);
+const workflowsPanelLoader = createRetryableLazy(() =>
   import('../workflows').then((m) => ({ default: m.WorkflowsPanel }))
 );
-const StoragePanel = lazy(() =>
+const storagePanelLoader = createRetryableLazy(() =>
   import('../StoragePanel').then((m) => ({ default: m.StoragePanel }))
 );
-const EmbyPluginPanel = lazy(() =>
+const embyPluginPanelLoader = createRetryableLazy(() =>
   import('../EmbyPluginPanel').then((m) => ({ default: m.EmbyPluginPanel }))
 );
-const NotifyPipelinesPanel = lazy(() =>
+const notifyPipelinesPanelLoader = createRetryableLazy(() =>
   import('../notify-pipelines').then((m) => ({ default: m.NotifyPipelinesPanel }))
 );
-const LogsCenterPanel = lazy(() =>
+const logsCenterPanelLoader = createRetryableLazy(() =>
   import('../LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
 );
-const SystemSettingsPanel = lazy(() =>
+const systemSettingsPanelLoader = createRetryableLazy(() =>
   import('../system-settings').then((m) => ({ default: m.SystemSettingsPanel }))
 );
+
+const PANEL_LOADERS_BY_TAB: Record<ModuleTabKey, { reset: () => void }> = {
+  dashboard: dashboardPanelLoader,
+  accounts: oauthStudioPanelLoader,
+  drives: drivesPanelLoader,
+  files: fileManagerPanelLoader,
+  tasks: tasksPanelLoader,
+  workflows: workflowsPanelLoader,
+  records: logsCenterPanelLoader,
+  storage: storagePanelLoader,
+  emby: embyPluginPanelLoader,
+  notify: notifyPipelinesPanelLoader,
+  settings: systemSettingsPanelLoader,
+  logs: logsCenterPanelLoader,
+};
+
+function resetPanelLoader(tab: ModuleTabKey): void {
+  PANEL_LOADERS_BY_TAB[tab].reset();
+}
 
 export function ViewSkeleton() {
   return (
@@ -155,6 +207,21 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     onClearPresetDraft,
     onOpenDriveDuplicates,
   } = actions;
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  const handlePanelError = useCallback(() => {
+    resetPanelLoader(activeTab);
+  }, [activeTab]);
+
+  const handlePanelRetry = useCallback(() => {
+    resetPanelLoader(activeTab);
+    setRetryNonce((n) => n + 1);
+  }, [activeTab]);
+
+  const handleGoDashboard = useCallback(() => {
+    onNavigate('dashboard');
+  }, [onNavigate]);
+
   if (!config) {
     if (bootstrapError) {
       return (
@@ -192,100 +259,121 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     return <ViewSkeleton />;
   }
 
+  const DashboardPanel = dashboardPanelLoader.getComponent();
+  const OAuthStudioPanel = oauthStudioPanelLoader.getComponent();
+  const DrivesPanel = drivesPanelLoader.getComponent();
+  const FileManagerPanel = fileManagerPanelLoader.getComponent();
+  const TasksPanel = tasksPanelLoader.getComponent();
+  const WorkflowsPanel = workflowsPanelLoader.getComponent();
+  const StoragePanel = storagePanelLoader.getComponent();
+  const EmbyPluginPanel = embyPluginPanelLoader.getComponent();
+  const NotifyPipelinesPanel = notifyPipelinesPanelLoader.getComponent();
+  const LogsCenterPanel = logsCenterPanelLoader.getComponent();
+  const SystemSettingsPanel = systemSettingsPanelLoader.getComponent();
+
   return (
-    <Suspense fallback={<ViewSkeleton />}>
-      <div key={activeTab} className="animate-view-enter">
-        {activeTab === 'dashboard' && (
-          <DashboardPanel
-            config={config}
-            drives={drives}
-            tasks={tasks}
-            onNavigate={onNavigate}
-            onRefreshAll={onRefreshDashboard}
-            onUnauthorized={onUnauthorized}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'accounts' && (
-          <OAuthStudioPanel
-            config={config}
-            accounts={accounts}
-            pools={pools}
-            accountHealth={accountHealth}
-            accountDriveRoles={accountDriveRoles}
-            drives={drives}
-            onTriggerJobPoll={onTriggerJobPoll}
-            onSaveConfig={onSaveConfig}
-            onRefreshAll={onRefreshAccounts}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'drives' && (
-          <DrivesPanel
-            drives={drives}
-            accounts={accounts}
-            pools={pools}
-            accountDriveRoles={accountDriveRoles}
-            presetDupDriveId={presetDupDriveId}
-            onClearPresetDupDriveId={onClearPresetDupDriveId}
-            onRefreshAll={onRefreshDrives}
-            onTriggerJobPoll={onTriggerJobPoll}
-            onCreateTaskFromFolders={onCreateTaskFromFolders}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'files' && (
-          <FileManagerPanel
-            tasks={tasks}
-            drives={drives}
-            onRefreshAll={onRefreshFiles}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'tasks' && (
-          <TasksPanel
-            tasks={tasks}
-            drives={drives}
-            pools={pools}
-            accounts={accounts}
-            config={config}
-            presetDraft={presetTaskDraft}
-            onClearPresetDraft={onClearPresetDraft}
-            onOpenDriveDuplicates={onOpenDriveDuplicates}
-            onRefreshAll={onRefreshTasks}
-            onTriggerJobPoll={onTriggerJobPoll}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'workflows' && (
-          <WorkflowsPanel
-            config={config}
-            drives={drives}
-            tasks={tasks}
-            onTriggerJobPoll={onTriggerJobPoll}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'records' && <LogsCenterPanel mode="records" notify={notify} />}
-        {activeTab === 'storage' && (
-          <StoragePanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
-        )}
-        {activeTab === 'emby' && (
-          <EmbyPluginPanel
-            config={config}
-            tasks={tasks}
-            onSaveConfig={onSaveConfig}
-            notify={notify}
-          />
-        )}
-        {activeTab === 'notify' && (
-          <NotifyPipelinesPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
-        )}
-        {activeTab === 'settings' && (
-          <SystemSettingsPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
-        )}
-        {activeTab === 'logs' && <LogsCenterPanel mode="logs" notify={notify} />}
-      </div>
-    </Suspense>
+    <PanelErrorBoundary
+      key={activeTab}
+      activeTab={activeTab}
+      panelLabel={MODULE_TAB_LABELS[activeTab]}
+      onError={handlePanelError}
+      onRetry={handlePanelRetry}
+      onGoDashboard={handleGoDashboard}
+    >
+      <Suspense fallback={<ViewSkeleton />}>
+        <div key={`${activeTab}-${retryNonce}`} className="animate-view-enter">
+          {activeTab === 'dashboard' && (
+            <DashboardPanel
+              config={config}
+              drives={drives}
+              tasks={tasks}
+              onNavigate={onNavigate}
+              onRefreshAll={onRefreshDashboard}
+              onUnauthorized={onUnauthorized}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'accounts' && (
+            <OAuthStudioPanel
+              config={config}
+              accounts={accounts}
+              pools={pools}
+              accountHealth={accountHealth}
+              accountDriveRoles={accountDriveRoles}
+              drives={drives}
+              onTriggerJobPoll={onTriggerJobPoll}
+              onSaveConfig={onSaveConfig}
+              onRefreshAll={onRefreshAccounts}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'drives' && (
+            <DrivesPanel
+              drives={drives}
+              accounts={accounts}
+              pools={pools}
+              accountDriveRoles={accountDriveRoles}
+              presetDupDriveId={presetDupDriveId}
+              onClearPresetDupDriveId={onClearPresetDupDriveId}
+              onRefreshAll={onRefreshDrives}
+              onTriggerJobPoll={onTriggerJobPoll}
+              onCreateTaskFromFolders={onCreateTaskFromFolders}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'files' && (
+            <FileManagerPanel
+              tasks={tasks}
+              drives={drives}
+              onRefreshAll={onRefreshFiles}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'tasks' && (
+            <TasksPanel
+              tasks={tasks}
+              drives={drives}
+              pools={pools}
+              accounts={accounts}
+              config={config}
+              presetDraft={presetTaskDraft}
+              onClearPresetDraft={onClearPresetDraft}
+              onOpenDriveDuplicates={onOpenDriveDuplicates}
+              onRefreshAll={onRefreshTasks}
+              onTriggerJobPoll={onTriggerJobPoll}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'workflows' && (
+            <WorkflowsPanel
+              config={config}
+              drives={drives}
+              tasks={tasks}
+              onTriggerJobPoll={onTriggerJobPoll}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'records' && <LogsCenterPanel mode="records" notify={notify} />}
+          {activeTab === 'storage' && (
+            <StoragePanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
+          )}
+          {activeTab === 'emby' && (
+            <EmbyPluginPanel
+              config={config}
+              tasks={tasks}
+              onSaveConfig={onSaveConfig}
+              notify={notify}
+            />
+          )}
+          {activeTab === 'notify' && (
+            <NotifyPipelinesPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
+          )}
+          {activeTab === 'settings' && (
+            <SystemSettingsPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
+          )}
+          {activeTab === 'logs' && <LogsCenterPanel mode="logs" notify={notify} />}
+        </div>
+      </Suspense>
+    </PanelErrorBoundary>
   );
 });

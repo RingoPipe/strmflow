@@ -1,11 +1,17 @@
+import { Suspense, useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModuleTabKey } from '../../types';
 import { notify } from '../../stores/toastStore';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../../test/fixtures';
-import { ViewSkeleton, WorkspacePanelRouter } from './WorkspacePanelRouter';
+import { PanelErrorBoundary } from './PanelErrorBoundary';
+import { ViewSkeleton, WorkspacePanelRouter, createRetryableLazy } from './WorkspacePanelRouter';
+
+const panelState = vi.hoisted(() => ({
+  throwOnTasks: false,
+}));
 
 const panelCalls = vi.hoisted(() => ({
   dashboard: vi.fn(),
@@ -47,6 +53,9 @@ vi.mock('../FileManagerPanel', () => ({
 }));
 vi.mock('../TasksPanel', () => ({
   TasksPanel: (props: Record<string, unknown>) => {
+    if (panelState.throwOnTasks) {
+      throw new Error('Tasks render boom');
+    }
     panelCalls.tasks(props);
     return <div data-testid="panel-tasks">TasksPanel</div>;
   },
@@ -141,7 +150,13 @@ function makeRouterProps(
 
 describe('WorkspacePanelRouter', () => {
   beforeEach(() => {
+    panelState.throwOnTasks = false;
     Object.values(panelCalls).forEach((fn) => fn.mockClear());
+  });
+
+  afterEach(() => {
+    panelState.throwOnTasks = false;
+    vi.restoreAllMocks();
   });
 
   it('renders accessible ViewSkeleton when config is null without bootstrapError', async () => {
@@ -377,5 +392,93 @@ describe('WorkspacePanelRouter', () => {
       expect(c.spy).toHaveBeenCalledTimes(1);
       expect(c.spy.mock.calls[0][0]).toEqual(c.expectedProps);
     }
+  });
+
+  it('catches panel render crashes in PanelErrorBoundary, offers recovery actions, and clears on tab switch', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    panelState.throwOnTasks = true;
+
+    const onNavigate = vi.fn();
+    const props = makeRouterProps({ activeTab: 'tasks', actions: { onNavigate } });
+    const { container, rerender } = render(<WorkspacePanelRouter {...props} />);
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: '同步任务 加载失败' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Tasks render boom')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '返回仪表盘' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试加载' })).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: '返回仪表盘' }));
+    expect(onNavigate).toHaveBeenCalledWith('dashboard');
+
+    // Switching activeTab clears the error boundary automatically
+    rerender(<WorkspacePanelRouter {...props} activeTab="dashboard" />);
+    expect(await screen.findByTestId('panel-dashboard')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { level: 2, name: '同步任务 加载失败' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('retries a rejected lazy chunk import on clicking 重试加载 and renders once the second attempt succeeds', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const loader = vi
+      .fn<() => Promise<{ default: React.ComponentType }>>()
+      .mockRejectedValueOnce(
+        new Error('ChunkLoadError: Failed to fetch dynamically imported module')
+      )
+      .mockResolvedValueOnce({
+        default: function RecoveredPanel() {
+          return <div data-testid="recovered-lazy-panel">Recovered</div>;
+        },
+      });
+
+    const retryable = createRetryableLazy(loader);
+
+    function Harness() {
+      const [attempt, setAttempt] = useState(0);
+      const LazyView = retryable.getComponent();
+      return (
+        <PanelErrorBoundary
+          activeTab="tasks"
+          panelLabel="同步任务"
+          onError={() => retryable.reset()}
+          onRetry={() => {
+            retryable.reset();
+            setAttempt((n) => n + 1);
+          }}
+          onGoDashboard={vi.fn()}
+        >
+          <Suspense fallback={<ViewSkeleton />}>
+            <div key={attempt}>
+              <LazyView />
+            </div>
+          </Suspense>
+        </PanelErrorBoundary>
+      );
+    }
+
+    render(<Harness />);
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: '同步任务 加载失败' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('ChunkLoadError: Failed to fetch dynamically imported module')
+    ).toBeInTheDocument();
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: '重试加载' }));
+    expect(await screen.findByTestId('recovered-lazy-panel')).toBeInTheDocument();
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 });

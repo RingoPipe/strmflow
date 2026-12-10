@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { api } from './api';
 import { createEmptyTask } from './utils/taskHelpers';
-import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
+import {
+  commitHistoryNavigation,
+  getInitialTab,
+  navigateToTab,
+  rollbackHistoryNavigation,
+  subscribeToNavigation,
+} from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
@@ -67,11 +73,20 @@ function AppShell() {
     [confirmLeave]
   );
 
+  useLayoutEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
+
   useEffect(() => {
     return subscribeToNavigation((nextTab) => {
-      if (nextTab === activeTabRef.current) return;
+      if (nextTab === activeTabRef.current) {
+        commitHistoryNavigation();
+        return;
+      }
       if (pendingNavigationRef.current) {
-        navigateToTab(activeTabRef.current, { replace: true });
+        rollbackHistoryNavigation(activeTabRef.current);
         return;
       }
       pendingNavigationRef.current = true;
@@ -79,9 +94,10 @@ function AppShell() {
         try {
           const allowed = await confirmLeave();
           if (!allowed) {
-            navigateToTab(activeTabRef.current, { replace: true });
+            rollbackHistoryNavigation(activeTabRef.current);
             return;
           }
+          commitHistoryNavigation();
           setActiveTab(nextTab);
         } finally {
           pendingNavigationRef.current = false;

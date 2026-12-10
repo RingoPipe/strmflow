@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MODULE_TABS,
+  commitHistoryNavigation,
   getHashForTab,
   getInitialTab,
   getPathForTab,
   isModuleTabKey,
   navigateToTab,
   parseTabFromLocation,
+  rollbackHistoryNavigation,
   shouldUseHashRouting,
   subscribeToNavigation,
 } from './router';
@@ -14,6 +16,7 @@ import {
 describe('router helpers', () => {
   beforeEach(() => {
     window.history.replaceState(null, '', '/');
+    getInitialTab();
   });
 
   afterEach(() => {
@@ -63,54 +66,61 @@ describe('router helpers', () => {
     expect(parseTabFromLocation({ pathname: '/nonexistent', hash: '' })).toBe('dashboard');
   });
 
-  it('reads initial tab from window.location', () => {
+  it('reads initial tab from window.location and stamps historyIdx when absent', () => {
     window.history.replaceState(null, '', '/settings');
     expect(getInitialTab()).toBe('settings');
+    expect(window.history.state).toEqual({ tab: 'settings', historyIdx: 0 });
 
     window.history.replaceState(null, '', '/#/logs');
     expect(getInitialTab()).toBe('logs');
+    expect(window.history.state).toEqual({ tab: 'logs', historyIdx: 0 });
   });
 
-  it('navigates using pathname pushState/replaceState and skips redundant updates', () => {
+  it('navigates using pathname pushState/replaceState with monotonic historyIdx and skips redundant updates', () => {
     const pushSpy = vi.spyOn(window.history, 'pushState');
     const replaceSpy = vi.spyOn(window.history, 'replaceState');
 
-    // Already at '/' (dashboard) -> no-op
     navigateToTab('dashboard');
     expect(pushSpy).not.toHaveBeenCalled();
     expect(replaceSpy).not.toHaveBeenCalled();
 
     navigateToTab('tasks');
     expect(pushSpy).toHaveBeenCalledTimes(1);
-    expect(pushSpy).toHaveBeenLastCalledWith({ tab: 'tasks' }, '', '/tasks');
+    expect(pushSpy).toHaveBeenLastCalledWith({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
     expect(window.location.pathname).toBe('/tasks');
 
-    // Navigating to same tab again is a no-op
     navigateToTab('tasks');
     expect(pushSpy).toHaveBeenCalledTimes(1);
 
-    // Replace mode updates without pushing
     navigateToTab('drives', { replace: true });
     expect(replaceSpy).toHaveBeenCalledTimes(1);
-    expect(replaceSpy).toHaveBeenLastCalledWith({ tab: 'drives' }, '', '/drives');
+    expect(replaceSpy).toHaveBeenLastCalledWith({ tab: 'drives', historyIdx: 1 }, '', '/drives');
     expect(window.location.pathname).toBe('/drives');
   });
 
   it('navigates using hash mode when hash routing is active and preserves query string', () => {
     window.history.replaceState(null, '', '/custom-prefix/?foo=1#/tasks');
+    getInitialTab();
     const pushSpy = vi.spyOn(window.history, 'pushState');
     const replaceSpy = vi.spyOn(window.history, 'replaceState');
 
-    // Already at '#/tasks' -> no-op
     navigateToTab('tasks');
     expect(pushSpy).not.toHaveBeenCalled();
 
     navigateToTab('notify');
-    expect(pushSpy).toHaveBeenCalledWith({ tab: 'notify' }, '', '/custom-prefix/?foo=1#/notify');
+    expect(pushSpy).toHaveBeenCalledWith(
+      { tab: 'notify', historyIdx: 1 },
+      '',
+      '/custom-prefix/?foo=1#/notify'
+    );
     expect(window.location.hash).toBe('#/notify');
 
     navigateToTab('dashboard', { replace: true });
-    expect(replaceSpy).toHaveBeenCalledWith({ tab: 'dashboard' }, '', '/custom-prefix/?foo=1#/');
+    expect(replaceSpy).toHaveBeenCalledWith(
+      { tab: 'dashboard', historyIdx: 1 },
+      '',
+      '/custom-prefix/?foo=1#/'
+    );
     expect(window.location.hash).toBe('#/');
   });
 
@@ -122,7 +132,6 @@ describe('router helpers', () => {
     navigateToTab('storage');
     expect(window.location.hash).toBe('#/storage');
 
-    // Now hash routing is active; verify hash branch catch fallback too
     navigateToTab('emby');
     expect(window.location.hash).toBe('#/emby');
   });
@@ -144,5 +153,67 @@ describe('router helpers', () => {
     window.dispatchEvent(new PopStateEvent('popstate'));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     expect(onTabChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('rolls back canceled Back and Forward popstate via history.go with one-shot suppression', () => {
+    const onTabChange = vi.fn();
+    const unsubscribe = subscribeToNavigation(onTabChange);
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+
+    navigateToTab('tasks');
+    navigateToTab('settings');
+    expect(window.history.state).toEqual({ tab: 'settings', historyIdx: 2 });
+
+    // Simulate browser Back from settings (idx 2) to tasks (idx 1)
+    window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(onTabChange).toHaveBeenCalledTimes(1);
+    expect(onTabChange).toHaveBeenLastCalledWith('tasks');
+
+    // Cancel navigation -> rolls forward by +1 without replaceState
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    rollbackHistoryNavigation('settings');
+    expect(goSpy).toHaveBeenCalledWith(1);
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    // The resulting rollback popstate is suppressed once
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(onTabChange).toHaveBeenCalledTimes(1);
+
+    // Next genuine popstate is delivered normally
+    window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(onTabChange).toHaveBeenCalledTimes(2);
+    commitHistoryNavigation();
+
+    // Simulate browser Forward from tasks (idx 1) to settings (idx 2) and cancel
+    window.history.replaceState({ tab: 'settings', historyIdx: 2 }, '', '/settings');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(onTabChange).toHaveBeenCalledTimes(3);
+
+    rollbackHistoryNavigation('tasks');
+    expect(goSpy).toHaveBeenLastCalledWith(-1);
+
+    unsubscribe();
+  });
+
+  it('falls back safely to replaceState when history.state has no numeric historyIdx', () => {
+    window.history.replaceState(null, '', '/sub/#/tasks');
+    getInitialTab();
+    navigateToTab('settings');
+
+    // External hash jump leaves history.state without historyIdx
+    window.history.replaceState(null, '', '/sub/#/logs');
+    const goSpy = vi.spyOn(window.history, 'go');
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+
+    rollbackHistoryNavigation('settings');
+    expect(goSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).toHaveBeenCalledWith(
+      { tab: 'settings', historyIdx: 1 },
+      '',
+      '/sub/#/settings'
+    );
+    expect(window.location.hash).toBe('#/settings');
   });
 });
