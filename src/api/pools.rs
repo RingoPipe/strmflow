@@ -150,7 +150,7 @@ async fn delete_pool(
     Query(q): Query<DeletePoolQuery>,
 ) -> ApiResult<serde_json::Value> {
     let (deleted_sa_count, unbound_drives) = st
-        .coord
+        .sa_provision()
         .delete_pool_with_options(&id, q.delete_sa_members)
         .await
         .map_err(internal_err)?;

@@ -1,11 +1,12 @@
-use crate::engine::{JobControl, SyncCoordinator};
 use crate::gdrive::GoogleDriveHub;
+use crate::job_control::JobControl;
 use crate::models::{
     AccountPool, DrivePermissionBrief, DriveRecord, GcpSaCleanupItem, GoogleAccount,
     LocalSaCleanupItem, OrgGroupCleanupMemberItem, SaCleanupReport, SaCleanupReq,
     SaProvisionStepLog, SaRevokeItem,
 };
 use crate::sa_provision::helpers::gentle_throttle_sleep;
+use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -27,18 +28,18 @@ impl CleanupJobCtx<'_> {
 
     fn update_progress(
         &self,
-        coord: &SyncCoordinator,
+        svc: &SaProvisionService,
         message: impl Into<String>,
         current: usize,
         total: Option<usize>,
     ) {
         if !self.job_id.is_empty() {
-            coord.update_job_progress(self.job_id, message, current, total);
+            svc.update_job_progress(self.job_id, message, current, total);
         }
     }
 }
 
-impl SyncCoordinator {
+impl SaProvisionService {
     /// Unified 4-stage cleanup pipeline with mandatory Dry-Run preview support:
     /// 1. Revoke Shared Drive permissions (direct SAs and/or group email — works for free `@googlegroups.com` too)
     /// 2. Remove SAs from Cloud Identity / Workspace org group (and optionally delete the org group itself)
