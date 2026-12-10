@@ -53,9 +53,7 @@ fn make_video_node(
     }
 }
 
-// ============================================================================
-// 1. Full-Sync Deletion Circuit Breaker + approve_pending_batch
-// ============================================================================
+// Full-sync deletion circuit breaker and approve_pending_batch.
 
 #[tokio::test]
 async fn test_full_sync_circuit_breaker_thresholds_and_approve_pending_batch() {
@@ -362,9 +360,7 @@ async fn test_full_sync_circuit_breaker_dry_run_and_cancellation_bypass() {
     assert!(stale1.exists() && stale2.exists() && stale3.exists());
 }
 
-// ============================================================================
-// 2. Four-Quadrant Directory Moves + Duplicate Sibling Directory Rename Guard
-// ============================================================================
+// Four-quadrant directory moves and duplicate sibling directory rename guard.
 
 #[tokio::test]
 async fn test_incremental_directory_moves_four_quadrants_and_sibling_guard() {
@@ -497,19 +493,19 @@ async fn test_incremental_directory_moves_four_quadrants_and_sibling_guard() {
     assert_eq!(reports.len(), 1);
     let rep = &reports[0];
 
-    // 1. (None, Some) entering scope creates local subfolder and descendant STRM.
+    // (None, Some) entering scope creates local subfolder and descendant STRM.
     assert!(
         h.strm_dir.join("EnterDir").join("EnterEp.strm").exists(),
         "(None, Some) must create EnterDir/EnterEp.strm"
     );
 
-    // 2. (Some, None) leaving scope removes local subfolder and descendant STRM.
+    // (Some, None) leaving scope removes local subfolder and descendant STRM.
     assert!(
         !leave_dir.exists(),
         "(Some, None) must remove LeaveDir when moved out of scope"
     );
 
-    // 3. (Some, Some) without sibling removes old folder and creates new folder + STRM.
+    // (Some, Some) without sibling removes old folder and creates new folder + STRM.
     assert!(
         !rename_old_dir.exists(),
         "(Some, Some) without sibling must remove RenameOld"
@@ -519,7 +515,7 @@ async fn test_incremental_directory_moves_four_quadrants_and_sibling_guard() {
         "(Some, Some) without sibling must create RenameNew/RenameEp.strm"
     );
 
-    // 4. (Some, Some) WITH surviving sibling spares old folder and populates new folder.
+    // (Some, Some) with surviving sibling spares old folder and populates new folder.
     assert!(
         shared_dir.exists() && shared_dir.join("DupB.strm").exists(),
         "surviving sibling must preserve old SharedDir and DupB.strm"
@@ -541,14 +537,12 @@ async fn test_incremental_directory_moves_four_quadrants_and_sibling_guard() {
         rep.sample_actions
     );
 
-    // 5. (None, None) out-of-scope move is a no-op locally.
+    // (None, None) out-of-scope move is a no-op locally.
     assert!(!h.strm_dir.join("NoopOld").exists());
     assert!(!h.strm_dir.join("NoopNew").exists());
 }
 
-// ============================================================================
-// 3. In-Place wash_upgrade (STRM refresh, stream cache purge, downstream event)
-// ============================================================================
+// In-place wash_upgrade: STRM refresh, stream cache purge, and downstream event.
 
 #[tokio::test]
 async fn test_incremental_wash_upgrade_refreshes_strm_clears_cache_and_emits_event() {
@@ -676,10 +670,8 @@ async fn test_incremental_wash_upgrade_refreshes_strm_clears_cache_and_emits_eve
     );
 }
 
-// ============================================================================
-// 4. Mount-Drop Probes (Local sign_file & Remote sign_file_url) across
-//    Incremental Sync, Full Sync, and Tree-Pull Window Commits
-// ============================================================================
+// Mount-drop probes (local sign_file and remote sign_file_url) across
+// incremental sync, full sync, and tree-pull window commits.
 
 #[tokio::test]
 async fn test_mount_drop_probes_local_and_remote_across_incremental_full_and_tree_pull() {
@@ -921,9 +913,7 @@ async fn test_mount_drop_probes_local_and_remote_across_incremental_full_and_tre
     assert!(h.strm_dir.join("Base.strm").exists());
 }
 
-// ============================================================================
-// 5. MAX_CAS_ATTEMPTS Exhaustion
-// ============================================================================
+// MAX_CAS_ATTEMPTS exhaustion preserves newer concurrent cursor.
 
 #[tokio::test]
 async fn test_incremental_sync_cas_exhaustion_returns_empty_and_preserves_newer_cursor() {
@@ -1018,9 +1008,7 @@ async fn test_incremental_sync_cas_exhaustion_returns_empty_and_preserves_newer_
     );
 }
 
-// ============================================================================
-// 6. Partial INCREMENTAL_BACKLOG_OVERFLOW Task Failure Recovery
-// ============================================================================
+// Partial INCREMENTAL_BACKLOG_OVERFLOW task failure recovery.
 
 #[tokio::test]
 async fn test_incremental_backlog_overflow_partial_task_failure_reconciles_healthy_task() {
@@ -1138,9 +1126,7 @@ async fn test_incremental_backlog_overflow_partial_task_failure_reconciles_healt
     );
 }
 
-// ============================================================================
-// 7. Watch-Channel DB Write Failure Rollback (Compensating stop_watch_channel)
-// ============================================================================
+// Watch-channel DB write failure rollback via compensating stop_watch_channel.
 
 #[tokio::test]
 async fn test_watch_channel_renewal_db_failure_stops_new_channel_and_preserves_old() {
