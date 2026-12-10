@@ -99,7 +99,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
     });
 
     // Enable stage 2 to verify inline warning is visible
-    await user.click(screen.getByText(/阶段 2 · 从群组移出所选 SA/));
+    await user.click(screen.getByText(/从群组移出所选 SA/));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Free group API unavailable/);
   });
 
@@ -160,7 +160,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
         </ConfirmProvider>
       );
 
-      await user.click(screen.getByRole('button', { name: /Dry-Run 预览/ }));
+      await user.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
       await screen.findByText(/\[预演\] 将收回 1 条共享盘权限/);
 
       // Unmount before the 60ms scroll timer fires
@@ -197,7 +197,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
         </ConfirmProvider>
       );
 
-      await user.click(screen.getByRole('button', { name: /Dry-Run 预览/ }));
+      await user.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
       await screen.findByText(/\[预演\] 将收回 1 条共享盘权限/);
 
       // Wait past 60ms; guard should prevent TypeError

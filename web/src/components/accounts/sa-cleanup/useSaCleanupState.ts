@@ -231,22 +231,22 @@ export function useSaCleanupState({
     }
     if (revokeDrive) {
       if (!driveAdminId) {
-        notify('error', '阶段 1（共享盘收回）请选择共享盘管理员账号');
+        notify('error', '共享盘收回：请选择共享盘管理员账号');
         return;
       }
       if (selectedDriveIds.length === 0) {
-        notify('error', '阶段 1（共享盘收回）请至少勾选 1 个目标共享盘');
+        notify('error', '共享盘收回：请至少勾选 1 个目标共享盘');
         return;
       }
     }
     if ((removeOrgMembers || deleteOrgGroup) && !isFreeGroupEmailInput) {
       if (!orgGroupAdminId || !groupEmail.trim()) {
-        notify('error', '阶段 2（域名群组清理）请选择域名群组管理员账号并填写群组邮箱');
+        notify('error', '域名群组清理：请选择域名群组管理员账号并填写群组邮箱');
         return;
       }
     }
     if (deleteGcpSas && !gcpAccountId) {
-      notify('error', '阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号');
+      notify('error', 'GCP 云端 SA 清理：请选择 GCP 建号账号');
       return;
     }
     if (!dryRun && (!report || !report.dry_run || report.total_matched === 0)) {

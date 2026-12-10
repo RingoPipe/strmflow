@@ -19,7 +19,7 @@ export function SaSourceConfigPanel({
 }: SaSourceConfigPanelProps) {
   return (
     <Panel
-      title="步骤 1 · SA 来源配置"
+      title="SA 来源配置"
       right={
         <div className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-100/80 dark:bg-zinc-900 p-0.5 text-xs">
           <button

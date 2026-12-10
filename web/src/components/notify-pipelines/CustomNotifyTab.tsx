@@ -53,7 +53,8 @@ export function CustomNotifyTab({
         </FormRow>
         <FormRow
           label="请求头"
-          tip="敏感请求头（如 Authorization、Token、Key 等）的值不会回显，留空保存将保留原值；删除整行可移除"
+          tip="敏感请求头不回显，留空保留原值"
+          extra="如 Authorization、Token、Key 等不会回显；删除整行可移除。"
           group
         >
           <HeadersEditor
@@ -62,7 +63,11 @@ export function CustomNotifyTab({
           />
         </FormRow>
         {value.method !== 'GET' && (
-          <FormRow label="Body 模板" tip="可用占位符: {{title}}, {{content}}">
+          <FormRow
+            label="Body 模板"
+            tip="支持标题与正文占位符"
+            extra="可用占位符：{{title}}、{{content}}。"
+          >
             <FieldTextarea
               rows={4}
               value={value.body_template}

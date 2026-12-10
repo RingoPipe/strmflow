@@ -173,11 +173,7 @@ export function DriveAuthorizationSection({
 
       {showDriveRoleAndTargets && (
         <>
-          <FormRow
-            label="授予共享盘角色"
-            tip="仅拉树与拉取元数据选「查看者」最安全；需要用 SA 并发云端去重或上传元数据时选「内容管理员」"
-            group
-          >
+          <FormRow label="授予共享盘角色" tip="只读拉树选查看者，去重回传选内容管理员" group>
             <div className="flex flex-wrap gap-2">
               {WIZARD_DRIVE_ROLE_OPTIONS.map((r) => (
                 <button

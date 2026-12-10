@@ -35,7 +35,8 @@ describe('StreamPolicyControls', () => {
 
       expect(autoBtn).toHaveClass('text-blue-600');
       expect(manualBtn).not.toHaveClass('text-blue-600');
-      expect(capBtn).toHaveTextContent('高级上限 ▸');
+      expect(capBtn).toHaveTextContent('高级上限');
+      expect(capBtn.querySelector('svg.lucide-chevron-right')).toBeInTheDocument();
 
       await user.click(manualBtn);
       expect(onSelectManual).toHaveBeenCalledTimes(1);
@@ -74,7 +75,9 @@ describe('StreamPolicyControls', () => {
         />
       );
 
-      expect(screen.getByRole('button', { name: /高级上限/ })).toHaveTextContent('高级上限 ▾');
+      const capBtn = screen.getByRole('button', { name: /高级上限/ });
+      expect(capBtn).toHaveTextContent('高级上限');
+      expect(capBtn.querySelector('svg.lucide-chevron-down')).toBeInTheDocument();
     });
   });
 

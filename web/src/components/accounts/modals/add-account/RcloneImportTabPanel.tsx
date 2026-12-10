@@ -26,7 +26,8 @@ export function RcloneImportTabPanel({
       <FormRow
         label="配置内容"
         required
-        tip="支持粘贴完整 rclone.conf，自动提取密钥、Token 与共享盘"
+        tip="粘贴 rclone.conf 自动提取配置"
+        extra="支持粘贴完整 rclone.conf，自动提取密钥、Token 与共享盘。"
       >
         <FieldTextarea
           rows={6}
