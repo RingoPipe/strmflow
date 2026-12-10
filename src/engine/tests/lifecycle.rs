@@ -664,8 +664,8 @@ async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode
         Ok(())
     });
 
-    // 1. Active "debug" override blocks reloads while still saving LoggingConfig,
-    //    and overrides SQLite "quiet" in emit_log so INFO/DEBUG are not suppressed.
+    // Active "debug" override blocks reloads while still saving LoggingConfig,
+    // and overrides SQLite "quiet" in emit_log so INFO/DEBUG are not suppressed.
     let coord_debug = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 4.0).unwrap(),
@@ -705,8 +705,8 @@ async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode
         "startup override must block EnvFilter reloads"
     );
 
-    // 2. Active "quiet" override suppresses INFO/DEBUG even when SQLite is "info",
-    //    while preserving WARN, WARNING, and ERROR.
+    // Active "quiet" override suppresses INFO/DEBUG even when SQLite is "info",
+    // while preserving WARN, WARNING, and ERROR.
     let mut info_cfg = AppConfig::default();
     info_cfg.logging.log_save_enabled = false;
     info_cfg.logging.log_level = "info".to_string();
@@ -739,7 +739,7 @@ async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode
         ]
     );
 
-    // 3. Without override, SQLite "quiet" suppresses INFO/DEBUG and keeps WARN/WARNING/ERROR.
+    // Without override, SQLite "quiet" suppresses INFO/DEBUG and keeps WARN/WARNING/ERROR.
     let mut sqlite_quiet_cfg = AppConfig::default();
     sqlite_quiet_cfg.logging.log_save_enabled = false;
     sqlite_quiet_cfg.logging.log_level = "quiet".to_string();
