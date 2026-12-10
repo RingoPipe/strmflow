@@ -53,7 +53,7 @@ export function PoolCardActions({
         type="button"
         disabled={probingRoles || memberCount === 0 || drivesCount === 0}
         onClick={() => void onProbeRoles(pool)}
-        title="实时向 Google Drive API 查询每个成员在绑定网盘中的角色（管理员 / 内容管理员 / 贡献者 / 查看者 / 无权限）"
+        title="实时查询成员在绑定网盘中的角色"
         className={btnGhostCls}
       >
         {probingRoles ? (
@@ -67,7 +67,7 @@ export function PoolCardActions({
         type="button"
         disabled={memberCount === 0}
         onClick={() => onOpenAuthModal(pool, 'grant')}
-        title="对该号池执行 3 模式批量授权，或打开全链路安全清理（收回共享盘权限 / 清理域名群组 / 删除 GCP 云端 SA / 清理本地记录）"
+        title="批量授权或执行全链路安全清理"
         className={btnGhostCls}
       >
         <KeyRound className="h-3.5 w-3.5 text-purple-600" />
@@ -77,7 +77,7 @@ export function PoolCardActions({
         type="button"
         disabled={loadingCopy || memberCount === 0}
         onClick={() => void onOpenCopyEmails(pool)}
-        title="按 Google 免费群组上限每批 10 个导出并一键复制本号池内全部 SA 邮箱"
+        title="按每批 10 个导出并复制 SA 邮箱"
         className={btnGhostCls}
       >
         {loadingCopy ? (
@@ -105,7 +105,7 @@ export function PoolCardActions({
         disabled={pool.account_ids.length === 0}
         onClick={() => onAuditPool(pool)}
         className={btnGhostCls}
-        title="检测池内失效账号与悬空引用，支持预览后一键移出或清理"
+        title="检测失效账号与悬空引用并清理"
       >
         <ShieldOff className="h-3.5 w-3.5 text-amber-600" />
         清理无效号
@@ -123,7 +123,7 @@ export function PoolCardActions({
       <button
         type="button"
         onClick={() => onDeletePool(pool)}
-        title="删除号池（可选同步删除本地 SA 或前往全链路云端清理）"
+        title="删除号池或前往云端清理"
         className={btnDangerCls}
       >
         <Trash2 className="h-3.5 w-3.5" />

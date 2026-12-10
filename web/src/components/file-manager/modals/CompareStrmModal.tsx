@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { api } from '../../../api';
 import {
@@ -212,7 +212,7 @@ export function CompareStrmModal({
                     {fixing ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <FilePlus2 className="h-3.5 w-3.5" />
                     )}
                     补生成缺失 STRM
                   </button>
