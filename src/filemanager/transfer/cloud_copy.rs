@@ -15,6 +15,20 @@ struct FolderCopyPool<'a> {
     cooldown_secs: u64,
 }
 
+pub(super) fn filter_accounts_by_source_roles(
+    w_accts: &[GoogleAccount],
+    src_role_map: &HashMap<String, crate::models::AccountDriveRole>,
+) -> Vec<GoogleAccount> {
+    w_accts
+        .iter()
+        .filter(|acc| match src_role_map.get(&acc.id) {
+            Some(r) if r.role != "error" => r.can_read,
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
 async fn filter_cross_drive_copy_accounts(
     coord: &SyncCoordinator,
     src_drive_id: &str,
@@ -31,14 +45,23 @@ async fn filter_cross_drive_copy_accounts(
         .list_account_drive_roles_for_drive(src_drive_id)
         .await
         .unwrap_or_default();
-    w_accts
-        .iter()
-        .filter(|acc| match src_role_map.get(&acc.id) {
-            Some(r) if r.role != "error" => r.can_read,
-            _ => true,
-        })
-        .cloned()
-        .collect()
+    filter_accounts_by_source_roles(w_accts, &src_role_map)
+}
+
+pub(super) fn partition_ready_folder_level(
+    remaining_dirs: Vec<CloudNode>,
+    id_map: &HashMap<String, String>,
+) -> (Vec<(CloudNode, String)>, Vec<CloudNode>) {
+    let mut ready = Vec::new();
+    let mut next_round = Vec::new();
+    for d in remaining_dirs {
+        if let Some(mapped_parent) = id_map.get(&d.parent_id).cloned() {
+            ready.push((d, mapped_parent));
+        } else {
+            next_round.push(d);
+        }
+    }
+    (ready, next_round)
 }
 
 async fn create_cloud_folder_levels(
@@ -55,15 +78,7 @@ async fn create_cloud_folder_levels(
         if remaining_dirs.is_empty() {
             break;
         }
-        let mut ready: Vec<(CloudNode, String)> = Vec::new();
-        let mut next_round: Vec<CloudNode> = Vec::new();
-        for d in remaining_dirs {
-            if let Some(mapped_parent) = id_map.get(&d.parent_id).cloned() {
-                ready.push((d, mapped_parent));
-            } else {
-                next_round.push(d);
-            }
-        }
+        let (ready, next_round) = partition_ready_folder_level(remaining_dirs, id_map);
         remaining_dirs = next_round;
         if ready.is_empty() {
             break;

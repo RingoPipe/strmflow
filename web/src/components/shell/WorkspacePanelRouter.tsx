@@ -253,7 +253,10 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
       onGoDashboard={handleGoDashboard}
     >
       <Suspense fallback={<ViewSkeleton />}>
-        <div key={`${activeTab}-${retryNonce}`} className="animate-view-enter">
+        <div
+          key={`${activeTab}-${retryNonce}`}
+          className="animate-view-enter flex-1 min-h-0 flex flex-col"
+        >
           {activeTab === 'dashboard' && (
             <DashboardPanel
               config={config}
