@@ -107,27 +107,44 @@ export function useFilePaneLoader({
     [liveMode, onLocationChange, onResetSelection]
   );
 
+  const activeMediumId = activeMedium?.id;
+  const activeMediumExists = activeMedium?.exists;
+  const activeMediumRef = useRef(activeMedium);
+  activeMediumRef.current = activeMedium;
+  const listingRef = useRef(listing);
+  listingRef.current = listing;
+  const loadDirectoryRef = useRef(loadDirectory);
+  loadDirectoryRef.current = loadDirectory;
+
   // Reload when active medium switches or its existence changes
   useEffect(() => {
-    if (activeMedium) {
+    const medium = activeMediumRef.current;
+    if (
+      activeMediumId &&
+      medium &&
+      medium.id === activeMediumId &&
+      medium.exists === activeMediumExists
+    ) {
       setLiveMode(false);
       setSearchInput('');
       setSearchMode('local');
       setGlobalResults(null);
-      void loadDirectory(activeMedium, {
-        path: activeMedium.medium === 'local' ? activeMedium.root_path : '',
+      void loadDirectoryRef.current(medium, {
+        path: medium.medium === 'local' ? medium.root_path : '',
         folderId: '',
         live: false,
       });
     }
-  }, [activeMedium?.id, activeMedium?.exists]);
+  }, [activeMediumId, activeMediumExists]);
 
   // Reload when signaled by peer/self transfer
   useEffect(() => {
-    if (reloadSignal > 0 && activeMedium && listing) {
-      void loadDirectory(activeMedium, {
-        path: listing.current_path,
-        folderId: listing.current_id,
+    const medium = activeMediumRef.current;
+    const currentListing = listingRef.current;
+    if (reloadSignal > 0 && medium && currentListing) {
+      void loadDirectoryRef.current(medium, {
+        path: currentListing.current_path,
+        folderId: currentListing.current_id,
         live: false,
       });
     }

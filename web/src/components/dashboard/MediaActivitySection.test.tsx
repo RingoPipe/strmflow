@@ -1,0 +1,156 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types';
+import { MediaActivitySection } from './MediaActivitySection';
+
+function makeRecord(overrides: Partial<MediaActivityRecord> = {}): MediaActivityRecord {
+  return {
+    id: 1,
+    created_at: '2026-05-01T10:30:00Z',
+    task_id: 'task-1',
+    task_name: 'Anime Sync',
+    action: 'added',
+    media_title: 'Frieren',
+    episode_label: 'S01E01',
+    file_name: 'Frieren.S01E01.mkv',
+    rel_path: '/Anime/Frieren/S01E01.mkv',
+    file_size: 1024 * 1024 * 512,
+    meta_gc_count: 0,
+    poster_url: null,
+    emby_web_url: null,
+    ...overrides,
+  };
+}
+
+describe('MediaActivitySection', () => {
+  it('renders loading skeletons during initial fetch and empty states when loaded with no records', () => {
+    const { container, rerender } = render(
+      <MediaActivitySection mediaData={null} loadingMedia={true} onNavigate={vi.fn()} />
+    );
+
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+    expect(screen.queryByText('暂无新增入库动态')).not.toBeInTheDocument();
+
+    rerender(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: false,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [],
+          recent_deleted: [],
+          today_added_count: 0,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('暂无新增入库动态')).toBeInTheDocument();
+    expect(screen.getByText('暂无删除与回收记录')).toBeInTheDocument();
+  });
+
+  it('renders added/updated/deleted/folder_deleted/spared badges, links, poster fallback, 10-item cap, and passes axe', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    const addedRecords: MediaActivityRecord[] = [
+      makeRecord({
+        id: 1,
+        action: 'added',
+        media_title: 'Frieren',
+        episode_label: 'S01E01',
+        emby_web_url: 'https://emby.example.com/item/1',
+        poster_url: 'https://emby.example.com/poster/1.jpg',
+      }),
+      makeRecord({
+        id: 2,
+        action: 'updated',
+        media_title: 'Dune',
+        episode_label: '',
+        file_name: 'Dune.2160p.mkv',
+      }),
+      ...Array.from({ length: 10 }, (_, idx) =>
+        makeRecord({
+          id: idx + 3,
+          action: 'added',
+          media_title: `Extra Show ${idx + 3}`,
+          episode_label: '',
+        })
+      ),
+    ];
+
+    const deletedRecords: MediaActivityRecord[] = [
+      makeRecord({
+        id: 101,
+        action: 'deleted',
+        media_title: 'Old Episode',
+        episode_label: 'S01E02',
+        meta_gc_count: 3,
+      }),
+      makeRecord({
+        id: 102,
+        action: 'folder_deleted',
+        media_title: 'Removed Series',
+        episode_label: '',
+      }),
+      makeRecord({
+        id: 103,
+        action: 'spared',
+        media_title: 'Protected Movie',
+        episode_label: '',
+      }),
+    ];
+
+    const mediaData: DashboardMediaResp = {
+      emby_connected: true,
+      emby_summaries: [],
+      latest_items: [],
+      recent_added: addedRecords,
+      recent_deleted: deletedRecords,
+      today_added_count: 12,
+      today_deleted_count: 3,
+    };
+
+    const { container } = render(
+      <MediaActivitySection mediaData={mediaData} loadingMedia={false} onNavigate={onNavigate} />
+    );
+
+    // Badge shows total count (12), while list caps displayed items at 10
+    expect(screen.getByText('12')).toBeInTheDocument();
+    expect(screen.getByText('Extra Show 10')).toBeInTheDocument();
+    expect(screen.queryByText('Extra Show 11')).not.toBeInTheDocument();
+
+    // Action labels and metadata
+    expect(screen.getAllByText('新增入库').length).toBeGreaterThan(0);
+    expect(screen.getByText('洗版更新')).toBeInTheDocument();
+    expect(screen.getByText('单集移除')).toBeInTheDocument();
+    expect(screen.getByText('整目录合并移除')).toBeInTheDocument();
+    expect(screen.getByText('同名保护')).toBeInTheDocument();
+    expect(screen.getByText('GC 3')).toBeInTheDocument();
+    expect(screen.getAllByText('512 MB').length).toBeGreaterThan(0);
+
+    // Emby external link
+    const link = screen.getByRole('link', { name: 'Frieren' });
+    expect(link).toHaveAttribute('href', 'https://emby.example.com/item/1');
+
+    // Poster image falls back to placeholder when onError fires
+    const img = screen.getByRole('img', { name: 'Frieren' });
+    fireEvent.error(img);
+    expect(screen.queryByRole('img', { name: 'Frieren' })).not.toBeInTheDocument();
+
+    // Navigation buttons
+    await user.click(screen.getByRole('button', { name: '同步记录' }));
+    await user.click(screen.getByRole('button', { name: '全部记录' }));
+    expect(onNavigate).toHaveBeenNthCalledWith(1, 'records');
+    expect(onNavigate).toHaveBeenNthCalledWith(2, 'records');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});

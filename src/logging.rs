@@ -50,11 +50,8 @@ pub fn env_filter_from_log_level(level: &str) -> EnvFilter {
 /// returning a type-erased handle that reloads the `EnvFilter` live at runtime.
 pub fn init_tracing(format: LogFormat, initial_filter: EnvFilter) -> LogFilterReloader {
     let (filter_layer, reload_handle) = tracing_subscriber::reload::Layer::new(initial_filter);
-    let reloader: LogFilterReloader = Arc::new(move |new_filter| {
-        reload_handle
-            .reload(new_filter)
-            .map_err(|e| e.to_string())
-    });
+    let reloader: LogFilterReloader =
+        Arc::new(move |new_filter| reload_handle.reload(new_filter).map_err(|e| e.to_string()));
 
     match format {
         LogFormat::Text => {
@@ -80,9 +77,7 @@ pub fn sanitize_request_path(uri: &Uri) -> &str {
     uri.path()
 }
 
-/// Builds the HTTP `TraceLayer` logging method, sanitized path, response status, and latency
-/// while never logging raw query strings, authorization headers, cookies, or webhook secrets.
-pub fn build_http_trace_layer<B>() -> TraceLayer<
+pub type HttpTraceLayer<B> = TraceLayer<
     SharedClassifier<ServerErrorsAsFailures>,
     fn(&Request<B>) -> Span,
     (),
@@ -90,7 +85,11 @@ pub fn build_http_trace_layer<B>() -> TraceLayer<
     (),
     (),
     fn(ServerErrorsFailureClass, Duration, &Span),
-> {
+>;
+
+/// Builds the HTTP `TraceLayer` logging method, sanitized path, response status, and latency
+/// while never logging raw query strings, authorization headers, cookies, or webhook secrets.
+pub fn build_http_trace_layer<B>() -> HttpTraceLayer<B> {
     fn make_span<B>(request: &Request<B>) -> Span {
         let method = request.method();
         let path = sanitize_request_path(request.uri());
@@ -173,6 +172,7 @@ pub(crate) struct OpenLogFile {
     current_size: u64,
 }
 
+#[cfg(test)]
 impl OpenLogFile {
     pub(crate) fn flush(&mut self) -> std::io::Result<()> {
         self.writer.flush()
@@ -258,9 +258,7 @@ pub(crate) fn write_log_entry_buffered(state: &mut Option<OpenLogFile>, entry: &
 
     if should_rotate {
         flush_and_drop_log_writer(state);
-        let active_path = entry
-            .log_dir
-            .join(format!("strmflow-{}.log", entry.date));
+        let active_path = entry.log_dir.join(format!("strmflow-{}.log", entry.date));
         if active_path.exists() {
             let rotated_path = next_rotation_path(&entry.log_dir, &entry.date);
             let _ = std::fs::rename(&active_path, &rotated_path);
@@ -333,8 +331,8 @@ pub fn cleanup_expired_logs_in_dir(
     }
     let today = now.date_naive();
     let retention_days_i64 = i64::try_from(retention_days).unwrap_or(i64::MAX);
-    let cutoff_sys: Option<SystemTime> =
-        SystemTime::from(now).checked_sub(Duration::from_secs(retention_days.saturating_mul(86400)));
+    let cutoff_sys: Option<SystemTime> = SystemTime::from(now)
+        .checked_sub(Duration::from_secs(retention_days.saturating_mul(86400)));
 
     if let Ok(rd) = std::fs::read_dir(log_dir) {
         for entry in rd.flatten() {
@@ -391,7 +389,7 @@ pub fn should_run_log_retention_cleanup(
     if last_minute.as_deref() == Some(minute_key.as_str()) {
         return false;
     }
-    if crate::workflow::cron_matches_local(expr, now_local).unwrap_or(false) {
+    if crate::cron_expr::cron_matches_local(expr, now_local).unwrap_or(false) {
         *last_minute = Some(minute_key);
         true
     } else {
@@ -433,7 +431,8 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
                             if state.as_ref().is_some_and(|s| s.log_dir == log_dir) {
                                 flush_and_drop_log_writer(&mut state);
                             }
-                            let removed = cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
+                            let removed =
+                                cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
                             let _ = ack.send(removed);
                             break;
                         }
@@ -581,7 +580,8 @@ impl AsyncLogWriter {
         {
             let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
         }
-        if let Some(handle) = self.handle.lock().take() {
+        let handle = self.handle.lock().take();
+        if let Some(handle) = handle {
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = handle.join();
             })
@@ -596,260 +596,5 @@ impl AsyncLogWriter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{routing::get, Router};
-    use chrono::TimeZone;
-    use tower::ServiceExt;
-
-    #[derive(Clone, Default)]
-    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuf {
-        type Writer = SharedBuf;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    #[test]
-    fn test_size_based_rotation_creates_indexed_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log_dir = tmp.path().join("logs");
-        let mut state: Option<OpenLogFile> = None;
-
-        // Limit each file to 40 bytes so each 25-byte line forces rotation on the next write.
-        for i in 1..=5 {
-            write_log_entry_buffered(
-                &mut state,
-                &LogWriteEntry {
-                    log_dir: log_dir.clone(),
-                    date: "2026-03-15".to_string(),
-                    line: format!("log-entry-number-{:02}-payload", i),
-                    max_size_bytes: 40,
-                },
-            );
-        }
-        flush_and_drop_log_writer(&mut state);
-
-        let active = log_dir.join("strmflow-2026-03-15.log");
-        let r1 = log_dir.join("strmflow-2026-03-15.1.log");
-        let r2 = log_dir.join("strmflow-2026-03-15.2.log");
-        let r3 = log_dir.join("strmflow-2026-03-15.3.log");
-        let r4 = log_dir.join("strmflow-2026-03-15.4.log");
-
-        assert!(active.exists(), "active log file should exist");
-        assert!(r1.exists(), "first rotated file .1.log should exist");
-        assert!(r2.exists(), "second rotated file .2.log should exist");
-        assert!(r3.exists(), "third rotated file .3.log should exist");
-        assert!(r4.exists(), "fourth rotated file .4.log should exist");
-
-        assert!(std::fs::read_to_string(&r1)
-            .unwrap()
-            .contains("log-entry-number-01"));
-        assert!(std::fs::read_to_string(&r2)
-            .unwrap()
-            .contains("log-entry-number-02"));
-        assert!(std::fs::read_to_string(&active)
-            .unwrap()
-            .contains("log-entry-number-05"));
-    }
-
-    #[test]
-    fn test_retention_cleanup_deletes_only_expired_strmflow_logs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log_dir = tmp.path().join("logs");
-        std::fs::create_dir_all(&log_dir).unwrap();
-
-        let now = Utc.with_ymd_and_hms(2026, 3, 20, 3, 0, 0).unwrap();
-
-        // Expired logs (older than 7 days: before 2026-03-13)
-        let old_daily = log_dir.join("strmflow-2026-03-10.log");
-        let old_rotated = log_dir.join("strmflow-2026-03-12.1.log");
-        // Recent logs (within 7 days)
-        let boundary_day = log_dir.join("strmflow-2026-03-13.log");
-        let recent_daily = log_dir.join("strmflow-2026-03-19.log");
-        let today_daily = log_dir.join("strmflow-2026-03-20.log");
-        // Unrelated files that MUST NOT be deleted
-        let unrelated_txt = log_dir.join("notes.txt");
-        let unrelated_log = log_dir.join("other-2020-01-01.log");
-        let nested_dir = log_dir.join("strmflow-2020-01-01.log-dir");
-
-        for p in [
-            &old_daily,
-            &old_rotated,
-            &boundary_day,
-            &recent_daily,
-            &today_daily,
-            &unrelated_txt,
-            &unrelated_log,
-        ] {
-            let mut f = std::fs::File::create(p).unwrap();
-            writeln!(f, "sample").unwrap();
-        }
-        std::fs::create_dir_all(&nested_dir).unwrap();
-
-        let removed = cleanup_expired_logs_in_dir(&log_dir, 7, now);
-        assert_eq!(removed, 2);
-
-        assert!(!old_daily.exists());
-        assert!(!old_rotated.exists());
-        assert!(boundary_day.exists());
-        assert!(recent_daily.exists());
-        assert!(today_daily.exists());
-        assert!(unrelated_txt.exists());
-        assert!(unrelated_log.exists());
-        assert!(nested_dir.exists());
-    }
-
-    #[test]
-    fn test_parse_log_file_date_and_cleanup_handle_multibyte_utf8_filenames() {
-        // Byte index 10 falls inside a 3-byte UTF-8 character in "中文测试日志.log".
-        assert_eq!(parse_log_file_date("strmflow-中文测试日志.log"), None);
-        assert_eq!(parse_log_file_date("strmflow-2026-03-10.log"), NaiveDate::from_ymd_opt(2026, 3, 10));
-
-        let tmp = tempfile::tempdir().unwrap();
-        let log_dir = tmp.path().join("logs");
-        std::fs::create_dir_all(&log_dir).unwrap();
-
-        let utf8_log = log_dir.join("strmflow-中文测试日志.log");
-        let mut f = std::fs::File::create(&utf8_log).unwrap();
-        writeln!(f, "sample").unwrap();
-
-        // Must not panic when scanning log_dir containing multibyte UTF-8 strmflow-*.log files.
-        let now = Utc::now();
-        let removed = cleanup_expired_logs_in_dir(&log_dir, 7, now);
-        assert_eq!(removed, 0);
-        assert!(utf8_log.exists());
-    }
-
-    #[test]
-    fn test_should_run_log_retention_cleanup_matches_and_dedups_minute() {
-        let mut cfg = LoggingConfig::default();
-        cfg.cleanup_enabled = true;
-        cfg.cleanup_cron = "30 3 * * *".to_string();
-
-        let dt_match = Local.with_ymd_and_hms(2026, 3, 20, 3, 30, 10).unwrap();
-        let dt_same_min = Local.with_ymd_and_hms(2026, 3, 20, 3, 30, 45).unwrap();
-        let dt_other = Local.with_ymd_and_hms(2026, 3, 20, 3, 31, 0).unwrap();
-
-        let mut last_min = None;
-        assert!(should_run_log_retention_cleanup(&cfg, &dt_match, &mut last_min));
-        assert!(
-            !should_run_log_retention_cleanup(&cfg, &dt_same_min, &mut last_min),
-            "must not fire twice in the same local minute"
-        );
-        assert!(!should_run_log_retention_cleanup(&cfg, &dt_other, &mut last_min));
-
-        cfg.cleanup_enabled = false;
-        let mut last_min_disabled = None;
-        assert!(!should_run_log_retention_cleanup(
-            &cfg,
-            &dt_match,
-            &mut last_min_disabled
-        ));
-    }
-
-    #[test]
-    fn test_dropped_events_counter_increments_when_channel_full() {
-        let (tx, _rx) = mpsc::channel(1);
-        let writer = AsyncLogWriter {
-            tx,
-            handle: Arc::new(Mutex::new(None)),
-            dropped_events: Arc::new(AtomicU64::new(0)),
-        };
-
-        let entry = LogWriteEntry {
-            log_dir: PathBuf::from("/tmp"),
-            date: "2026-03-20".to_string(),
-            line: "hello".to_string(),
-            max_size_bytes: 0,
-        };
-        assert!(writer.try_write(entry.clone()));
-        assert_eq!(writer.dropped_count(), 0);
-        assert!(!writer.try_write(entry));
-        assert_eq!(writer.dropped_count(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
-        let buf = SharedBuf::default();
-        let subscriber = tracing_subscriber::registry()
-            .with(EnvFilter::new("info"))
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .json()
-                    .with_writer(buf.clone()),
-            );
-
-        let app = Router::new()
-            .route("/api/test", get(|| async { "ok" }))
-            .route("/gd-webhook", get(|| async { "ok" }))
-            .layer(build_http_trace_layer());
-
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let req = axum::http::Request::builder()
-            .method("GET")
-            .uri("/api/test?token=super_secret_query&code=oauth_secret_code")
-            .header("authorization", "Bearer super_secret_bearer")
-            .header("cookie", "session=super_secret_cookie")
-            .header("x-goog-channel-token", "secret_webhook_token")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), axum::http::StatusCode::OK);
-
-        let output = String::from_utf8(buf.0.lock().clone()).unwrap();
-        assert!(
-            !output.contains("super_secret_query"),
-            "query token leaked in trace output: {}",
-            output
-        );
-        assert!(
-            !output.contains("oauth_secret_code"),
-            "oauth code leaked in trace output: {}",
-            output
-        );
-        assert!(
-            !output.contains("super_secret_bearer"),
-            "authorization header leaked in trace output: {}",
-            output
-        );
-        assert!(
-            !output.contains("super_secret_cookie"),
-            "cookie header leaked in trace output: {}",
-            output
-        );
-        assert!(
-            !output.contains("secret_webhook_token"),
-            "webhook token leaked in trace output: {}",
-            output
-        );
-
-        let lines: Vec<serde_json::Value> = output
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).expect("trace line must be valid JSON"))
-            .collect();
-        assert!(!lines.is_empty(), "expected at least one JSON trace line");
-        let last = lines.last().unwrap();
-        assert!(last.get("timestamp").is_some());
-        assert_eq!(last["level"].as_str(), Some("INFO"));
-        assert!(last.get("target").is_some());
-        assert_eq!(last["fields"]["status"].as_u64(), Some(200));
-        assert!(last["fields"]["latency_ms"].as_u64().is_some());
-        assert_eq!(last["span"]["method"].as_str(), Some("GET"));
-        assert_eq!(last["span"]["path"].as_str(), Some("/api/test"));
-    }
-}
+#[path = "unit_tests/logging.rs"]
+mod tests;

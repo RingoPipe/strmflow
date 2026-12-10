@@ -1,20 +1,18 @@
 import React, { memo } from 'react';
 import { Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
 import type { FmEntry } from '../../types';
-import { formatBytes } from './formatBytes';
+import { formatBytes } from '../../utils/format';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
 
-export interface FilePaneRowProps {
-  idx: number;
-  entry: FmEntry;
-  checked: boolean;
+export interface FilePaneRowViewFlags {
   compact: boolean;
   readOnly: boolean;
   isGdrive: boolean;
   busyAction: boolean;
   showGlobalPath: boolean;
-  isDropFolder: boolean;
-  isMenuOpen: boolean;
+}
+
+export interface FilePaneRowHandlers {
   measureElement: (node: HTMLTableRowElement | null) => void;
   onRowSelect: (
     idx: number,
@@ -40,31 +38,41 @@ export interface FilePaneRowProps {
   onDropOnTarget: (e: React.DragEvent, targetPath: string, targetFolderId: string) => void;
 }
 
+export interface FilePaneRowProps {
+  idx: number;
+  entry: FmEntry;
+  checked: boolean;
+  isDropFolder: boolean;
+  isMenuOpen: boolean;
+  viewFlags: FilePaneRowViewFlags;
+  handlers: FilePaneRowHandlers;
+}
+
 export const FilePaneRow = memo(function FilePaneRow({
   idx,
   entry,
   checked,
-  compact,
-  readOnly,
-  isGdrive,
-  busyAction,
-  showGlobalPath,
   isDropFolder,
   isMenuOpen,
-  measureElement,
-  onRowSelect,
-  onOpenEntry,
-  onStartRename,
-  onDeleteEntry,
-  onOpenRowContextMenu,
-  onOpenRowContextMenuFromElement,
-  onCloseContextMenu,
-  onRowDragStart,
-  onRowDragEnd,
-  onDragOverTarget,
-  onClearDropHighlight,
-  onDropOnTarget,
+  viewFlags,
+  handlers,
 }: FilePaneRowProps) {
+  const { compact, readOnly, isGdrive, busyAction, showGlobalPath } = viewFlags;
+  const {
+    measureElement,
+    onRowSelect,
+    onOpenEntry,
+    onStartRename,
+    onDeleteEntry,
+    onOpenRowContextMenu,
+    onOpenRowContextMenuFromElement,
+    onCloseContextMenu,
+    onRowDragStart,
+    onRowDragEnd,
+    onDragOverTarget,
+    onClearDropHighlight,
+    onDropOnTarget,
+  } = handlers;
   const rowKey = `dir:${entry.id}`;
 
   return (

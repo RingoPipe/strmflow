@@ -3,7 +3,7 @@ import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } 
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { api } from '../../../api';
 import { Modal, btnPrimaryCls, btnSecondaryCls, textareaCls } from '../../UiPrimitives';
-import { formatBytes } from '../formatBytes';
+import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
 export function PreviewEditModal({

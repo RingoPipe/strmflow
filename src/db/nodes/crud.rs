@@ -1,0 +1,211 @@
+use super::map_cloud_node_row;
+use crate::db::{BlockingReadDb, BlockingWriteDb};
+use crate::models::CloudNode;
+use anyhow::Result;
+use chrono::Utc;
+use rusqlite::params;
+
+impl BlockingWriteDb {
+    pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "INSERT OR REPLACE INTO gd_nodes (
+                id, drive_id, parent_id, name, mime_type, is_dir, size,
+                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                n.id,
+                n.drive_id,
+                n.parent_id,
+                n.name,
+                n.mime_type,
+                if n.is_dir { 1 } else { 0 },
+                n.size,
+                n.md5_checksum,
+                n.modified_time,
+                n.shortcut_target_id,
+                n.shortcut_target_mime,
+                if n.trashed { 1 } else { 0 },
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
+        let conn = self.lock_writer();
+        let file_count: i64 = conn.query_row(
+            "WITH RECURSIVE sub(id, is_dir) AS (
+                SELECT id, is_dir FROM gd_nodes WHERE id = ?1
+                UNION ALL
+                SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+             )
+             SELECT COUNT(*) FROM sub WHERE is_dir = 0",
+            params![folder_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "WITH RECURSIVE sub(id) AS (
+                SELECT id FROM gd_nodes WHERE id = ?1
+                UNION ALL
+                SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+             )
+             DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
+            params![folder_id],
+        )?;
+        Ok(file_count as usize)
+    }
+
+    pub fn delete_single_node(&self, file_id: &str) -> Result<()> {
+        let conn = self.lock_writer();
+        conn.execute("DELETE FROM gd_nodes WHERE id = ?1", params![file_id])?;
+        Ok(())
+    }
+
+    pub fn update_node_parent(&self, file_id: &str, new_parent_id: &str) -> Result<()> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1",
+            params![file_id, new_parent_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_node_name(&self, file_id: &str, new_name: &str) -> Result<()> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "UPDATE gd_nodes SET name = ?2 WHERE id = ?1",
+            params![file_id, new_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn refresh_drive_node_count(&self, drive_id: &str) -> Result<()> {
+        let conn = self.lock_writer();
+        let alive_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "UPDATE gd_drives SET total_nodes = ?2 WHERE drive_id = ?1",
+            params![drive_id, alive_count],
+        )?;
+        Ok(())
+    }
+}
+
+impl BlockingReadDb {
+    pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1 AND trashed = 0",
+        )?;
+        let rows = stmt.query_map(params![drive_id], map_cloud_node_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+impl BlockingWriteDb {
+    pub fn refresh_drive_stats_and_token(&self, drive_id: &str, new_token: &str) -> Result<()> {
+        let conn = self.lock_writer();
+        let alive_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_inc_sync_at = ?4
+             WHERE drive_id = ?1",
+            params![drive_id, new_token, alive_count, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically applies all staged incremental node mutations (upserts, subtree deletes,
+    /// single-node deletes) and optionally advances `start_page_token` inside ONE SQLite
+    /// transaction. Eliminates both per-row implicit commit IO amplification and half-applied
+    /// state on crash/task failure.
+    pub fn commit_incremental_batch(
+        &self,
+        drive_id: &str,
+        upserts: &[CloudNode],
+        deleted_dir_ids: &[String],
+        deleted_file_ids: &[String],
+        new_token: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction()?;
+
+        if !upserts.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO gd_nodes (
+                    id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for n in upserts {
+                stmt.execute(params![
+                    n.id,
+                    n.drive_id,
+                    n.parent_id,
+                    n.name,
+                    n.mime_type,
+                    if n.is_dir { 1 } else { 0 },
+                    n.size,
+                    n.md5_checksum,
+                    n.modified_time,
+                    n.shortcut_target_id,
+                    n.shortcut_target_mime,
+                    if n.trashed { 1 } else { 0 },
+                ])?;
+            }
+        }
+
+        for folder_id in deleted_dir_ids {
+            tx.execute(
+                "WITH RECURSIVE sub(id) AS (
+                    SELECT id FROM gd_nodes WHERE id = ?1
+                    UNION ALL
+                    SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+                 )
+                 DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
+                params![folder_id],
+            )?;
+        }
+
+        if !deleted_file_ids.is_empty() {
+            let mut del_stmt = tx.prepare_cached("DELETE FROM gd_nodes WHERE id = ?1")?;
+            for fid in deleted_file_ids {
+                del_stmt.execute(params![fid])?;
+            }
+        }
+
+        let alive_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = ?1 AND id != ?1 AND trashed = 0",
+            params![drive_id],
+            |r| r.get(0),
+        )?;
+        if let Some(tok) = new_token {
+            tx.execute(
+                "UPDATE gd_drives SET start_page_token = ?2, total_nodes = ?3, last_inc_sync_at = ?4
+                 WHERE drive_id = ?1",
+                params![drive_id, tok, alive_count, Utc::now().to_rfc3339()],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE gd_drives SET total_nodes = ?2 WHERE drive_id = ?1",
+                params![drive_id, alive_count],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+}

@@ -1,6 +1,6 @@
 import type { AccountPool, DriveRecord, GoogleAccount, SyncTask } from '../../types';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
-import { StreamPolicyField } from '../StreamPolicyField';
+import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import { FieldInput, FormRow, Switch, inputCls } from '../UiPrimitives';
 import { countWritableAccountsForDrive } from './taskFormHelpers';
 

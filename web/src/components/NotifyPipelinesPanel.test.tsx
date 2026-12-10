@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { NotifyPipelinesPanel } from './NotifyPipelinesPanel';
+import { NotifyPipelinesPanel } from './notify-pipelines';
 import { ConfirmProvider } from './UiPrimitives';
 import type { AppConfig, OutboundWebhookConfig } from '../types';
 import { installFetchRouter, jsonResponse, makeConfig } from '../test/fixtures';

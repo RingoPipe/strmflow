@@ -186,16 +186,15 @@ fn render_oauth_success_html(is_reauth: bool, name: &str, email: &str) -> String
         "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv=\"refresh\" content=\"2;url=/\"><title>授权成功</title></head>
             <body style='font-family:system-ui;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>
               <div style='background:#18181b;border:1px solid #27272a;padding:32px;border-radius:16px;max-width:440px;text-align:center'>
-                <div style='font-size:38px;margin-bottom:12px'>🎉</div>
                 <h2 style='margin:0 0 8px;font-size:18px'>{}</h2>
                 <p style='color:#a1a1aa;font-size:13px;margin:0 0 20px'>{}：<b>{}</b> ({})</p>
                 <a href='/' style='display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 24px;border-radius:8px;font-size:13px'>正在自动返回 StrmFlow 控制台...</a>
               </div>
             </body></html>",
         if is_reauth {
-            "Google 重新授权成功！"
+            "Google 重新授权成功"
         } else {
-            "Google 在线授权成功！"
+            "Google 在线授权成功"
         },
         if is_reauth {
             "已原位更新账号权限与令牌"
@@ -215,7 +214,7 @@ async fn handle_oauth_callback(
         return oauth_callback_html_response(
             StatusCode::OK,
             format!(
-                "<html><body style='font-family:sans-serif;padding:40px'><h2>❌ Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
+                "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>Google 授权被拒绝: {}</h2><a href='/'>返回控制台</a></body></html>",
                 escape_html(&q.error)
             ),
         );
@@ -223,7 +222,7 @@ async fn handle_oauth_callback(
     if q.code.is_empty() {
         return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
-            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>",
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>缺少授权码 code 参数</h2><a href='/'>返回控制台</a></body></html>",
         );
     }
 
@@ -231,7 +230,7 @@ async fn handle_oauth_callback(
     if state_key.is_empty() {
         return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
-            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ 无效或缺少 OAuth state 参数</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>无效或缺少 OAuth state 参数</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
         );
     }
 
@@ -245,7 +244,7 @@ async fn handle_oauth_callback(
     let Some(pending) = pending else {
         return oauth_callback_html_response(
             StatusCode::BAD_REQUEST,
-            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 授权状态无效、已过期或已被使用</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
+            "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>OAuth 授权状态无效、已过期或已被使用</h2><p>请返回 StrmFlow 控制台重新发起授权。</p><a href='/'>返回控制台</a></body></html>",
         );
     };
     let draft = pending.draft;
@@ -259,7 +258,7 @@ async fn handle_oauth_callback(
         Err(e) => oauth_callback_html_response(
             StatusCode::OK,
             format!(
-                "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>❌ OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
+                "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
                 escape_html(&e.to_string())
             ),
         ),

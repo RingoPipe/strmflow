@@ -28,8 +28,6 @@ pub struct ParsedServiceAccountJson {
     pub client_id: String,
 }
 
-
-
 impl GoogleDriveHub {
     fn sign_service_account_jwt_with_key(
         signing_key: &SigningKey<Sha256>,
@@ -87,8 +85,8 @@ impl GoogleDriveHub {
             match val {
                 serde_json::Value::Array(arr) => {
                     for elem in arr {
-                        let parsed: ParsedServiceAccountJson = serde_json::from_value(elem)
-                            .context("SA 数组条目结构无效")?;
+                        let parsed: ParsedServiceAccountJson =
+                            serde_json::from_value(elem).context("SA 数组条目结构无效")?;
                         if !parsed.client_email.trim().is_empty()
                             && !parsed.private_key.trim().is_empty()
                         {
@@ -113,7 +111,6 @@ impl GoogleDriveHub {
         }
         Ok(results)
     }
-
 
     pub fn oauth_scope_for_mode(scope_mode: &str) -> &'static str {
         match scope_mode {
@@ -221,7 +218,9 @@ impl GoogleDriveHub {
             ])
             .send()
             .await
-            .context("连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）")?;
+            .context(
+                "连接 Google OAuth2 令牌交换端点失败（若在国内网络请先在系统设置配置 Google 代理）",
+            )?;
 
         let status = resp.status();
         let body = resp.text().await?;
@@ -240,7 +239,11 @@ impl GoogleDriveHub {
                 })
                 .filter(|s| !s.is_empty());
             match oauth_code {
-                Some(code) => bail!("OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})", status.as_u16(), code),
+                Some(code) => bail!(
+                    "OAuth2 授权码换取令牌失败 (HTTP {}, 错误码 {})",
+                    status.as_u16(),
+                    code
+                ),
                 None => bail!("OAuth2 授权码换取令牌失败 (HTTP {})", status.as_u16()),
             }
         }
@@ -261,6 +264,124 @@ impl GoogleDriveHub {
             .unwrap_or_default()
             .to_string();
         Ok((access, refresh, granted_scope))
+    }
+
+    fn resolve_sa_token_uri(&self, acc: &GoogleAccount) -> Result<String> {
+        #[cfg(test)]
+        let override_uri = self.state.lock().test_token_uri_override.clone();
+        #[cfg(not(test))]
+        let override_uri: Option<String> = None;
+
+        if let Some(u) = override_uri {
+            Ok(u)
+        } else {
+            Ok(crate::models::validate_google_token_uri(&acc.sa_token_uri)
+                .map_err(|msg| anyhow!(msg))?
+                .to_string())
+        }
+    }
+
+    async fn build_sa_jwt_assertion(&self, acc: &GoogleAccount, token_uri: &str) -> Result<String> {
+        let email = acc.email.trim().to_string();
+        let pk_pem = acc.sa_private_key.trim().to_string();
+        if email.is_empty() || pk_pem.is_empty() {
+            bail!("Service Account 缺少 client_email 或 private_key");
+        }
+        let key_hash: [u8; 32] = Sha256::digest(pk_pem.as_bytes()).into();
+        let cached_key = {
+            let guard = self.state.lock();
+            guard
+                .sa_signing_keys
+                .get(&acc.id)
+                .filter(|k| k.key_hash == key_hash)
+                .map(|k| k.signing_key.clone())
+        };
+        let scope = if acc.read_only_lock {
+            "https://www.googleapis.com/auth/drive.readonly"
+        } else {
+            "https://www.googleapis.com/auth/drive"
+        };
+        let aud = token_uri.to_string();
+        let now_unix = Utc::now().timestamp();
+
+        let (assertion, newly_parsed_key) = tokio::task::spawn_blocking(
+            move || -> Result<(String, Option<Arc<SigningKey<Sha256>>>)> {
+                let (signing_key, newly_parsed) = if let Some(cached) = cached_key {
+                    (cached, None)
+                } else {
+                    let private_key = RsaPrivateKey::from_pkcs8_pem(&pk_pem)
+                        .context("解析 Service Account PKCS#8 私钥失败，请检查 private_key 格式")?;
+                    let key = Arc::new(SigningKey::<Sha256>::new(private_key));
+                    (key.clone(), Some(key))
+                };
+                let jwt = Self::sign_service_account_jwt_with_key(
+                    &signing_key,
+                    &email,
+                    scope,
+                    &aud,
+                    now_unix,
+                )?;
+                Ok((jwt, newly_parsed))
+            },
+        )
+        .await
+        .context("Service Account JWT 签名任务执行失败")??;
+
+        if let Some(signing_key) = newly_parsed_key {
+            self.state.lock().sa_signing_keys.insert(
+                acc.id.clone(),
+                CachedSigningKey {
+                    key_hash,
+                    signing_key,
+                },
+            );
+        }
+
+        Ok(assertion)
+    }
+
+    async fn exchange_sa_jwt_token(
+        &self,
+        client: &reqwest::Client,
+        acc: &GoogleAccount,
+    ) -> Result<reqwest::Response> {
+        let token_uri = self.resolve_sa_token_uri(acc)?;
+        let assertion = self.build_sa_jwt_assertion(acc, &token_uri).await?;
+        client
+            .post(&token_uri)
+            .form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+                ("assertion", assertion.as_str()),
+            ])
+            .send()
+            .await
+            .context("连接 Google Service Account 令牌端点失败")
+    }
+
+    async fn refresh_oauth_token(
+        &self,
+        client: &reqwest::Client,
+        acc: &GoogleAccount,
+    ) -> Result<reqwest::Response> {
+        #[cfg(test)]
+        let oauth_token_uri = {
+            let override_uri = self.state.lock().test_token_uri_override.clone();
+            override_uri.unwrap_or_else(|| self.oauth_url("/token"))
+        };
+        #[cfg(not(test))]
+        let oauth_token_uri = self.oauth_url("/token");
+
+        client
+            .post(&oauth_token_uri)
+            .form(&[
+                ("client_id", acc.client_id.as_str()),
+                ("client_secret", acc.client_secret.as_str()),
+                ("refresh_token", acc.refresh_token.as_str()),
+                ("grant_type", "refresh_token"),
+            ])
+            .send()
+            .await
+            .context("连接 Google OAuth2 令牌端点失败")
     }
 
     pub async fn get_access_token(
@@ -293,7 +414,7 @@ impl GoogleDriveHub {
                 let fresh = tok.obtained_at.elapsed() < Duration::from_secs(2400);
                 let refreshed_by_peer = if force_refresh {
                     tok.obtained_at > before_lock
-                        || prev_obtained_at.map_or(true, |prev| tok.obtained_at > prev)
+                        || prev_obtained_at.is_none_or(|prev| tok.obtained_at > prev)
                 } else {
                     true
                 };
@@ -305,104 +426,9 @@ impl GoogleDriveHub {
 
         let client = self.get_client();
         let resp = if acc.is_service_account() {
-            let token_uri: String = {
-                #[cfg(test)]
-                let override_uri = self.state.lock().test_token_uri_override.clone();
-                #[cfg(not(test))]
-                let override_uri: Option<String> = None;
-
-                if let Some(u) = override_uri {
-                    u
-                } else {
-                    crate::models::validate_google_token_uri(&acc.sa_token_uri)
-                        .map_err(|msg| anyhow!(msg))?
-                        .to_string()
-                }
-            };
-            let email = acc.email.trim().to_string();
-            let pk_pem = acc.sa_private_key.trim().to_string();
-            if email.is_empty() || pk_pem.is_empty() {
-                bail!("Service Account 缺少 client_email 或 private_key");
-            }
-            let key_hash: [u8; 32] = Sha256::digest(pk_pem.as_bytes()).into();
-            let cached_key = {
-                let guard = self.state.lock();
-                guard
-                    .sa_signing_keys
-                    .get(&acc.id)
-                    .filter(|k| k.key_hash == key_hash)
-                    .map(|k| k.signing_key.clone())
-            };
-            let scope = if acc.read_only_lock {
-                "https://www.googleapis.com/auth/drive.readonly"
-            } else {
-                "https://www.googleapis.com/auth/drive"
-            };
-            let aud = token_uri.clone();
-            let now_unix = Utc::now().timestamp();
-
-            let (assertion, newly_parsed_key) = tokio::task::spawn_blocking(
-                move || -> Result<(String, Option<Arc<SigningKey<Sha256>>>)> {
-                    let (signing_key, newly_parsed) = if let Some(cached) = cached_key {
-                        (cached, None)
-                    } else {
-                        let private_key = RsaPrivateKey::from_pkcs8_pem(&pk_pem)
-                            .context("解析 Service Account PKCS#8 私钥失败，请检查 private_key 格式")?;
-                        let key = Arc::new(SigningKey::<Sha256>::new(private_key));
-                        (key.clone(), Some(key))
-                    };
-                    let jwt = Self::sign_service_account_jwt_with_key(
-                        &signing_key,
-                        &email,
-                        scope,
-                        &aud,
-                        now_unix,
-                    )?;
-                    Ok((jwt, newly_parsed))
-                },
-            )
-            .await
-            .context("Service Account JWT 签名任务执行失败")??;
-
-            if let Some(signing_key) = newly_parsed_key {
-                self.state.lock().sa_signing_keys.insert(
-                    acc.id.clone(),
-                    CachedSigningKey {
-                        key_hash,
-                        signing_key,
-                    },
-                );
-            }
-
-            client
-                .post(&token_uri)
-                .form(&[
-                    ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-                    ("assertion", assertion.as_str()),
-                ])
-                .send()
-                .await
-                .context("连接 Google Service Account 令牌端点失败")?
+            self.exchange_sa_jwt_token(&client, acc).await?
         } else {
-            let oauth_token_uri: String = {
-                #[cfg(test)]
-                let override_uri = self.state.lock().test_token_uri_override.clone();
-                #[cfg(not(test))]
-                let override_uri: Option<String> = None;
-
-                override_uri.unwrap_or_else(|| self.oauth_url("/token"))
-            };
-            client
-                .post(&oauth_token_uri)
-                .form(&[
-                    ("client_id", acc.client_id.as_str()),
-                    ("client_secret", acc.client_secret.as_str()),
-                    ("refresh_token", acc.refresh_token.as_str()),
-                    ("grant_type", "refresh_token"),
-                ])
-                .send()
-                .await
-                .context("连接 Google OAuth2 令牌端点失败")?
+            self.refresh_oauth_token(&client, acc).await?
         };
 
         let status = resp.status();
@@ -461,6 +487,4 @@ impl GoogleDriveHub {
             .unwrap_or_default()
             .to_string())
     }
-
-
 }

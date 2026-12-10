@@ -24,7 +24,7 @@ pub(super) fn format_tree_summary(
     events: &[DownstreamChangeEvent],
 ) -> String {
     let mut lines = vec![
-        format!("🎬 {}", title),
+        title.to_string(),
         format!(
             "任务：{}（模式：{}，耗时：{}ms）",
             stats.task_name, stats.mode, stats.duration_ms
@@ -52,10 +52,10 @@ pub(super) fn format_tree_summary(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| ev.local_path.clone());
         let tag = match ev.action.as_str() {
-            "create" => "➕",
-            "delete" => "🗑️",
-            "wash_upgrade" => "♻️",
-            _ => "🔄",
+            "create" => "[新增]",
+            "delete" => "[删除]",
+            "wash_upgrade" => "[洗版]",
+            _ => "[变更]",
         };
         grouped
             .entry(dir_label)
@@ -66,7 +66,7 @@ pub(super) fn format_tree_summary(
     if !grouped.is_empty() {
         lines.push("变更明细：".to_string());
         for (folder, items) in grouped.into_iter().take(8) {
-            lines.push(format!("📂 {}", folder));
+            lines.push(folder);
             for it in items.into_iter().take(6) {
                 lines.push(it);
             }
@@ -282,7 +282,11 @@ pub(super) async fn send_custom_notify(
             body_snippet = %truncate_body_for_log(&body, 256),
             "Custom notify returned non-success status"
         );
-        bail!("自定义通知「{}」推送失败 (HTTP {})", cm.name, status.as_u16());
+        bail!(
+            "自定义通知「{}」推送失败 (HTTP {})",
+            cm.name,
+            status.as_u16()
+        );
     }
     Ok(format!("{} 推送成功", cm.name))
 }

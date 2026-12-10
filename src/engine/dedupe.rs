@@ -10,6 +10,7 @@ impl SyncCoordinator {
     /// - `dry_run = true`: runs exact same graph simulation in memory with zero cloud/DB writes.
     /// - `dry_run = false`: strictly enforces writable accounts (non-read-only & manager/content_manager),
     ///   only trashes (`trashed = true`), and verifies empty folders live against Google Drive API before trashing.
+    ///
     /// Spawn a background cloud deduplication / merge job for a drive.
     /// Returns `Ok(true)` if a new background job was started, or `Ok(false)` if a `drive_dedupe`
     /// job is already running on this drive. Validates drive & writable accounts synchronously.

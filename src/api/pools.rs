@@ -77,12 +77,11 @@ async fn save_pool_inner(
     if name.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "请填写号池名称"));
     }
-    let existing =
-        if let Some(ref pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            st.coord.db.get_pool(pid).await.map_err(internal_err)?
-        } else {
-            None
-        };
+    let existing = if let Some(pid) = id_opt.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        st.coord.db.get_pool(pid).await.map_err(internal_err)?
+    } else {
+        None
+    };
     let mut dedup_ids = Vec::new();
     for aid in req.account_ids {
         let a = aid.trim().to_string();
@@ -150,7 +149,7 @@ async fn delete_pool(
     Query(q): Query<DeletePoolQuery>,
 ) -> ApiResult<serde_json::Value> {
     let (deleted_sa_count, unbound_drives) = st
-        .coord
+        .sa_provision()
         .delete_pool_with_options(&id, q.delete_sa_members)
         .await
         .map_err(internal_err)?;

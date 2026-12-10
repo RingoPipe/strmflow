@@ -1,0 +1,127 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { DashboardMediaResp } from '../../types';
+import { makeConfig, makeOverview } from '../../test/fixtures';
+import { DashboardKpiGrid } from './DashboardKpiGrid';
+
+const CONNECTED_MEDIA: DashboardMediaResp = {
+  emby_connected: true,
+  emby_summaries: [],
+  latest_items: [],
+  recent_added: [
+    {
+      id: 1,
+      created_at: '2026-05-01T10:00:00Z',
+      task_id: 't1',
+      task_name: 'Anime',
+      action: 'added',
+      media_title: 'Frieren',
+      episode_label: 'S01E01',
+      file_name: 'S01E01.mkv',
+      rel_path: '/Anime/S01E01.mkv',
+      file_size: 1024,
+      meta_gc_count: 0,
+    },
+  ],
+  recent_deleted: [],
+  today_added_count: 14,
+  today_deleted_count: 3,
+};
+
+describe('DashboardKpiGrid', () => {
+  it('renders connected Emby metrics, overview stats, navigates on card clicks, and passes axe', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const overview = makeOverview({
+      active_watches: 2,
+      total_drives: 4,
+      total_accounts: 6,
+      enabled_tasks: 3,
+      total_tasks: 5,
+    });
+    const config = makeConfig({
+      server: {
+        ...makeConfig().server,
+        debounce_seconds: 12,
+      },
+      emby_servers: [
+        {
+          id: 'e1',
+          name: 'Emby 1',
+          enabled: true,
+          host: 'http://emby:8096',
+          public_host: '',
+          api_key: 'key',
+          time_delay: 0,
+          refresh_on_strm: true,
+          refresh_on_metadata: true,
+          refresh_on_wash: true,
+          path_mappings: [],
+        },
+      ],
+    });
+
+    const { container } = render(
+      <DashboardKpiGrid
+        overview={overview}
+        config={config}
+        mediaData={CONNECTED_MEDIA}
+        totalSeries={42}
+        totalEpisodes={1234}
+        totalMovies={98}
+        activeIntegrations={3}
+        onNavigate={onNavigate}
+      />
+    );
+
+    expect(screen.getByText('1,234')).toBeInTheDocument();
+    expect(screen.getByText('剧集 42 部 · 电影 98 部')).toBeInTheDocument();
+    expect(screen.getByText('+14')).toBeInTheDocument();
+    expect(screen.getByText('-3')).toBeInTheDocument();
+    expect(screen.getByText('近期待查：新增 1 · 删除 0')).toBeInTheDocument();
+    expect(screen.getByText('2 / 4')).toBeInTheDocument();
+    expect(screen.getByText('授权账号 6 · 防抖 12s')).toBeInTheDocument();
+    expect(screen.getByText('3 / 5')).toBeInTheDocument();
+    expect(screen.getByText('联动组件 3 项（Emby 1 · Rclone 0）')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Emby 媒体库规模/ }));
+    expect(onNavigate).toHaveBeenCalledWith('emby');
+
+    await user.click(screen.getByRole('button', { name: /今日媒体变更/ }));
+    expect(onNavigate).toHaveBeenCalledWith('records');
+
+    await user.click(screen.getByRole('button', { name: /实时推送与网盘/ }));
+    expect(onNavigate).toHaveBeenCalledWith('drives');
+
+    await user.click(screen.getByRole('button', { name: /同步任务与联动/ }));
+    expect(onNavigate).toHaveBeenCalledWith('tasks');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders fallback placeholders when Emby is disconnected and overview/mediaData are null', () => {
+    render(
+      <DashboardKpiGrid
+        overview={null}
+        config={makeConfig()}
+        mediaData={null}
+        totalSeries={0}
+        totalEpisodes={0}
+        totalMovies={0}
+        activeIntegrations={0}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('-')).toBeInTheDocument();
+    expect(screen.getByText('暂未接入 Emby 服务器')).toBeInTheDocument();
+    expect(screen.getByText('+0')).toBeInTheDocument();
+    expect(screen.getByText('-0')).toBeInTheDocument();
+    expect(screen.getAllByText('0 / 0')).toHaveLength(2);
+  });
+});

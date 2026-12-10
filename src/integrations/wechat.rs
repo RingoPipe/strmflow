@@ -251,7 +251,11 @@ pub(super) async fn send_wechat(
                 body_snippet = %truncate_body_for_log(&body, 256),
                 "WeChat webhook_bot returned error payload"
             );
-            bail!("企微机器人返回错误 (HTTP {}, 错误码 {})", status.as_u16(), errcode);
+            bail!(
+                "企微机器人返回错误 (HTTP {}, 错误码 {})",
+                status.as_u16(),
+                errcode
+            );
         }
         return Ok("企业微信群机器人推送成功".to_string());
     }
@@ -332,7 +336,11 @@ pub(super) async fn send_wechat(
             body_snippet = %truncate_body_for_log(&send_body, 256),
             "WeChat message/send returned error payload"
         );
-        bail!("企微发送失败 (HTTP {}, 错误码 {})", send_status.as_u16(), errcode);
+        bail!(
+            "企微发送失败 (HTTP {}, 错误码 {})",
+            send_status.as_u16(),
+            errcode
+        );
     }
 
     unreachable!("WeChat send retry loop always returns on attempt 0 or 1")
