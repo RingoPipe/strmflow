@@ -1,9 +1,9 @@
 use super::nodes::AncestorRow;
-use super::{BlockingReadDb, Database};
+use super::{BlockingReadDb, Database, SQLITE_IN_CHUNK_SIZE};
 use crate::models::*;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_RETURNED_GROUPS: usize = 500;
 
@@ -82,96 +82,180 @@ fn count_standalone_zero_byte_files(conn: &Connection, drive_id: &str) -> Result
     Ok(cnt.max(0) as usize)
 }
 
-fn count_empty_dirs(conn: &Connection, drive_id: &str) -> Result<usize> {
-    // Active non-root directories with no active file anywhere in subtree.
-    // UNION deduplicates visited directory IDs, guaranteeing termination even on cyclic parent_id rows.
-    let mut stmt = conn.prepare_cached(
-        "WITH RECURSIVE non_empty(id) AS (
-            SELECT DISTINCT parent_id
-            FROM gd_nodes
-            WHERE drive_id = ?1
-              AND trashed = 0
-              AND id != ?1
-              AND is_dir = 0
-              AND parent_id != ''
-            UNION
-            SELECT g.parent_id
-            FROM non_empty ne
-            CROSS JOIN gd_nodes g ON g.id = ne.id
-            WHERE g.drive_id = ?1
-              AND g.trashed = 0
-              AND g.is_dir = 1
-              AND g.id != ?1
-              AND g.parent_id != ''
-         )
-         SELECT COUNT(*)
-         FROM gd_nodes d
-         LEFT JOIN non_empty ne ON ne.id = d.id
-         WHERE d.drive_id = ?1
-           AND d.trashed = 0
-           AND d.is_dir = 1
-           AND d.id != ?1
-           AND ne.id IS NULL",
-    )?;
-    let cnt: i64 = stmt.query_row(params![drive_id], |r| r.get(0))?;
-    Ok(cnt.max(0) as usize)
+struct DriveActiveScan {
+    root_node: Option<(String, String)>,
+    dir_info: HashMap<String, (String, String)>,
+    direct_child_counts: HashMap<String, usize>,
+    file_bearing_parents: Vec<String>,
+    duplicate_ids: Vec<String>,
 }
 
-fn load_duplicate_sibling_members(
-    conn: &Connection,
-    drive_id: &str,
-) -> Result<HashMap<(String, String, bool), Vec<DuplicateMemberRow>>> {
-    let mut grouped: HashMap<(String, String, bool), Vec<DuplicateMemberRow>> = HashMap::new();
+fn scan_drive_active_index(conn: &Connection, drive_id: &str) -> Result<DriveActiveScan> {
     let mut stmt = conn.prepare_cached(
-        "WITH dup_groups AS (
-            SELECT parent_id, name, is_dir
-            FROM gd_nodes
-            WHERE drive_id = ?1 AND trashed = 0 AND id != ?1
-            GROUP BY parent_id, name, is_dir
-            HAVING COUNT(*) > 1
-         )
-         SELECT g.id, g.parent_id, g.name, g.mime_type, g.is_dir,
-                g.size, g.md5_checksum, g.modified_time, g.shortcut_target_id
-         FROM dup_groups d
-         CROSS JOIN gd_nodes g INDEXED BY idx_nodes_drive_active_parent_name_dir
-           ON g.drive_id = ?1
-          AND g.trashed = 0
-          AND g.id != ?1
-          AND g.parent_id = d.parent_id
-          AND g.name = d.name
-          AND g.is_dir = d.is_dir",
+        "SELECT parent_id, name, is_dir, id
+         FROM gd_nodes INDEXED BY idx_nodes_drive_active_parent_name_dir
+         WHERE drive_id = ?1 AND trashed = 0
+         ORDER BY parent_id, name, is_dir",
     )?;
-    let rows = stmt.query_map(params![drive_id], |r| {
-        let id: String = r.get(0)?;
-        let parent_id: String = r.get(1)?;
-        let name: String = r.get(2)?;
-        let mime_type: String = r.get(3)?;
-        let is_dir = r.get::<_, i64>(4)? != 0;
-        let size: i64 = r.get(5)?;
-        let md5_checksum: String = r.get(6)?;
-        let modified_time: i64 = r.get(7)?;
-        let shortcut_target_id: String = r.get(8)?;
-        Ok((
-            parent_id,
-            name,
-            is_dir,
-            DuplicateMemberRow {
-                id,
-                mime_type,
+    let mut rows = stmt.query(params![drive_id])?;
+
+    let mut root_node: Option<(String, String)> = None;
+    let mut dir_info: HashMap<String, (String, String)> = HashMap::new();
+    let mut direct_child_counts: HashMap<String, usize> = HashMap::new();
+    let mut file_bearing_parents: Vec<String> = Vec::new();
+    let mut duplicate_ids: Vec<String> = Vec::new();
+
+    let mut has_cur_parent = false;
+    let mut cur_parent_id = String::new();
+    let mut cur_parent_child_count = 0usize;
+    let mut cur_parent_has_file = false;
+
+    let mut has_prev = false;
+    let mut prev_name = String::new();
+    let mut prev_is_dir = false;
+    let mut prev_id = String::new();
+    let mut prev_pushed = false;
+
+    while let Some(row) = rows.next()? {
+        let parent_id = row.get_ref(0)?.as_str()?;
+        let name = row.get_ref(1)?.as_str()?;
+        let is_dir = row.get_ref(2)?.as_i64()? != 0;
+        let id = row.get_ref(3)?.as_str()?;
+
+        if id == drive_id {
+            root_node = Some((parent_id.to_string(), name.to_string()));
+            continue;
+        }
+
+        if !has_cur_parent || parent_id != cur_parent_id.as_str() {
+            if has_cur_parent && !cur_parent_id.is_empty() {
+                direct_child_counts.insert(cur_parent_id.clone(), cur_parent_child_count);
+                if cur_parent_has_file {
+                    file_bearing_parents.push(cur_parent_id.clone());
+                }
+            }
+            cur_parent_id.clear();
+            cur_parent_id.push_str(parent_id);
+            cur_parent_child_count = 0;
+            cur_parent_has_file = false;
+            has_cur_parent = true;
+            has_prev = false;
+        }
+        cur_parent_child_count += 1;
+        if is_dir {
+            dir_info.insert(id.to_string(), (parent_id.to_string(), name.to_string()));
+        } else {
+            cur_parent_has_file = true;
+        }
+
+        if has_prev && prev_is_dir == is_dir && prev_name.as_str() == name {
+            if !prev_pushed {
+                duplicate_ids.push(prev_id.clone());
+                prev_pushed = true;
+            }
+            duplicate_ids.push(id.to_string());
+        } else {
+            prev_name.clear();
+            prev_name.push_str(name);
+            prev_is_dir = is_dir;
+            prev_id.clear();
+            prev_id.push_str(id);
+            prev_pushed = false;
+            has_prev = true;
+        }
+    }
+
+    if has_cur_parent && !cur_parent_id.is_empty() {
+        direct_child_counts.insert(cur_parent_id.clone(), cur_parent_child_count);
+        if cur_parent_has_file {
+            file_bearing_parents.push(cur_parent_id);
+        }
+    }
+
+    Ok(DriveActiveScan {
+        root_node,
+        dir_info,
+        direct_child_counts,
+        file_bearing_parents,
+        duplicate_ids,
+    })
+}
+
+fn compute_empty_dirs(
+    dir_info: &HashMap<String, (String, String)>,
+    file_bearing_parents: &[String],
+) -> usize {
+    // Active non-root directories with no active file anywhere in subtree.
+    // Walking upward with a visited HashSet guarantees termination even on cyclic parent_id rows.
+    let mut non_empty_dirs: HashSet<&str> = HashSet::with_capacity(file_bearing_parents.len());
+    for start_parent in file_bearing_parents {
+        let mut cur = start_parent.as_str();
+        while !cur.is_empty() {
+            let Some((parent_id, _)) = dir_info.get(cur) else {
+                break;
+            };
+            if !non_empty_dirs.insert(cur) {
+                break;
+            }
+            cur = parent_id.as_str();
+        }
+    }
+    dir_info.len().saturating_sub(non_empty_dirs.len())
+}
+
+fn load_duplicate_members_by_ids(
+    conn: &Connection,
+    duplicate_ids: &[String],
+) -> Result<HashMap<(String, String, bool), Vec<DuplicateMemberRow>>> {
+    if duplicate_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut grouped: HashMap<(String, String, bool), Vec<DuplicateMemberRow>> = HashMap::new();
+    for chunk in duplicate_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, parent_id, name, mime_type, is_dir,
+                    size, md5_checksum, modified_time, shortcut_target_id
+             FROM gd_nodes
+             WHERE id IN ({})",
+            placeholders
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            let id: String = r.get(0)?;
+            let parent_id: String = r.get(1)?;
+            let name: String = r.get(2)?;
+            let mime_type: String = r.get(3)?;
+            let is_dir = r.get::<_, i64>(4)? != 0;
+            let size: i64 = r.get(5)?;
+            let md5_checksum: String = r.get(6)?;
+            let modified_time: i64 = r.get(7)?;
+            let shortcut_target_id: String = r.get(8)?;
+            Ok((
+                parent_id,
+                name,
                 is_dir,
-                size,
-                md5_checksum,
-                modified_time,
-                shortcut_target_id,
-            },
-        ))
-    })?;
-    for row in rows {
-        let (parent_id, name, is_dir, member) = row?;
-        grouped
-            .entry((parent_id, name, is_dir))
-            .or_default()
-            .push(member);
+                DuplicateMemberRow {
+                    id,
+                    mime_type,
+                    is_dir,
+                    size,
+                    md5_checksum,
+                    modified_time,
+                    shortcut_target_id,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (parent_id, name, is_dir, member) = row?;
+            grouped
+                .entry((parent_id, name, is_dir))
+                .or_default()
+                .push(member);
+        }
     }
     Ok(grouped)
 }
@@ -253,14 +337,43 @@ fn prune_candidate_groups(candidates: &mut Vec<CandidateGroup>) {
 fn resolve_candidate_parent_paths(
     conn: &Connection,
     drive_id: &str,
+    root_node: Option<&(String, String)>,
+    dir_info: &HashMap<String, (String, String)>,
     candidates: &mut [CandidateGroup],
 ) -> Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
     let mut path_cache: HashMap<String, Option<String>> = HashMap::new();
-    let mut ancestor_stmt = conn.prepare_cached(
-        "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
-    )?;
+    let mut ancestor_stmt: Option<rusqlite::CachedStatement<'_>> = None;
     let mut fetch_node = |id: &str| -> Result<Option<AncestorRow>> {
-        let row = ancestor_stmt
+        if id == drive_id {
+            if let Some((parent_id, name)) = root_node {
+                return Ok(Some((
+                    id.to_string(),
+                    drive_id.to_string(),
+                    parent_id.clone(),
+                    name.clone(),
+                    false,
+                )));
+            }
+        } else if let Some((parent_id, name)) = dir_info.get(id) {
+            return Ok(Some((
+                id.to_string(),
+                drive_id.to_string(),
+                parent_id.clone(),
+                name.clone(),
+                false,
+            )));
+        }
+
+        let stmt = match ancestor_stmt.as_mut() {
+            Some(stmt) => stmt,
+            None => ancestor_stmt.insert(conn.prepare_cached(
+                "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
+            )?),
+        };
+        let row = stmt
             .query_row(params![id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -283,31 +396,6 @@ fn resolve_candidate_parent_paths(
         group.parent_path = resolved.unwrap_or_else(|| format!("/_unresolved/{}", group.parent_id));
     }
     Ok(())
-}
-
-fn load_dir_child_counts(
-    conn: &Connection,
-    drive_id: &str,
-    candidates: &[CandidateGroup],
-) -> Result<HashMap<String, usize>> {
-    let mut dir_child_counts: HashMap<String, usize> = HashMap::new();
-    let mut child_cnt_stmt = conn.prepare_cached(
-        "SELECT COUNT(*)
-         FROM gd_nodes
-         WHERE drive_id = ?1 AND parent_id = ?2 AND trashed = 0 AND id != ?1",
-    )?;
-    for group in candidates {
-        if !group.is_dir {
-            continue;
-        }
-        for m in &group.members {
-            if !dir_child_counts.contains_key(&m.id) {
-                let cnt: i64 = child_cnt_stmt.query_row(params![drive_id, &m.id], |r| r.get(0))?;
-                dir_child_counts.insert(m.id.clone(), cnt.max(0) as usize);
-            }
-        }
-    }
-    Ok(dir_child_counts)
 }
 
 fn assemble_duplicate_groups(
@@ -380,8 +468,9 @@ impl BlockingReadDb {
         let tx_guard = ReadSnapshotGuard::begin(&conn)?;
 
         let standalone_zero_byte_files = count_standalone_zero_byte_files(&conn, drive_id)?;
-        let empty_dirs = count_empty_dirs(&conn, drive_id)?;
-        let grouped = load_duplicate_sibling_members(&conn, drive_id)?;
+        let scan = scan_drive_active_index(&conn, drive_id)?;
+        let empty_dirs = compute_empty_dirs(&scan.dir_info, &scan.file_bearing_parents);
+        let grouped = load_duplicate_members_by_ids(&conn, &scan.duplicate_ids)?;
 
         let mut summary = DriveDuplicatesSummary {
             account_read_only,
@@ -392,7 +481,14 @@ impl BlockingReadDb {
 
         let mut candidates = classify_duplicate_groups(grouped, &mut summary);
         prune_candidate_groups(&mut candidates);
-        resolve_candidate_parent_paths(&conn, drive_id, &mut candidates)?;
+        resolve_candidate_parent_paths(
+            &conn,
+            drive_id,
+            scan.root_node.as_ref(),
+            &scan.dir_info,
+            &mut candidates,
+        )?;
+        tx_guard.commit()?;
 
         candidates.sort_by(|a, b| {
             a.prio
@@ -405,10 +501,7 @@ impl BlockingReadDb {
             candidates.truncate(MAX_RETURNED_GROUPS);
         }
 
-        let dir_child_counts = load_dir_child_counts(&conn, drive_id, &candidates)?;
-        tx_guard.commit()?;
-
-        summary.groups = assemble_duplicate_groups(drive_id, candidates, &dir_child_counts);
+        summary.groups = assemble_duplicate_groups(drive_id, candidates, &scan.direct_child_counts);
         Ok(summary)
     }
 }
