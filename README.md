@@ -46,7 +46,7 @@ cd web && corepack enable && pnpm install --frozen-lockfile && pnpm run build &&
 # 2) 编译 Rust Release 单文件（已开启 LTO 与符号裁剪）
 cargo build --release --locked
 ```
-也可直接运行内置构建脚本：Linux / macOS 使用 `./build.sh`，Windows（PowerShell）使用 `.\build.ps1`（自动检测 Visual Studio MSVC 环境并执行前端构建、测试与 `cargo build --release --locked`）。若在 Windows 上使用外部静态 SQLite 链接，请配置 `SQLITE3_LIB_DIR`、`SQLITE3_INCLUDE_DIR`、`SQLITE3_STATIC=1` 与 `SQLITE3_NO_PKG_CONFIG=1`。
+也可直接运行内置构建脚本：Linux / macOS 使用 `./build.sh`，Windows（PowerShell）使用 `.\build.ps1`（自动检测 Visual Studio MSVC 环境并执行前端构建、测试与 `cargo build --release --locked`）。全平台（含 Windows）均通过 `rusqlite` 的 `bundled` 特性内嵌编译并静态链接 SQLite，无需外部 SQLite 库或额外环境变量。
 
 编译产物：
 - Windows：`target\release\strmflow.exe`
