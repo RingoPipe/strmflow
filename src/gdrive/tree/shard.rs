@@ -354,12 +354,9 @@ impl GoogleDriveHub {
         on_progress: &(dyn Fn(usize, usize) + Send + Sync),
     ) -> Result<ShardPullOutcome> {
         let q_expr = Self::build_shard_query_expr(shard);
-        let mut out = Vec::new();
-        let mut page_token = String::new();
-        let mut pages_in_shard = 0usize;
-        let mut is_monotonic_desc = use_order_by_desc;
-        let mut prev_mtime: Option<i64> = None;
-        let mut min_seen_ts: Option<i64> = None;
+        let (mut out, mut page_token, mut pages_in_shard) = (Vec::new(), String::new(), 0usize);
+        let (mut is_monotonic_desc, mut prev_mtime, mut min_seen_ts) =
+            (use_order_by_desc, None, None);
 
         loop {
             if let Some(ctrl) = control {
@@ -371,11 +368,7 @@ impl GoogleDriveHub {
                 return Ok(ShardPullOutcome::PeerAborted);
             }
             let q = Self::build_shard_page_query(
-                &q_expr,
-                drive_id,
-                is_team_drive,
-                use_order_by_desc,
-                &page_token,
+                &q_expr, drive_id, is_team_drive, use_order_by_desc, &page_token,
             );
             let abort_ctx = RequestAbortCtx::new(control, done_flag, done_notify);
             let files_url = self.drive_v3_url("/files");
@@ -394,12 +387,7 @@ impl GoogleDriveHub {
             pages_in_shard += 1;
             Self::check_incomplete_search(&val, "分片全量拉树", pages_in_shard)?;
             let added = Self::collect_shard_page_nodes(
-                &val,
-                drive_id,
-                &mut out,
-                &mut is_monotonic_desc,
-                &mut prev_mtime,
-                &mut min_seen_ts,
+                &val, drive_id, &mut out, &mut is_monotonic_desc, &mut prev_mtime, &mut min_seen_ts,
             );
             let p_now = pages_counter.fetch_add(1, Ordering::Relaxed) + 1;
             let n_now = nodes_counter.fetch_add(added, Ordering::Relaxed) + added;
@@ -413,7 +401,6 @@ impl GoogleDriveHub {
             if page_token.is_empty() {
                 break;
             }
-
             // Dynamic work-stealing split: ONLY allowed when explicitly ordered by `modifiedTime desc`
             // and observed strictly descending across >= 3 pages, guaranteeing all unpulled items
             // strictly fall within `[start_ts, cursor_ts + 1)`.

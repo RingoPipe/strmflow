@@ -19,12 +19,12 @@ enum ResumableQueryOutcome {
 }
 
 enum ChunkSendOutcome {
-    Completed(CloudNode),
+    Completed(Box<CloudNode>),
     Progressed,
 }
 
 enum ReconcileOutcome {
-    Completed(CloudNode),
+    Completed(Box<CloudNode>),
     Adjusted,
     RetrySameChunk,
 }
@@ -203,7 +203,7 @@ impl GoogleDriveHub {
                 .send_resumable_chunk(&mut session, &mut file, chunk_bytes)
                 .await?
             {
-                return Ok(node);
+                return Ok(*node);
             }
         }
 
@@ -396,7 +396,9 @@ impl GoogleDriveHub {
         )
         .await
         {
-            ResumableQueryOutcome::Completed(node) => Ok(ReconcileOutcome::Completed(node)),
+            ResumableQueryOutcome::Completed(node) => {
+                Ok(ReconcileOutcome::Completed(Box::new(node)))
+            }
             ResumableQueryOutcome::CommittedOffset(committed) => {
                 if committed > session.offset {
                     session.stall_count = 0;
@@ -494,7 +496,7 @@ impl GoogleDriveHub {
                         let val: serde_json::Value = serde_json::from_str(&txt)?;
                         let node = Self::parse_file_json(&val, session.drive_id)
                             .ok_or_else(|| anyhow!("Failed to parse uploaded file node"))?;
-                        return Ok(ChunkSendOutcome::Completed(node));
+                        return Ok(ChunkSendOutcome::Completed(Box::new(node)));
                     }
                     let txt = resp.text().await.unwrap_or_default();
                     if status == reqwest::StatusCode::UNAUTHORIZED

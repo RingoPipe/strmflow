@@ -360,14 +360,16 @@ impl GoogleDriveHub {
         client: &reqwest::Client,
         acc: &GoogleAccount,
     ) -> Result<reqwest::Response> {
-        let oauth_token_uri: String = {
-            #[cfg(test)]
-            let override_uri = self.state.lock().test_token_uri_override.clone();
-            #[cfg(not(test))]
-            let override_uri: Option<String> = None;
+        #[cfg(test)]
+        let oauth_token_uri = self
+            .state
+            .lock()
+            .test_token_uri_override
+            .clone()
+            .unwrap_or_else(|| self.oauth_url("/token"));
+        #[cfg(not(test))]
+        let oauth_token_uri = self.oauth_url("/token");
 
-            override_uri.unwrap_or_else(|| self.oauth_url("/token"))
-        };
         client
             .post(&oauth_token_uri)
             .form(&[
@@ -411,7 +413,7 @@ impl GoogleDriveHub {
                 let fresh = tok.obtained_at.elapsed() < Duration::from_secs(2400);
                 let refreshed_by_peer = if force_refresh {
                     tok.obtained_at > before_lock
-                        || prev_obtained_at.map_or(true, |prev| tok.obtained_at > prev)
+                        || prev_obtained_at.is_none_or(|prev| tok.obtained_at > prev)
                 } else {
                     true
                 };

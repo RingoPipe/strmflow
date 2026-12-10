@@ -11,9 +11,9 @@ pub use upload::RESUMABLE_UPLOAD_CHUNK_SIZE;
 
 use super::GoogleDriveHub;
 
-pub(self) const TRANSFER_MAX_RETRIES: u32 = 4;
+const TRANSFER_MAX_RETRIES: u32 = 4;
 
-pub(self) fn is_retryable_transfer_status(status: reqwest::StatusCode, err_text: &str) -> bool {
+fn is_retryable_transfer_status(status: reqwest::StatusCode, err_text: &str) -> bool {
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         return true;
     }
@@ -30,7 +30,7 @@ pub(self) fn is_retryable_transfer_status(status: reqwest::StatusCode, err_text:
 }
 
 impl GoogleDriveHub {
-    pub(self) fn transfer_backoff_duration(&self, attempt: u32) -> std::time::Duration {
+    fn transfer_backoff_duration(&self, attempt: u32) -> std::time::Duration {
         let jitter = rand::Rng::gen_range(&mut rand::thread_rng(), 150..650);
         let default_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
         self.compute_backoff_duration(default_ms)

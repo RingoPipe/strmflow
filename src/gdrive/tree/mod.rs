@@ -118,9 +118,6 @@ impl GoogleDriveHub {
         Ok(Some((start_token, nodes)))
     }
 
-
-    /// covering `(-inf, t1), [t1, t2), ..., [t_{k-1}, +inf)`.
-
     /// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
     /// Cold drives (`known_nodes <= 0`) return `None` so full carrier stream cap is used.
     /// Empirically calibrated from Group D end-to-end pulls across 16k / 44k / 415k drives.
