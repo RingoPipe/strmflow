@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
-import { api } from '../../api';
+import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
@@ -104,7 +104,7 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
 
   const testRclone = async (rc: RcloneTarget) => {
     try {
-      const res = await api.testRclone(rc);
+      const res = await integrationsApi.testRclone(rc);
       notify('success', res.message);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -144,7 +144,7 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
 
   const testAlist = async (al: AlistTarget) => {
     try {
-      const res = await api.testAlist(al);
+      const res = await integrationsApi.testAlist(al);
       notify('success', res.message);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -184,7 +184,7 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
 
   const testMount = async (mount: CloudStatusRule) => {
     try {
-      const res = await api.testMountCheck(mount);
+      const res = await integrationsApi.testMountCheck(mount);
       notify('success', res.message);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));

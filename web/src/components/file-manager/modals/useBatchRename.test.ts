@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { FmBatchRenamePreviewRow, FmOpResult } from '../../../types';
 import { useBatchRename } from './useBatchRename';
@@ -34,7 +34,9 @@ afterEach(() => {
 describe('useBatchRename', () => {
   it('debounces preview requests and maps episode, replace, affix, and sequence rule payloads', async () => {
     vi.useFakeTimers();
-    const previewSpy = vi.spyOn(api, 'fmBatchRenamePreview').mockResolvedValue([makePreviewRow()]);
+    const previewSpy = vi
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
+      .mockResolvedValue([makePreviewRow()]);
     const items = [
       makeFmEntry({
         id: 'file-1',
@@ -164,13 +166,13 @@ describe('useBatchRename', () => {
   it('captures preview errors and blocks execution when conflicts exist or nothing changed', async () => {
     vi.useFakeTimers();
     const previewSpy = vi
-      .spyOn(api, 'fmBatchRenamePreview')
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
       .mockRejectedValueOnce(new Error('无效正则表达式'))
       .mockResolvedValueOnce([makePreviewRow({ id: 'f1', conflict: '重名冲突', changed: true })])
       .mockResolvedValueOnce([
         makePreviewRow({ id: 'f1', old_name: 'a.mkv', new_name: 'a.mkv', changed: false }),
       ]);
-    const executeSpy = vi.spyOn(api, 'fmBatchRenameExecute');
+    const executeSpy = vi.spyOn(fileManagerApi, 'fmBatchRenameExecute');
     const items = [makeFmEntry({ id: 'f1', name: 'a.mkv' })];
 
     const { result } = renderHook(() =>
@@ -229,9 +231,9 @@ describe('useBatchRename', () => {
       makePreviewRow({ id: 'f1' }),
       makePreviewRow({ id: 'f2', old_name: 'ep02.mkv', new_name: 'Show S01E02.mkv' }),
     ];
-    vi.spyOn(api, 'fmBatchRenamePreview').mockResolvedValue(rows);
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue(rows);
     const executeSpy = vi
-      .spyOn(api, 'fmBatchRenameExecute')
+      .spyOn(fileManagerApi, 'fmBatchRenameExecute')
       .mockResolvedValueOnce(makeOpResult({ succeeded: 2, failed: 0 }))
       .mockResolvedValueOnce(makeOpResult({ succeeded: 1, failed: 1, errors: ['权限不足'] }))
       .mockRejectedValueOnce(new Error('网络断开'));
@@ -291,7 +293,7 @@ describe('useBatchRename', () => {
   it('ignores stale preview responses after unmount', async () => {
     vi.useFakeTimers();
     let resolvePreview!: (rows: FmBatchRenamePreviewRow[]) => void;
-    vi.spyOn(api, 'fmBatchRenamePreview').mockImplementation(
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockImplementation(
       () =>
         new Promise((resolve) => {
           resolvePreview = resolve;

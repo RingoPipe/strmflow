@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { Modal, btnPrimaryCls, btnSecondaryCls, selectCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -47,7 +47,7 @@ export function TargetDirPickerModal({
     setLoading(true);
     setErr('');
     try {
-      const res = await api.fmList({
+      const res = await fileManagerApi.fmList({
         medium: m.medium,
         drive_id: m.drive_id,
         path: m.medium === 'local' ? path || m.root_path : '',

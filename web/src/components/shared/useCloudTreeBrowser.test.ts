@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import {
   defaultCloudTreeLoader,
   useCloudTreeBrowser,
@@ -180,7 +180,7 @@ describe('useCloudTreeBrowser', () => {
   });
 
   it('defaultCloudTreeLoader delegates to api.browseTree with fallback parent id', async () => {
-    const browseSpy = vi.spyOn(api, 'browseTree').mockResolvedValue({
+    const browseSpy = vi.spyOn(drivesApi, 'browseTree').mockResolvedValue({
       parent_id: 'drv-1',
       current_path: '/Anime',
       items: [

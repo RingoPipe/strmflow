@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmLocalOrganizeResp } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -27,7 +27,7 @@ export function LocalOrganizeModal({
     if (dryRun) setLoading(true);
     else setExecuting(true);
     try {
-      const res = await api.fmLocalOrganize({
+      const res = await fileManagerApi.fmLocalOrganize({
         root_path: rootPath,
         dry_run: dryRun,
         clean_empty_dirs: cleanEmptyDirs,

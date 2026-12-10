@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloudNode } from '../../types';
-import { api, isAbortError } from '../../api';
+import { isAbortError } from '../../api/client';
+import { drivesApi } from '../../api/drives';
 
 export interface CloudTreeBreadcrumb {
   id: string;
@@ -24,7 +25,7 @@ export const defaultCloudTreeLoader: CloudTreeNodeLoader<CloudNode> = async ({
   signal,
 }) => {
   const targetParentId = folderId || rootId;
-  const res = await api.browseTree(rootId, targetParentId, { signal });
+  const res = await drivesApi.browseTree(rootId, targetParentId, { signal });
   return {
     currentPath: res.current_path,
     items: res.items,

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { OutboundWebhookConfig, WebhookFormat } from '../../types';
-import { api } from '../../api';
+import { integrationsApi } from '../../api/integrations';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { getErrorMessage } from '../../utils/error';
 import {
@@ -218,7 +218,11 @@ export function OutboundWebhookModal({
             type="button"
             onClick={async () => {
               try {
-                const res = await api.testOutboundWebhook(editing.item, testPath, testAction);
+                const res = await integrationsApi.testOutboundWebhook(
+                  editing.item,
+                  testPath,
+                  testAction
+                );
                 notify('success', res.results.join(' | '));
               } catch (e: unknown) {
                 notify('error', getErrorMessage(e));

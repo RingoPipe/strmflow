@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { FolderUp, Loader2, ShieldCheck } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import {
   FieldInput,
   FieldTextarea,
@@ -64,7 +64,7 @@ export function ServiceAccountImportTab({
     setBusy(true);
     try {
       const qpsNum = qpsLimit.trim() ? Number(qpsLimit.trim()) : null;
-      const res = await api.importServiceAccounts({
+      const res = await accountsApi.importServiceAccounts({
         sa_json_text: saText,
         name_prefix: namePrefix.trim(),
         read_only_lock: readOnlyLock,

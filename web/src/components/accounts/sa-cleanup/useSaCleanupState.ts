@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type {
   AccountPool,
   ActiveJob,
@@ -143,7 +143,7 @@ export function useSaCleanupState({
     }
     let active = true;
     setFreeGroupsError(null);
-    api
+    accountsApi
       .listFreeGroups(driveAdminId)
       .then((list) => {
         if (!active) return;
@@ -202,7 +202,7 @@ export function useSaCleanupState({
     }
     setLoadingOrgGroups(true);
     try {
-      const list = await api.listOrgGroups(accId);
+      const list = await accountsApi.listOrgGroups(accId);
       setOrgGroups(list);
       if (list.length === 0) {
         notify('info', '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）');
@@ -256,7 +256,7 @@ export function useSaCleanupState({
 
     setBusy(dryRun ? 'preview' : 'execute');
     try {
-      const res = await api.cleanupSaProvision({
+      const res = await accountsApi.cleanupSaProvision({
         dry_run: dryRun,
         pool_id: pool.id,
         revoke_drive_permissions: revokeDrive,
@@ -328,7 +328,7 @@ export function useSaCleanupState({
     }
     setBusy('preview');
     try {
-      const rep = await api.cleanupSaProvision(buildDirectReq(true));
+      const rep = await accountsApi.cleanupSaProvision(buildDirectReq(true));
       setReport(rep);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '清理预览失败'));
@@ -353,7 +353,7 @@ export function useSaCleanupState({
     }
     setBusy('execute');
     try {
-      const rep = await api.cleanupSaProvision(buildDirectReq(false));
+      const rep = await accountsApi.cleanupSaProvision(buildDirectReq(false));
       setReport(rep);
       notify(
         'success',

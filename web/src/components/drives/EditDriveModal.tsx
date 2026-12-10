@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import { formatNodeScale } from '../../utils/formatters';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../StreamPolicyField';
@@ -52,7 +52,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             onClick={async () => {
               setSavingEdit(true);
               try {
-                const res = await api.updateDrive(editDrive.original.drive_id, {
+                const res = await drivesApi.updateDrive(editDrive.original.drive_id, {
                   account_id: editDrive.account_id,
                   watch_account_id: editDrive.watch_account_id,
                   pool_id: editDrive.pool_id,
@@ -203,7 +203,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           onContinueCalibrate={async () => {
             setSavingEdit(true);
             try {
-              await api.updateDrive(editDrive.original.drive_id, {
+              await drivesApi.updateDrive(editDrive.original.drive_id, {
                 account_id: editDrive.account_id,
                 watch_account_id: editDrive.watch_account_id,
                 pool_id: editDrive.pool_id,
@@ -213,7 +213,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                 drive_name: editDrive.drive_name.trim(),
                 remark: editDrive.remark.trim(),
               });
-              const res = await api.pullTree(editDrive.original.drive_id, {
+              const res = await drivesApi.pullTree(editDrive.original.drive_id, {
                 continueCalibrate: true,
               });
               setEditDrive(null);
@@ -229,7 +229,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           onRecalibrate={async () => {
             setSavingEdit(true);
             try {
-              await api.updateDrive(editDrive.original.drive_id, {
+              await drivesApi.updateDrive(editDrive.original.drive_id, {
                 account_id: editDrive.account_id,
                 watch_account_id: editDrive.watch_account_id,
                 pool_id: editDrive.pool_id,
@@ -239,7 +239,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                 drive_name: editDrive.drive_name.trim(),
                 remark: editDrive.remark.trim(),
               });
-              const res = await api.pullTree(editDrive.original.drive_id, {
+              const res = await drivesApi.pullTree(editDrive.original.drive_id, {
                 recalibrate: true,
               });
               setEditDrive(null);

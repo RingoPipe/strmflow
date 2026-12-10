@@ -8,7 +8,7 @@ import type {
   StrmMode,
   SyncTask,
 } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { getErrorMessage } from '../../../utils/error';
 
 export type SyncPresetKey = 'task' | 'standard' | 'strm_only' | 'force_overwrite';
@@ -234,7 +234,7 @@ export function useSyncCloudModal({
   const runSync = async (dryRun: boolean) => {
     dispatch({ type: 'SYNC_START' });
     try {
-      const res = await api.fmSync({
+      const res = await fileManagerApi.fmSync({
         drive_id: driveId,
         item_ids: selectedItems.map((i) => i.id),
         task_id: state.taskId,

@@ -1,7 +1,8 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
 import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
-import { api, isAbortError } from '../api';
+import { isAbortError } from '../api/client';
+import { fileManagerApi } from '../api/filemanager';
 import { Skeleton, btnSecondaryCls } from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
@@ -41,7 +42,7 @@ export const FileManagerPanel = memo(function FileManagerPanel({
     mediaAbortRef.current = ctrl;
     setLoadingMedia(true);
     try {
-      const list = await api.fmListMedia({ signal: ctrl.signal });
+      const list = await fileManagerApi.fmListMedia({ signal: ctrl.signal });
       if (mediaAbortRef.current !== ctrl) return;
       setMedia(list);
     } catch (e: unknown) {

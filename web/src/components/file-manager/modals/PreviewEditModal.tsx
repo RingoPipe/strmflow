@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
 import type { FmEntry, FmPreviewResp } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { Modal, btnPrimaryCls, btnSecondaryCls, textareaCls } from '../../UiPrimitives';
 import { formatBytes } from '../formatBytes';
 import { getErrorMessage } from '../../../utils/error';
@@ -33,7 +33,7 @@ export function PreviewEditModal({
     let cancelled = false;
     setLoading(true);
     setErr('');
-    api
+    fileManagerApi
       .fmPreview({ medium, drive_id: driveId, item_id: item.id })
       .then((res) => {
         if (!cancelled) {
@@ -58,7 +58,7 @@ export function PreviewEditModal({
     if (!data?.editable || readOnly) return;
     setSaving(true);
     try {
-      await api.fmSaveContent({
+      await fileManagerApi.fmSaveContent({
         medium,
         drive_id: driveId,
         item_id: item.id,
@@ -120,7 +120,7 @@ export function PreviewEditModal({
         <div className="flex flex-col items-center gap-3">
           <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-950/60 p-3 flex items-center justify-center min-h-[260px]">
             <img
-              src={api.fmRawUrl({ medium, drive_id: driveId, item_id: item.id })}
+              src={fileManagerApi.fmRawUrl({ medium, drive_id: driveId, item_id: item.id })}
               alt={data.name}
               className="max-h-[60vh] max-w-full rounded object-contain shadow-sm"
             />

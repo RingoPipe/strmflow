@@ -2,7 +2,7 @@ import React from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import type { ActiveJob, SaCleanupReport } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
@@ -158,7 +158,7 @@ afterEach(() => {
 
 describe('useSaCleanupState', () => {
   it('initializes defaults properly for pool mode and excludes root/personal drives', () => {
-    const listFreeSpy = vi.spyOn(api, 'listFreeGroups');
+    const listFreeSpy = vi.spyOn(accountsApi, 'listFreeGroups');
     const props = makePoolProps();
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
@@ -187,7 +187,7 @@ describe('useSaCleanupState', () => {
   });
 
   it('initializes direct_sas mode, computes affected pools and SA emails, and loads free groups', async () => {
-    const listFreeSpy = vi.spyOn(api, 'listFreeGroups').mockResolvedValueOnce([
+    const listFreeSpy = vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValueOnce([
       {
         email: 'media@googlegroups.com',
         drive_names: ['Bound Media TD'],
@@ -246,7 +246,7 @@ describe('useSaCleanupState', () => {
   it('handles handleLoadOrgGroups validation, empty result, success, and errors', async () => {
     const notify = vi.fn();
     const props = makePoolProps({ notify });
-    const listOrgSpy = vi.spyOn(api, 'listOrgGroups');
+    const listOrgSpy = vi.spyOn(accountsApi, 'listOrgGroups');
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
     // Empty account ID
@@ -289,7 +289,7 @@ describe('useSaCleanupState', () => {
 
   it('enforces all pool cleanup stage validation guards before calling API', async () => {
     const notify = vi.fn();
-    const cleanupSpy = vi.spyOn(api, 'cleanupSaProvision');
+    const cleanupSpy = vi.spyOn(accountsApi, 'cleanupSaProvision');
     const props = makePoolProps({ notify });
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
@@ -393,7 +393,7 @@ describe('useSaCleanupState', () => {
 
     let resolvePreview!: (report: SaCleanupReport) => void;
     const cleanupSpy = vi
-      .spyOn(api, 'cleanupSaProvision')
+      .spyOn(accountsApi, 'cleanupSaProvision')
       .mockImplementationOnce(
         () =>
           new Promise<SaCleanupReport>((resolve) => {
@@ -496,7 +496,7 @@ describe('useSaCleanupState', () => {
   it('suppresses org group flags for free @googlegroups.com emails and reports partial errors on execute', async () => {
     const notify = vi.fn();
     const cleanupSpy = vi
-      .spyOn(api, 'cleanupSaProvision')
+      .spyOn(accountsApi, 'cleanupSaProvision')
       .mockResolvedValueOnce(makeCleanupReport({ dry_run: true, total_matched: 2 }))
       .mockResolvedValueOnce(
         makeCleanupReport({
@@ -542,7 +542,7 @@ describe('useSaCleanupState', () => {
 
   it('reports pool cleanup API failure and resets busy state', async () => {
     const notify = vi.fn();
-    vi.spyOn(api, 'cleanupSaProvision').mockRejectedValueOnce(new Error('Drive API 500'));
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockRejectedValueOnce(new Error('Drive API 500'));
     const props = makePoolProps({ notify });
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
@@ -559,7 +559,7 @@ describe('useSaCleanupState', () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(api, 'listFreeGroups').mockResolvedValue([]);
+    vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
 
     const previewReport = makeCleanupReport({ dry_run: true, total_matched: 2 });
     const executeReport = makeCleanupReport({
@@ -571,7 +571,7 @@ describe('useSaCleanupState', () => {
     });
 
     const cleanupSpy = vi
-      .spyOn(api, 'cleanupSaProvision')
+      .spyOn(accountsApi, 'cleanupSaProvision')
       .mockResolvedValueOnce(previewReport)
       .mockResolvedValueOnce(executeReport)
       .mockRejectedValueOnce(new Error('Preview failed'))
@@ -650,7 +650,7 @@ describe('useSaCleanupState', () => {
   it('tracks active job polling and elapsed seconds in pool mode and resets when done', async () => {
     vi.useFakeTimers();
     let resolveCleanup!: (report: SaCleanupReport) => void;
-    vi.spyOn(api, 'cleanupSaProvision').mockImplementationOnce(
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockImplementationOnce(
       () =>
         new Promise<SaCleanupReport>((resolve) => {
           resolveCleanup = resolve;
@@ -712,9 +712,9 @@ describe('useSaCleanupState', () => {
   });
 
   it('polls sa_cleanup job in direct mode only during execute and preserves last hit until finished', async () => {
-    vi.spyOn(api, 'listFreeGroups').mockResolvedValue([]);
+    vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
     let resolveExec!: (report: SaCleanupReport) => void;
-    vi.spyOn(api, 'cleanupSaProvision').mockImplementationOnce(
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockImplementationOnce(
       () =>
         new Promise<SaCleanupReport>((resolve) => {
           resolveExec = resolve;

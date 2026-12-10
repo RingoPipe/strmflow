@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FmListResp, FmStorageMedium } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { useFilePaneLoader } from './useFilePaneLoader';
 
@@ -64,7 +64,7 @@ describe('useFilePaneLoader', () => {
       entries: [makeFmEntry({ id: 'e2', name: 'New.mkv', path: '/data/strm/New.mkv' })],
     });
     const fmListSpy = vi
-      .spyOn(api, 'fmList')
+      .spyOn(fileManagerApi, 'fmList')
       .mockResolvedValueOnce(initialListing)
       .mockResolvedValueOnce(updatedListing);
 
@@ -117,7 +117,7 @@ describe('useFilePaneLoader', () => {
     const second = deferred<FmListResp>();
     const signals: AbortSignal[] = [];
 
-    const fmListSpy = vi.spyOn(api, 'fmList').mockImplementation((_params, opts) => {
+    const fmListSpy = vi.spyOn(fileManagerApi, 'fmList').mockImplementation((_params, opts) => {
       if (opts?.signal) signals.push(opts.signal);
       if (signals.length === 1) return first.promise;
       if (signals.length === 2) return second.promise;
@@ -194,9 +194,9 @@ describe('useFilePaneLoader', () => {
   });
 
   it('handles missing local root, refreshCurrent, and handleInitMissingRoot', async () => {
-    const fmListSpy = vi.spyOn(api, 'fmList');
+    const fmListSpy = vi.spyOn(fileManagerApi, 'fmList');
     const fmInitRootSpy = vi
-      .spyOn(api, 'fmInitRoot')
+      .spyOn(fileManagerApi, 'fmInitRoot')
       .mockResolvedValue({ ok: true, path: '/data/missing' });
     const onLocationChange = vi.fn();
     const onMediaChanged = vi.fn().mockResolvedValue(undefined);
@@ -252,7 +252,7 @@ describe('useFilePaneLoader', () => {
       current_id: 'folder-1',
       source: 'tree',
     });
-    const fmListSpy = vi.spyOn(api, 'fmList').mockResolvedValue(gdListing);
+    const fmListSpy = vi.spyOn(fileManagerApi, 'fmList').mockResolvedValue(gdListing);
     const searchDeferred = deferred<{
       medium: string;
       query: string;
@@ -261,7 +261,7 @@ describe('useFilePaneLoader', () => {
     }>();
     const searchSignals: AbortSignal[] = [];
 
-    const fmSearchSpy = vi.spyOn(api, 'fmSearch').mockImplementation((_params, opts) => {
+    const fmSearchSpy = vi.spyOn(fileManagerApi, 'fmSearch').mockImplementation((_params, opts) => {
       if (opts?.signal) searchSignals.push(opts.signal);
       if (searchSignals.length === 1) return searchDeferred.promise;
       if (searchSignals.length === 2) {

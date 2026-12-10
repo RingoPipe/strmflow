@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
 import { AuditModalFooter } from './AuditModalFooter';
@@ -280,7 +280,7 @@ describe('AuditComponents', () => {
     it('renders accessible dialog, closes on Escape, cancels cleanup when confirm is dismissed, and passes axe-core', async () => {
       const user = userEvent.setup();
       const onClose = vi.fn();
-      vi.spyOn(api, 'auditAccounts').mockResolvedValueOnce(
+      vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValueOnce(
         makeAuditResp({
           pool_id: '',
           pool_name: '',
@@ -289,7 +289,7 @@ describe('AuditComponents', () => {
           items: [makeAuditItem({ account_id: 'sa-1', name: 'Dead SA', status: 'dead' })],
         })
       );
-      const cleanupSpy = vi.spyOn(api, 'cleanupInvalidAccounts');
+      const cleanupSpy = vi.spyOn(accountsApi, 'cleanupInvalidAccounts');
 
       render(
         <ConfirmProvider>

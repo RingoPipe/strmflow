@@ -1,6 +1,6 @@
 import React, { useCallback } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { useConfirm } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 import { copyToClipboard } from '../../../utils/clipboard';
@@ -47,7 +47,7 @@ export function useFilePaneActions({
     if (!activeMedium || !listing || !mkdirName.trim()) return;
     setMkdirBusy(true);
     try {
-      await api.fmMkdir({
+      await fileManagerApi.fmMkdir({
         medium: activeMedium.medium,
         drive_id: activeMedium.drive_id,
         parent_path: listing.current_path,
@@ -70,7 +70,7 @@ export function useFilePaneActions({
     if (!activeMedium || !renameTarget || !renameDraft.trim()) return;
     setRenameBusy(true);
     try {
-      await api.fmRename({
+      await fileManagerApi.fmRename({
         medium: activeMedium.medium,
         drive_id: activeMedium.drive_id,
         item_id: renameTarget.id,
@@ -108,7 +108,7 @@ export function useFilePaneActions({
 
       setBusyAction(true);
       try {
-        const res = await api.fmDelete({
+        const res = await fileManagerApi.fmDelete({
           medium: activeMedium.medium,
           drive_id: activeMedium.drive_id,
           item_ids: itemsToDelete.map((i) => i.id),
@@ -149,7 +149,10 @@ export function useFilePaneActions({
           dst_path: target.path,
           dst_folder_id: target.folder_id,
         };
-        const res = action === 'move' ? await api.fmMove(payload) : await api.fmCopy(payload);
+        const res =
+          action === 'move'
+            ? await fileManagerApi.fmMove(payload)
+            : await fileManagerApi.fmCopy(payload);
         if (res.failed > 0) {
           notify(
             'error',
@@ -198,7 +201,7 @@ export function useFilePaneActions({
           : [listing.current_path];
     setBusyAction(true);
     try {
-      const res = await api.fmNotifyRefresh({
+      const res = await fileManagerApi.fmNotifyRefresh({
         medium: activeMedium.medium,
         drive_id: activeMedium.drive_id,
         paths,
@@ -225,7 +228,7 @@ export function useFilePaneActions({
       return;
     }
     try {
-      await api.fmDeleteRoot(activeMedium.id);
+      await fileManagerApi.fmDeleteRoot(activeMedium.id);
       notify('info', `已移除快捷目录「${activeMedium.label}」`);
       await onMediaChanged();
     } catch (err: unknown) {

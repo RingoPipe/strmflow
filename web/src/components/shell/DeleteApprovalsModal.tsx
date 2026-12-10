@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import type { PendingApprovalBatch } from '../../types';
-import { api } from '../../api';
+import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
 import { notify } from '../../stores/toastStore';
 import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
@@ -40,7 +40,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                   setApprovalBusyId('__all__');
                   try {
                     for (const b of approvals) {
-                      await api.rejectBatch(b.id);
+                      await tasksApi.rejectBatch(b.id);
                     }
                     notify('info', `已忽略全部 ${approvals.length} 条待确认批次`);
                     onClose();
@@ -98,7 +98,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       onClick={async () => {
                         setApprovalBusyId(b.id);
                         try {
-                          const rep = await api.approveBatch(b.id);
+                          const rep = await tasksApi.approveBatch(b.id);
                           notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
                           await onRefreshApprovals();
                         } catch (e: unknown) {
@@ -117,7 +117,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       onClick={async () => {
                         setApprovalBusyId(b.id);
                         try {
-                          await api.rejectBatch(b.id);
+                          await tasksApi.rejectBatch(b.id);
                           notify('info', '已忽略该批次');
                           await onRefreshApprovals();
                         } catch (e: unknown) {

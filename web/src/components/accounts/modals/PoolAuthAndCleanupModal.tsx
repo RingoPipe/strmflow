@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, KeyRound, Loader2, X } from 'lucide-react';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type {
   AccountPool,
   ActiveJob,
@@ -87,7 +87,7 @@ export function PoolAuthAndCleanupModal({
     setGrantBusy(true);
     setAuthRunReport(null);
     try {
-      const res = await api.runSaProvision({
+      const res = await accountsApi.runSaProvision({
         generate_sas: false,
         pool_id: pool.id,
         auth_mode: authMode,

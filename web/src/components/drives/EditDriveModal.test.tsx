@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPool, DriveRecord, GoogleAccount } from '../../types';
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import type { DriveTreeController } from './useDriveTree';
 import { EditDriveModal } from './EditDriveModal';
@@ -125,7 +125,7 @@ describe('EditDriveModal', () => {
       pull_concurrency: 0,
       remark: 'old',
     });
-    const updateSpy = vi.spyOn(api, 'updateDrive').mockResolvedValue({
+    const updateSpy = vi.spyOn(drivesApi, 'updateDrive').mockResolvedValue({
       drive: teamDrive,
       notice: '已停用旧 Push 通道',
     });
@@ -176,9 +176,9 @@ describe('EditDriveModal', () => {
       pull_concurrency: 8,
       pull_calibrated_at: null,
     });
-    const updateSpy = vi.spyOn(api, 'updateDrive').mockResolvedValue({ drive });
+    const updateSpy = vi.spyOn(drivesApi, 'updateDrive').mockResolvedValue({ drive });
     const pullSpy = vi
-      .spyOn(api, 'pullTree')
+      .spyOn(drivesApi, 'pullTree')
       .mockResolvedValue({ started: true, message: '已启动探顶拉取' });
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const scheduleJobPoll = vi.fn();
@@ -237,7 +237,7 @@ describe('EditDriveModal', () => {
 
   it('surfaces updateDrive errors and blocks closing while savingEdit is true', async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, 'updateDrive').mockRejectedValue(new Error('保存失败'));
+    vi.spyOn(drivesApi, 'updateDrive').mockRejectedValue(new Error('保存失败'));
     const notify = vi.fn();
 
     const { unmount } = render(<EditDriveHarness notify={notify} />);

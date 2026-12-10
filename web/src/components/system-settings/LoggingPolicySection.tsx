@@ -1,6 +1,6 @@
 import { Trash2 } from 'lucide-react';
 import type { AppConfig } from '../../types';
-import { api } from '../../api';
+import { logsApi } from '../../api/logs';
 import {
   FieldInput,
   FieldSelect,
@@ -135,7 +135,7 @@ export function LoggingPolicySection({ draft, onChange, notify }: LoggingPolicyS
             ) {
               return;
             }
-            const res = await api.clearFileLogs();
+            const res = await logsApi.clearFileLogs();
             notify('info', `已删除 ${res.removed_files} 个日志文件`);
           }}
           className={btnDangerCls}

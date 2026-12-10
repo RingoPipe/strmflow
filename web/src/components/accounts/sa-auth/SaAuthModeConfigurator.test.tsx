@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive } from '../../../test/fixtures';
 import type { SaProvisionAuthMode } from '../../../types';
 import {
@@ -103,7 +103,7 @@ describe('SaAuthModeConfigurator', () => {
   describe('wizard variant', () => {
     it('switches across all 4 auth modes via accessible radiogroup and updates visible sections', async () => {
       const user = userEvent.setup();
-      vi.spyOn(api, 'listFreeGroups').mockResolvedValue([]);
+      vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
 
       render(<ConfiguratorHarness variant="wizard" initialAuthMode="org_group" />);
 
@@ -118,7 +118,7 @@ describe('SaAuthModeConfigurator', () => {
         screen.getByPlaceholderText('填已有或新建的 xxx@googlegroups.com（留空也能生成复制清单）')
       ).toBeInTheDocument();
       await waitFor(() => {
-        expect(api.listFreeGroups).toHaveBeenCalledWith('');
+        expect(accountsApi.listFreeGroups).toHaveBeenCalledWith('');
       });
 
       // Switch to direct_sa: hides manual notice and reveals drive role + target drives
@@ -136,7 +136,7 @@ describe('SaAuthModeConfigurator', () => {
     it('updates Google Groups external link and applies clicked free group chip', async () => {
       const user = userEvent.setup();
       const notify = vi.fn();
-      vi.spyOn(api, 'listFreeGroups').mockResolvedValue([
+      vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([
         {
           email: 'media-sa@googlegroups.com',
           drive_names: ['Movies HD', 'TV Series', 'Anime'],
@@ -169,7 +169,7 @@ describe('SaAuthModeConfigurator', () => {
       // Manual scan button uses fallback scan account and emits toast
       await user.click(screen.getByRole('button', { name: '从共享盘反查已有群' }));
       await waitFor(() => {
-        expect(api.listFreeGroups).toHaveBeenLastCalledWith('acc-drive');
+        expect(accountsApi.listFreeGroups).toHaveBeenLastCalledWith('acc-drive');
         expect(notify).toHaveBeenCalledWith(
           'success',
           expect.stringContaining('已读取 1 个已有免费群组')
@@ -180,7 +180,7 @@ describe('SaAuthModeConfigurator', () => {
     it('runs 600-member capacity pre-check, renders badges, toggles drives, and clears checks on admin change', async () => {
       const user = userEvent.setup();
       const notify = vi.fn();
-      vi.spyOn(api, 'checkSaProvisionDrives').mockResolvedValueOnce([
+      vi.spyOn(accountsApi, 'checkSaProvisionDrives').mockResolvedValueOnce([
         {
           drive_id: 'drv-1',
           drive_name: 'Movies HD',
@@ -228,7 +228,7 @@ describe('SaAuthModeConfigurator', () => {
       await user.click(screen.getByRole('button', { name: '预检共享盘成员水位' }));
 
       await waitFor(() => {
-        expect(api.checkSaProvisionDrives).toHaveBeenCalledWith({
+        expect(accountsApi.checkSaProvisionDrives).toHaveBeenCalledWith({
           drive_admin_account_id: 'acc-drive',
           drive_ids: ['drv-1', 'drv-2'],
           pool_id: 'pool-42',
@@ -259,7 +259,7 @@ describe('SaAuthModeConfigurator', () => {
     it('loads existing org groups, applies selected chip, and clears chips when admin changes', async () => {
       const user = userEvent.setup();
       const notify = vi.fn();
-      vi.spyOn(api, 'listOrgGroups').mockResolvedValueOnce([
+      vi.spyOn(accountsApi, 'listOrgGroups').mockResolvedValueOnce([
         { email: 'sa-a@example.com', name: 'SA A', direct_members_count: 12 },
         { email: 'sa-b@example.com', name: 'SA B', direct_members_count: 0 },
       ]);
@@ -293,7 +293,7 @@ describe('SaAuthModeConfigurator', () => {
     it('surfaces api.listOrgGroups errors via notify and supports switching between the 3 pool_modal modes', async () => {
       const user = userEvent.setup();
       const notify = vi.fn();
-      vi.spyOn(api, 'listOrgGroups').mockRejectedValueOnce(new Error('Directory API 403'));
+      vi.spyOn(accountsApi, 'listOrgGroups').mockRejectedValueOnce(new Error('Directory API 403'));
 
       render(
         <ConfiguratorHarness

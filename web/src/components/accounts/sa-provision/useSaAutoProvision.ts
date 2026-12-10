@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type {
   AccountPool,
   DriveRecord,
@@ -109,7 +109,7 @@ export function useSaAutoProvision({
     setLoadingProjects(true);
     setGcpApiError('');
     try {
-      const list = await api.listGcpProjects(gcpAccountId, inspectPid);
+      const list = await accountsApi.listGcpProjects(gcpAccountId, inspectPid);
       setProjects(list);
       if (!inspectPid && list.length > 0 && !projectId) {
         setProjectId(list[0].project_id);
@@ -149,7 +149,7 @@ export function useSaAutoProvision({
     if (!pid) return;
     setLoadingPoolEmails(true);
     try {
-      const res = await api.getPoolSaEmails(pid);
+      const res = await accountsApi.getPoolSaEmails(pid);
       setPoolEmailsPreview(res.emails);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -200,7 +200,7 @@ export function useSaAutoProvision({
         selectedDriveIds,
         driveRole,
       });
-      const res = await api.runSaProvision(payload);
+      const res = await accountsApi.runSaProvision(payload);
       setReport(res);
       const disabledErr = res.errors.find((err) => isGcpApiDisabledError(err));
       if (disabledErr) {

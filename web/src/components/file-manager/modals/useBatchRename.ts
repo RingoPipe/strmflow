@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer } from 'react';
 import type { FmBatchRenamePreviewRow, FmBatchRenameRule, FmEntry } from '../../../types';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { getErrorMessage } from '../../../utils/error';
 
 export type BatchRenameMode = 'replace' | 'episode' | 'affix' | 'sequence';
@@ -156,7 +156,7 @@ export function useBatchRename({
     const timer = setTimeout(async () => {
       dispatch({ type: 'PREVIEW_START' });
       try {
-        const res = await api.fmBatchRenamePreview({
+        const res = await fileManagerApi.fmBatchRenamePreview({
           medium,
           drive_id: driveId,
           items: items.map((it) => ({
@@ -185,7 +185,7 @@ export function useBatchRename({
     if (conflictCount > 0 || changedCount === 0) return;
     dispatch({ type: 'EXECUTE_START' });
     try {
-      const res = await api.fmBatchRenameExecute({
+      const res = await fileManagerApi.fmBatchRenameExecute({
         medium,
         drive_id: driveId,
         items: rows,

@@ -5,7 +5,8 @@ import type {
   DriveDedupeReport,
   DriveDuplicatesSummary,
 } from '../../types';
-import { api, isAbortError } from '../../api';
+import { isAbortError } from '../../api/client';
+import { drivesApi } from '../../api/drives';
 import type { AppDomainKey } from '../../hooks/useAppDomains';
 import { useConfirm } from '../UiPrimitives';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
@@ -59,7 +60,7 @@ export function useDriveDedupe({
     setDupDriveId(did);
     onSwitchToDuplicatesTab();
     try {
-      const summary = await api.inspectDuplicates(did, { signal: ctrl.signal });
+      const summary = await drivesApi.inspectDuplicates(did, { signal: ctrl.signal });
       if (dupAbortRef.current !== ctrl) return;
       setDupSummary(summary);
     } catch (e: unknown) {
@@ -118,14 +119,14 @@ export function useDriveDedupe({
     setRunningDedupe(true);
     try {
       if (dryRun) {
-        const rep = await api.runDriveDedupe(dupDriveId, {
+        const rep = await drivesApi.runDriveDedupe(dupDriveId, {
           ...dedupeOpts,
           dry_run: true,
         });
         setDedupeReport(rep);
         notify('info', `预览完成，预计剩余重名组：${rep.remaining_duplicate_groups}`);
       } else {
-        const res = await api.startDriveDedupe(dupDriveId, {
+        const res = await drivesApi.startDriveDedupe(dupDriveId, {
           ...dedupeOpts,
           dry_run: false,
         });

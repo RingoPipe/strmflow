@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../api';
+import { accountsApi } from '../../api/accounts';
 import { ConfirmProvider } from '../UiPrimitives';
 import { SaCleanupFlow } from './SaCleanupFlow';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
@@ -78,7 +78,9 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
   it('surfaces api.listFreeGroups rejection via notify and inline warning', async () => {
     const user = userEvent.setup();
     const notify = vi.fn();
-    vi.spyOn(api, 'listFreeGroups').mockRejectedValueOnce(new Error('Free group API unavailable'));
+    vi.spyOn(accountsApi, 'listFreeGroups').mockRejectedValueOnce(
+      new Error('Free group API unavailable')
+    );
 
     render(
       <ConfirmProvider>
@@ -106,7 +108,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
   it('ignores stale api.listFreeGroups rejections after unmount', async () => {
     const notify = vi.fn();
     let rejectPending!: (reason?: unknown) => void;
-    vi.spyOn(api, 'listFreeGroups').mockImplementationOnce(
+    vi.spyOn(accountsApi, 'listFreeGroups').mockImplementationOnce(
       () =>
         new Promise((_resolve, reject) => {
           rejectPending = reject;
@@ -139,7 +141,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
 
   it('cancels the 60ms scroll timeout on unmount after runPoolCleanup', async () => {
     const notify = vi.fn();
-    vi.spyOn(api, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
     const scrollIntoViewSpy = vi.fn();
     const originalScrollIntoView = Element.prototype.scrollIntoView;
@@ -177,7 +179,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
 
   it('does not throw when scrollIntoView is missing on the result element', async () => {
     const notify = vi.fn();
-    vi.spyOn(api, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
     const originalScrollIntoView = Element.prototype.scrollIntoView;
     // Simulate jsdom/environments where scrollIntoView is undefined
     (Element.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView = undefined;

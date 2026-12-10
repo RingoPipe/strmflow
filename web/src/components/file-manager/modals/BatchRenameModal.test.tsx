@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry } from '../../../test/fixtures';
 import type { FmOpResult } from '../../../types';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -181,7 +181,7 @@ describe('BatchRenameModal', () => {
     const onDone = vi.fn();
     const notify = vi.fn();
 
-    vi.spyOn(api, 'fmBatchRenamePreview').mockResolvedValue([
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue([
       {
         id: 'f1',
         old_name: 'a.mkv',
@@ -192,7 +192,7 @@ describe('BatchRenameModal', () => {
     ]);
 
     let resolveExec!: (res: FmOpResult) => void;
-    vi.spyOn(api, 'fmBatchRenameExecute').mockImplementation(
+    vi.spyOn(fileManagerApi, 'fmBatchRenameExecute').mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveExec = resolve;

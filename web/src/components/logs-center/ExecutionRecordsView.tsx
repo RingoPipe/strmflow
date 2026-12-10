@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
-import { api } from '../../api';
+import { authApi } from '../../api/auth';
+import { logsApi } from '../../api/logs';
 import { getErrorMessage } from '../../utils/error';
 import { UnderlineTabs, btnSecondaryCls } from '../UiPrimitives';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
@@ -40,8 +41,8 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
     setLoading(true);
     try {
       const [hist, media] = await Promise.all([
-        api.listHistory(),
-        api.getDashboardMedia().catch(() => null),
+        logsApi.listHistory(),
+        authApi.getDashboardMedia().catch(() => null),
       ]);
       setHistory(hist);
       if (media) setMediaData(media);
