@@ -325,7 +325,10 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
 
     // Shell remains intact (not redirected to LoginGate) and navigation stays mounted behind the dialog
     expect(screen.queryByText('StrmFlow 登录')).not.toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: '主导航', hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { hidden: true })).toHaveAttribute(
+      'aria-label',
+      '主导航'
+    );
 
     // Subsequent valid request succeeds cleanly
     rejectWithCsrf = false;
