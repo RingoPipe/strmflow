@@ -17,6 +17,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
 pub const LOG_WRITER_CHANNEL_CAPACITY: usize = 2048;
+pub const DEFAULT_LOG_WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
@@ -621,23 +622,68 @@ impl AsyncLogWriter {
     }
 
     pub async fn shutdown(&self) {
+        let _ = self
+            .shutdown_with_timeout(DEFAULT_LOG_WRITER_SHUTDOWN_TIMEOUT)
+            .await;
+    }
+
+    pub async fn shutdown_with_timeout(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut timed_out = false;
+
         let (tx, rx) = oneshot::channel();
-        if tokio::time::timeout(
-            Duration::from_secs(5),
-            self.tx.send(LogWriterCommand::Shutdown(tx)),
-        )
-        .await
-        .is_ok_and(|res| res.is_ok())
+        match tokio::time::timeout(remaining(), self.tx.send(LogWriterCommand::Shutdown(tx))).await
         {
-            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+            Ok(Ok(())) => {
+                if tokio::time::timeout(remaining(), rx).await.is_err() {
+                    timed_out = true;
+                    tracing::warn!(
+                        "Timed out waiting for AsyncLogWriter shutdown acknowledgment after {:?}",
+                        timeout
+                    );
+                }
+            }
+            Ok(Err(_)) => {}
+            Err(_) => {
+                timed_out = true;
+                tracing::warn!(
+                    "Timed out sending shutdown command to AsyncLogWriter after {:?}",
+                    timeout
+                );
+            }
         }
+
         let handle = self.handle.lock().take();
         if let Some(handle) = handle {
-            let _ = tokio::task::spawn_blocking(move || {
+            let join_budget = remaining();
+            if join_budget.is_zero() {
+                tracing::warn!(
+                    "AsyncLogWriter shutdown budget ({:?}) exhausted before joining worker thread; detaching stalled worker thread",
+                    timeout
+                );
+                return false;
+            }
+            let join_task = tokio::task::spawn_blocking(move || {
                 let _ = handle.join();
-            })
-            .await;
+            });
+            match tokio::time::timeout(join_budget, join_task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!("AsyncLogWriter worker thread join task failed: {}", err);
+                    return false;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "Timed out joining AsyncLogWriter worker thread after {:?}; detaching stalled worker thread",
+                        timeout
+                    );
+                    return false;
+                }
+            }
         }
+
+        !timed_out
     }
 
     #[cfg(test)]
