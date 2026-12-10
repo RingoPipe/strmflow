@@ -310,7 +310,7 @@ describe('BatchRenameModal', () => {
       ],
     });
 
-    const { container } = render(
+    render(
       <BatchRenameModal
         medium="gdrive"
         driveId="drv-1"
@@ -325,7 +325,7 @@ describe('BatchRenameModal', () => {
     expect(screen.getByLabelText('剧名（留空自动提取）')).toBeInTheDocument();
     expect(screen.getByLabelText('季号 (S)')).toBeInTheDocument();
 
-    const results = await axe.run(container, {
+    const results = await axe.run(screen.getByRole('dialog'), {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);

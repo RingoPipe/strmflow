@@ -101,12 +101,12 @@ describe('PoolDeleteModal', () => {
   });
 
   it('wraps deletion scope radios in a semantic fieldset/legend and passes axe', async () => {
-    const { container } = renderModal();
+    renderModal();
 
     const scopeGroup = screen.getByRole('group', { name: /请选择对池内本地账号的处理方式/ });
     expect(scopeGroup.tagName).toBe('FIELDSET');
 
-    const results = await axe.run(container, {
+    const results = await axe.run(screen.getByRole('dialog'), {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);

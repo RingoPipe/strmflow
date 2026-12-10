@@ -255,7 +255,7 @@ describe('AddAccountModal', () => {
   });
 
   it('exposes accessible names and descriptions for OAuthScopeSelector switches and passes axe', async () => {
-    const { container } = renderModal();
+    renderModal();
 
     const gcpSwitch = screen.getByRole('switch', { name: /GCP 自动建 SA 权限/ });
     expect(gcpSwitch).toHaveAccessibleDescription(/自动创建 GCP 项目/);
@@ -263,7 +263,7 @@ describe('AddAccountModal', () => {
     const groupSwitch = screen.getByRole('switch', { name: /域名组织群组管理/ });
     expect(groupSwitch).toHaveAccessibleDescription(/仅 Cloud Identity \/ Workspace/);
 
-    const results = await axe.run(container, {
+    const results = await axe.run(screen.getByRole('dialog'), {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);

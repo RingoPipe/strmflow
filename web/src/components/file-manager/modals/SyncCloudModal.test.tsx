@@ -195,7 +195,7 @@ describe('SyncCloudModal', () => {
 
   it('associates sync form controls with labels and passes axe-core', async () => {
     const user = userEvent.setup();
-    const { container } = render(
+    render(
       <SyncCloudModal
         driveId="drv-1"
         selectedItems={[makeFmEntry({ id: 'n1', name: 'Movie.mkv' })]}
@@ -210,7 +210,7 @@ describe('SyncCloudModal', () => {
     expect(screen.getByLabelText('STRM 模式')).toBeInTheDocument();
     expect(screen.getByLabelText('本地与云端冲突策略')).toBeInTheDocument();
 
-    const results = await axe.run(container, {
+    const results = await axe.run(screen.getByRole('dialog'), {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
