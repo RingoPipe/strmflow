@@ -166,15 +166,15 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
 
     // 1. Default Skip policy: E06 created, E02 (duplicate_dir=3) & E05 (duplicate_file=2) skipped, E01 kept
     let rep_skip = coord
-        .run_task_full_sync_locked(
-            "task1",
-            SyncTriggerMode::FullTree,
-            false,
-            false,
-            DuplicateStrmPolicy::Skip,
-            Some("TreeRebuildReconcile"),
-            false,
-        )
+        .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+            task_id: "task1",
+            mode: SyncTriggerMode::FullTree,
+            refresh_cloud_tree_first: false,
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            mode_override: Some("TreeRebuildReconcile"),
+            skip_empty_history: false,
+        })
         .await
         .unwrap();
     assert_eq!(rep_skip.strm_created, 1);
@@ -206,15 +206,15 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
 
     // 2. ForceGenerate policy: E02 & E05 are now generated and recorded with skipped=false
     let rep_force = coord
-        .run_task_full_sync_locked(
-            "task1",
-            SyncTriggerMode::FullTree,
-            false,
-            false,
-            DuplicateStrmPolicy::ForceGenerate,
-            Some("TreeRebuildReconcile"),
-            false,
-        )
+        .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+            task_id: "task1",
+            mode: SyncTriggerMode::FullTree,
+            refresh_cloud_tree_first: false,
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::ForceGenerate,
+            mode_override: Some("TreeRebuildReconcile"),
+            skip_empty_history: false,
+        })
         .await
         .unwrap();
     assert_eq!(rep_force.strm_created, 2);

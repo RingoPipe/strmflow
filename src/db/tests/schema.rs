@@ -1,6 +1,6 @@
 use crate::db::schema::*;
-use crate::db::*;
 use crate::db::test_helpers::*;
+use crate::db::*;
 use tempfile::TempDir;
 
 #[test]

@@ -596,12 +596,10 @@ async fn test_sqlite_prometheus_metrics_under_concurrent_load() {
     crate::metrics::refresh_scrape_gauges(Instant::now(), wal_bytes);
 
     let after = handle.render();
-    let reader_count_after =
-        parse_prom_value(&after, "strmflow_sqlite_reader_wait_seconds_count")
-            .expect("strmflow_sqlite_reader_wait_seconds_count must be present");
-    let writer_count_after =
-        parse_prom_value(&after, "strmflow_sqlite_writer_wait_seconds_count")
-            .expect("strmflow_sqlite_writer_wait_seconds_count must be present");
+    let reader_count_after = parse_prom_value(&after, "strmflow_sqlite_reader_wait_seconds_count")
+        .expect("strmflow_sqlite_reader_wait_seconds_count must be present");
+    let writer_count_after = parse_prom_value(&after, "strmflow_sqlite_writer_wait_seconds_count")
+        .expect("strmflow_sqlite_writer_wait_seconds_count must be present");
     let active_after = parse_prom_value(&after, "strmflow_sqlite_active_readers")
         .expect("strmflow_sqlite_active_readers must be present");
     let wal_metric = parse_prom_value(&after, "strmflow_sqlite_wal_size_bytes")

@@ -91,8 +91,7 @@ fn test_smart_whole_folder_fastpath_vs_protected_file_fallback() {
     std::fs::write(show_a.join("Season 1/E01.strm"), b"u").unwrap();
     std::fs::write(show_a.join("Season 1/E01.nfo"), b"n").unwrap();
 
-    let r1 =
-        smart_delete_local_folder_subtree(root, &show_a, &exts, false, true, false).unwrap();
+    let r1 = smart_delete_local_folder_subtree(root, &show_a, &exts, false, true, false).unwrap();
     assert!(r1.used_direct_fastpath);
     assert_eq!(r1.deleted_strm_count, 1);
     assert!(!show_a.exists());
@@ -104,8 +103,7 @@ fn test_smart_whole_folder_fastpath_vs_protected_file_fallback() {
     std::fs::write(show_b.join("E01.nfo"), b"n").unwrap();
     std::fs::write(show_b.join("E01.ass"), b"hand-timed-sub").unwrap();
 
-    let r2 =
-        smart_delete_local_folder_subtree(root, &show_b, &exts, true, true, false).unwrap();
+    let r2 = smart_delete_local_folder_subtree(root, &show_b, &exts, true, true, false).unwrap();
     assert!(!r2.used_direct_fastpath);
     assert!(!show_b.join("E01.strm").exists());
     assert!(!show_b.join("E01.nfo").exists());
@@ -238,8 +236,7 @@ fn test_batch_gc_200_strms_matches_sequential_and_scans_dir_once() {
         }
     }
     let batch_removed =
-        gc_after_strms_deleted_batch(batch_tmp.path(), &batch_strms, false, true, false)
-            .unwrap();
+        gc_after_strms_deleted_batch(batch_tmp.path(), &batch_strms, false, true, false).unwrap();
     let batch_removed_rel: BTreeSet<PathBuf> = batch_removed
         .iter()
         .map(|p| p.strip_prefix(batch_tmp.path()).unwrap().to_path_buf())
@@ -273,8 +270,7 @@ fn test_batch_gc_200_strms_matches_sequential_and_scans_dir_once() {
         }
     }
     let batch_removed2 =
-        gc_after_strms_deleted_batch(batch_tmp2.path(), &batch_strms2, false, true, false)
-            .unwrap();
+        gc_after_strms_deleted_batch(batch_tmp2.path(), &batch_strms2, false, true, false).unwrap();
     let batch_removed_rel2: BTreeSet<PathBuf> = batch_removed2
         .iter()
         .map(|p| p.strip_prefix(batch_tmp2.path()).unwrap().to_path_buf())
@@ -407,15 +403,10 @@ async fn test_metadata_async_wrappers_match_sync_behavior() {
     std::fs::write(&nfo, b"<ep/>").unwrap();
     std::fs::remove_file(&ep).unwrap();
 
-    let removed = gc_after_strms_deleted_batch_async(
-        root.to_path_buf(),
-        vec![ep],
-        false,
-        true,
-        false,
-    )
-    .await
-    .unwrap();
+    let removed =
+        gc_after_strms_deleted_batch_async(root.to_path_buf(), vec![ep], false, true, false)
+            .await
+            .unwrap();
     assert!(removed.iter().any(|p| p == &nfo));
     assert!(!nfo.exists());
 }

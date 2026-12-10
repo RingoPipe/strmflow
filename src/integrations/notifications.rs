@@ -282,7 +282,11 @@ pub(super) async fn send_custom_notify(
             body_snippet = %truncate_body_for_log(&body, 256),
             "Custom notify returned non-success status"
         );
-        bail!("自定义通知「{}」推送失败 (HTTP {})", cm.name, status.as_u16());
+        bail!(
+            "自定义通知「{}」推送失败 (HTTP {})",
+            cm.name,
+            status.as_u16()
+        );
     }
     Ok(format!("{} 推送成功", cm.name))
 }

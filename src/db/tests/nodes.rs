@@ -1,9 +1,9 @@
 use crate::db::nodes::AncestorRow;
+use crate::db::test_helpers::*;
+use crate::db::READER_POOL_SIZE;
 use crate::db::*;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
-use crate::db::test_helpers::*;
-use crate::db::READER_POOL_SIZE;
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -168,12 +168,8 @@ fn test_batch_path_resolver_caches_shared_ancestors_under_single_lock() {
         let mut resolved = Vec::new();
         for n in &matched {
             resolved.push(
-                BlockingReadDb::resolve_matched_node_path_cached(
-                    n,
-                    &mut cache,
-                    &mut fetch_node,
-                )
-                .unwrap(),
+                BlockingReadDb::resolve_matched_node_path_cached(n, &mut cache, &mut fetch_node)
+                    .unwrap(),
             );
         }
         assert_eq!(resolved.len(), 30);
@@ -395,8 +391,7 @@ fn test_batched_self_uploads_and_nodes_with_paths_over_500_chunking() {
                 .unwrap();
         }
     }
-    let mut trashed_node =
-        sample_node("file_trashed", "drv_batch", "dir_sub", "old.mkv", false);
+    let mut trashed_node = sample_node("file_trashed", "drv_batch", "dir_sub", "old.mkv", false);
     trashed_node.trashed = true;
     nodes.push(trashed_node);
     nodes.push(sample_node(

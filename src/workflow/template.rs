@@ -83,10 +83,7 @@ pub(crate) fn eval_condition(cfg: &Value, ctx: &UpstreamContext) -> (bool, Strin
         .get("rule")
         .and_then(|v| v.as_str())
         .unwrap_or("prev_has_changes");
-    let threshold = cfg
-        .get("threshold")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(1) as usize;
+    let threshold = cfg.get("threshold").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
     let keyword = cfg
         .get("keyword")
         .and_then(|v| v.as_str())
@@ -220,19 +217,67 @@ mod tests {
         assert!(desc.contains("True"));
         assert!(!eval_condition(&json!({"rule": "prev_has_changes"}), &empty_ctx).0);
 
-        assert!(eval_condition(&json!({"rule": "prev_strm_created_gte", "threshold": 5}), &base_ctx).0);
-        assert!(!eval_condition(&json!({"rule": "prev_strm_created_gte", "threshold": 6}), &base_ctx).0);
+        assert!(
+            eval_condition(
+                &json!({"rule": "prev_strm_created_gte", "threshold": 5}),
+                &base_ctx
+            )
+            .0
+        );
+        assert!(
+            !eval_condition(
+                &json!({"rule": "prev_strm_created_gte", "threshold": 6}),
+                &base_ctx
+            )
+            .0
+        );
 
         assert!(eval_condition(&json!({"rule": "prev_errors_empty"}), &base_ctx).0);
         assert!(!eval_condition(&json!({"rule": "prev_errors_empty"}), &empty_ctx).0);
 
-        assert!(eval_condition(&json!({"rule": "prev_dedupe_found", "threshold": 0}), &base_ctx).0);
-        assert!(eval_condition(&json!({"rule": "prev_dedupe_found", "threshold": 2}), &base_ctx).0);
-        assert!(!eval_condition(&json!({"rule": "prev_dedupe_found", "threshold": 3}), &base_ctx).0);
+        assert!(
+            eval_condition(
+                &json!({"rule": "prev_dedupe_found", "threshold": 0}),
+                &base_ctx
+            )
+            .0
+        );
+        assert!(
+            eval_condition(
+                &json!({"rule": "prev_dedupe_found", "threshold": 2}),
+                &base_ctx
+            )
+            .0
+        );
+        assert!(
+            !eval_condition(
+                &json!({"rule": "prev_dedupe_found", "threshold": 3}),
+                &base_ctx
+            )
+            .0
+        );
 
-        assert!(eval_condition(&json!({"rule": "payload_contains", "keyword": "anime"}), &base_ctx).0);
-        assert!(!eval_condition(&json!({"rule": "payload_contains", "keyword": "missing"}), &base_ctx).0);
-        assert!(!eval_condition(&json!({"rule": "payload_contains", "keyword": "   "}), &base_ctx).0);
+        assert!(
+            eval_condition(
+                &json!({"rule": "payload_contains", "keyword": "anime"}),
+                &base_ctx
+            )
+            .0
+        );
+        assert!(
+            !eval_condition(
+                &json!({"rule": "payload_contains", "keyword": "missing"}),
+                &base_ctx
+            )
+            .0
+        );
+        assert!(
+            !eval_condition(
+                &json!({"rule": "payload_contains", "keyword": "   "}),
+                &base_ctx
+            )
+            .0
+        );
 
         assert!(eval_condition(&json!({"rule": "always_true"}), &empty_ctx).0);
         assert!(!eval_condition(&json!({"rule": "always_false"}), &base_ctx).0);

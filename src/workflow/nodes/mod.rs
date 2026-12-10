@@ -193,14 +193,8 @@ pub(crate) async fn execute_single_node(
         let node_ctrl = Arc::new(JobControl::new());
         ctrl.link_child(&node_ctrl);
 
-        let dispatch_fut = dispatch_node(
-            &coord,
-            &wf_name,
-            &trigger_source,
-            &node,
-            &ctx,
-            &node_ctrl,
-        );
+        let dispatch_fut =
+            dispatch_node(&coord, &wf_name, &trigger_source, &node, &ctx, &node_ctrl);
         tokio::pin!(dispatch_fut);
 
         let mut timed_out: Option<Duration> = None;

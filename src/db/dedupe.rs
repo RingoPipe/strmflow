@@ -302,8 +302,7 @@ fn load_dir_child_counts(
         }
         for m in &group.members {
             if !dir_child_counts.contains_key(&m.id) {
-                let cnt: i64 =
-                    child_cnt_stmt.query_row(params![drive_id, &m.id], |r| r.get(0))?;
+                let cnt: i64 = child_cnt_stmt.query_row(params![drive_id, &m.id], |r| r.get(0))?;
                 dir_child_counts.insert(m.id.clone(), cnt.max(0) as usize);
             }
         }

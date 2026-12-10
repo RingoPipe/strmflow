@@ -23,4 +23,5 @@ pub(crate) use matcher::{
 };
 pub use sync::{
     compute_file_md5, compute_file_md5_async, evaluate_alive_metadata, AliveMetaDecision,
+    AliveMetaInput,
 };

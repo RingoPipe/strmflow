@@ -76,7 +76,9 @@ fn check_dag_acyclic(wf: &WorkflowDefinition, ids: &HashSet<&str>) -> Result<()>
         if !ids.contains(e.source.as_str()) || !ids.contains(e.target.as_str()) {
             bail!("存在指向不存在节点的连线 ({} -> {})", e.source, e.target);
         }
-        adj.entry(e.source.as_str()).or_default().push(e.target.as_str());
+        adj.entry(e.source.as_str())
+            .or_default()
+            .push(e.target.as_str());
         *in_deg.entry(e.target.as_str()).or_insert(0) += 1;
     }
 
@@ -167,8 +169,14 @@ impl WorkflowGraph {
         let mut incoming: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
         let mut outgoing: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
         for e in &wf.edges {
-            incoming.entry(e.target.clone()).or_default().push(e.clone());
-            outgoing.entry(e.source.clone()).or_default().push(e.clone());
+            incoming
+                .entry(e.target.clone())
+                .or_default()
+                .push(e.clone());
+            outgoing
+                .entry(e.source.clone())
+                .or_default()
+                .push(e.clone());
         }
         let entries = resolve_entry_nodes(wf, &node_ids, &incoming, entry_node_ids);
         let reachable = compute_reachable(&entries, &outgoing);
@@ -181,7 +189,10 @@ impl WorkflowGraph {
         }
     }
 
-    pub(crate) fn initial_edge_states(&self, wf: &WorkflowDefinition) -> HashMap<String, EdgeState> {
+    pub(crate) fn initial_edge_states(
+        &self,
+        wf: &WorkflowDefinition,
+    ) -> HashMap<String, EdgeState> {
         wf.edges
             .iter()
             .map(|e| {

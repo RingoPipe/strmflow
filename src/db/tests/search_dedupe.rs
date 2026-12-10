@@ -1,9 +1,9 @@
+use crate::db::test_helpers::*;
+use crate::db::READER_POOL_SIZE;
 use crate::db::*;
 use anyhow::Result;
 use rusqlite::params;
 use std::collections::HashMap;
-use crate::db::test_helpers::*;
-use crate::db::READER_POOL_SIZE;
 use tempfile::TempDir;
 
 fn reference_baseline_search(
@@ -52,8 +52,7 @@ fn reference_baseline_search(
     };
 
     let video_exts = [
-        ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb",
-        ".webm",
+        ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm",
     ];
     let sub_exts = [".ass", ".srt", ".ssa", ".sup", ".sub", ".vtt"];
     let img_exts = [".jpg", ".jpeg", ".png", ".webp", ".tbn", ".svg", ".gif"];
@@ -486,8 +485,7 @@ fn test_search_drive_nodes_50k_broad_match_parity_and_latency() {
     }
 
     // Verify parity on the second small drive even when global FTS5 matches exceed threshold.
-    let small_base =
-        reference_baseline_search(&db, "small_drive", "Episode", "all", 50).unwrap();
+    let small_base = reference_baseline_search(&db, "small_drive", "Episode", "all", 50).unwrap();
     let small_opt = db
         .search_drive_nodes("small_drive", "Episode", "all", 50)
         .unwrap();
@@ -605,8 +603,7 @@ fn test_inspect_duplicate_siblings_summary_accuracy_all_categories() {
         false,
     ));
     // Trashed child of dup_dir_a must NOT count toward direct_child_count
-    let mut trashed_child =
-        sample_node("f_a_trashed", "drv_dup", "dup_dir_a", "old.mkv", false);
+    let mut trashed_child = sample_node("f_a_trashed", "drv_dup", "dup_dir_a", "old.mkv", false);
     trashed_child.trashed = true;
     nodes.push(trashed_child);
 
@@ -1038,8 +1035,7 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
         .collect();
     let child_plan_joined = child_plan.join(" | ");
     assert!(
-        child_plan_joined
-            .contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
+        child_plan_joined.contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
         "direct child count should use covering partial index; plan was: {}",
         child_plan_joined
     );
@@ -1105,8 +1101,8 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
     );
     let dup_join_plan_joined = dup_join_plan.join(" | ");
     let scan_d_pos = dup_join_plan_joined.find("SCAN d");
-    let search_g_idx_pos = dup_join_plan_joined
-        .find("SEARCH g USING INDEX idx_nodes_drive_active_parent_name_dir");
+    let search_g_idx_pos =
+        dup_join_plan_joined.find("SEARCH g USING INDEX idx_nodes_drive_active_parent_name_dir");
     assert!(
         matches!((scan_d_pos, search_g_idx_pos), (Some(a), Some(b)) if a < b),
         "dup_groups join must SCAN d before seeking g via idx_nodes_drive_active_parent_name_dir; plan was: {}",

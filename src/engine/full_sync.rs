@@ -14,6 +14,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+pub(super) struct FullSyncLockedReq<'a> {
+    pub(super) task_id: &'a str,
+    pub(super) mode: SyncTriggerMode,
+    pub(super) refresh_cloud_tree_first: bool,
+    pub(super) dry_run: bool,
+    pub(super) duplicate_policy: DuplicateStrmPolicy,
+    pub(super) mode_override: Option<&'a str>,
+    pub(super) skip_empty_history: bool,
+}
+
 pub(super) struct PendingMetaDl {
     pub(super) node: CloudNode,
     pub(super) full_cp: String,
@@ -130,22 +141,16 @@ impl SyncCoordinator {
     #[cfg(test)]
     pub(super) async fn run_task_full_sync_locked(
         &self,
-        task_id: &str,
-        mode: SyncTriggerMode,
-        refresh_cloud_tree_first: bool,
-        dry_run: bool,
-        duplicate_policy: DuplicateStrmPolicy,
-        mode_override: Option<&str>,
-        skip_empty_history: bool,
+        req: FullSyncLockedReq<'_>,
     ) -> Result<SyncExecutionStats> {
         self.run_task_full_sync_core(
-            task_id,
-            mode,
-            refresh_cloud_tree_first,
-            dry_run,
-            duplicate_policy,
-            mode_override,
-            skip_empty_history,
+            req.task_id,
+            req.mode,
+            req.refresh_cloud_tree_first,
+            req.dry_run,
+            req.duplicate_policy,
+            req.mode_override,
+            req.skip_empty_history,
             None,
         )
         .await
@@ -539,7 +544,7 @@ impl SyncCoordinator {
             let coord_p = self.clone();
             let jid_owned = jid.to_string();
             Arc::new(move |done: usize, total: usize, cur_c: usize| {
-                if done % 10 == 0 || done == total {
+                if done.is_multiple_of(10) || done == total {
                     coord_p.update_job_progress(
                         &jid_owned,
                         format!(
@@ -658,13 +663,15 @@ impl SyncCoordinator {
 
         let dec = evaluate_alive_metadata(
             task,
-            true,
-            local_exists,
-            same_content,
-            node.modified_time,
-            local_mtime,
-            false,
-            can_upload,
+            AliveMetaInput {
+                cloud_exists: true,
+                local_exists,
+                same_content,
+                cloud_mtime: node.modified_time,
+                local_mtime,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: can_upload,
+            },
         );
 
         match dec {
