@@ -1,4 +1,5 @@
 use super::SyncCoordinator;
+use crate::gdrive::PoolCallCtx;
 use crate::models::*;
 use anyhow::Result;
 use std::collections::HashSet;
@@ -271,10 +272,12 @@ impl SyncCoordinator {
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
             .list_live_folder_children_pooled(
-                &accts,
-                &pkey,
-                strat,
-                cooldown,
+                PoolCallCtx {
+                    candidates: &accts,
+                    pool_key: &pkey,
+                    strategy: strat,
+                    cooldown_base_secs: cooldown,
+                },
                 &drive.drive_id,
                 drive.is_team_drive,
                 folder_id,

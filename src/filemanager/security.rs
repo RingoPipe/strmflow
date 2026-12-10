@@ -375,7 +375,7 @@ pub fn strip_trailing_separators(p: &Path) -> PathBuf {
     }
     let mut cur = s;
     loop {
-        let next = cur.trim_end_matches(|c| c == '/' || c == '\\');
+        let next = cur.trim_end_matches(['/', '\\']);
         if let Some(without_dot) = next.strip_suffix("/.").or_else(|| next.strip_suffix(r"\.")) {
             if !without_dot.is_empty() {
                 cur = without_dot;

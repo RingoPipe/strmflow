@@ -198,11 +198,13 @@ async fn test_api_fm_root_confinement_and_add_root_policy() {
     // Build disallowed path variants: outside, `..` traversal, data_dir, and symlink escape
     let traversal_file = format!("{}/../../outside/secret.txt", allowed_root.display());
     let traversal_dir = format!("{}/../../outside", allowed_root.display());
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut bad_files = vec![
         outside_file.to_string_lossy().to_string(),
         traversal_file.clone(),
         db_path.to_string_lossy().to_string(),
     ];
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut bad_dirs = vec![
         outside_dir.to_string_lossy().to_string(),
         traversal_dir.clone(),

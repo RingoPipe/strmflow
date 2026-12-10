@@ -205,8 +205,7 @@ async fn upsert_account(
     State(st): State<ApiState>,
     Json(req): Json<UpsertAccountReq>,
 ) -> ApiResult<GoogleAccount> {
-    let existing = if let Some(ref id) = req.id.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty())
-    {
+    let existing = if let Some(id) = req.id.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         st.coord.db.get_account(id).await.map_err(internal_err)?
     } else {
         None

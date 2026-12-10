@@ -109,8 +109,6 @@ pub struct WatchRegistration {
     pub expiration_ms: i64,
 }
 
-
-
 impl GoogleDriveHub {
     pub async fn list_accessible_shared_drives(
         &self,
@@ -238,7 +236,11 @@ impl GoogleDriveHub {
         ];
         match self.get_json_with_retry(acc, &url, &q).await {
             Ok(val) => {
-                if val.get("trashed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if val
+                    .get("trashed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
                     return Ok(None);
                 }
                 if !Self::should_include_change_for_drive(drive_id, is_team_drive, Some(&val)) {
@@ -423,7 +425,11 @@ impl GoogleDriveHub {
                 "Changes.Watch registration returned non-success status"
             );
             match Self::extract_google_api_error_summary(&body) {
-                Some(summary) => bail!("注册 Google Push 通知通道失败 (HTTP {})：{}", status.as_u16(), summary),
+                Some(summary) => bail!(
+                    "注册 Google Push 通知通道失败 (HTTP {})：{}",
+                    status.as_u16(),
+                    summary
+                ),
                 None => bail!("注册 Google Push 通知通道失败 (HTTP {})", status.as_u16()),
             }
         }
@@ -671,12 +677,11 @@ impl GoogleDriveHub {
         let initial_resp = self
             .download_file_stream_from_url_with_range(acc, url, file_id, None)
             .await?;
-        let mut expected_len: Option<u64> =
-            if initial_resp.status() == reqwest::StatusCode::OK {
-                initial_resp.content_length()
-            } else {
-                None
-            };
+        let mut expected_len: Option<u64> = if initial_resp.status() == reqwest::StatusCode::OK {
+            initial_resp.content_length()
+        } else {
+            None
+        };
 
         let parent = target
             .parent()
@@ -952,8 +957,9 @@ impl GoogleDriveHub {
                         tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
                         continue;
                     }
-                    return Err(anyhow::Error::new(e)
-                        .context("Resumable upload initiation network error"));
+                    return Err(
+                        anyhow::Error::new(e).context("Resumable upload initiation network error")
+                    );
                 }
             }
         }
@@ -1304,7 +1310,9 @@ impl GoogleDriveHub {
                 "Google Drive metadata upload returned non-success status"
             );
             match Self::extract_google_api_error_summary(&txt) {
-                Some(summary) => bail!("上传元数据文件失败 (HTTP {})：{}", status.as_u16(), summary),
+                Some(summary) => {
+                    bail!("上传元数据文件失败 (HTTP {})：{}", status.as_u16(), summary)
+                }
                 None => bail!("上传元数据文件失败 (HTTP {})", status.as_u16()),
             }
         }
@@ -1312,7 +1320,6 @@ impl GoogleDriveHub {
         Self::parse_file_json(&val, drive_id)
             .ok_or_else(|| anyhow!("解析已上传的元数据节点信息失败"))
     }
-
 
     /// Moves a Drive item from `old_parent_id` into `new_parent_id` (guarded by `read_only_lock`).
     pub async fn move_file_parent(
@@ -1331,7 +1338,8 @@ impl GoogleDriveHub {
             q.push(("removeParents", old_parent_id.to_string()));
         }
         let url = self.api_url(&format!("/drive/v3/files/{}", file_id));
-        self.patch_json_with_retry(acc, &url, &q, &json!({})).await?;
+        self.patch_json_with_retry(acc, &url, &q, &json!({}))
+            .await?;
         Ok(())
     }
 
@@ -1363,7 +1371,6 @@ impl GoogleDriveHub {
             .await?;
         Ok(())
     }
-
 
     /// Live cloud folder listing: fetches all non-trashed direct children of `folder_id`.
     pub async fn list_live_folder_children(
@@ -1600,7 +1607,6 @@ impl GoogleDriveHub {
         })
     }
 
-
     /// Maps Google Drive `capabilities` object into `(role, can_read, can_upload, can_trash_move)`.
     pub fn classify_drive_capabilities(
         caps: &serde_json::Value,
@@ -1608,9 +1614,8 @@ impl GoogleDriveHub {
     ) -> (String, bool, bool, bool) {
         let b = |k: &str| caps.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         let can_manage = b("canManageMembers");
-        let can_trash = b("canTrashChildren")
-            || b("canDeleteChildren")
-            || b("canMoveChildrenWithinDrive");
+        let can_trash =
+            b("canTrashChildren") || b("canDeleteChildren") || b("canMoveChildrenWithinDrive");
         let can_add = b("canAddChildren");
         let can_comment = b("canComment");
         let can_edit = b("canEdit");
@@ -1696,6 +1701,4 @@ impl GoogleDriveHub {
             }
         }
     }
-
-
 }

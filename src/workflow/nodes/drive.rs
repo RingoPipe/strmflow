@@ -1,8 +1,6 @@
 use super::NodeExecOutput;
 use crate::engine::{JobControl, SyncCoordinator};
-use crate::models::{
-    DriveDedupeOptions, DuplicateStrmPolicy, SizeMismatchPolicy, SyncTriggerMode,
-};
+use crate::models::{DriveDedupeOptions, DuplicateStrmPolicy, SizeMismatchPolicy, SyncTriggerMode};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
@@ -46,7 +44,12 @@ pub(crate) async fn exec_drive_incremental(
         bail!("请先选择目标网盘");
     }
     let reps = coord
-        .run_drive_incremental_sync_with_control(drive_id, "WorkflowIncremental", dry_run, Some(ctrl))
+        .run_drive_incremental_sync_with_control(
+            drive_id,
+            "WorkflowIncremental",
+            dry_run,
+            Some(ctrl),
+        )
         .await?;
     let c: usize = reps.iter().map(|r| r.strm_created).sum();
     let d: usize = reps.iter().map(|r| r.strm_deleted).sum();
@@ -111,10 +114,7 @@ fn parse_dedupe_options(cfg: &Value) -> DriveDedupeOptions {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        concurrency: cfg
-            .get("concurrency")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize,
+        concurrency: cfg.get("concurrency").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
         allow_over_cap: cfg
             .get("allow_over_cap")
             .and_then(|v| v.as_bool())
@@ -157,7 +157,12 @@ pub(crate) async fn exec_drive_dedupe(
         rep.empty_dirs_trashed
     );
     if !rep.errors.is_empty() {
-        bail!("{}（错误 {} 条：{}）", summary, rep.errors.len(), rep.errors[0]);
+        bail!(
+            "{}（错误 {} 条：{}）",
+            summary,
+            rep.errors.len(),
+            rep.errors[0]
+        );
     }
     Ok(NodeExecOutput {
         summary,

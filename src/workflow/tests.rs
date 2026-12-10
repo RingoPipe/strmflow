@@ -39,7 +39,8 @@ fn mk_edge(id: &str, source: &str, source_port: &str, target: &str) -> WorkflowE
 
 #[tokio::test]
 async fn test_dag_conditional_branching_and_parallel_merge() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_wf_test_{}", Uuid::new_v4().simple()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_wf_test_{}", Uuid::new_v4().simple()));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
@@ -108,7 +109,9 @@ async fn test_dag_conditional_branching_and_parallel_merge() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
-async fn spawn_502_server(hits: Arc<AtomicUsize>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_502_server(
+    hits: Arc<AtomicUsize>,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -175,7 +178,11 @@ async fn test_workflow_http_request_blocks_ssrf_and_sanitizes_upstream_errors() 
         .unwrap();
     let req_run1 = rec.node_runs.iter().find(|r| r.node_id == "req").unwrap();
     assert_eq!(req_run1.status, "failed");
-    assert!(req_run1.error.as_deref().unwrap_or("").contains("disallowed"));
+    assert!(req_run1
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("disallowed"));
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 
     // 2. Non-2xx error must NOT leak upstream response body
@@ -283,11 +290,14 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
                     if ev.scope == "Workflow"
                         && ev.message.contains("EventSkipWf")
                         && ev.message.contains("执行结束") =>
-                break,
+                {
+                    break
+                }
                 Ok(_) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) =>
-                    panic!("log channel closed unexpectedly"),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("log channel closed unexpectedly")
+                }
             }
         }
     })
@@ -363,7 +373,14 @@ async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
     let coord_run = coord.clone();
     let wf_run = wf.clone();
     let handle = tokio::spawn(async move {
-        execute_workflow(&coord_run, &wf_run, "Manual", vec!["trig".into()], json!({})).await
+        execute_workflow(
+            &coord_run,
+            &wf_run,
+            "Manual",
+            vec!["trig".into()],
+            json!({}),
+        )
+        .await
     });
 
     let job_id = wait_for_workflow_job_id(&coord, &wf.id).await;
@@ -522,7 +539,11 @@ async fn test_workflow_pause_resume_and_cancel_while_paused() {
         .unwrap();
     assert_eq!(rec2.status, "cancelled");
     assert_eq!(step2_hits.load(Ordering::SeqCst), 0);
-    let step2_run = rec2.node_runs.iter().find(|r| r.node_id == "step2").unwrap();
+    let step2_run = rec2
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "step2")
+        .unwrap();
     assert_eq!(step2_run.status, "skipped");
     assert!(coord.try_mark_workflow_running(&wf.id));
     coord.unmark_workflow_running(&wf.id);
@@ -681,11 +702,7 @@ async fn test_per_node_timeout_respects_error_policy() {
         .find(|r| r.node_id == "slow")
         .unwrap();
     assert_eq!(slow_run.status, "failed");
-    assert!(slow_run
-        .error
-        .as_deref()
-        .unwrap_or("")
-        .contains("timeout"));
+    assert!(slow_run.error.as_deref().unwrap_or("").contains("timeout"));
     let next_run = rec_stop
         .node_runs
         .iter()
@@ -1044,8 +1061,10 @@ async fn test_job_control_link_child_and_active_job_guard_drop_cancels() {
     assert!(late_child.is_cancelled());
 
     // Dropping an ActiveJobGuard must cancel its JobControl and linked children.
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_wf_guard_drop_{}", Uuid::new_v4().simple()));
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_guard_drop_{}",
+        Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
@@ -1183,11 +1202,7 @@ async fn test_cooperative_engine_node_cancel_and_timeout_preserve_locks() {
             .unwrap();
         assert_eq!(res.run.status, "failed");
         assert!(
-            res.run
-                .error
-                .as_deref()
-                .unwrap_or("")
-                .contains("超时"),
+            res.run.error.as_deref().unwrap_or("").contains("超时"),
             "expected timeout error, got {:?}",
             res.run.error
         );
@@ -1260,7 +1275,12 @@ async fn test_pause_as_final_node_completes_does_not_hang() {
         webhook_token: String::new(),
         nodes: vec![
             mk_node("trig", "trigger_manual", "Manual", json!({})),
-            mk_node("final_delay", "delay", "Final Delay", json!({"seconds": 0.15})),
+            mk_node(
+                "final_delay",
+                "delay",
+                "Final Delay",
+                json!({"seconds": 0.15}),
+            ),
         ],
         edges: vec![mk_edge("e1", "trig", "out", "final_delay")],
         created_at: Utc::now(),

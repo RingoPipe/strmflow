@@ -11,8 +11,11 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 fn make_test_coord(prefix: &str) -> (PathBuf, SyncCoordinator) {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_wf_{}_{}", prefix, Uuid::new_v4().simple()));
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_{}_{}",
+        prefix,
+        Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 10.0).unwrap();

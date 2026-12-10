@@ -1,4 +1,5 @@
 use super::SyncCoordinator;
+use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
 use crate::job_control::JobControl;
 use crate::models::*;
@@ -244,10 +245,12 @@ impl SyncCoordinator {
                                 let child_path = format!("{}/{}", gp, child_name);
                                 let res = hub
                                     .move_file_parent_pooled(
-                                        &w_accts,
-                                        &w_pk,
-                                        write_strat,
-                                        write_cd,
+                                        PoolCallCtx {
+                                            candidates: &w_accts,
+                                            pool_key: &w_pk,
+                                            strategy: write_strat,
+                                            cooldown_base_secs: write_cd,
+                                        },
                                         &did,
                                         &child.id,
                                         &s_id,
@@ -341,10 +344,12 @@ impl SyncCoordinator {
                         match self
                             .gdrive
                             .has_any_live_child_pooled(
-                                &read_accts,
-                                &read_pkey,
-                                read_strat,
-                                read_cd,
+                                PoolCallCtx {
+                                    candidates: &read_accts,
+                                    pool_key: &read_pkey,
+                                    strategy: read_strat,
+                                    cooldown_base_secs: read_cd,
+                                },
                                 &drive.drive_id,
                                 drive.is_team_drive,
                                 &sec_id,
@@ -903,10 +908,12 @@ impl SyncCoordinator {
                                 node_id, new_name, ..
                             } => {
                                 hub.rename_file_pooled(
-                                    &w_accts,
-                                    &w_pk,
-                                    write_strat,
-                                    write_cd,
+                                    PoolCallCtx {
+                                        candidates: &w_accts,
+                                        pool_key: &w_pk,
+                                        strategy: write_strat,
+                                        cooldown_base_secs: write_cd,
+                                    },
                                     &did,
                                     node_id,
                                     new_name,
@@ -916,7 +923,7 @@ impl SyncCoordinator {
                         };
                         let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
                         if let Some(ref jid) = jid_owned {
-                            if done % 5 == 0 || done == total_ops {
+                            if done.is_multiple_of(5) || done == total_ops {
                                 coord.update_job_progress(
                                     jid,
                                     format!(
@@ -1120,7 +1127,15 @@ impl SyncCoordinator {
                             let _permit = permit;
                             match hub
                                 .has_any_live_child_pooled(
-                                    &r_accts, &r_pk, read_strat, read_cd, &drv_id, is_td, &did,
+                                    PoolCallCtx {
+                                        candidates: &r_accts,
+                                        pool_key: &r_pk,
+                                        strategy: read_strat,
+                                        cooldown_base_secs: read_cd,
+                                    },
+                                    &drv_id,
+                                    is_td,
+                                    &did,
                                 )
                                 .await
                             {

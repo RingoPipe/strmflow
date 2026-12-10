@@ -1527,7 +1527,7 @@ fn test_login_rate_limiter_global_limit_and_memory_bounds() {
     let unseen_ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 99));
     let wait = limiter.check_throttled(unseen_ip, base + Duration::from_secs(1));
     assert!(
-        wait.is_some_and(|secs| secs >= 24 && secs <= 25),
+        wait.is_some_and(|secs| (24..=25).contains(&secs)),
         "expected global lockout Retry-After near 25s, got {:?}",
         wait
     );

@@ -15,6 +15,7 @@ use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
 use crate::metadata::{
     compute_file_md5, evaluate_alive_metadata, is_stream_tech_cache, AliveMetaDecision,
+    AliveMetaInput,
 };
 use crate::metadata_transfer::{
     MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetaUploadOptions,
@@ -489,13 +490,15 @@ pub async fn sync_selected_from_cloud(
 
                     let dec = evaluate_alive_metadata(
                         &base_task_scan,
-                        true,
-                        local_exists,
-                        same_content,
-                        node.modified_time,
-                        local_mtime,
-                        false,
-                        can_upload,
+                        AliveMetaInput {
+                            cloud_exists: true,
+                            local_exists,
+                            same_content,
+                            cloud_mtime: node.modified_time,
+                            local_mtime,
+                            cloud_explicitly_deleted_event: false,
+                            allowed_for_upload: can_upload,
+                        },
                     );
 
                     match dec {
@@ -1152,7 +1155,7 @@ pub async fn organize_local_dir(
 
         // 3. Bottom-up empty directories
         if clean_empty_dirs {
-            all_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+            all_dirs.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
             for d in all_dirs {
                 let is_empty_after = if dry_run {
                     std::fs::read_dir(&d)

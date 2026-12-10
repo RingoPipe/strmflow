@@ -187,8 +187,14 @@ async fn finalize_run_record(
     was_cancelled: bool,
 ) -> WorkflowRunRecord {
     let failed_cnt = ordered_runs.iter().filter(|r| r.status == "failed").count();
-    let success_cnt = ordered_runs.iter().filter(|r| r.status == "success").count();
-    let skipped_cnt = ordered_runs.iter().filter(|r| r.status == "skipped").count();
+    let success_cnt = ordered_runs
+        .iter()
+        .filter(|r| r.status == "success")
+        .count();
+    let skipped_cnt = ordered_runs
+        .iter()
+        .filter(|r| r.status == "skipped")
+        .count();
     let cancelled_cnt = ordered_runs
         .iter()
         .filter(|r| r.status == "cancelled")
@@ -244,7 +250,11 @@ async fn finalize_run_record(
         })
         .await;
     coord.emit_log(
-        if status == "success" { "SUCCESS" } else { "WARN" },
+        if status == "success" {
+            "SUCCESS"
+        } else {
+            "WARN"
+        },
         "Workflow",
         format!("工作流 '{}' 执行结束：{}", wf.name, summary),
     );
@@ -271,7 +281,10 @@ pub async fn execute_workflow(
 
 fn handle_join_result(
     join_res: std::result::Result<
-        (tokio::task::Id, (String, NodeExecResult, WorkflowErrorPolicy)),
+        (
+            tokio::task::Id,
+            (String, NodeExecResult, WorkflowErrorPolicy),
+        ),
         tokio::task::JoinError,
     >,
     inflight_tasks: &mut HashMap<tokio::task::Id, (WorkflowNode, Instant)>,
