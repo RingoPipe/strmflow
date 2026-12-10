@@ -1,16 +1,21 @@
 use crate::models::LoggingConfig;
-use axum::http::{Request, Response, Uri};
+use axum::http::{header::HeaderName, HeaderMap, HeaderValue, Request, Response, Uri};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use clap::ValueEnum;
 use parking_lot::Mutex;
+use std::future::Future;
 use std::io::{BufWriter, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, oneshot};
-use tower_http::classify::{ServerErrorsAsFailures, ServerErrorsFailureClass, SharedClassifier};
-use tower_http::trace::TraceLayer;
+use tower::{Layer, Service};
+use tower_http::classify::{ServerErrorsAsFailures, SharedClassifier};
+use tower_http::trace::{Trace, TraceLayer};
 use tracing::Span;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -18,6 +23,9 @@ use tracing_subscriber::EnvFilter;
 
 pub const LOG_WRITER_CHANNEL_CAPACITY: usize = 2048;
 pub const DEFAULT_LOG_WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
+const MAX_REQUEST_ID_LEN: usize = 128;
+const DISK_LOG_WARN_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
@@ -129,32 +137,183 @@ pub fn sanitize_request_path(uri: &Uri) -> &str {
     uri.path()
 }
 
-pub type HttpTraceLayer<B> = TraceLayer<
+/// Validates an inbound `X-Request-Id` header value to prevent log and header injection.
+pub fn sanitize_request_id(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > MAX_REQUEST_ID_LEN {
+        return None;
+    }
+    if raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        Some(raw.to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_request_id(headers: &HeaderMap) -> String {
+    headers
+        .get(&REQUEST_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(sanitize_request_id)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+#[derive(Clone, Debug)]
+struct RequestIdExt(String);
+
+#[derive(Clone, Copy, Debug)]
+struct HealthProbeResponse;
+
+fn is_health_probe_path(path: &str) -> bool {
+    matches!(path, "/healthz" | "/readyz")
+}
+
+type InnerTraceLayer<B> = TraceLayer<
     SharedClassifier<ServerErrorsAsFailures>,
     fn(&Request<B>) -> Span,
     (),
     fn(&Response<axum::body::Body>, Duration, &Span),
     (),
     (),
-    fn(ServerErrorsFailureClass, Duration, &Span),
+    (),
 >;
 
-/// Builds the HTTP `TraceLayer` logging method, sanitized path, response status, and latency
-/// while never logging raw query strings, authorization headers, cookies, or webhook secrets.
+pub struct HttpTraceLayer<B> {
+    trace: InnerTraceLayer<B>,
+    _marker: PhantomData<fn(B)>,
+}
+
+impl<B> Clone for HttpTraceLayer<B> {
+    fn clone(&self) -> Self {
+        Self {
+            trace: self.trace.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ResponseTagService<S> {
+    inner: S,
+}
+
+impl<S, B> Service<Request<B>> for ResponseTagService<S>
+where
+    S: Service<Request<B>, Response = Response<axum::body::Body>>,
+    S::Future: Send + 'static,
+{
+    type Response = Response<axum::body::Body>;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request<B>) -> Self::Future {
+        let is_probe = is_health_probe_path(sanitize_request_path(req.uri()));
+        let request_id = req.extensions().get::<RequestIdExt>().cloned();
+        let fut = self.inner.call(req);
+        Box::pin(async move {
+            let mut resp = fut.await?;
+            if is_probe {
+                resp.extensions_mut().insert(HealthProbeResponse);
+            }
+            if let Some(RequestIdExt(id)) = request_id {
+                if let Ok(header_val) = HeaderValue::from_str(&id) {
+                    resp.headers_mut().insert(REQUEST_ID_HEADER, header_val);
+                }
+            }
+            Ok(resp)
+        })
+    }
+}
+
+type InnerTraceService<S, B> = Trace<
+    ResponseTagService<S>,
+    SharedClassifier<ServerErrorsAsFailures>,
+    fn(&Request<B>) -> Span,
+    (),
+    fn(&Response<axum::body::Body>, Duration, &Span),
+    (),
+    (),
+    (),
+>;
+
+pub struct HttpTraceService<S, B> {
+    inner: InnerTraceService<S, B>,
+}
+
+impl<S: Clone, B> Clone for HttpTraceService<S, B> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<S, B> Layer<S> for HttpTraceLayer<B>
+where
+    S: Service<Request<B>, Response = Response<axum::body::Body>>,
+    S::Future: Send + 'static,
+{
+    type Service = HttpTraceService<S, B>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        HttpTraceService {
+            inner: self.trace.layer(ResponseTagService { inner }),
+        }
+    }
+}
+
+impl<S, B> Service<Request<B>> for HttpTraceService<S, B>
+where
+    S: Service<Request<B>, Response = Response<axum::body::Body>>,
+    S::Future: Send + 'static,
+    S::Error: std::fmt::Display + 'static,
+    B: axum::body::HttpBody + 'static,
+{
+    type Response = <InnerTraceService<S, B> as Service<Request<B>>>::Response;
+    type Error = S::Error;
+    type Future = <InnerTraceService<S, B> as Service<Request<B>>>::Future;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request<B>) -> Self::Future {
+        let request_id = resolve_request_id(req.headers());
+        req.extensions_mut().insert(RequestIdExt(request_id));
+        self.inner.call(req)
+    }
+}
+
+/// Builds the HTTP `TraceLayer` logging method, sanitized path, request ID, response status,
+/// and latency while echoing `X-Request-Id` and never logging raw query strings, authorization
+/// headers, cookies, or webhook secrets.
 pub fn build_http_trace_layer<B>() -> HttpTraceLayer<B> {
     fn make_span<B>(request: &Request<B>) -> Span {
         let method = request.method();
         let path = sanitize_request_path(request.uri());
+        let request_id = request
+            .extensions()
+            .get::<RequestIdExt>()
+            .map(|r| r.0.as_str())
+            .unwrap_or("-");
         tracing::info_span!(
             "http_request",
             method = %method,
             path = %path,
+            request_id = %request_id,
         )
     }
 
     fn on_response(response: &Response<axum::body::Body>, latency: Duration, _span: &Span) {
         let status = response.status().as_u16();
         let latency_ms = latency.as_millis() as u64;
+        let is_probe = response.extensions().get::<HealthProbeResponse>().is_some();
         if status >= 500 {
             tracing::error!(
                 status = status,
@@ -163,6 +322,12 @@ pub fn build_http_trace_layer<B>() -> HttpTraceLayer<B> {
             );
         } else if status >= 400 {
             tracing::warn!(
+                status = status,
+                latency_ms = latency_ms,
+                "http request completed"
+            );
+        } else if is_probe {
+            tracing::debug!(
                 status = status,
                 latency_ms = latency_ms,
                 "http request completed"
@@ -176,21 +341,19 @@ pub fn build_http_trace_layer<B>() -> HttpTraceLayer<B> {
         }
     }
 
-    fn on_failure(failure_class: ServerErrorsFailureClass, latency: Duration, _span: &Span) {
-        tracing::error!(
-            classification = %failure_class,
-            latency_ms = latency.as_millis() as u64,
-            "http request failed"
-        );
-    }
-
-    TraceLayer::new_for_http()
+    // on_response is the single emitter for all HTTP responses; disable on_failure to prevent duplicate 5xx ERROR logs.
+    let trace = TraceLayer::new_for_http()
         .make_span_with(make_span as fn(&Request<B>) -> Span)
         .on_request(())
         .on_response(on_response as fn(&Response<axum::body::Body>, Duration, &Span))
         .on_body_chunk(())
         .on_eos(())
-        .on_failure(on_failure as fn(ServerErrorsFailureClass, Duration, &Span))
+        .on_failure(());
+
+    HttpTraceLayer {
+        trace,
+        _marker: PhantomData,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -217,23 +380,102 @@ enum LogWriterCommand {
     Shutdown(oneshot::Sender<()>),
 }
 
-pub(crate) struct OpenLogFile {
+pub(crate) struct DiskLogErrorTracker {
+    write_errors: Arc<AtomicU64>,
+    last_warn_at: Mutex<Option<Instant>>,
+    suppressed_since_last_warn: AtomicU64,
+    warn_interval: Duration,
+}
+
+impl DiskLogErrorTracker {
+    pub(crate) fn new(write_errors: Arc<AtomicU64>, warn_interval: Duration) -> Self {
+        Self {
+            write_errors,
+            last_warn_at: Mutex::new(None),
+            suppressed_since_last_warn: AtomicU64::new(0),
+            warn_interval,
+        }
+    }
+
+    pub(crate) fn record_error(&self, operation: &'static str, path: &Path, err: &std::io::Error) {
+        let total_errors = self.write_errors.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::metrics::record_log_write_error();
+        let now = Instant::now();
+        let mut last_warn = self.last_warn_at.lock();
+        let should_warn = match *last_warn {
+            None => true,
+            Some(prev) => now.saturating_duration_since(prev) >= self.warn_interval,
+        };
+        if should_warn {
+            let suppressed = self.suppressed_since_last_warn.swap(0, Ordering::Relaxed);
+            *last_warn = Some(now);
+            drop(last_warn);
+            // Emit directly to tracing (stdout/stderr), never back into SyncCoordinator::emit_log.
+            tracing::warn!(
+                operation = operation,
+                path = %path.display(),
+                error = %err,
+                write_errors = total_errors,
+                suppressed_warnings = suppressed,
+                "Disk log I/O failure"
+            );
+        } else {
+            self.suppressed_since_last_warn
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(crate) struct OpenLogFile<W: Write = std::fs::File> {
     log_dir: PathBuf,
     date: String,
-    writer: BufWriter<std::fs::File>,
+    writer: BufWriter<W>,
     current_size: u64,
 }
 
+impl<W: Write> OpenLogFile<W> {
+    fn active_path(&self) -> PathBuf {
+        self.log_dir.join(format!("strmflow-{}.log", self.date))
+    }
+}
+
 #[cfg(test)]
-impl OpenLogFile {
+impl<W: Write> OpenLogFile<W> {
     pub(crate) fn flush(&mut self) -> std::io::Result<()> {
         self.writer.flush()
     }
 }
 
-fn flush_and_drop_log_writer(state: &mut Option<OpenLogFile>) {
+pub(crate) fn flush_open_log<W: Write>(open: &mut OpenLogFile<W>, tracker: &DiskLogErrorTracker) {
+    if let Err(err) = open.writer.flush() {
+        let path = open.active_path();
+        tracker.record_error("flush", &path, &err);
+    }
+}
+
+pub(crate) fn write_line_to_open_log<W: Write>(
+    open: &mut OpenLogFile<W>,
+    line: &str,
+    incoming_bytes: u64,
+    tracker: &DiskLogErrorTracker,
+) {
+    match writeln!(open.writer, "{}", line) {
+        Ok(()) => {
+            open.current_size = open.current_size.saturating_add(incoming_bytes);
+        }
+        Err(err) => {
+            let path = open.active_path();
+            tracker.record_error("write", &path, &err);
+        }
+    }
+}
+
+fn flush_and_drop_log_writer<W: Write>(
+    state: &mut Option<OpenLogFile<W>>,
+    tracker: &DiskLogErrorTracker,
+) {
     if let Some(mut open) = state.take() {
-        let _ = open.writer.flush();
+        flush_open_log(&mut open, tracker);
     }
 }
 
@@ -248,7 +490,11 @@ fn next_rotation_path(log_dir: &Path, date: &str) -> PathBuf {
     }
 }
 
-fn open_daily_log_file(log_dir: &Path, date: &str) -> Option<OpenLogFile> {
+fn open_daily_log_file(
+    log_dir: &Path,
+    date: &str,
+    tracker: &DiskLogErrorTracker,
+) -> Option<OpenLogFile> {
     let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
     if std::fs::symlink_metadata(&clean_dir)
         .map(|m| m.file_type().is_symlink())
@@ -260,7 +506,8 @@ fn open_daily_log_file(log_dir: &Path, date: &str) -> Option<OpenLogFile> {
         );
         return None;
     }
-    if std::fs::create_dir_all(log_dir).is_err() {
+    if let Err(err) = std::fs::create_dir_all(log_dir) {
+        tracker.record_error("create_dir_all", log_dir, &err);
         return None;
     }
     let path = log_dir.join(format!("strmflow-{}.log", date));
@@ -274,11 +521,17 @@ fn open_daily_log_file(log_dir: &Path, date: &str) -> Option<OpenLogFile> {
         );
         return None;
     }
-    let file = std::fs::OpenOptions::new()
+    let file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .ok()?;
+    {
+        Ok(file) => file,
+        Err(err) => {
+            tracker.record_error("open", &path, &err);
+            return None;
+        }
+    };
     let current_size = file.metadata().map(|m| m.len()).unwrap_or(0);
     Some(OpenLogFile {
         log_dir: log_dir.to_path_buf(),
@@ -288,14 +541,24 @@ fn open_daily_log_file(log_dir: &Path, date: &str) -> Option<OpenLogFile> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn write_log_entry_buffered(state: &mut Option<OpenLogFile>, entry: &LogWriteEntry) {
+    let tracker = DiskLogErrorTracker::new(Arc::new(AtomicU64::new(0)), DISK_LOG_WARN_INTERVAL);
+    write_log_entry_buffered_with_tracker(state, entry, &tracker);
+}
+
+pub(crate) fn write_log_entry_buffered_with_tracker(
+    state: &mut Option<OpenLogFile>,
+    entry: &LogWriteEntry,
+    tracker: &DiskLogErrorTracker,
+) {
     let needs_open = match state {
         Some(open) => open.log_dir != entry.log_dir || open.date != entry.date,
         None => true,
     };
     if needs_open {
-        flush_and_drop_log_writer(state);
-        *state = open_daily_log_file(&entry.log_dir, &entry.date);
+        flush_and_drop_log_writer(state, tracker);
+        *state = open_daily_log_file(&entry.log_dir, &entry.date, tracker);
     }
 
     let incoming_bytes = entry.line.len() as u64 + 1;
@@ -309,19 +572,19 @@ pub(crate) fn write_log_entry_buffered(state: &mut Option<OpenLogFile>, entry: &
     };
 
     if should_rotate {
-        flush_and_drop_log_writer(state);
+        flush_and_drop_log_writer(state, tracker);
         let active_path = entry.log_dir.join(format!("strmflow-{}.log", entry.date));
         if active_path.exists() {
             let rotated_path = next_rotation_path(&entry.log_dir, &entry.date);
-            let _ = std::fs::rename(&active_path, &rotated_path);
+            if let Err(err) = std::fs::rename(&active_path, &rotated_path) {
+                tracker.record_error("rename", &active_path, &err);
+            }
         }
-        *state = open_daily_log_file(&entry.log_dir, &entry.date);
+        *state = open_daily_log_file(&entry.log_dir, &entry.date, tracker);
     }
 
     if let Some(open) = state.as_mut() {
-        if writeln!(open.writer, "{}", entry.line).is_ok() {
-            open.current_size = open.current_size.saturating_add(incoming_bytes);
-        }
+        write_line_to_open_log(open, &entry.line, incoming_bytes, tracker);
     }
 }
 
@@ -449,27 +712,27 @@ pub fn should_run_log_retention_cleanup(
     }
 }
 
-fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
+fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>, tracker: DiskLogErrorTracker) {
     let mut state: Option<OpenLogFile> = None;
     while let Some(first) = rx.blocking_recv() {
         match first {
             LogWriterCommand::Write(entry) => {
-                write_log_entry_buffered(&mut state, &entry);
+                write_log_entry_buffered_with_tracker(&mut state, &entry, &tracker);
                 let mut drained = 0usize;
                 let mut should_shutdown = false;
                 while drained < 256 {
                     match rx.try_recv() {
                         Ok(LogWriterCommand::Write(next)) => {
-                            write_log_entry_buffered(&mut state, &next);
+                            write_log_entry_buffered_with_tracker(&mut state, &next, &tracker);
                             drained += 1;
                         }
                         Ok(LogWriterCommand::FlushAndClose(ack)) => {
-                            flush_and_drop_log_writer(&mut state);
+                            flush_and_drop_log_writer(&mut state, &tracker);
                             let _ = ack.send(());
                             break;
                         }
                         Ok(LogWriterCommand::ClearFiles { log_dir, ack }) => {
-                            flush_and_drop_log_writer(&mut state);
+                            flush_and_drop_log_writer(&mut state, &tracker);
                             let removed = clear_log_files_in_dir(&log_dir);
                             let _ = ack.send(removed);
                             break;
@@ -481,7 +744,7 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
                             ack,
                         }) => {
                             if state.as_ref().is_some_and(|s| s.log_dir == log_dir) {
-                                flush_and_drop_log_writer(&mut state);
+                                flush_and_drop_log_writer(&mut state, &tracker);
                             }
                             let removed =
                                 cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
@@ -489,7 +752,7 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
                             break;
                         }
                         Ok(LogWriterCommand::Shutdown(ack)) => {
-                            flush_and_drop_log_writer(&mut state);
+                            flush_and_drop_log_writer(&mut state, &tracker);
                             let _ = ack.send(());
                             should_shutdown = true;
                             break;
@@ -501,15 +764,15 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
                     return;
                 }
                 if let Some(open) = state.as_mut() {
-                    let _ = open.writer.flush();
+                    flush_open_log(open, &tracker);
                 }
             }
             LogWriterCommand::FlushAndClose(ack) => {
-                flush_and_drop_log_writer(&mut state);
+                flush_and_drop_log_writer(&mut state, &tracker);
                 let _ = ack.send(());
             }
             LogWriterCommand::ClearFiles { log_dir, ack } => {
-                flush_and_drop_log_writer(&mut state);
+                flush_and_drop_log_writer(&mut state, &tracker);
                 let removed = clear_log_files_in_dir(&log_dir);
                 let _ = ack.send(removed);
             }
@@ -520,19 +783,19 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>) {
                 ack,
             } => {
                 if state.as_ref().is_some_and(|s| s.log_dir == log_dir) {
-                    flush_and_drop_log_writer(&mut state);
+                    flush_and_drop_log_writer(&mut state, &tracker);
                 }
                 let removed = cleanup_expired_logs_in_dir(&log_dir, retention_days, now);
                 let _ = ack.send(removed);
             }
             LogWriterCommand::Shutdown(ack) => {
-                flush_and_drop_log_writer(&mut state);
+                flush_and_drop_log_writer(&mut state, &tracker);
                 let _ = ack.send(());
                 return;
             }
         }
     }
-    flush_and_drop_log_writer(&mut state);
+    flush_and_drop_log_writer(&mut state, &tracker);
 }
 
 #[derive(Clone)]
@@ -540,19 +803,23 @@ pub struct AsyncLogWriter {
     tx: mpsc::Sender<LogWriterCommand>,
     handle: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
     dropped_events: Arc<AtomicU64>,
+    write_errors: Arc<AtomicU64>,
 }
 
 impl AsyncLogWriter {
     pub fn spawn(capacity: usize) -> Self {
         let (tx, rx) = mpsc::channel(capacity.max(1));
+        let write_errors = Arc::new(AtomicU64::new(0));
+        let tracker = DiskLogErrorTracker::new(Arc::clone(&write_errors), DISK_LOG_WARN_INTERVAL);
         let handle = std::thread::Builder::new()
             .name("strmflow-log-writer".into())
-            .spawn(move || run_log_writer_loop(rx))
+            .spawn(move || run_log_writer_loop(rx, tracker))
             .ok();
         Self {
             tx,
             handle: Arc::new(Mutex::new(handle)),
             dropped_events: Arc::new(AtomicU64::new(0)),
+            write_errors,
         }
     }
 
@@ -561,6 +828,7 @@ impl AsyncLogWriter {
             Ok(()) => true,
             Err(_) => {
                 self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                crate::metrics::record_log_dropped_event();
                 false
             }
         }
@@ -568,6 +836,10 @@ impl AsyncLogWriter {
 
     pub fn dropped_count(&self) -> u64 {
         self.dropped_events.load(Ordering::Relaxed)
+    }
+
+    pub fn write_error_count(&self) -> u64 {
+        self.write_errors.load(Ordering::Relaxed)
     }
 
     pub async fn flush_and_close(&self) {

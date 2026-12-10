@@ -110,7 +110,7 @@ export function WorkflowsPanel({
     : '';
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 h-[calc(100vh-116px)] min-h-[600px]">
+    <div className="flex flex-col lg:flex-row gap-4 h-auto xl:h-full xl:min-h-[600px]">
       <WorkflowListSidebar
         workflows={workflows}
         activeId={activeId}
@@ -145,8 +145,8 @@ export function WorkflowsPanel({
             onDeleteWorkflow={deleteCurrentWorkflow}
           />
 
-          <div className="flex-1 min-h-0 flex flex-col xl:flex-row overflow-hidden rounded-b-xl">
-            <div className="flex-1 min-h-[380px] relative">
+          <div className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl">
+            <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative">
               <WorkflowCanvas
                 key={draft.id}
                 nodes={draft.nodes}

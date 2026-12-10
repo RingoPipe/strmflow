@@ -183,4 +183,16 @@ describe('LiveLogsView', () => {
     expect(calls.some((c) => c.url === '/api/logs/clear-mem')).toBe(true);
     expect(screen.getByText('暂无日志')).toBeInTheDocument();
   });
+
+  it('uses responsive flex height instead of hardcoded viewport calc height on log container', () => {
+    const { container } = renderLiveLogs();
+
+    const rootWrapper = container.firstElementChild;
+    expect(rootWrapper).toHaveClass('flex', 'flex-1', 'min-h-0', 'flex-col', 'gap-3');
+    expect(rootWrapper).not.toHaveClass('space-y-3');
+
+    const logRegion = screen.getByRole('log', { name: '实时运行日志' });
+    expect(logRegion).toHaveClass('flex-1', 'min-h-[240px]', 'overflow-y-auto');
+    expect(logRegion).not.toHaveClass('h-[calc(100vh-165px)]', 'min-h-[440px]');
+  });
 });

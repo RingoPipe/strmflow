@@ -1863,3 +1863,191 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         err_before_mg + 1
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation() {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let strm_dir = tmp_dir.path().join("strm_offload");
+    std::fs::create_dir_all(strm_dir.join("ShowA").join("Season 1")).unwrap();
+
+    let db = Database::open(&tmp_dir.path().join("offload.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = GoogleAccount {
+        id: "acc_offload".into(),
+        name: "Acc".into(),
+        email: "offload@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_offload".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let task = SyncTask {
+        id: "task_offload".into(),
+        name: "OffloadTask".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/MediaDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepUnlessCloudDeleted,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: false,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: false,
+        max_delete_count: 500,
+        max_delete_ratio: 0.5,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    let cfg = AppConfig::default();
+
+    let mut changes = Vec::with_capacity(200);
+    for i in 0..200 {
+        let name = format!("S01E{:03}.mkv", i + 1);
+        let new_path = format!("/MediaDrive/ShowA/Season 1/{}", name);
+        let node = CloudNode {
+            id: format!("vid_{}", i),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "s1".into(),
+            name: name.clone(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: format!("md5_{}", i),
+            modified_time: 1000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        changes.push(ResolvedCloudChange {
+            file_id: node.id.clone(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some(new_path),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(node),
+            deleted_subtree_files: 0,
+        });
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let max_gap_ms = Arc::new(AtomicU64::new(0));
+    let stop_c = Arc::clone(&stop);
+    let ticks_c = Arc::clone(&ticks);
+    let max_gap_c = Arc::clone(&max_gap_ms);
+
+    let timer_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last = Instant::now();
+        while !stop_c.load(Ordering::Relaxed) {
+            interval.tick().await;
+            let now = Instant::now();
+            let gap = now.duration_since(last).as_millis() as u64;
+            last = now;
+            ticks_c.fetch_add(1, Ordering::Relaxed);
+            max_gap_c.fetch_max(gap, Ordering::Relaxed);
+        }
+    });
+
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let ticks_before = ticks.load(Ordering::Relaxed);
+
+    let snapshot = crate::engine::overlay::IncrementalApplySnapshot::default();
+    let mut cached_read_pool: Option<ResolvedReadPool> = None;
+    let (stats, _, _, _) = coord
+        .apply_changes_to_task_with_pool_snapshot(
+            &task,
+            &acc,
+            &drive,
+            &changes,
+            &snapshot,
+            &cfg,
+            "TestOffload",
+            false,
+            &mut cached_read_pool,
+        )
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let ticks_after = ticks.load(Ordering::Relaxed);
+    stop.store(true, Ordering::Relaxed);
+    let _ = timer_handle.await;
+
+    assert_eq!(stats.strm_created, 200);
+    assert!(stats.errors.is_empty());
+    assert!(
+        ticks_after > ticks_before,
+        "concurrent timer must continue ticking on current_thread runtime during apply_changes_to_task_with_pool_snapshot"
+    );
+    assert!(
+        max_gap_ms.load(Ordering::Relaxed) < 250,
+        "timer gap too high ({} ms), indicating blocking path validation on Tokio worker",
+        max_gap_ms.load(Ordering::Relaxed)
+    );
+}

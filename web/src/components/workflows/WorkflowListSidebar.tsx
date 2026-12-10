@@ -81,7 +81,7 @@ export function WorkflowListSidebar({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+      <div className="flex-1 overflow-y-auto max-h-64 lg:max-h-none p-2 space-y-1">
         {workflows.length === 0 ? (
           <div className="py-10 px-3 text-center text-xs text-ink-muted space-y-2">
             <div>还没有工作流</div>

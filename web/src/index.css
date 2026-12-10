@@ -81,6 +81,9 @@
 
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #2563eb;
+
+    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring (WCAG 2.2 SC 2.4.11) */
+    --scroll-pad-unsaved-bar: 7rem;
   }
 
   .dark {
@@ -233,6 +236,9 @@
   .surface-elevated {
     background-color: var(--surface-elevated);
     box-shadow: var(--shadow-popover);
+  }
+  .scroll-pb-unsaved-bar {
+    scroll-padding-bottom: var(--scroll-pad-unsaved-bar);
   }
 }
 

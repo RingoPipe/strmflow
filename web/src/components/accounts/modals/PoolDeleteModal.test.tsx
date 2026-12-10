@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makePool } from '../../../test/fixtures';
 import { PoolDeleteModal } from './PoolDeleteModal';
@@ -97,5 +98,17 @@ describe('PoolDeleteModal', () => {
     await user.keyboard('{Escape}');
     expect(onClose).not.toHaveBeenCalled();
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('wraps deletion scope radios in a semantic fieldset/legend and passes axe', async () => {
+    renderModal();
+
+    const scopeGroup = screen.getByRole('group', { name: /请选择对池内本地账号的处理方式/ });
+    expect(scopeGroup.tagName).toBe('FIELDSET');
+
+    const results = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
