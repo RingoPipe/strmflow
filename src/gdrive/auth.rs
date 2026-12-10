@@ -268,7 +268,7 @@ impl GoogleDriveHub {
 
     fn resolve_sa_token_uri(&self, acc: &GoogleAccount) -> Result<String> {
         #[cfg(test)]
-        let override_uri = self.state.lock().test_token_uri_override.clone();
+        let override_uri = self.inner.test_overrides.read().token_uri_override.clone();
         #[cfg(not(test))]
         let override_uri: Option<String> = None;
 
@@ -289,10 +289,8 @@ impl GoogleDriveHub {
         }
         let key_hash: [u8; 32] = Sha256::digest(pk_pem.as_bytes()).into();
         let cached_key = {
-            let guard = self.state.lock();
-            guard
-                .sa_signing_keys
-                .get(&acc.id)
+            let keys = self.inner.sa_signing_keys.read();
+            keys.get(&acc.id)
                 .filter(|k| k.key_hash == key_hash)
                 .map(|k| k.signing_key.clone())
         };
@@ -328,7 +326,7 @@ impl GoogleDriveHub {
         .context("Service Account JWT 签名任务执行失败")??;
 
         if let Some(signing_key) = newly_parsed_key {
-            self.state.lock().sa_signing_keys.insert(
+            self.inner.sa_signing_keys.write().insert(
                 acc.id.clone(),
                 CachedSigningKey {
                     key_hash,
@@ -365,7 +363,7 @@ impl GoogleDriveHub {
     ) -> Result<reqwest::Response> {
         #[cfg(test)]
         let oauth_token_uri = {
-            let override_uri = self.state.lock().test_token_uri_override.clone();
+            let override_uri = self.inner.test_overrides.read().token_uri_override.clone();
             override_uri.unwrap_or_else(|| self.oauth_url("/token"))
         };
         #[cfg(not(test))]
@@ -389,28 +387,30 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         force_refresh: bool,
     ) -> Result<String> {
-        let (prev_obtained_at, before_lock, lock) = {
-            let mut guard = self.state.lock();
+        let prev_obtained_at = {
+            let tokens = self.inner.tokens.read();
             if !force_refresh {
-                if let Some(tok) = guard.tokens.get(&acc.id) {
+                if let Some(tok) = tokens.get(&acc.id) {
                     if tok.obtained_at.elapsed() < Duration::from_secs(2400) {
                         return Ok(tok.access_token.clone());
                     }
                 }
             }
-            let prev = guard.tokens.get(&acc.id).map(|t| t.obtained_at);
-            let lock = guard
-                .token_locks
+            tokens.get(&acc.id).map(|t| t.obtained_at)
+        };
+        let before_lock = Instant::now();
+        let lock = {
+            let mut locks = self.inner.token_locks.lock();
+            locks
                 .entry(acc.id.clone())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone();
-            (prev, Instant::now(), lock)
+                .clone()
         };
 
         let _refresh_guard = lock.lock().await;
         {
-            let guard = self.state.lock();
-            if let Some(tok) = guard.tokens.get(&acc.id) {
+            let tokens = self.inner.tokens.read();
+            if let Some(tok) = tokens.get(&acc.id) {
                 let fresh = tok.obtained_at.elapsed() < Duration::from_secs(2400);
                 let refreshed_by_peer = if force_refresh {
                     tok.obtained_at > before_lock
@@ -449,7 +449,7 @@ impl GoogleDriveHub {
             .ok_or_else(|| anyhow!("OAuth2 响应缺少 access_token"))?
             .to_string();
 
-        self.state.lock().tokens.insert(
+        self.inner.tokens.write().insert(
             acc.id.clone(),
             CachedToken {
                 access_token: token.clone(),

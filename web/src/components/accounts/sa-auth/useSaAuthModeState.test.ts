@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type { DriveAdminCheckItem } from '../../../types';
 import { useSaAuthModeState } from './useSaAuthModeState';
 
@@ -28,7 +28,7 @@ describe('useSaAuthModeState', () => {
   it('loads org groups, handles empty/non-empty/error responses, and clears org groups', async () => {
     const notify = vi.fn();
     const listOrgSpy = vi
-      .spyOn(api, 'listOrgGroups')
+      .spyOn(accountsApi, 'listOrgGroups')
       .mockResolvedValueOnce([{ email: 'sa@example.com', name: 'SA', direct_members_count: 5 }])
       .mockResolvedValueOnce([])
       .mockRejectedValueOnce(new Error('403 forbidden'));
@@ -87,7 +87,7 @@ describe('useSaAuthModeState', () => {
   it('auto-loads free groups only in wizard free_group mode and emits toasts only when showToast is true', async () => {
     const notify = vi.fn();
     const listFreeSpy = vi
-      .spyOn(api, 'listFreeGroups')
+      .spyOn(accountsApi, 'listFreeGroups')
       .mockResolvedValueOnce([
         {
           email: 'media@googlegroups.com',
@@ -144,7 +144,7 @@ describe('useSaAuthModeState', () => {
     const notify = vi.fn();
     const onSelectedDriveIdsChange = vi.fn();
     const checkSpy = vi
-      .spyOn(api, 'checkSaProvisionDrives')
+      .spyOn(accountsApi, 'checkSaProvisionDrives')
       .mockResolvedValueOnce([makeDriveCheck({ drive_id: 'drv-1', total_members: 200 })])
       .mockRejectedValueOnce(new Error('drive check error'));
 

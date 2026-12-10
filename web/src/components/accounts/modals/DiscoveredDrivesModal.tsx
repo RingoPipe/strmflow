@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { DriveRecord } from '../../../types';
-import { api } from '../../../api';
+import { drivesApi } from '../../../api/drives';
 import {
   Modal,
   btnPrimaryCls,
@@ -45,7 +45,7 @@ export function DiscoveredDrivesModal({
             let added = 0;
             for (const sd of discovered.shared_drives) {
               if (!existingDriveIds.has(sd.id)) {
-                await api.saveDrive({
+                await drivesApi.saveDrive({
                   drive_id: sd.id,
                   account_id: discovered.accountId,
                   drive_name: sd.name,
@@ -95,7 +95,7 @@ export function DiscoveredDrivesModal({
                             return;
                           }
                           try {
-                            await api.deleteDrive(sd.id);
+                            await drivesApi.deleteDrive(sd.id);
                             notify('info', `已移除共享盘「${sd.name}」`);
                             await onRefreshAll();
                           } catch (e: unknown) {
@@ -111,7 +111,7 @@ export function DiscoveredDrivesModal({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.saveDrive({
+                        await drivesApi.saveDrive({
                           drive_id: sd.id,
                           account_id: discovered.accountId,
                           drive_name: sd.name,

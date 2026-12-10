@@ -3,7 +3,7 @@ import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob, DriveDedupeReport, DriveDuplicatesSummary } from '../../types';
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import { ConfirmProvider } from '../UiPrimitives';
 import { useDriveDedupe } from './useDriveDedupe';
 
@@ -118,7 +118,7 @@ describe('useDriveDedupe', () => {
 
   it('loads duplicates, switches tab, filters groups by conflict_kind, and ignores empty drive ID', async () => {
     const summary = makeSummary();
-    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockResolvedValue(summary);
+    const inspectSpy = vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValue(summary);
     const onSwitchToDuplicatesTab = vi.fn();
     const notify = vi.fn();
 
@@ -171,7 +171,7 @@ describe('useDriveDedupe', () => {
   it('aborts superseded inspectDuplicates requests, ignores AbortError, and aborts on unmount', async () => {
     const signals: AbortSignal[] = [];
     let resolveSecond!: (value: DriveDuplicatesSummary) => void;
-    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockImplementation((did, opts) => {
+    const inspectSpy = vi.spyOn(drivesApi, 'inspectDuplicates').mockImplementation((did, opts) => {
       if (opts?.signal) signals.push(opts.signal);
       if (did === 'drv-1') {
         return new Promise((_resolve, reject) => {
@@ -236,7 +236,7 @@ describe('useDriveDedupe', () => {
   });
 
   it('notifies error when inspectDuplicates fails with non-abort error', async () => {
-    vi.spyOn(api, 'inspectDuplicates').mockRejectedValue(new Error('目录树损坏'));
+    vi.spyOn(drivesApi, 'inspectDuplicates').mockRejectedValue(new Error('目录树损坏'));
     const notify = vi.fn();
 
     const { result } = renderHook(
@@ -261,7 +261,7 @@ describe('useDriveDedupe', () => {
   });
 
   it('auto-loads presetDupDriveId and clears it via onClearPresetDupDriveId', async () => {
-    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockResolvedValue(makeSummary());
+    const inspectSpy = vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValue(makeSummary());
     const onClearPresetDupDriveId = vi.fn();
     const onSwitchToDuplicatesTab = vi.fn();
 
@@ -291,7 +291,7 @@ describe('useDriveDedupe', () => {
   });
 
   it('refreshes all and reloads duplicates when a drive_dedupe job finishes for the current drive', async () => {
-    const inspectSpy = vi.spyOn(api, 'inspectDuplicates').mockResolvedValue(makeSummary());
+    const inspectSpy = vi.spyOn(drivesApi, 'inspectDuplicates').mockResolvedValue(makeSummary());
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     const { rerender } = renderHook(
@@ -330,7 +330,7 @@ describe('useDriveDedupe', () => {
 
   it('runs dry-run preview without confirmation and handles dry-run API errors', async () => {
     const report = makeReport({ remaining_duplicate_groups: 2 });
-    const runSpy = vi.spyOn(api, 'runDriveDedupe').mockResolvedValueOnce(report);
+    const runSpy = vi.spyOn(drivesApi, 'runDriveDedupe').mockResolvedValueOnce(report);
     const notify = vi.fn();
 
     const { result } = renderHook(
@@ -367,7 +367,7 @@ describe('useDriveDedupe', () => {
   it('guards live dedupe execution with confirmation dialog, supports path prefix scope, and handles started=false', async () => {
     const user = userEvent.setup();
     const startSpy = vi
-      .spyOn(api, 'startDriveDedupe')
+      .spyOn(drivesApi, 'startDriveDedupe')
       .mockResolvedValueOnce({ started: true, message: '已启动后台整合' })
       .mockResolvedValueOnce({ started: false, message: '已有运行中的整合任务' });
     const triggerJobPoll = vi.fn();

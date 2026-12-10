@@ -3,7 +3,7 @@ import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types';
-import { api } from '../../api';
+import { authApi } from '../../api/auth';
 import { ConfirmProvider } from '../UiPrimitives';
 import { useDriveJobs } from './useDriveJobs';
 
@@ -102,8 +102,8 @@ describe('useDriveJobs', () => {
   });
 
   it('pauses and resumes jobs and triggers job polling', async () => {
-    const pauseSpy = vi.spyOn(api, 'pauseJob').mockResolvedValue({ ok: true });
-    const resumeSpy = vi.spyOn(api, 'resumeJob').mockResolvedValue({ ok: true });
+    const pauseSpy = vi.spyOn(authApi, 'pauseJob').mockResolvedValue({ ok: true });
+    const resumeSpy = vi.spyOn(authApi, 'resumeJob').mockResolvedValue({ ok: true });
     const triggerJobPoll = vi.fn();
     const notify = vi.fn();
     const job = makeJob({ id: 'job-42', target_name: 'Movies Drive' });
@@ -130,7 +130,7 @@ describe('useDriveJobs', () => {
 
   it('guards job cancellation with confirmation dialog and handles cancel vs confirm', async () => {
     const user = userEvent.setup();
-    const cancelSpy = vi.spyOn(api, 'cancelJob').mockResolvedValue({ ok: true });
+    const cancelSpy = vi.spyOn(authApi, 'cancelJob').mockResolvedValue({ ok: true });
     const triggerJobPoll = vi.fn();
     const notify = vi.fn();
     const job = makeJob({ id: 'job-77', target_name: 'Anime Drive', action_label: '一键整合' });
@@ -171,7 +171,7 @@ describe('useDriveJobs', () => {
   });
 
   it('surfaces API errors without triggering job poll', async () => {
-    vi.spyOn(api, 'pauseJob').mockRejectedValue(new Error('任务不存在'));
+    vi.spyOn(authApi, 'pauseJob').mockRejectedValue(new Error('任务不存在'));
     const triggerJobPoll = vi.fn();
     const notify = vi.fn();
     const job = makeJob({ id: 'job-err' });

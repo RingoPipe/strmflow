@@ -1,4 +1,5 @@
 use super::super::rename::classify_media_kind;
+use super::super::resolve_cloud_folder_in_drive;
 use super::super::types::{
     FmBreadcrumb, FmEntry, FmListQuery, FmListResp, FmSearchQuery, FmSearchResp, FmStorageMedium,
 };
@@ -235,7 +236,8 @@ pub(super) async fn list_cloud_directory(
     q: &FmListQuery,
 ) -> Result<FmListResp> {
     let drive_id_q = q.drive_id.trim().to_string();
-    let (drive, acc) = coord
+    let folder_id_q = q.folder_id.clone();
+    let (drive, acc, fid) = coord
         .db
         .run_blocking(move |db| {
             let drive = db
@@ -244,14 +246,10 @@ pub(super) async fn list_cloud_directory(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-            Ok((drive, acc))
+            let fid = resolve_cloud_folder_in_drive(&db, &folder_id_q, &drive.drive_id)?;
+            Ok((drive, acc, fid))
         })
         .await?;
-    let fid = if q.folder_id.trim().is_empty() {
-        drive.drive_id.clone()
-    } else {
-        q.folder_id.trim().to_string()
-    };
 
     let (nodes, source, crumbs) =
         load_cloud_folder_nodes(coord, &drive, &acc, &fid, q.live).await?;

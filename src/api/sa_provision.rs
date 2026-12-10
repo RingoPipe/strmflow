@@ -183,3 +183,7 @@ async fn sa_provision_cleanup(
     })?;
     Ok(Json(report))
 }
+
+#[cfg(test)]
+#[path = "tests/sa_provision.rs"]
+mod tests;

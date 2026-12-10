@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, api, purgeLegacyStoredToken } from './api';
+import { authApi } from './api/auth';
+import { ApiError, purgeLegacyStoredToken } from './api/client';
+import { fileManagerApi } from './api/filemanager';
 import { fetchMock } from './test/setup';
 import { jsonResponse } from './test/fixtures';
 
@@ -11,13 +13,13 @@ describe('api legacy token cleanup', () => {
 
     localStorage.setItem('strmflow_token', 'legacy-before-login');
     fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, username: 'admin' }));
-    const loginRes = await api.login('admin', 'secret');
+    const loginRes = await authApi.login('admin', 'secret');
     expect(loginRes).toEqual({ ok: true, username: 'admin' });
     expect(localStorage.getItem('strmflow_token')).toBeNull();
 
     localStorage.setItem('strmflow_token', 'legacy-before-logout');
     fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
-    const logoutRes = await api.logout();
+    const logoutRes = await authApi.logout();
     expect(logoutRes).toEqual({ ok: true });
     expect(localStorage.getItem('strmflow_token')).toBeNull();
   });
@@ -26,7 +28,7 @@ describe('api legacy token cleanup', () => {
 describe('api req() wrapper', () => {
   it('sends same-origin credentials and no-store cache without Authorization header', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ auth_enabled: true }));
-    const res = await api.authStatus();
+    const res = await authApi.authStatus();
     expect(res).toEqual({ auth_enabled: true });
     expect(res.username).toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
@@ -39,20 +41,20 @@ describe('api req() wrapper', () => {
 
   it('throws UNAUTHORIZED on HTTP 401', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'invalid token' }, 401));
-    await expect(api.getOverview()).rejects.toThrow('UNAUTHORIZED');
+    await expect(authApi.getOverview()).rejects.toThrow('UNAUTHORIZED');
   });
 
   it('propagates JSON error message or falls back to HTTP status on non-OK responses', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: '目录不存在' }, 400));
-    await expect(api.getConfig()).rejects.toThrow('目录不存在');
+    await expect(authApi.getConfig()).rejects.toThrow('目录不存在');
 
     fetchMock.mockResolvedValueOnce(jsonResponse({}, 502));
-    await expect(api.getConfig()).rejects.toThrow('HTTP 502');
+    await expect(authApi.getConfig()).rejects.toThrow('HTTP 502');
   });
 
   it('handles empty response bodies without JSON parse failure', async () => {
     fetchMock.mockResolvedValueOnce(new Response('', { status: 200 }));
-    const result = await api.pauseJob('job-1');
+    const result = await authApi.pauseJob('job-1');
     expect(result).toEqual({});
   });
 
@@ -64,7 +66,7 @@ describe('api req() wrapper', () => {
         headers: { 'Content-Type': 'text/html' },
       })
     );
-    await expect(api.getOverview()).rejects.toSatisfy((err: unknown) => {
+    await expect(authApi.getOverview()).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(ApiError);
       expect(err).not.toBeInstanceOf(SyntaxError);
       expect((err as ApiError).status).toBe(502);
@@ -79,7 +81,7 @@ describe('api req() wrapper', () => {
         headers: { 'Content-Type': 'text/plain' },
       })
     );
-    await expect(api.getConfig()).rejects.toSatisfy((err: unknown) => {
+    await expect(authApi.getConfig()).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(ApiError);
       expect((err as ApiError).status).toBe(503);
       expect((err as ApiError).message).toContain('HTTP 503');
@@ -95,7 +97,7 @@ describe('api req() wrapper', () => {
         headers: { 'Content-Type': 'text/html' },
       })
     );
-    await expect(api.getOverview()).rejects.toSatisfy((err: unknown) => {
+    await expect(authApi.getOverview()).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(ApiError);
       expect(err).not.toBeInstanceOf(SyntaxError);
       expect((err as ApiError).status).toBe(200);
@@ -106,7 +108,7 @@ describe('api req() wrapper', () => {
   });
 
   it('aliases fmGenerateStrm to fmSync posting to /api/fm/sync', async () => {
-    expect(api.fmGenerateStrm).toBe(api.fmSync);
+    expect(fileManagerApi.fmGenerateStrm).toBe(fileManagerApi.fmSync);
     const payload = { drive_id: 'drv-1', item_ids: ['node-1'] };
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
@@ -123,7 +125,7 @@ describe('api req() wrapper', () => {
         errors: [],
       })
     );
-    const res = await api.fmGenerateStrm(payload);
+    const res = await fileManagerApi.fmGenerateStrm(payload);
     expect(res.strm_created).toBe(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/fm/sync');

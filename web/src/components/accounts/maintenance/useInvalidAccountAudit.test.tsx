@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
 import type { AccountAuditItem } from './auditHelpers';
@@ -51,7 +51,7 @@ afterEach(() => {
 describe('useInvalidAccountAudit', () => {
   it('audits on mount, sets filterMode to all when healthy, and re-audits when poolId changes', async () => {
     const auditSpy = vi
-      .spyOn(api, 'auditAccounts')
+      .spyOn(accountsApi, 'auditAccounts')
       .mockResolvedValueOnce(
         makeAuditResp({
           total: 1,
@@ -108,7 +108,7 @@ describe('useInvalidAccountAudit', () => {
   });
 
   it('toggles account selection without duplicates and supports clearSelection and selectAllDead', async () => {
-    vi.spyOn(api, 'auditAccounts').mockResolvedValueOnce(
+    vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValueOnce(
       makeAuditResp({
         total: 3,
         dead_count: 2,
@@ -166,13 +166,15 @@ describe('useInvalidAccountAudit', () => {
   });
 
   it('surfaces cleanup API errors via notify and resets cleaning state', async () => {
-    vi.spyOn(api, 'auditAccounts').mockResolvedValueOnce(
+    vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValueOnce(
       makeAuditResp({
         total: 0,
         dangling_account_ids: ['dangling-1'],
       })
     );
-    vi.spyOn(api, 'cleanupInvalidAccounts').mockRejectedValueOnce(new Error('cleanup failed'));
+    vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockRejectedValueOnce(
+      new Error('cleanup failed')
+    );
 
     const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);

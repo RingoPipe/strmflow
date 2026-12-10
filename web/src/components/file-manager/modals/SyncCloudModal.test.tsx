@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
 import type { FmSyncSelectedResp } from '../../../types';
 import { SyncCloudModal } from './SyncCloudModal';
@@ -163,7 +163,7 @@ describe('SyncCloudModal', () => {
     const notify = vi.fn();
 
     let rejectSync!: (err: Error) => void;
-    vi.spyOn(api, 'fmSync').mockImplementation(
+    vi.spyOn(fileManagerApi, 'fmSync').mockImplementation(
       () =>
         new Promise<FmSyncSelectedResp>((_resolve, reject) => {
           rejectSync = reject;

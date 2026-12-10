@@ -351,7 +351,7 @@ pub(super) async fn proxy_emby_poster(
         .map(|len| (len as usize).min(64 * 1024))
         .unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
         if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
             bail!(
                 "Emby 海报响应体超过大小限制 ({} bytes)",

@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../api';
+import { accountsApi } from '../../api/accounts';
+import { drivesApi } from '../../api/drives';
 import { makeAccount, makeConfig, makeDrive, makePool } from '../../test/fixtures';
 import type {
   AccountHealthSnapshot,
@@ -172,13 +173,15 @@ describe('AccountsListTab', () => {
       },
     ];
 
-    const discoverSpy = vi.spyOn(api, 'discoverDrives').mockResolvedValue({
+    const discoverSpy = vi.spyOn(accountsApi, 'discoverDrives').mockResolvedValue({
       email: 'owner@example.com',
       shared_drives: [{ id: 'td-1', name: 'Media Drive' }],
     });
-    const resetHealthSpy = vi.spyOn(api, 'resetAccountHealth').mockResolvedValue({ ok: true });
+    const resetHealthSpy = vi
+      .spyOn(accountsApi, 'resetAccountHealth')
+      .mockResolvedValue({ ok: true });
     const saveDriveSpy = vi
-      .spyOn(api, 'saveDrive')
+      .spyOn(drivesApi, 'saveDrive')
       .mockResolvedValue(
         makeDrive({ drive_id: 'root', account_id: 'oauth-1', is_team_drive: false })
       );
@@ -247,7 +250,7 @@ describe('AccountsListTab', () => {
       drive_name: 'Custom Personal',
       is_team_drive: false,
     });
-    const deleteDriveSpy = vi.spyOn(api, 'deleteDrive').mockResolvedValue({ ok: true });
+    const deleteDriveSpy = vi.spyOn(drivesApi, 'deleteDrive').mockResolvedValue({ ok: true });
 
     rerender(
       <AccountsListTabHarness
@@ -271,7 +274,7 @@ describe('AccountsListTab', () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-    const deleteAccountSpy = vi.spyOn(api, 'deleteAccount').mockResolvedValue({ ok: true });
+    const deleteAccountSpy = vi.spyOn(accountsApi, 'deleteAccount').mockResolvedValue({ ok: true });
     const oauth = makeAccount({ id: 'oauth-1', name: 'Disposable OAuth' });
 
     render(

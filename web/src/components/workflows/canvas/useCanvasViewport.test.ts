@@ -63,6 +63,38 @@ function fireWindowPointer(
   window.dispatchEvent(ev);
 }
 
+function installMockRaf() {
+  let nextId = 1;
+  const queue = new Map<number, FrameRequestCallback>();
+  const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+    const id = nextId++;
+    queue.set(id, cb);
+    return id;
+  });
+  const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+    queue.delete(id);
+  });
+
+  const flushFrame = () => {
+    const entries = Array.from(queue.entries());
+    queue.clear();
+    for (const [, cb] of entries) {
+      cb(performance.now());
+    }
+  };
+
+  return {
+    rafSpy,
+    cancelSpy,
+    flushFrame,
+    pendingCount: () => queue.size,
+    restore: () => {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    },
+  };
+}
+
 describe('useCanvasViewport', () => {
   it('clamps zoomBy within [0.45, 1.6] and pans with announcements via panBy', () => {
     const announce = vi.fn();
@@ -144,46 +176,54 @@ describe('useCanvasViewport', () => {
   });
 
   it('snaps dragged nodes to 10px grid, commits on pointerup, cancels on pointercancel, and pans canvas', () => {
-    const onMoveNode = vi.fn();
-    const nodes = makeNodes();
-    const { result } = renderHook(() =>
-      useCanvasViewport({ nodes, onMoveNode, announce: vi.fn() })
-    );
+    const raf = installMockRaf();
+    try {
+      const onMoveNode = vi.fn();
+      const nodes = makeNodes();
+      const { result } = renderHook(() =>
+        useCanvasViewport({ nodes, onMoveNode, announce: vi.fn() })
+      );
 
-    // Drag node n1 by (+34, +16) -> snapped (+30, +20) => (130, 140)
-    act(() => {
-      result.current.startNodeDrag(nodes[0], 200, 200);
-      fireWindowPointer('pointermove', { clientX: 234, clientY: 216 });
-    });
-    expect(result.current.displayNodes[0]).toMatchObject({ id: 'n1', x: 130, y: 140 });
-    expect(onMoveNode).not.toHaveBeenCalled();
+      // Drag node n1 by (+34, +16) -> snapped (+30, +20) => (130, 140)
+      act(() => {
+        result.current.startNodeDrag(nodes[0], 200, 200);
+        fireWindowPointer('pointermove', { clientX: 234, clientY: 216 });
+        raf.flushFrame();
+      });
+      expect(result.current.displayNodes[0]).toMatchObject({ id: 'n1', x: 130, y: 140 });
+      expect(onMoveNode).not.toHaveBeenCalled();
 
-    act(() => {
-      fireWindowPointer('pointerup', { clientX: 234, clientY: 216 });
-    });
-    expect(onMoveNode).toHaveBeenCalledTimes(1);
-    expect(onMoveNode).toHaveBeenCalledWith('n1', 130, 140);
+      act(() => {
+        fireWindowPointer('pointerup', { clientX: 234, clientY: 216 });
+      });
+      expect(onMoveNode).toHaveBeenCalledTimes(1);
+      expect(onMoveNode).toHaveBeenCalledWith('n1', 130, 140);
 
-    // Cancel drag does not commit
-    act(() => {
-      result.current.startNodeDrag(nodes[0], 200, 200);
-      fireWindowPointer('pointermove', { clientX: 260, clientY: 260 });
-      fireWindowPointer('pointercancel', { clientX: 260, clientY: 260 });
-    });
-    expect(onMoveNode).toHaveBeenCalledTimes(1);
-    expect(result.current.displayNodes[0]).toMatchObject({ x: 100, y: 120 });
+      // Cancel drag does not commit
+      act(() => {
+        result.current.startNodeDrag(nodes[0], 200, 200);
+        fireWindowPointer('pointermove', { clientX: 260, clientY: 260 });
+        raf.flushFrame();
+        fireWindowPointer('pointercancel', { clientX: 260, clientY: 260 });
+      });
+      expect(onMoveNode).toHaveBeenCalledTimes(1);
+      expect(result.current.displayNodes[0]).toMatchObject({ x: 100, y: 120 });
 
-    // Canvas panning via startPan
-    act(() => {
-      result.current.startPan(300, 300);
-      fireWindowPointer('pointermove', { clientX: 350, clientY: 270 });
-      fireWindowPointer('pointerup', { clientX: 350, clientY: 270 });
-    });
-    expect(result.current.pan).toEqual({ x: 98, y: 18 });
+      // Canvas panning via startPan (pointerup flushes pending pan even without intermediate rAF)
+      act(() => {
+        result.current.startPan(300, 300);
+        fireWindowPointer('pointermove', { clientX: 350, clientY: 270 });
+        fireWindowPointer('pointerup', { clientX: 350, clientY: 270 });
+      });
+      expect(result.current.pan).toEqual({ x: 98, y: 18 });
+    } finally {
+      raf.restore();
+    }
   });
 
   it('tracks wiring drag threshold, converts coordinates to canvas space, and suppresses next port click', () => {
     vi.useFakeTimers();
+    const raf = installMockRaf();
     try {
       const { result } = renderHook(() =>
         useCanvasViewport({ nodes: makeNodes(), onMoveNode: vi.fn(), announce: vi.fn() })
@@ -207,12 +247,14 @@ describe('useCanvasViewport', () => {
       // Small move <= 4px should not activate hasDragged
       act(() => {
         fireWindowPointer('pointermove', { clientX: 202, clientY: 202 });
+        raf.flushFrame();
       });
       expect(result.current.wiring?.hasDragged).toBe(false);
 
       // Larger move converts client (448, 298) with rect(100,50) and pan(48,48) -> canvas (300, 200)
       act(() => {
         fireWindowPointer('pointermove', { clientX: 448, clientY: 298 });
+        raf.flushFrame();
       });
       expect(result.current.wiring?.hasDragged).toBe(true);
       expect(result.current.wiring?.curX).toBe(300);
@@ -230,6 +272,7 @@ describe('useCanvasViewport', () => {
       });
       expect(result.current.suppressNextPortClickRef.current).toBe(false);
     } finally {
+      raf.restore();
       vi.useRealTimers();
     }
   });
@@ -264,5 +307,168 @@ describe('useCanvasViewport', () => {
     expect(result.current.zoom).toBeGreaterThanOrEqual(0.55);
     expect(result.current.zoom).toBeLessThanOrEqual(1.05);
     expect(announce).toHaveBeenLastCalledWith(expect.stringMatching(/^已适配画布视野，缩放 \d+%$/));
+  });
+
+  it('coalesces bursts of pointermove events to one rAF commit and caches getBoundingClientRect per gesture', () => {
+    const raf = installMockRaf();
+    try {
+      let renderCount = 0;
+      const { result } = renderHook(() => {
+        renderCount += 1;
+        return useCanvasViewport({ nodes: makeNodes(), onMoveNode: vi.fn(), announce: vi.fn() });
+      });
+      const container = attachMockContainer(result.current.containerRef);
+      const rectSpy = vi.mocked(container.getBoundingClientRect);
+
+      // Burst of 20 pan pointermove events schedules only 1 rAF and 1 re-render
+      const rendersBeforePan = renderCount;
+      act(() => {
+        result.current.startPan(100, 100);
+        for (let i = 1; i <= 20; i++) {
+          fireWindowPointer('pointermove', { clientX: 100 + i * 3, clientY: 100 + i * 2 });
+        }
+      });
+      expect(raf.rafSpy).toHaveBeenCalledTimes(1);
+      expect(renderCount).toBe(rendersBeforePan);
+
+      act(() => {
+        raf.flushFrame();
+      });
+      expect(renderCount).toBe(rendersBeforePan + 1);
+      expect(result.current.pan).toEqual({ x: 108, y: 88 });
+
+      act(() => {
+        fireWindowPointer('pointerup', { clientX: 160, clientY: 140 });
+      });
+
+      // Burst of 15 wiring pointermove events reads getBoundingClientRect once when wiring starts
+      rectSpy.mockClear();
+      raf.rafSpy.mockClear();
+      act(() => {
+        result.current.setWiring({
+          sourceId: 'n1',
+          sourcePort: 'out',
+          startClientX: 200,
+          startClientY: 200,
+          startX: 328,
+          startY: 158,
+          curX: 328,
+          curY: 158,
+          hasDragged: false,
+        });
+      });
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      // Cross >4px drag threshold once so hasDragged activates immediately for fast drop gestures
+      act(() => {
+        fireWindowPointer('pointermove', { clientX: 210, clientY: 205 });
+      });
+      expect(result.current.wiring?.hasDragged).toBe(true);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      const rendersBeforeWireMove = renderCount;
+      act(() => {
+        for (let i = 1; i <= 15; i++) {
+          fireWindowPointer('pointermove', { clientX: 210 + i * 10, clientY: 205 + i * 5 });
+        }
+      });
+      expect(raf.rafSpy).toHaveBeenCalledTimes(1);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(renderCount).toBe(rendersBeforeWireMove);
+
+      act(() => {
+        raf.flushFrame();
+      });
+      expect(renderCount).toBe(rendersBeforeWireMove + 1);
+      expect(result.current.wiring?.hasDragged).toBe(true);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        fireWindowPointer('pointerup', { clientX: 350, clientY: 275 });
+      });
+
+      // Burst of 12 pinch-zoom pointermove events reads getBoundingClientRect once at pinch start
+      rectSpy.mockClear();
+      raf.rafSpy.mockClear();
+      act(() => {
+        result.current.trackPointerDown(10, 450, 350);
+        result.current.trackPointerDown(11, 550, 350);
+      });
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      const rendersBeforePinch = renderCount;
+      act(() => {
+        for (let i = 1; i <= 6; i++) {
+          fireWindowPointer('pointermove', { pointerId: 10, clientX: 450 - i * 4, clientY: 350 });
+          fireWindowPointer('pointermove', { pointerId: 11, clientX: 550 + i * 4, clientY: 350 });
+        }
+      });
+      expect(raf.rafSpy).toHaveBeenCalledTimes(1);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(renderCount).toBe(rendersBeforePinch);
+
+      act(() => {
+        raf.flushFrame();
+      });
+      expect(renderCount).toBe(rendersBeforePinch + 1);
+      expect(result.current.zoom).toBeGreaterThan(1);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        fireWindowPointer('pointerup', { pointerId: 10, clientX: 426, clientY: 350 });
+        fireWindowPointer('pointerup', { pointerId: 11, clientX: 574, clientY: 350 });
+      });
+    } finally {
+      raf.restore();
+    }
+  });
+
+  it('cancels pending frames on pointercancel and unmount, and flushes pending zoom/pan on pointerup', () => {
+    const raf = installMockRaf();
+    try {
+      const nodes = makeNodes();
+      const { result, unmount } = renderHook(() =>
+        useCanvasViewport({ nodes, onMoveNode: vi.fn(), announce: vi.fn() })
+      );
+      attachMockContainer(result.current.containerRef);
+
+      // pointercancel before rAF fires cancels queued frame so stale preview cannot appear
+      act(() => {
+        result.current.startNodeDrag(nodes[0], 200, 200);
+        fireWindowPointer('pointermove', { clientX: 280, clientY: 260 });
+      });
+      expect(raf.pendingCount()).toBe(1);
+
+      act(() => {
+        fireWindowPointer('pointercancel', { clientX: 280, clientY: 260 });
+      });
+      expect(raf.cancelSpy).toHaveBeenCalledTimes(1);
+      expect(raf.pendingCount()).toBe(0);
+      expect(result.current.displayNodes[0]).toMatchObject({ x: 100, y: 120 });
+
+      // Fast pinch gesture ending with pointerup before rAF flushes final zoom and pan
+      act(() => {
+        result.current.trackPointerDown(20, 450, 350);
+        result.current.trackPointerDown(21, 550, 350);
+        fireWindowPointer('pointermove', { pointerId: 20, clientX: 430, clientY: 350 });
+        fireWindowPointer('pointermove', { pointerId: 21, clientX: 570, clientY: 350 });
+        fireWindowPointer('pointerup', { pointerId: 20, clientX: 430, clientY: 350 });
+        fireWindowPointer('pointerup', { pointerId: 21, clientX: 570, clientY: 350 });
+      });
+      expect(raf.pendingCount()).toBe(0);
+      expect(result.current.zoom).toBe(1.4);
+
+      // Unmount mid-gesture cancels queued animation frame
+      act(() => {
+        result.current.startPan(200, 200);
+        fireWindowPointer('pointermove', { clientX: 240, clientY: 240 });
+      });
+      expect(raf.pendingCount()).toBe(1);
+
+      unmount();
+      expect(raf.pendingCount()).toBe(0);
+    } finally {
+      raf.restore();
+    }
   });
 });

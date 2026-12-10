@@ -11,6 +11,7 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - .cargo/audit.toml
       - web/package.json
       - web/pnpm-lock.yaml
       - .github/workflows/security-audit.yml
@@ -20,6 +21,7 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - .cargo/audit.toml
       - web/package.json
       - web/pnpm-lock.yaml
       - .github/workflows/security-audit.yml
@@ -37,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -48,8 +50,6 @@ jobs:
           tool: cargo-audit
 
       - name: Audit Rust dependencies
-        # Advisory until pre-existing RustSec advisories on `main` are resolved in a dedicated dependency-upgrade PR.
-        continue-on-error: true
         run: cargo audit
 
   frontend-audit:
@@ -60,19 +60,17 @@ jobs:
         working-directory: web
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 10.12.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Audit frontend dependencies
-        # Advisory until pre-existing frontend advisories on `main` are resolved in a dedicated dependency-upgrade PR.
-        continue-on-error: true
         run: pnpm audit --audit-level=high

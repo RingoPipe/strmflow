@@ -1,7 +1,7 @@
 import type React from 'react';
 import { memo, useId, useState } from 'react';
 import { Lock } from 'lucide-react';
-import { api } from '../../api';
+import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
 import { btnPrimaryCls, inputCls } from '../UiPrimitives';
 
@@ -21,7 +21,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
     e.preventDefault();
     setLoginErr('');
     try {
-      await api.login(loginUser, loginPass);
+      await authApi.login(loginUser, loginPass);
       setLoginPass('');
       await onLoginSuccess();
     } catch (err: unknown) {

@@ -207,7 +207,7 @@ impl ShardedPullRuntime {
             if self.is_stopping() {
                 return false;
             }
-            let Some(acc) = self.hub.select_from_pool(
+            let Some((idx, call_guard)) = self.hub.select_and_begin_from_pool(
                 &self.pool_key,
                 self.strategy,
                 &self.pool_accounts,
@@ -217,12 +217,12 @@ impl ShardedPullRuntime {
             ) else {
                 break;
             };
+            let acc = &self.pool_accounts[idx];
             tried.insert(acc.id.clone());
-            let call_guard = self.hub.begin_account_call(&acc.id);
             let res = self
                 .hub
                 .pull_single_time_shard(
-                    &acc,
+                    acc,
                     &self.drive_id,
                     self.is_team_drive,
                     shard,

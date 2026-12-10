@@ -10,7 +10,7 @@ function makeBezier(x1: number, y1: number, x2: number, y2: number): string {
   return `M ${x1} ${y1} C ${x1 + delta} ${y1}, ${x2 - delta} ${y2}, ${x2} ${y2}`;
 }
 
-export function CanvasEdgesLayer({
+export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
   edges,
   nodeById,
   selectedEdgeId,
@@ -55,6 +55,120 @@ export function CanvasEdgesLayer({
       my: (y1 + y2) / 2,
     };
   }, [selectedEdgeId, edges, nodeById]);
+
+  const staticEdgeElements = useMemo(
+    () =>
+      edges.map((e) => {
+        const src = nodeById[e.source];
+        const dst = nodeById[e.target];
+        if (!src || !dst) return null;
+        const outOff = getOutputPortOffset(src.kind, e.source_port);
+        const x1 = src.x + outOff.dx;
+        const y1 = src.y + outOff.dy;
+        const x2 = dst.x;
+        const y2 = dst.y + NODE_H * 0.5;
+        const d = makeBezier(x1, y1, x2, y2);
+        const selected = selectedEdgeId === e.id;
+        const focused = focusedEdgeId === e.id;
+        const highlighted = selected || focused;
+        const stroke = highlighted
+          ? '#2563eb'
+          : e.source_port === 'true'
+            ? '#10b981'
+            : e.source_port === 'false'
+              ? '#f59e0b'
+              : '#94a3b8';
+        const marker = highlighted
+          ? 'url(#wf-arrow-blue)'
+          : e.source_port === 'true'
+            ? 'url(#wf-arrow-green)'
+            : e.source_port === 'false'
+              ? 'url(#wf-arrow-amber)'
+              : 'url(#wf-arrow-slate)';
+        const branchSuffix =
+          e.source_port === 'true'
+            ? ' (True 分支)'
+            : e.source_port === 'false'
+              ? ' (False 分支)'
+              : '';
+        return (
+          <g
+            key={e.id}
+            ref={(el) => {
+              edgeRefs.current[e.id] = el;
+            }}
+            tabIndex={0}
+            role="button"
+            aria-pressed={selected}
+            aria-label={`连线：${src.label}${branchSuffix} 到 ${dst.label}，按 Delete 删除`}
+            onFocus={() => onFocusEdge(e.id)}
+            onBlur={() => onFocusEdge(focusedEdgeId === e.id ? null : focusedEdgeId)}
+            onKeyDown={(ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onSelectNode(null);
+                onSelectEdge(e.id);
+                announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+              } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onDeleteEdge(e.id);
+              }
+            }}
+            className="pointer-events-auto cursor-pointer focus:outline-none"
+          >
+            {highlighted && (
+              <path
+                d={d}
+                fill="none"
+                stroke="#3b82f6"
+                strokeOpacity={0.28}
+                strokeWidth={8}
+                className="pointer-events-none"
+              />
+            )}
+            <path
+              d={d}
+              fill="none"
+              stroke="transparent"
+              strokeWidth={14}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onSelectNode(null);
+                onSelectEdge(e.id);
+                announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+              }}
+            />
+            <path
+              d={d}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={highlighted ? 2.6 : 2}
+              markerEnd={marker}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onSelectNode(null);
+                onSelectEdge(e.id);
+                announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
+              }}
+            />
+          </g>
+        );
+      }),
+    [
+      edges,
+      nodeById,
+      selectedEdgeId,
+      focusedEdgeId,
+      edgeRefs,
+      onFocusEdge,
+      onSelectNode,
+      onSelectEdge,
+      onDeleteEdge,
+      announce,
+    ]
+  );
 
   return (
     <>
@@ -102,104 +216,7 @@ export function CanvasEdgesLayer({
           </marker>
         </defs>
 
-        {edges.map((e) => {
-          const src = nodeById[e.source];
-          const dst = nodeById[e.target];
-          if (!src || !dst) return null;
-          const outOff = getOutputPortOffset(src.kind, e.source_port);
-          const x1 = src.x + outOff.dx;
-          const y1 = src.y + outOff.dy;
-          const x2 = dst.x;
-          const y2 = dst.y + NODE_H * 0.5;
-          const d = makeBezier(x1, y1, x2, y2);
-          const selected = selectedEdgeId === e.id;
-          const focused = focusedEdgeId === e.id;
-          const highlighted = selected || focused;
-          const stroke = highlighted
-            ? '#2563eb'
-            : e.source_port === 'true'
-              ? '#10b981'
-              : e.source_port === 'false'
-                ? '#f59e0b'
-                : '#94a3b8';
-          const marker = highlighted
-            ? 'url(#wf-arrow-blue)'
-            : e.source_port === 'true'
-              ? 'url(#wf-arrow-green)'
-              : e.source_port === 'false'
-                ? 'url(#wf-arrow-amber)'
-                : 'url(#wf-arrow-slate)';
-          const branchSuffix =
-            e.source_port === 'true'
-              ? ' (True 分支)'
-              : e.source_port === 'false'
-                ? ' (False 分支)'
-                : '';
-          return (
-            <g
-              key={e.id}
-              ref={(el) => {
-                edgeRefs.current[e.id] = el;
-              }}
-              tabIndex={0}
-              role="button"
-              aria-pressed={selected}
-              aria-label={`连线：${src.label}${branchSuffix} 到 ${dst.label}，按 Delete 删除`}
-              onFocus={() => onFocusEdge(e.id)}
-              onBlur={() => onFocusEdge(focusedEdgeId === e.id ? null : focusedEdgeId)}
-              onKeyDown={(ev) => {
-                if (ev.key === 'Enter' || ev.key === ' ') {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  onSelectNode(null);
-                  onSelectEdge(e.id);
-                  announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
-                } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  onDeleteEdge(e.id);
-                }
-              }}
-              className="pointer-events-auto cursor-pointer focus:outline-none"
-            >
-              {highlighted && (
-                <path
-                  d={d}
-                  fill="none"
-                  stroke="#3b82f6"
-                  strokeOpacity={0.28}
-                  strokeWidth={8}
-                  className="pointer-events-none"
-                />
-              )}
-              <path
-                d={d}
-                fill="none"
-                stroke="transparent"
-                strokeWidth={14}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  onSelectNode(null);
-                  onSelectEdge(e.id);
-                  announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
-                }}
-              />
-              <path
-                d={d}
-                fill="none"
-                stroke={stroke}
-                strokeWidth={highlighted ? 2.6 : 2}
-                markerEnd={marker}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  onSelectNode(null);
-                  onSelectEdge(e.id);
-                  announce(`已选中连线：${src.label}${branchSuffix} 到 ${dst.label}`);
-                }}
-              />
-            </g>
-          );
-        })}
+        {staticEdgeElements}
 
         {wiring && wiring.hasDragged && (
           <path
@@ -239,4 +256,4 @@ export function CanvasEdgesLayer({
       )}
     </>
   );
-}
+});

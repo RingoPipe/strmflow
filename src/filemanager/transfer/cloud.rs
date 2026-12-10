@@ -1,6 +1,9 @@
 use super::super::security::ACCESS_DENIED_PREFIX;
 use super::super::types::{FmEntry, FmOpResult, FmTransferReq};
-use super::super::{notify_rclone_paths, resolve_drive_writable_pool_or_err};
+use super::super::{
+    ensure_cloud_item_mutable_in_drive, ensure_cloud_node_belongs_to_drive, notify_rclone_paths,
+    resolve_cloud_folder_in_drive, resolve_drive_writable_pool_or_err, validate_cloud_id,
+};
 use super::cloud_copy::copy_cloud_item;
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
@@ -25,7 +28,8 @@ pub(super) async fn mkdir_cloud(
     name: String,
 ) -> Result<FmEntry> {
     let drive_id_q = drive_id.trim().to_string();
-    let (drive, acc) = coord
+    let parent_id_q = parent_id.to_string();
+    let (drive, acc, pid) = coord
         .db
         .run_blocking(move |db| {
             let drive = db
@@ -34,17 +38,13 @@ pub(super) async fn mkdir_cloud(
             let acc = db
                 .get_account(&drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-            Ok((drive, acc))
+            let pid = resolve_cloud_folder_in_drive(&db, &parent_id_q, &drive.drive_id)?;
+            Ok((drive, acc, pid))
         })
         .await?;
     let (write_accts, _, _, _) =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "创建云端文件夹").await?;
     let write_acc = &write_accts[0];
-    let pid = if parent_id.trim().is_empty() {
-        drive.drive_id.clone()
-    } else {
-        parent_id.trim().to_string()
-    };
     let node = coord
         .gdrive
         .create_folder(write_acc, &drive.drive_id, &pid, &name)
@@ -106,10 +106,9 @@ pub(super) async fn delete_cloud_items(
                 .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
             let mut item_meta = Vec::with_capacity(item_ids_q.len());
             for id in item_ids_q {
-                let node = db.get_node(&id)?;
-                let is_dir = node.as_ref().map(|n| n.is_dir).unwrap_or(false);
-                let old_p = db.resolve_node_path(&id).ok().flatten();
-                item_meta.push((id, is_dir, old_p));
+                let node = ensure_cloud_item_mutable_in_drive(&db, &id, &drive.drive_id)?;
+                let old_p = db.resolve_node_path(&node.id).ok().flatten();
+                item_meta.push((node.id, node.is_dir, old_p));
             }
             Ok((drive, acc, item_meta))
         })
@@ -190,7 +189,8 @@ async fn resolve_cloud_transfer_context(
     }
     let dst_drive_id_q = dst_drive_id.to_string();
     let src_drive_id_q = src_drive_id.to_string();
-    let (dst_drive, dst_acc, src_pair) = coord
+    let dst_folder_id_q = req.dst_folder_id.clone();
+    let (dst_drive, dst_acc, dst_fid, src_pair) = coord
         .db
         .run_blocking(move |db| {
             let dst_drive = db
@@ -199,6 +199,8 @@ async fn resolve_cloud_transfer_context(
             let dst_acc = db
                 .get_account(&dst_drive.account_id)?
                 .ok_or_else(|| anyhow!("未找到目标网盘账号"))?;
+            let dst_fid =
+                resolve_cloud_folder_in_drive(&db, &dst_folder_id_q, &dst_drive.drive_id)?;
             let same_drive = !src_drive_id_q.is_empty() && src_drive_id_q == dst_drive.drive_id;
             let src_pair = if mutates_source && !same_drive {
                 let src_drive = db
@@ -211,7 +213,7 @@ async fn resolve_cloud_transfer_context(
             } else {
                 None
             };
-            Ok((dst_drive, dst_acc, src_pair))
+            Ok((dst_drive, dst_acc, dst_fid, src_pair))
         })
         .await?;
 
@@ -243,12 +245,6 @@ async fn resolve_cloud_transfer_context(
                 .await?;
         Some(src_write_accts[0].clone())
     };
-    let dst_fid = if req.dst_folder_id.trim().is_empty() {
-        dst_drive.drive_id.clone()
-    } else {
-        req.dst_folder_id.trim().to_string()
-    };
-
     Ok(CloudTransferContext {
         dst_drive,
         dst_acc,
@@ -263,28 +259,32 @@ async fn verify_source_drive_ownership(
     coord: &SyncCoordinator,
     src_drive_id: &str,
     item_ids: &[String],
+    mutates_source: bool,
 ) -> Result<()> {
     if src_drive_id.is_empty() {
         return Ok(());
     }
-    // Upfront verify every existing source node belongs to the authorized source drive
-    // so an empty or spoofed src_drive_id cannot bypass another drive's read_only_lock.
+    // Upfront verify every source node is valid, present in gd_nodes, and belongs to the
+    // authorized source drive so spoofed or injected item IDs cannot bypass read_only_lock.
     let item_ids_check = item_ids.to_vec();
     let src_drive_id_check = src_drive_id.to_string();
     coord
         .db
         .run_blocking(move |db| {
             for id in &item_ids_check {
-                if let Some(node) = db.get_node(id)? {
-                    if node.drive_id != src_drive_id_check {
-                        bail!(
-                            "{}源云端节点 '{}' 属于网盘 '{}'，与请求源网盘 '{}' 不匹配",
+                if mutates_source {
+                    let _ = ensure_cloud_item_mutable_in_drive(&db, id, &src_drive_id_check)?;
+                } else {
+                    let clean_id = validate_cloud_id(id, "云端节点 ID")?;
+                    let node = db.get_node(&clean_id)?.ok_or_else(|| {
+                        anyhow!(
+                            "{}云端节点 '{}' 不存在或未同步到网盘 '{}'",
                             ACCESS_DENIED_PREFIX,
-                            node.id,
-                            node.drive_id,
+                            clean_id,
                             src_drive_id_check
-                        );
-                    }
+                        )
+                    })?;
+                    ensure_cloud_node_belongs_to_drive(&node, &src_drive_id_check)?;
                 }
             }
             Ok(())
@@ -351,13 +351,20 @@ pub(super) async fn transfer_cloud_to_cloud(
     mut out: FmOpResult,
 ) -> Result<FmOpResult> {
     let ctx = resolve_cloud_transfer_context(coord, req, is_move).await?;
-    verify_source_drive_ownership(coord, req.src_drive_id.trim(), &req.item_ids).await?;
+    verify_source_drive_ownership(
+        coord,
+        req.src_drive_id.trim(),
+        &req.item_ids,
+        is_move || req.delete_source,
+    )
+    .await?;
 
     let mut hints = Vec::new();
     for id in &req.item_ids {
-        let Some(node) = coord.db.get_node(id).await? else {
+        let clean_id = id.trim();
+        let Some(node) = coord.db.get_node(clean_id).await? else {
             out.failed += 1;
-            out.errors.push(format!("未找到云端节点 {}", id));
+            out.errors.push(format!("未找到云端节点 {}", clean_id));
             continue;
         };
         if is_move && ctx.same_drive {

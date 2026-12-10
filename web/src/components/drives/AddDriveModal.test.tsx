@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GoogleAccount } from '../../types';
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive } from '../../test/fixtures';
 import type { DriveTreeController } from './useDriveTree';
 import { AddDriveModal } from './AddDriveModal';
@@ -84,7 +84,7 @@ describe('AddDriveModal', () => {
 
   it('submits drive payload, closes modal, notifies success, and refreshes data', async () => {
     const user = userEvent.setup();
-    const saveSpy = vi.spyOn(api, 'saveDrive').mockResolvedValue(makeDrive());
+    const saveSpy = vi.spyOn(drivesApi, 'saveDrive').mockResolvedValue(makeDrive());
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const notify = vi.fn();
 
@@ -118,7 +118,7 @@ describe('AddDriveModal', () => {
 
   it('keeps modal open and notifies error when saveDrive fails', async () => {
     const user = userEvent.setup();
-    vi.spyOn(api, 'saveDrive').mockRejectedValue(new Error('Drive ID 不能为空'));
+    vi.spyOn(drivesApi, 'saveDrive').mockRejectedValue(new Error('Drive ID 不能为空'));
     const notify = vi.fn();
 
     render(<AddDriveHarness notify={notify} />);

@@ -7,7 +7,8 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../types';
-import { api } from '../../api';
+import { accountsApi } from '../../api/accounts';
+import { drivesApi } from '../../api/drives';
 import { getErrorMessage } from '../../utils/error';
 import {
   Panel,
@@ -68,7 +69,7 @@ export function AccountsListTab({
     async (accId: string) => {
       setBusyAccountId(accId);
       try {
-        const res = await api.discoverDrives(accId);
+        const res = await accountsApi.discoverDrives(accId);
         onDiscoveredDrives({
           accountId: accId,
           email: res.email,
@@ -85,7 +86,7 @@ export function AccountsListTab({
 
   const handleResetHealth = useCallback(
     async (acc: GoogleAccount) => {
-      await api.resetAccountHealth(acc.id);
+      await accountsApi.resetAccountHealth(acc.id);
       notify('info', `已重置「${acc.name}」的调度状态`);
       await onRefreshAll();
     },
@@ -104,7 +105,7 @@ export function AccountsListTab({
         return;
       }
       try {
-        await api.deleteDrive(personalDrive.drive_id);
+        await drivesApi.deleteDrive(personalDrive.drive_id);
         notify('info', '已取消添加个人云端硬盘');
         await onRefreshAll();
       } catch (e: unknown) {
@@ -117,7 +118,7 @@ export function AccountsListTab({
   const handleAddPersonalDrive = useCallback(
     async (accountId: string) => {
       try {
-        await api.saveDrive({
+        await drivesApi.saveDrive({
           drive_id: 'root',
           account_id: accountId,
           drive_name: config.google.personal_drive_alias || '我的云端硬盘',
@@ -143,7 +144,7 @@ export function AccountsListTab({
       ) {
         return;
       }
-      await api.deleteAccount(acc.id);
+      await accountsApi.deleteAccount(acc.id);
       notify('info', '账号已删除并从号池移出');
       await onRefreshAll();
     },

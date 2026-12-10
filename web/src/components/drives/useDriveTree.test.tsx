@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CloudNode } from '../../types';
-import { api } from '../../api';
+import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { ConfirmProvider } from '../UiPrimitives';
 import { useDriveTree, type UseDriveTreeParams } from './useDriveTree';
@@ -141,7 +141,7 @@ describe('useDriveTree', () => {
     const rootFolder = makeNode({ id: 'folder-movies', name: 'Movies' });
     const nestedFolder = makeNode({ id: 'folder-4k', parent_id: 'folder-movies', name: '4K' });
     const browseSpy = vi
-      .spyOn(api, 'browseTree')
+      .spyOn(drivesApi, 'browseTree')
       .mockResolvedValueOnce({
         parent_id: 'drv-1',
         current_path: '/',

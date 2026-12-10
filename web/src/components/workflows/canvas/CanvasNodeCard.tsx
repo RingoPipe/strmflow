@@ -1,18 +1,23 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { Check, X } from 'lucide-react';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { getOutputPortOffset, summarizeNodeConfig } from '../../../utils/workflowHelpers';
 import { NODE_H, NODE_W, getNodeMeta, isTriggerNode } from './nodeCatalog';
 import type { WiringState } from './useCanvasViewport';
 
-export function CanvasNodeCard({
+export interface ActiveWire {
+  sourceId: string;
+  sourcePort: string;
+}
+
+export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   node,
   isSelected,
   run,
   driveNameById,
   taskNameById,
   pendingConnection,
-  wiring,
+  activeWire,
   suppressNextPortClickRef,
   nodeRef,
   onSelectNode,
@@ -32,9 +37,9 @@ export function CanvasNodeCard({
   driveNameById: Record<string, string>;
   taskNameById: Record<string, string>;
   pendingConnection: { sourceId: string; sourcePort: string } | null;
-  wiring: WiringState | null;
+  activeWire: ActiveWire | null;
   suppressNextPortClickRef: React.MutableRefObject<boolean>;
-  nodeRef: (el: HTMLDivElement | null) => void;
+  nodeRef: (id: string, el: HTMLDivElement | null) => void;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onStartDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
@@ -46,6 +51,12 @@ export function CanvasNodeCard({
   onCompleteConnection: (sourceId: string, sourcePort: string, targetNode: WorkflowNode) => boolean;
   announce: (msg: string) => void;
 }) {
+  const setCardRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      nodeRef(node.id, el);
+    },
+    [nodeRef, node.id]
+  );
   const meta = getNodeMeta(node.kind);
   const Icon = meta.icon;
   const isTrigger = isTriggerNode(node.kind);
@@ -103,7 +114,7 @@ export function CanvasNodeCard({
 
   return (
     <div
-      ref={nodeRef}
+      ref={setCardRef}
       tabIndex={0}
       role="button"
       aria-pressed={isSelected}
@@ -148,9 +159,9 @@ export function CanvasNodeCard({
         onStartDrag(node, e.clientX, e.clientY);
       }}
       onPointerUp={(e) => {
-        if (wiring && wiring.hasDragged && !isTrigger && wiring.sourceId !== node.id) {
+        if (activeWire && !isTrigger && activeWire.sourceId !== node.id) {
           e.stopPropagation();
-          onCompleteConnection(wiring.sourceId, wiring.sourcePort, node);
+          onCompleteConnection(activeWire.sourceId, activeWire.sourcePort, node);
           onClearWiring();
         }
       }}
@@ -169,9 +180,9 @@ export function CanvasNodeCard({
           aria-label={`连接到 ${node.label} 输入端口`}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => {
-            if (wiring && wiring.hasDragged && wiring.sourceId !== node.id) {
+            if (activeWire && activeWire.sourceId !== node.id) {
               e.stopPropagation();
-              onCompleteConnection(wiring.sourceId, wiring.sourcePort, node);
+              onCompleteConnection(activeWire.sourceId, activeWire.sourcePort, node);
               onClearWiring();
             }
           }}
@@ -186,7 +197,7 @@ export function CanvasNodeCard({
           <span
             aria-hidden="true"
             className={`h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform ${
-              (wiring && wiring.hasDragged && wiring.sourceId !== node.id) || isPendingTarget
+              (activeWire && activeWire.sourceId !== node.id) || isPendingTarget
                 ? 'bg-blue-500 scale-125 ring-4 ring-blue-400/30'
                 : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500'
             }`}
@@ -317,4 +328,4 @@ export function CanvasNodeCard({
       )}
     </div>
   );
-}
+});

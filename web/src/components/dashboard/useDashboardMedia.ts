@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { DashboardMediaResp } from '../../types';
-import { api, isAbortError } from '../../api';
+import { authApi } from '../../api/auth';
+import { isAbortError } from '../../api/client';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
 
 export function useDashboardMedia(onUnauthorized?: () => void) {
@@ -11,7 +12,7 @@ export function useDashboardMedia(onUnauthorized?: () => void) {
     async (signal: AbortSignal) => {
       try {
         setLoadingMedia(true);
-        const data = await api.getDashboardMedia({ signal });
+        const data = await authApi.getDashboardMedia({ signal });
         if (!signal.aborted) {
           setMediaData(data);
         }

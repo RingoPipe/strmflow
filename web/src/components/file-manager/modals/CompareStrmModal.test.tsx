@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { ConfirmProvider } from '../../UiPrimitives';
 import { makeTask } from '../../../test/fixtures';
 import type { FmCompareStrmResp, FmOpResult, FmSyncSelectedResp } from '../../../types';
@@ -52,7 +52,7 @@ afterEach(() => {
 describe('CompareStrmModal', () => {
   it('renders accessible dialog, skips auto-compare without task/dir, and runs manual compare', async () => {
     const user = userEvent.setup();
-    const compareSpy = vi.spyOn(api, 'fmCompareStrm').mockResolvedValue(
+    const compareSpy = vi.spyOn(fileManagerApi, 'fmCompareStrm').mockResolvedValue(
       makeCompareResp({
         matched_count: 8,
         local_strm_dir: '/manual/strm',
@@ -117,7 +117,7 @@ describe('CompareStrmModal', () => {
     });
 
     const compareSpy = vi
-      .spyOn(api, 'fmCompareStrm')
+      .spyOn(fileManagerApi, 'fmCompareStrm')
       .mockResolvedValueOnce(
         makeCompareResp({
           matched_count: 5,
@@ -143,8 +143,12 @@ describe('CompareStrmModal', () => {
         })
       );
 
-    const syncSpy = vi.spyOn(api, 'fmSync').mockResolvedValue(makeSyncResp({ succeeded: 2 }));
-    const deleteSpy = vi.spyOn(api, 'fmDelete').mockResolvedValue(makeOpResult({ succeeded: 1 }));
+    const syncSpy = vi
+      .spyOn(fileManagerApi, 'fmSync')
+      .mockResolvedValue(makeSyncResp({ succeeded: 2 }));
+    const deleteSpy = vi
+      .spyOn(fileManagerApi, 'fmDelete')
+      .mockResolvedValue(makeOpResult({ succeeded: 1 }));
 
     render(
       <ConfirmProvider>
@@ -209,7 +213,7 @@ describe('CompareStrmModal', () => {
 
     let rejectCompare!: (err: Error) => void;
     const compareSpy = vi
-      .spyOn(api, 'fmCompareStrm')
+      .spyOn(fileManagerApi, 'fmCompareStrm')
       .mockImplementationOnce(
         () =>
           new Promise<FmCompareStrmResp>((_resolve, reject) => {
@@ -223,8 +227,8 @@ describe('CompareStrmModal', () => {
         })
       );
 
-    vi.spyOn(api, 'fmSync').mockRejectedValueOnce(new Error('补生成异常'));
-    vi.spyOn(api, 'fmDelete').mockRejectedValueOnce(new Error('删除被拒绝'));
+    vi.spyOn(fileManagerApi, 'fmSync').mockRejectedValueOnce(new Error('补生成异常'));
+    vi.spyOn(fileManagerApi, 'fmDelete').mockRejectedValueOnce(new Error('删除被拒绝'));
 
     render(
       <ConfirmProvider>

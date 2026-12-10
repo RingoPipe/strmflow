@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { InvalidAccountAuditModal } from './InvalidAccountAuditModal';
 import { ConfirmProvider } from '../../UiPrimitives';
@@ -166,7 +166,7 @@ describe('InvalidAccountAuditModal', () => {
   it('auto-selects non-primary dead accounts, locks primary drive accounts, and filters rows', async () => {
     const user = userEvent.setup();
     const notify = vi.fn();
-    vi.spyOn(api, 'auditAccounts').mockResolvedValue(
+    vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValue(
       makeAuditResp({
         total: 3,
         ok_count: 1,
@@ -235,7 +235,7 @@ describe('InvalidAccountAuditModal', () => {
     const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     const auditSpy = vi
-      .spyOn(api, 'auditAccounts')
+      .spyOn(accountsApi, 'auditAccounts')
       .mockResolvedValueOnce(
         makeAuditResp({
           pool_id: 'pool-1',
@@ -260,7 +260,7 @@ describe('InvalidAccountAuditModal', () => {
           total: 0,
         })
       );
-    const cleanupSpy = vi.spyOn(api, 'cleanupInvalidAccounts').mockResolvedValue(
+    const cleanupSpy = vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockResolvedValue(
       makeCleanupResp({
         mode: 'remove_from_pool',
         deleted_count: 0,
@@ -306,13 +306,13 @@ describe('InvalidAccountAuditModal', () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(api, 'auditAccounts').mockResolvedValue(
+    vi.spyOn(accountsApi, 'auditAccounts').mockResolvedValue(
       makeAuditResp({
         total: 0,
         dangling_account_ids: ['dangling-1'],
       })
     );
-    const cleanupSpy = vi.spyOn(api, 'cleanupInvalidAccounts').mockResolvedValue(
+    const cleanupSpy = vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockResolvedValue(
       makeCleanupResp({
         deleted_count: 0,
         removed_from_pool: 0,
@@ -343,7 +343,7 @@ describe('InvalidAccountAuditModal', () => {
 
   it('notifies errors when auditAccounts rejects', async () => {
     const notify = vi.fn();
-    vi.spyOn(api, 'auditAccounts').mockRejectedValueOnce(new Error('audit service down'));
+    vi.spyOn(accountsApi, 'auditAccounts').mockRejectedValueOnce(new Error('audit service down'));
 
     render(
       <ConfirmProvider>
