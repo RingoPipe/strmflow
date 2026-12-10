@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { CanvasNodeCard } from './CanvasNodeCard';
 import { NODE_H, NODE_W } from './nodeCatalog';
-import type { WiringState } from './useCanvasViewport';
 
 function makeCardProps(
   overrides: Partial<React.ComponentProps<typeof CanvasNodeCard>> = {}
@@ -24,7 +23,7 @@ function makeCardProps(
     driveNameById: { d1: '主网盘' },
     taskNameById: { t1: '电影库同步' },
     pendingConnection: null,
-    wiring: null,
+    activeWire: null,
     suppressNextPortClickRef: { current: false },
     nodeRef: vi.fn(),
     onSelectNode: vi.fn(),
@@ -173,20 +172,9 @@ describe('CanvasNodeCard', () => {
   });
 
   it('completes wiring on pointerUp and pending connection on input port click, and respects suppressNextPortClickRef', () => {
-    const wiring: WiringState = {
-      sourceId: 'n-other',
-      sourcePort: 'out',
-      startClientX: 100,
-      startClientY: 100,
-      startX: 100,
-      startY: 100,
-      curX: 200,
-      curY: 150,
-      hasDragged: true,
-    };
     const suppressRef = { current: true };
     const props = makeCardProps({
-      wiring,
+      activeWire: { sourceId: 'n-other', sourcePort: 'out' },
       pendingConnection: { sourceId: 'n-other', sourcePort: 'out' },
       suppressNextPortClickRef: suppressRef,
     });
