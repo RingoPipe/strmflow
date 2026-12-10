@@ -73,6 +73,9 @@ jobs:
       - name: Check documentation and deployment parity
         run: sh scripts/check-docs-drift.sh
 
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
+
   rust-fmt:
     name: rust-fmt
     runs-on: ubuntu-latest
