@@ -899,3 +899,102 @@ async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked() {
+    use std::time::{Duration, Instant};
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_dedupe_cancel_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let acc = GoogleAccount {
+        id: "acc_rw".into(),
+        name: "WritableTest".into(),
+        email: "rw@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive_id = "drv_dedupe_cancel";
+    let drive = DriveRecord {
+        drive_id: drive_id.into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "DedupeCancelDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let maint_guard = coord
+        .maintenance_lock_for_drive(drive_id)
+        .lock_owned()
+        .await;
+    assert!(coord
+        .spawn_reconcile_drive_duplicates(drive_id, DriveDedupeOptions::default())
+        .await
+        .unwrap());
+    assert!(
+        !coord
+            .spawn_reconcile_drive_duplicates(drive_id, DriveDedupeOptions::default())
+            .await
+            .unwrap(),
+        "duplicate spawn_reconcile_drive_duplicates must return Ok(false)"
+    );
+
+    let job_id = coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.kind == "drive_dedupe" && j.target_id == drive_id)
+        .expect("spawned drive_dedupe job must be active")
+        .id;
+
+    let started = Instant::now();
+    coord.cancel_job(&job_id).unwrap();
+    assert!(
+        coord.drain_background_tasks(Duration::from_millis(500)).await,
+        "spawned drive_dedupe must be tracked by drain_background_tasks and exit promptly on cancel"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "contended maintenance lock cancellation took {:?}",
+        started.elapsed()
+    );
+    assert!(coord.list_active_jobs().is_empty());
+
+    drop(maint_guard);
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

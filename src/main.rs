@@ -666,8 +666,14 @@ fn spawn_background_schedulers(
                 let coord_bg = coord.clone();
                 let key = format!("inc_poll:{}", did);
                 in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
+                    let shutdown_ctrl = coord_bg.shutdown_linked_control();
                     let _ = coord_bg
-                        .run_drive_incremental_sync(&did, "ScheduledIncremental", false)
+                        .run_drive_incremental_sync_with_control(
+                            &did,
+                            "ScheduledIncremental",
+                            false,
+                            Some(shutdown_ctrl.control()),
+                        )
                         .await;
                 });
             }
@@ -690,11 +696,13 @@ fn spawn_background_schedulers(
                             let drive_id = d.drive_id.clone();
                             let key = format!("fallback_poll:{}", drive_id);
                             if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
+                                let shutdown_ctrl = coord_bg.shutdown_linked_control();
                                 let _ = coord_bg
-                                    .run_drive_incremental_sync(
+                                    .run_drive_incremental_sync_with_control(
                                         &drive_id,
                                         "WebhookFallbackPoll",
                                         false,
+                                        Some(shutdown_ctrl.control()),
                                     )
                                     .await;
                             }) {

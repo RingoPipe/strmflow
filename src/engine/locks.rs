@@ -6,6 +6,25 @@ use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub(super) async fn sleep_cancellable(
+    dur: std::time::Duration,
+    ctrl: Option<&JobControl>,
+) -> Result<()> {
+    if let Some(c) = ctrl {
+        if c.is_cancelled() {
+            bail!("任务已取消");
+        }
+        tokio::select! {
+            biased;
+            _ = c.cancelled() => bail!("任务已取消"),
+            _ = tokio::time::sleep(dur) => Ok(()),
+        }
+    } else {
+        tokio::time::sleep(dur).await;
+        Ok(())
+    }
+}
+
 pub(super) async fn lock_mutex_cancellable<'a>(
     mutex: &'a tokio::sync::Mutex<()>,
     ctrl: Option<&JobControl>,

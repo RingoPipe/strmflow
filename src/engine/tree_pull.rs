@@ -1,7 +1,7 @@
 use super::helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 use super::incremental::PendingTaskDownstream;
 use super::lifecycle::ActiveJobGuard;
-use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable};
+use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable};
 use super::overlay::StagedTreeOverlay;
 use super::SyncCoordinator;
 use crate::db::{BlockingReadDb, BlockingWriteDb};
@@ -37,28 +37,26 @@ impl SyncCoordinator {
         drive_id: &str,
         continue_calibrate: bool,
     ) -> Result<bool> {
-        if self.has_active_job("tree_pull", drive_id) {
+        let action_label = if continue_calibrate {
+            "全量拉取目录树（续探）"
+        } else {
+            "全量拉取目录树"
+        };
+        let init_phase = "正在准备从 Google Drive 拉取节点列表...";
+        let Some(job_guard) =
+            self.try_begin_unique_job("tree_pull", drive_id, drive_id, action_label, init_phase)
+        else {
             return Ok(false);
-        }
+        };
         let drive = self
             .db
             .get_drive(drive_id)
             .await?
             .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
-        let job_guard = self.begin_job(
-            "tree_pull",
-            &drive.drive_id,
-            &drive.drive_name,
-            if continue_calibrate {
-                "全量拉取目录树（续探）"
-            } else {
-                "全量拉取目录树"
-            },
-            "正在准备从 Google Drive 拉取节点列表...",
-        );
+        self.update_job_metadata(job_guard.id(), &drive.drive_name, init_phase);
         let coord = self.clone();
         let did = drive.drive_id.clone();
-        tokio::spawn(async move {
+        Ok(self.spawn_background_task(async move {
             let _guard = job_guard;
             let jid = _guard.id().to_string();
             if let Err(e) = coord
@@ -71,8 +69,7 @@ impl SyncCoordinator {
                     format!("拉取目录树失败 ({}): {}", did, e),
                 );
             }
-        });
-        Ok(true)
+        }))
     }
 
     #[allow(dead_code)]
@@ -96,8 +93,14 @@ impl SyncCoordinator {
         continue_calibrate: bool,
         parent_ctrl: Option<&JobControl>,
     ) -> Result<DriveRecord> {
+        let job_ctrl = existing_job_id.and_then(|jid| self.get_job_control(jid));
+        if let (Some(p), Some(ctrl)) = (parent_ctrl, job_ctrl.as_ref()) {
+            p.link_child(ctrl);
+        }
+        let effective_ctrl = job_ctrl.as_deref().or(parent_ctrl);
+
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
-        let _maint_guard = lock_mutex_cancellable(&maint_lock, parent_ctrl).await?;
+        let _maint_guard = lock_mutex_cancellable(&maint_lock, effective_ctrl).await?;
 
         let drive = self
             .db
@@ -113,13 +116,13 @@ impl SyncCoordinator {
                 continue_calibrate,
                 had_prior_token,
                 true,
-                parent_ctrl,
+                effective_ctrl,
             )
             .await?
         else {
             return Ok(drive);
         };
-        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+        if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
             bail!("任务已取消");
         }
 
@@ -159,10 +162,11 @@ impl SyncCoordinator {
                         self.emit_log("INFO", "Rclone", msg);
                     }
                     if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
-                        tokio::time::sleep(Duration::from_secs(
-                            cfg.server.rclone_wait_seconds.min(120),
-                        ))
-                        .await;
+                        sleep_cancellable(
+                            Duration::from_secs(cfg.server.rclone_wait_seconds.min(120)),
+                            effective_ctrl,
+                        )
+                        .await?;
                     }
                 }
 
@@ -217,7 +221,7 @@ impl SyncCoordinator {
                                 healthy_tasks,
                                 &cfg,
                                 false,
-                                parent_ctrl,
+                                effective_ctrl,
                             )
                             .await?;
                         pending_downstream.append(&mut pd_items);
@@ -233,7 +237,7 @@ impl SyncCoordinator {
                             healthy_tasks,
                             &cfg,
                             true,
-                            parent_ctrl,
+                            effective_ctrl,
                         )
                         .await?;
                     pending_downstream.append(&mut pd_items);
@@ -242,7 +246,7 @@ impl SyncCoordinator {
                 || outcome.pending_window_token.is_some()
             {
                 let lock = self.lock_for_drive(drive_id);
-                let _guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
+                let _guard = lock_mutex_cancellable(&lock, effective_ctrl).await?;
                 let _ = self
                     .commit_deferred_window_changes_cas_locked(
                         drive_id,
@@ -257,7 +261,7 @@ impl SyncCoordinator {
             || outcome.pending_window_token.is_some()
         {
             let lock = self.lock_for_drive(drive_id);
-            let _guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
+            let _guard = lock_mutex_cancellable(&lock, effective_ctrl).await?;
             let _ = self
                 .commit_deferred_window_changes_cas_locked(
                     drive_id,
@@ -534,11 +538,17 @@ impl SyncCoordinator {
         maintenance_lock_held: bool,
         parent_ctrl: Option<&JobControl>,
     ) -> Result<Option<TreeRebuildOutcome>> {
+        let pre_job_ctrl = existing_job_id.and_then(|jid| self.get_job_control(jid));
+        if let (Some(p), Some(ctrl)) = (parent_ctrl, pre_job_ctrl.as_ref()) {
+            p.link_child(ctrl);
+        }
+        let pre_effective_ctrl = pre_job_ctrl.as_deref().or(parent_ctrl);
+
         let _maint_guard = if maintenance_lock_held {
             None
         } else {
             let maint_lock = self.maintenance_lock_for_drive(drive_id);
-            Some(lock_mutex_owned_cancellable(maint_lock, parent_ctrl).await?)
+            Some(lock_mutex_owned_cancellable(maint_lock, pre_effective_ctrl).await?)
         };
 
         let drive_id_owned = drive_id.to_string();

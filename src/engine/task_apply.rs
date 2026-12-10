@@ -5,15 +5,15 @@ use super::overlay::StagedTreeOverlay;
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange};
 use super::pool::ResolvedReadPool;
 use super::SyncCoordinator;
+use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::models::*;
 use crate::path_utils::norm_slash_path;
 use crate::strm::*;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -92,6 +92,8 @@ struct TaskApplyEnv<'a> {
     drive: &'a DriveRecord,
     rules: &'a TaskApplyRules,
     dry_run: bool,
+    job_id: Option<&'a str>,
+    task_ctrl: Option<&'a Arc<JobControl>>,
 }
 
 struct TaskClassifyCtx<'a> {
@@ -200,6 +202,8 @@ impl SyncCoordinator {
             mode_label,
             dry_run,
             cached_read_pool,
+            None,
+            None,
         )
         .await
     }
@@ -216,6 +220,8 @@ impl SyncCoordinator {
         mode_label: &str,
         dry_run: bool,
         cached_read_pool: &mut Option<ResolvedReadPool>,
+        job_id: Option<&str>,
+        task_ctrl: Option<&Arc<JobControl>>,
     ) -> Result<(
         SyncExecutionStats,
         Option<PendingTaskDownstream>,
@@ -240,6 +246,8 @@ impl SyncCoordinator {
             drive,
             rules: &rules,
             dry_run,
+            job_id,
+            task_ctrl,
         };
         let mut plan = TaskApplyPlan::default();
 
@@ -1195,7 +1203,7 @@ impl SyncCoordinator {
             stats,
             &mut plan.downstream_events,
         )
-        .await;
+        .await?;
         Ok(())
     }
 
@@ -1246,14 +1254,17 @@ impl SyncCoordinator {
         cached_read_pool: &mut Option<ResolvedReadPool>,
         stats: &mut SyncExecutionStats,
         downstream_events: &mut Vec<DownstreamChangeEvent>,
-    ) {
+    ) -> Result<()> {
         if pending_meta_dls.is_empty() {
             for slot in candidate_events {
                 if let CandidateEventSlot::Ready(ev) = slot {
                     downstream_events.push(ev);
                 }
             }
-            return;
+            return Ok(());
+        }
+        if env.task_ctrl.is_some_and(|c| c.is_cancelled()) {
+            bail!("任务已取消");
         }
 
         if cached_read_pool.is_none() {
@@ -1270,10 +1281,13 @@ impl SyncCoordinator {
                 read_pool,
                 env.task.num_threads,
                 env.task.meta_download_cap,
-                None,
-                None,
+                env.job_id,
+                env.task_ctrl,
             )
             .await;
+        if dl_outcome.was_cancelled {
+            bail!("任务已取消");
+        }
         stats.meta_downloaded += dl_outcome.downloaded;
         stats.errors.extend(dl_outcome.errors);
         for slot in candidate_events {
@@ -1286,6 +1300,7 @@ impl SyncCoordinator {
                 }
             }
         }
+        Ok(())
     }
 
     async fn append_created_or_moved_dir_events(plan: &mut TaskApplyPlan) -> Result<()> {
