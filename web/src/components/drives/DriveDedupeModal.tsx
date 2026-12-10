@@ -177,14 +177,14 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
     >
       <div className="space-y-3">
         {activeDedupeJob && (
-          <div className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="rounded-lg border border-border-info bg-surface-info p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-info shrink-0" />
               <div className="min-w-0">
-                <div className="font-medium text-blue-900 dark:text-blue-200 truncate">
+                <div className="font-medium text-ink-info truncate">
                   {activeDedupeJob.phase || '正在后台执行一键整合去重...'}
                 </div>
-                <div className="text-[11px] text-blue-700/80 dark:text-blue-300/80">
+                <div className="text-[11px] text-ink-info">
                   任务在后台独立运行，关闭本弹窗不会中断任务（
                   {dedupeJobPct !== null
                     ? `进度 ${dedupeJobPct}% · ${activeDedupeJob.processed}/${activeDedupeJob.total}`
@@ -197,7 +197,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               <button
                 type="button"
                 onClick={() => void controlDriveJob(activeDedupeJob, 'cancel')}
-                className="inline-flex items-center gap-1 rounded border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-zinc-900 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0"
+                className="inline-flex items-center gap-1 rounded border border-border-danger bg-surface-danger px-2 py-1 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover transition-colors shrink-0"
               >
                 <Square className="h-2.5 w-2.5" /> 停止任务
               </button>

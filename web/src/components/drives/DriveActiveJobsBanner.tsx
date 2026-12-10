@@ -22,10 +22,10 @@ export function DriveActiveJobsBanner({
   }
 
   return (
-    <div className="rounded-xl border border-blue-200/85 dark:border-blue-900/70 bg-blue-50/65 dark:bg-blue-950/30 p-3.5 space-y-2.5 animate-tab-enter">
+    <div className="rounded-xl border border-border-info bg-surface-info p-3.5 space-y-2.5 animate-tab-enter">
       <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-blue-900 dark:text-blue-200">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+        <div className="flex items-center gap-2 font-semibold text-ink-info">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-info" />
           <span>
             网盘同步进行中（
             {
@@ -35,9 +35,7 @@ export function DriveActiveJobsBanner({
             个活跃任务）
           </span>
         </div>
-        <span className="text-[11px] text-blue-700/80 dark:text-blue-300/80">
-          每页实时刷新 · 完成后自动更新节点数与游标
-        </span>
+        <span className="text-[11px] text-ink-info">每页实时刷新 · 完成后自动更新节点数与游标</span>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
@@ -68,8 +66,8 @@ export function DriveActiveJobsBanner({
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
                       isPaused
-                        ? 'bg-amber-100 dark:bg-amber-900/70 text-amber-800 dark:text-amber-200'
-                        : 'bg-blue-100 dark:bg-blue-900/70 text-blue-700 dark:text-blue-200'
+                        ? 'bg-surface-warning text-ink-warning'
+                        : 'bg-surface-info text-ink-info'
                     }`}
                   >
                     {isPaused ? '已暂停' : isCancelling ? '停止中' : job.action_label}
@@ -81,9 +79,7 @@ export function DriveActiveJobsBanner({
                     {pct !== null && (
                       <span
                         className={`font-semibold ${
-                          isPaused
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-blue-600 dark:text-blue-400'
+                          isPaused ? 'text-ink-warning' : 'text-ink-info'
                         }`}
                       >
                         ~{pct}%
@@ -111,7 +107,7 @@ export function DriveActiveJobsBanner({
                     <button
                       type="button"
                       onClick={() => void controlDriveJob(job, 'cancel')}
-                      className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-800/80 bg-red-50/60 dark:bg-red-950/40 px-1.5 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors"
+                      className="inline-flex items-center gap-1 rounded border border-border-danger bg-surface-danger px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover transition-colors"
                     >
                       <Square className="h-2.5 w-2.5" /> 停止
                     </button>
