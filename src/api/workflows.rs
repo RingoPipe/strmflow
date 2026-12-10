@@ -31,10 +31,6 @@ pub(super) fn public_router() -> Router<ApiState> {
     Router::new().route("/api/workflows/:id/trigger", post(trigger_workflow_webhook))
 }
 
-// ============================================================================
-// Visual DAG Workflows API (CRUD, Manual Run, Run History, Public Webhook Trigger)
-// ============================================================================
-
 async fn list_workflows(State(st): State<ApiState>) -> ApiResult<Vec<WorkflowDefinition>> {
     let workflows = st
         .coord

@@ -768,7 +768,6 @@ async fn import_existing_sqlite_tree(
     })))
 }
 
-// ---------------- Google Drive Realtime Webhook Receiver ----------------
 pub(super) async fn handle_gd_webhook(
     State(st): State<ApiState>,
     headers: HeaderMap,
