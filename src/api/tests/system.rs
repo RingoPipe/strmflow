@@ -1461,3 +1461,144 @@ async fn test_http_jobs_routes_auth_csrf_and_handler() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_custom_gd_webhook_path_records_bounded_metrics_and_skips_static_ui() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "webhook-metrics-token".to_string();
+    cfg.server.gd_webhook_path = "/hooks/custom-gd-events-987".to_string();
+    cfg.server.gd_webhook_secret = "expected-secret".to_string();
+    cfg.server.metrics_loopback_only = false;
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let before_body = state.metrics_handle.render();
+    let req_prefix =
+        "strmflow_http_requests_total{method=\"POST\",route=\"/gd-webhook\",status_class=\"4xx\"}";
+    let dur_prefix =
+        "strmflow_http_request_duration_seconds_count{method=\"POST\",route=\"/gd-webhook\",status_class=\"4xx\"}";
+    let before_req_count = parse_prom_metric_value(&before_body, req_prefix).unwrap_or(0.0);
+    let before_dur_count = parse_prom_metric_value(&before_body, dur_prefix).unwrap_or(0.0);
+
+    // POST to the custom gd_webhook_path traverses fallback_router and must record under /gd-webhook.
+    let webhook_req = Request::builder()
+        .method("POST")
+        .uri("/hooks/custom-gd-events-987")
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, _) = call_router(state.clone(), webhook_req).await;
+    assert!(
+        st.is_client_error(),
+        "missing webhook headers should return 4xx, got {}",
+        st
+    );
+
+    // Static UI fallback request must not emit raw URI route labels.
+    let static_req = Request::builder()
+        .method("GET")
+        .uri("/assets/unmatched-static-probe-42.js")
+        .body(Body::empty())
+        .unwrap();
+    let _ = call_router(state.clone(), static_req).await;
+
+    let scrape_req = Request::builder()
+        .method("GET")
+        .uri("/metrics")
+        .header(header::AUTHORIZATION, "Bearer webhook-metrics-token")
+        .body(Body::empty())
+        .unwrap();
+    let (scrape_st, _, body) = call_router(state, scrape_req).await;
+    assert_eq!(scrape_st, StatusCode::OK);
+
+    let after_req_count = parse_prom_metric_value(&body, req_prefix).unwrap_or(0.0);
+    let after_dur_count = parse_prom_metric_value(&body, dur_prefix).unwrap_or(0.0);
+    assert_eq!(
+        after_req_count,
+        before_req_count + 1.0,
+        "custom gd_webhook_path must increment strmflow_http_requests_total under route=\"/gd-webhook\""
+    );
+    assert_eq!(
+        after_dur_count,
+        before_dur_count + 1.0,
+        "custom gd_webhook_path must record strmflow_http_request_duration_seconds under route=\"/gd-webhook\""
+    );
+    assert!(
+        !body.contains("/hooks/custom-gd-events-987"),
+        "raw custom webhook path must not appear as a Prometheus route label"
+    );
+    assert!(
+        !body.contains("/assets/unmatched-static-probe-42.js"),
+        "static UI fallback URI must not appear as a Prometheus route label"
+    );
+}
+
+#[tokio::test]
+async fn test_system_status_and_metrics_expose_log_writer_drops_and_errors() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let log_dir = tmp.path().join("logs");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&log_dir).unwrap();
+    // Create a directory where today's log file would be opened so OpenOptions::open fails deterministically.
+    let today_log_blocker = log_dir.join(format!(
+        "strmflow-{}.log",
+        chrono::Utc::now().format("%Y-%m-%d")
+    ));
+    std::fs::create_dir_all(&today_log_blocker).unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "log-status-token".to_string();
+    cfg.logging.log_save_enabled = true;
+    cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
+    cfg.server.metrics_loopback_only = false;
+
+    let state = build_test_api_state(&data_dir, &cfg);
+    state
+        .coord
+        .emit_log("INFO", "DiskErrTest", "trigger-open-failure");
+    state.coord.flush_and_close_log_writer().await;
+
+    assert!(
+        state.coord.disk_log_write_errors() >= 1,
+        "expected disk_log_write_errors >= 1 after open failure"
+    );
+
+    let status_req = Request::builder()
+        .method("GET")
+        .uri("/api/system/status")
+        .header(header::AUTHORIZATION, "Bearer log-status-token")
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, status_body) = call_router(state.clone(), status_req).await;
+    assert_eq!(st, StatusCode::OK);
+    let status_json: serde_json::Value = serde_json::from_str(&status_body).unwrap();
+    assert_eq!(status_json["dropped_log_events"].as_u64(), Some(0));
+    assert!(
+        status_json["disk_log_write_errors"].as_u64().unwrap_or(0) >= 1,
+        "expected /api/system/status to report disk_log_write_errors >= 1, got: {}",
+        status_body
+    );
+
+    let metrics_req = Request::builder()
+        .method("GET")
+        .uri("/metrics")
+        .header(header::AUTHORIZATION, "Bearer log-status-token")
+        .body(Body::empty())
+        .unwrap();
+    let (m_st, _, metrics_body) = call_router(state.clone(), metrics_req).await;
+    assert_eq!(m_st, StatusCode::OK);
+    assert_eq!(
+        parse_prom_metric_value(&metrics_body, "strmflow_log_dropped_events"),
+        Some(0.0)
+    );
+    assert!(
+        parse_prom_metric_value(&metrics_body, "strmflow_log_write_errors").unwrap_or(0.0) >= 1.0,
+        "expected /metrics to report strmflow_log_write_errors >= 1, got:\n{}",
+        metrics_body
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
