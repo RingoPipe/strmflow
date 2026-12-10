@@ -1,0 +1,149 @@
+import { useState } from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { GoogleAccount } from '../../types';
+import { api } from '../../api';
+import { makeAccount, makeDrive } from '../../test/fixtures';
+import type { DriveTreeController } from './useDriveTree';
+import { AddDriveModal } from './AddDriveModal';
+
+function AddDriveHarness({
+  initialOpen = true,
+  accounts = [
+    makeAccount({ id: 'acc-oauth', name: 'Main OAuth', auth_type: 'oauth' }),
+    makeAccount({ id: 'acc-sa', name: 'Service Acc', auth_type: 'service_account' }),
+  ],
+  onRefreshAll = vi.fn().mockResolvedValue(undefined),
+  notify = vi.fn(),
+}: {
+  initialOpen?: boolean;
+  accounts?: GoogleAccount[];
+  onRefreshAll?: DriveTreeController['onRefreshAll'];
+  notify?: DriveTreeController['notify'];
+}) {
+  const [showAddModal, setShowAddModal] = useState(initialOpen);
+  const [newDrive, setNewDrive] = useState({
+    drive_id: '',
+    account_id: accounts[0]?.id || '',
+    watch_account_id: '',
+    drive_name: '',
+    remark: '',
+    is_team_drive: true,
+  });
+
+  const ctrl = {
+    accounts,
+    onRefreshAll,
+    notify,
+    showAddModal,
+    setShowAddModal,
+    newDrive,
+    setNewDrive,
+  } as unknown as DriveTreeController;
+
+  return <AddDriveModal ctrl={ctrl} />;
+}
+
+describe('AddDriveModal', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders nothing when showAddModal is false', () => {
+    render(<AddDriveHarness initialOpen={false} />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('renders accessible dialog, formats account labels, and auto-toggles team drive when Drive ID is root', async () => {
+    const user = userEvent.setup();
+    render(<AddDriveHarness />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    expect(dialog).toBeInTheDocument();
+
+    const accountSelect = within(dialog).getByLabelText(/授权账号/);
+    expect(accountSelect).toHaveTextContent('[OAuth] Main OAuth');
+    expect(accountSelect).toHaveTextContent('[SA · 永不过期] Service Acc');
+
+    const teamSwitch = within(dialog).getByRole('switch');
+    expect(teamSwitch).toHaveAttribute('aria-checked', 'true');
+
+    const driveIdInput = within(dialog).getByRole('textbox', { name: /Drive ID/ });
+    await user.type(driveIdInput, ' root ');
+    expect(teamSwitch).toHaveAttribute('aria-checked', 'false');
+
+    await user.clear(driveIdInput);
+    await user.type(driveIdInput, '0ATeamDriveId');
+    expect(teamSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // Manual switch toggle works independently
+    await user.click(teamSwitch);
+    expect(teamSwitch).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('submits drive payload, closes modal, notifies success, and refreshes data', async () => {
+    const user = userEvent.setup();
+    const saveSpy = vi.spyOn(api, 'saveDrive').mockResolvedValue(makeDrive());
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+
+    render(<AddDriveHarness onRefreshAll={onRefreshAll} notify={notify} />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: /授权账号/ }), 'acc-sa');
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: /Webhook \/ 增量通知账号/ }),
+      'acc-oauth'
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: /Drive ID/ }), '0ADrive123');
+    await user.type(within(dialog).getByRole('textbox', { name: /显示名称/ }), '4K Cinema');
+    await user.type(within(dialog).getByRole('textbox', { name: '备注' }), 'Primary archive');
+    await user.click(within(dialog).getByRole('button', { name: '确定' }));
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith({
+        account_id: 'acc-sa',
+        watch_account_id: 'acc-oauth',
+        drive_id: '0ADrive123',
+        drive_name: '4K Cinema',
+        remark: 'Primary archive',
+        is_team_drive: true,
+      });
+    });
+    expect(notify).toHaveBeenCalledWith('success', '已添加网盘');
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps modal open and notifies error when saveDrive fails', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'saveDrive').mockRejectedValue(new Error('Drive ID 不能为空'));
+    const notify = vi.fn();
+
+    render(<AddDriveHarness notify={notify} />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.click(within(dialog).getByRole('button', { name: '确定' }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', 'Drive ID 不能为空');
+    });
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+  });
+
+  it('closes modal via cancel button and Escape key', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<AddDriveHarness />);
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    unmount();
+    render(<AddDriveHarness />);
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});

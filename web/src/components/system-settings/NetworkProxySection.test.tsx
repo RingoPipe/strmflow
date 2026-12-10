@@ -1,0 +1,70 @@
+import { useState } from 'react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { AppConfig } from '../../types';
+import { makeConfig } from '../../test/fixtures';
+import { NetworkProxySection } from './NetworkProxySection';
+
+describe('NetworkProxySection', () => {
+  it('updates proxy, QPS, delay, personal drive alias, and toggles strict SSRF allowlist', async () => {
+    const user = userEvent.setup();
+    const onAllowlistSpy = vi.fn();
+    let latest: AppConfig = makeConfig();
+
+    function Harness() {
+      const [draft, setDraft] = useState<AppConfig>(latest);
+      const [allowlistText, setAllowlistText] = useState('');
+      latest = draft;
+      return (
+        <NetworkProxySection
+          draft={draft}
+          allowlistText={allowlistText}
+          onAllowlistTextChange={(raw) => {
+            setAllowlistText(raw);
+            onAllowlistSpy(raw);
+          }}
+          onChange={setDraft}
+        />
+      );
+    }
+
+    const { container } = render(<Harness />);
+
+    expect(screen.queryByLabelText('出站内网白名单')).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('代理服务器'), 'socks5h://127.0.0.1:7891');
+
+    const qpsInput = screen.getByLabelText('Google API 速率 (QPS)');
+    await user.clear(qpsInput);
+    expect(latest.google.qps_limit).toBe(4); // fallback when cleared
+
+    const delayInput = screen.getByLabelText('分页请求延迟 (ms)');
+    await user.clear(delayInput);
+    await user.type(delayInput, '150');
+
+    const aliasInput = screen.getByLabelText('个人云端硬盘名称');
+    await user.clear(aliasInput);
+    await user.type(aliasInput, 'Personal GD');
+
+    // Toggle strict outbound SSRF switch
+    await user.click(screen.getByRole('switch', { name: /开启严格模式/ }));
+    const allowlistArea = screen.getByLabelText('出站内网白名单');
+    await user.type(allowlistArea, '127.0.0.1');
+
+    expect(latest.google).toMatchObject({
+      proxy_url: 'socks5h://127.0.0.1:7891',
+      qps_limit: 4,
+      list_delay_ms: 150,
+      personal_drive_alias: 'Personal GD',
+    });
+    expect(latest.server.block_private_outbound).toBe(true);
+    expect(onAllowlistSpy).toHaveBeenLastCalledWith('127.0.0.1');
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+});

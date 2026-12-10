@@ -1,0 +1,169 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { makeConfig, makeDrive, makeTask, makeWorkflow } from '../../../test/fixtures';
+import type { WorkflowNode } from '../../../types';
+import { WorkflowInspector } from '../WorkflowInspector';
+
+function renderInspector(overrides: Partial<Parameters<typeof WorkflowInspector>[0]> = {}) {
+  const draft = overrides.draft ?? makeWorkflow();
+  const props: Parameters<typeof WorkflowInspector>[0] = {
+    draft,
+    selectedNode: null,
+    rightMode: 'inspector',
+    runs: [],
+    activeRun: null,
+    config: makeConfig(),
+    drives: [makeDrive()],
+    tasks: [makeTask()],
+    webhookUrl: 'https://strm.example.com/api/workflows/wf-1/trigger?token=tok',
+    visibleWebhookToken: 'tok',
+    rotatingToken: false,
+    onSetRightMode: vi.fn(),
+    onRefreshRuns: vi.fn(),
+    onSelectRun: vi.fn(),
+    onSelectNode: vi.fn(),
+    onDescriptionChange: vi.fn(),
+    onCopyWebhook: vi.fn(),
+    onRotateWebhookToken: vi.fn(),
+    onUpdateSelectedNode: vi.fn(),
+    onUpdateSelectedNodeConfig: vi.fn(),
+    onConnectNodes: vi.fn(),
+    onDeleteNode: vi.fn(),
+    onDeleteEdge: vi.fn(),
+    ...overrides,
+  };
+  return { ...render(<WorkflowInspector {...props} />), props };
+}
+
+describe('WorkflowInspector', () => {
+  it('switches between inspector and runs modes and refreshes runs', async () => {
+    const user = userEvent.setup();
+    const { props, rerender } = renderInspector();
+
+    await user.click(screen.getByRole('button', { name: '运行记录 (0)' }));
+    expect(props.onSetRightMode).toHaveBeenCalledWith('runs');
+    expect(props.onRefreshRuns).toHaveBeenCalledTimes(1);
+
+    rerender(<WorkflowInspector {...props} rightMode="runs" />);
+    await user.click(screen.getByTitle('刷新运行记录'));
+    expect(props.onRefreshRuns).toHaveBeenCalledTimes(2);
+
+    await user.click(screen.getByRole('button', { name: '节点配置' }));
+    expect(props.onSetRightMode).toHaveBeenCalledWith('inspector');
+  });
+
+  it('renders workflow overview when no node is selected and handles description/webhook actions', async () => {
+    const user = userEvent.setup();
+    const { props, rerender } = renderInspector();
+
+    const descInput = screen.getByPlaceholderText('记录此工作流的用途...');
+    fireEvent.change(descInput, { target: { value: 'Updated workflow description' } });
+    expect(props.onDescriptionChange).toHaveBeenCalledWith('Updated workflow description');
+
+    await user.click(screen.getByTitle('复制 URL'));
+    expect(props.onCopyWebhook).toHaveBeenCalledWith('已复制 Webhook 触发 URL');
+
+    await user.click(screen.getByTitle('重置 Webhook 密钥'));
+    expect(props.onRotateWebhookToken).toHaveBeenCalledTimes(1);
+
+    // When token is masked, copy button is hidden and masked notice is displayed
+    rerender(<WorkflowInspector {...props} visibleWebhookToken="" />);
+    expect(screen.queryByTitle('复制 URL')).not.toBeInTheDocument();
+    expect(screen.getByText(/出于安全原因，已有密钥不回显/)).toBeInTheDocument();
+  });
+
+  it('updates node label, coordinates, and nudges by 10px or 50px with Shift', async () => {
+    const user = userEvent.setup();
+    const node: WorkflowNode = {
+      id: 'n2',
+      kind: 'task_sync',
+      label: '同步电影',
+      x: 400,
+      y: 80,
+      config: { task_id: 'task-1', mode: 'full_tree', dry_run: false },
+      on_error: 'stop',
+    };
+    const { props } = renderInspector({ selectedNode: node });
+
+    expect(screen.getByText('执行同步任务')).toBeInTheDocument();
+    expect(screen.getByText('n2')).toBeInTheDocument();
+
+    const labelInput = screen.getByDisplayValue('同步电影');
+    fireEvent.change(labelInput, { target: { value: '同步剧集' } });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ label: '同步剧集' });
+
+    fireEvent.change(screen.getByLabelText('X 坐标'), { target: { value: '425.4' } });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ x: 425 }, true);
+
+    fireEvent.change(screen.getByLabelText('Y 坐标'), { target: { value: '120' } });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ y: 120 }, true);
+
+    await user.click(screen.getByRole('button', { name: '上移节点' }));
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ y: 70 }, true);
+
+    fireEvent.click(screen.getByRole('button', { name: '右移节点' }), { shiftKey: true });
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ x: 450 }, true);
+  });
+
+  it('manages condition branch connections, error policy visibility, and node deletion', async () => {
+    const user = userEvent.setup();
+    const condNode: WorkflowNode = {
+      id: 'c1',
+      kind: 'condition',
+      label: '条件分支',
+      x: 200,
+      y: 100,
+      config: { rule: 'prev_has_changes' },
+      on_error: 'stop',
+    };
+    const notifyNode: WorkflowNode = {
+      id: 'm1',
+      kind: 'notify_message',
+      label: '推送消息',
+      x: 500,
+      y: 100,
+      config: { title: 'Hi', body: 'Done' },
+      on_error: 'continue',
+    };
+    const triggerNode: WorkflowNode = {
+      id: 't1',
+      kind: 'trigger_manual',
+      label: '手动触发',
+      x: 40,
+      y: 100,
+      config: {},
+      on_error: 'stop',
+    };
+    const draft = makeWorkflow({
+      nodes: [triggerNode, condNode, notifyNode],
+      edges: [{ id: 'e-true', source: 'c1', source_port: 'true', target: 'm1' }],
+    });
+
+    const { props, rerender } = renderInspector({ draft, selectedNode: condNode });
+
+    // Existing True edge shown with True badge and delete button
+    expect(screen.getByText('True')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('删除到 推送消息 的连线'));
+    expect(props.onDeleteEdge).toHaveBeenCalledWith('e-true');
+
+    // Switch to False branch and connect to notifyNode
+    await user.selectOptions(screen.getByLabelText('选择分支端口'), 'false');
+    await user.selectOptions(screen.getByLabelText('选择目标节点'), 'm1');
+    await user.click(screen.getByRole('button', { name: '添加连线' }));
+    expect(props.onConnectNodes).toHaveBeenCalledWith('c1', 'false', 'm1');
+
+    // Non-trigger node shows error policy selector
+    const errorSelect = screen.getByDisplayValue('中止下游分支（默认）');
+    await user.selectOptions(errorSelect, 'continue');
+    expect(props.onUpdateSelectedNode).toHaveBeenCalledWith({ on_error: 'continue' });
+
+    // Delete node button invokes onDeleteNode
+    await user.click(screen.getByRole('button', { name: '删除节点' }));
+    expect(props.onDeleteNode).toHaveBeenCalledWith('c1');
+
+    // Trigger node hides error policy selector
+    rerender(<WorkflowInspector {...props} selectedNode={triggerNode} />);
+    expect(screen.queryByText('节点出错时策略')).not.toBeInTheDocument();
+  });
+});

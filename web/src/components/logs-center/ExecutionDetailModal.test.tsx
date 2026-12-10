@@ -1,0 +1,94 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import type { SyncExecutionStats } from '../../types';
+import { ExecutionDetailModal } from './ExecutionDetailModal';
+
+function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
+  return {
+    task_id: 'task-1',
+    task_name: 'Movies Sync',
+    mode: 'full_local',
+    dry_run: true,
+    duration_ms: 4200,
+    strm_created: 5,
+    strm_updated: 2,
+    strm_deleted: 1,
+    folders_fast_deleted: 0,
+    meta_downloaded: 3,
+    meta_uploaded: 1,
+    meta_deleted_or_gc: 2,
+    duplicate_siblings_spared: 0,
+    wash_upgrades_refreshed: 0,
+    circuit_breaker_triggered: false,
+    pending_approval_id: null,
+    sample_actions: [
+      '[+STRM] Movies/Dune.strm',
+      '[-STRM] Movies/Old.strm',
+      '[同名保护] Movies/Dup.strm',
+      '[META] Movies/Dune.nfo',
+    ],
+    errors: ['network timeout'],
+    ...overrides,
+  };
+}
+
+describe('ExecutionDetailModal', () => {
+  it('renders execution counters, errors, color-coded sample actions, and passes axe audit', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ExecutionDetailModal
+        detail={{ ts: '2026-01-02T12:00:00Z', st: makeStats() }}
+        onClose={onClose}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(within(dialog).getByText('本地全量')).toBeInTheDocument();
+    expect(within(dialog).getByText('演练')).toBeInTheDocument();
+    expect(within(dialog).getByText('+5')).toBeInTheDocument();
+    expect(within(dialog).getByText('~2')).toBeInTheDocument();
+    expect(within(dialog).getByText('-1')).toBeInTheDocument();
+    expect(within(dialog).getByText('3 / 1 / 2')).toBeInTheDocument();
+    expect(within(dialog).getByText('network timeout')).toBeInTheDocument();
+
+    expect(within(dialog).getByText('[+STRM] Movies/Dune.strm')).toHaveClass('text-emerald-400');
+    expect(within(dialog).getByText('[-STRM] Movies/Old.strm')).toHaveClass('text-rose-400');
+    expect(within(dialog).getByText('[同名保护] Movies/Dup.strm')).toHaveClass('text-amber-300');
+    expect(within(dialog).getByText('[META] Movies/Dune.nfo')).toHaveClass('text-slate-200');
+
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.click(within(dialog).getByRole('button', { name: '关闭弹窗' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders empty sample actions fallback and closes on Escape key', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-01-02T12:00:00Z',
+          st: makeStats({ sample_actions: [], errors: [], dry_run: false }),
+        }}
+        onClose={onClose}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('该批次无文件变更样本')).toBeInTheDocument();
+    expect(within(dialog).queryByText('演练')).not.toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

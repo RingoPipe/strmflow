@@ -1,0 +1,193 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../../api';
+import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
+import type { FmSyncSelectedResp } from '../../../types';
+import { SyncCloudModal } from './SyncCloudModal';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('SyncCloudModal', () => {
+  it('filters drive tasks, gates actions on target directory, and updates metadata/advanced controls', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    render(
+      <SyncCloudModal
+        driveId="drv-1"
+        selectedItems={[makeFmEntry({ id: 'n1', name: 'Movie.mkv' })]}
+        tasks={[makeTask({ id: 'other-task', drive_id: 'drv-2', name: 'Other Drive Task' })]}
+        defaultOutputDir=""
+        onClose={vi.fn()}
+        notify={notify}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByText('同步到本地（已选 1 项）')).toBeInTheDocument();
+
+    // No matching drive tasks -> task preset disabled, other drive task not listed
+    const taskPresetBtn = screen.getByRole('button', { name: /复用任务配置/ });
+    expect(taskPresetBtn).toBeDisabled();
+    expect(screen.queryByText(/Other Drive Task/)).not.toBeInTheDocument();
+
+    // Clearing outputDir disables both dry-run and sync buttons
+    const outputInput = screen.getByPlaceholderText('/Media/strm/自定义目录');
+    await user.clear(outputInput);
+    expect(screen.getByRole('button', { name: /先预演/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /开始同步/ })).toBeDisabled();
+
+    await user.type(outputInput, '/data/strm/New');
+    expect(screen.getByRole('button', { name: /先预演/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /开始同步/ })).toBeEnabled();
+
+    // Metadata conditional controls: conflict_policy=local_upload shows upload whitelist; meta_source=local_mount hides concurrency
+    const selects = screen.getAllByRole('combobox');
+    const conflictSelect = selects[1];
+    const metaSourceSelect = selects[2];
+
+    expect(screen.queryByText('允许回传云端白名单')).not.toBeInTheDocument();
+    await user.selectOptions(conflictSelect, 'local_upload');
+    expect(screen.getByText('允许回传云端白名单')).toBeInTheDocument();
+
+    expect(screen.getByText('元数据 API 并发数')).toBeInTheDocument();
+    await user.selectOptions(metaSourceSelect, 'local_mount');
+    expect(screen.queryByText('元数据 API 并发数')).not.toBeInTheDocument();
+
+    // Preset '仅同步 STRM' disables metadata sync section
+    await user.click(screen.getByRole('button', { name: /仅同步 STRM/ }));
+    expect(screen.getByLabelText('启用元数据同步')).not.toBeChecked();
+    expect(screen.queryByText('本地与云端冲突策略')).not.toBeInTheDocument();
+
+    // Preset '云端覆盖强刷' re-enables metadata and checks notify Rclone
+    await user.click(screen.getByRole('button', { name: /云端覆盖强刷/ }));
+    expect(screen.getByLabelText('启用元数据同步')).toBeChecked();
+    expect(screen.getByLabelText('同步后刷 Rclone')).toBeChecked();
+
+    // Expand advanced section and switch STRM mode to cloud
+    await user.click(screen.getByRole('button', { name: /高级 STRM 与过滤参数/ }));
+    expect(screen.getByText('STRM 模式')).toBeInTheDocument();
+    expect(screen.queryByText('直链格式')).not.toBeInTheDocument();
+
+    const allSelects = screen.getAllByRole('combobox');
+    const strmModeSelect = allSelects[allSelects.length - 1];
+    await user.selectOptions(strmModeSelect, 'cloud');
+    expect(screen.getByText('直链格式')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('http://127.0.0.1:19798/static/...')).toBeInTheDocument();
+  });
+
+  it('submits dry-run and live sync requests, renders results/errors, and handles API errors', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onDone = vi.fn();
+    const task = makeTask({
+      id: 'task-1',
+      drive_id: 'drv-1',
+      name: 'Movies Sync',
+      strm_output_dir: '/data/strm/Movies',
+    });
+
+    const calls = installFetchRouter({
+      'POST /api/fm/sync': (req) => {
+        if (req.body.dry_run) {
+          return {
+            dry_run: true,
+            output_dir: '/data/strm/Movies',
+            succeeded: 1,
+            failed: 0,
+            strm_created: 1,
+            strm_updated: 0,
+            meta_downloaded: 1,
+            meta_uploaded: 0,
+            skipped: 0,
+            messages: ['[STRM] Movie.strm\n-> http://127.0.0.1:19798/Movie.mkv'],
+            errors: [],
+          };
+        }
+        return {
+          dry_run: false,
+          output_dir: '/data/strm/Movies',
+          succeeded: 1,
+          failed: 1,
+          strm_created: 1,
+          strm_updated: 0,
+          meta_downloaded: 0,
+          meta_uploaded: 0,
+          skipped: 0,
+          messages: [],
+          errors: ['Failed to download poster.jpg'],
+        };
+      },
+    });
+
+    render(
+      <SyncCloudModal
+        driveId="drv-1"
+        selectedItems={[makeFmEntry({ id: 'gd-1', name: 'Movie.mkv' })]}
+        tasks={[task]}
+        onClose={vi.fn()}
+        onDone={onDone}
+        notify={notify}
+      />
+    );
+
+    // Dry-run
+    await user.click(screen.getByRole('button', { name: /先预演/ }));
+    expect(await screen.findByText(/预演结果（未写入磁盘）/)).toBeInTheDocument();
+    expect(screen.getByText('[STRM] Movie.strm')).toBeInTheDocument();
+    expect(screen.getByText('-> http://127.0.0.1:19798/Movie.mkv')).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
+
+    // Live sync with partial failure
+    await user.click(screen.getByRole('button', { name: /开始同步/ }));
+    expect(await screen.findByText(/同步执行完成/)).toBeInTheDocument();
+    expect(screen.getByText('[失败] Failed to download poster.jpg')).toBeInTheDocument();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body).toMatchObject({
+      drive_id: 'drv-1',
+      task_id: 'task-1',
+      item_ids: ['gd-1'],
+      dry_run: false,
+    });
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenLastCalledWith('error', '同步完成（存在失败）：成功 1，失败 1');
+  });
+
+  it('shows running state while sync is in flight and notifies on rejection', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    let rejectSync!: (err: Error) => void;
+    vi.spyOn(api, 'fmSync').mockImplementation(
+      () =>
+        new Promise<FmSyncSelectedResp>((_resolve, reject) => {
+          rejectSync = reject;
+        })
+    );
+
+    render(
+      <SyncCloudModal
+        driveId="drv-1"
+        selectedItems={[makeFmEntry({ id: 'gd-1' })]}
+        tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1' })]}
+        onClose={vi.fn()}
+        notify={notify}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /开始同步/ }));
+    expect(screen.getByRole('button', { name: '后台运行并关闭' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /开始同步/ })).toBeDisabled();
+
+    rejectSync(new Error('服务不可用'));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', '服务不可用');
+      expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument();
+    });
+  });
+});

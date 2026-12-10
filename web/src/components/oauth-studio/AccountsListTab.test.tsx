@@ -1,0 +1,296 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../../api';
+import { makeAccount, makeConfig, makeDrive, makePool } from '../../test/fixtures';
+import type {
+  AccountHealthSnapshot,
+  AccountPool,
+  AppConfig,
+  DriveRecord,
+  GoogleAccount,
+} from '../../types';
+import { ConfirmProvider } from '../UiPrimitives';
+import { AccountsListTab } from './AccountsListTab';
+import { useAccountListState } from './useAccountListState';
+
+interface HarnessProps {
+  config?: AppConfig;
+  accounts: GoogleAccount[];
+  pools?: AccountPool[];
+  accountHealth?: AccountHealthSnapshot[];
+  drives?: DriveRecord[];
+  onOpenAddModal?: () => void;
+  onOpenAuditModal?: () => void;
+  onEditAccount?: (account: GoogleAccount) => void;
+  onOpenDirectCleanup?: (targets: GoogleAccount[]) => void;
+  onDiscoveredDrives?: (data: {
+    accountId: string;
+    email: string;
+    shared_drives: Array<{ id: string; name: string }>;
+  }) => void;
+  onRefreshAll?: () => Promise<void>;
+  notify?: (type: 'success' | 'error' | 'info', msg: string) => void;
+}
+
+function AccountsListTabHarness({
+  config = makeConfig(),
+  accounts,
+  pools = [],
+  accountHealth = [],
+  drives = [],
+  onOpenAddModal = vi.fn(),
+  onOpenAuditModal = vi.fn(),
+  onEditAccount = vi.fn(),
+  onOpenDirectCleanup = vi.fn(),
+  onDiscoveredDrives = vi.fn(),
+  onRefreshAll = vi.fn().mockResolvedValue(undefined),
+  notify = vi.fn(),
+}: HarnessProps) {
+  const listState = useAccountListState(accounts, pools);
+  return (
+    <ConfirmProvider>
+      <AccountsListTab
+        config={config}
+        accounts={accounts}
+        pools={pools}
+        accountHealth={accountHealth}
+        drives={drives}
+        listState={listState}
+        onOpenAddModal={onOpenAddModal}
+        onOpenAuditModal={onOpenAuditModal}
+        onEditAccount={onEditAccount}
+        onOpenDirectCleanup={onOpenDirectCleanup}
+        onDiscoveredDrives={onDiscoveredDrives}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    </ConfirmProvider>
+  );
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('AccountsListTab', () => {
+  it('renders empty state, disables audit button, and opens add modal', async () => {
+    const user = userEvent.setup();
+    const onOpenAddModal = vi.fn();
+    const onOpenAuditModal = vi.fn();
+
+    render(
+      <AccountsListTabHarness
+        accounts={[]}
+        onOpenAddModal={onOpenAddModal}
+        onOpenAuditModal={onOpenAuditModal}
+      />
+    );
+
+    expect(screen.getByText(/暂无授权账号/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /检测无效账号/ })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
+    expect(onOpenAddModal).toHaveBeenCalledTimes(1);
+    expect(onOpenAuditModal).not.toHaveBeenCalled();
+  });
+
+  it('supports filtering, empty-filter reset, header SA select-all, and batch cleanup bar', async () => {
+    const user = userEvent.setup();
+    const onOpenAuditModal = vi.fn();
+    const onOpenDirectCleanup = vi.fn();
+    const oauth = makeAccount({ id: 'oauth-1', name: 'Primary OAuth', email: 'owner@example.com' });
+    const sa1 = makeAccount({
+      id: 'sa-1',
+      name: 'sf-sa-01',
+      email: 'sf-sa-01@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      sa_project_id: 'proj',
+    });
+    const sa2 = makeAccount({
+      id: 'sa-2',
+      name: 'sf-sa-02',
+      email: 'sf-sa-02@proj.iam.gserviceaccount.com',
+      auth_type: 'service_account',
+      sa_project_id: 'proj',
+    });
+    const pools = [makePool({ id: 'pool-1', name: 'Main Pool', account_ids: ['sa-1'] })];
+
+    render(
+      <AccountsListTabHarness
+        accounts={[oauth, sa1, sa2]}
+        pools={pools}
+        onOpenAuditModal={onOpenAuditModal}
+        onOpenDirectCleanup={onOpenDirectCleanup}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /检测无效账号/ }));
+    expect(onOpenAuditModal).toHaveBeenCalledTimes(1);
+
+    // Search with no matches, then click reset filters
+    await user.type(screen.getByLabelText('搜索备注、邮箱或 GCP 项目'), 'nonexistent');
+    expect(screen.getByText('没有符合当前筛选条件的账号')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '重置筛选条件' }));
+    expect(screen.getByText('Primary OAuth')).toBeInTheDocument();
+
+    // Select all paged SAs via header checkbox
+    const selectAllCheckbox = screen.getByTitle('全选 / 取消本页 SA（用于联动清理流）');
+    await user.click(selectAllCheckbox);
+    expect(screen.getByText(/已勾选/)).toHaveTextContent('已勾选 2 个 SA');
+
+    await user.click(screen.getByRole('button', { name: /联动清理流 \(2\)/ }));
+    expect(onOpenDirectCleanup).toHaveBeenCalledWith([sa1, sa2]);
+
+    await user.click(screen.getByRole('button', { name: '清空选择' }));
+    expect(screen.queryByRole('button', { name: /联动清理流/ })).not.toBeInTheDocument();
+  });
+
+  it('handles scan drives success/error, health reset, and personal drive add/remove', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onDiscoveredDrives = vi.fn();
+
+    const oauth = makeAccount({
+      id: 'oauth-1',
+      name: 'Primary OAuth',
+      email: 'owner@example.com',
+    });
+    const health: AccountHealthSnapshot[] = [
+      {
+        account_id: 'oauth-1',
+        status: 'dead',
+        inflight: 0,
+        total_requests: 5,
+        total_errors: 5,
+        avg_latency_ms: 100,
+        consecutive_failures: 5,
+        cooldown_remaining_secs: 0,
+        dead_reason: 'invalid_grant',
+        denied_drives: [],
+      },
+    ];
+
+    const discoverSpy = vi.spyOn(api, 'discoverDrives').mockResolvedValue({
+      email: 'owner@example.com',
+      shared_drives: [{ id: 'td-1', name: 'Media Drive' }],
+    });
+    const resetHealthSpy = vi.spyOn(api, 'resetAccountHealth').mockResolvedValue({ ok: true });
+    const saveDriveSpy = vi
+      .spyOn(api, 'saveDrive')
+      .mockResolvedValue(
+        makeDrive({ drive_id: 'root', account_id: 'oauth-1', is_team_drive: false })
+      );
+
+    const { rerender } = render(
+      <AccountsListTabHarness
+        config={makeConfig({
+          google: {
+            proxy_url: '',
+            qps_limit: 5,
+            list_delay_ms: 0,
+            personal_drive_alias: 'Custom Personal',
+          },
+        })}
+        accounts={[oauth]}
+        accountHealth={health}
+        onDiscoveredDrives={onDiscoveredDrives}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    );
+
+    // Scan drives success
+    await user.click(screen.getByRole('button', { name: '扫描共享盘' }));
+    await waitFor(() => {
+      expect(discoverSpy).toHaveBeenCalledWith('oauth-1');
+    });
+    expect(onDiscoveredDrives).toHaveBeenCalledWith({
+      accountId: 'oauth-1',
+      email: 'owner@example.com',
+      shared_drives: [{ id: 'td-1', name: 'Media Drive' }],
+    });
+
+    // Scan drives failure
+    discoverSpy.mockRejectedValueOnce(new Error('quota exceeded'));
+    await user.click(screen.getByRole('button', { name: '扫描共享盘' }));
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith('error', 'quota exceeded');
+    });
+
+    // Reset health
+    await user.click(screen.getByTitle('重置冷却/异常状态'));
+    await waitFor(() => {
+      expect(resetHealthSpy).toHaveBeenCalledWith('oauth-1');
+    });
+    expect(notify).toHaveBeenCalledWith('info', '已重置「Primary OAuth」的调度状态');
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+
+    // Add personal drive
+    await user.click(screen.getByRole('button', { name: '+ 个人盘' }));
+    await waitFor(() => {
+      expect(saveDriveSpy).toHaveBeenCalledWith({
+        drive_id: 'root',
+        account_id: 'oauth-1',
+        drive_name: 'Custom Personal',
+        is_team_drive: false,
+      });
+    });
+    expect(notify).toHaveBeenCalledWith('success', '已添加个人云端硬盘');
+    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+
+    // Remove personal drive with confirm dialog
+    const personalDrive = makeDrive({
+      drive_id: 'root',
+      account_id: 'oauth-1',
+      drive_name: 'Custom Personal',
+      is_team_drive: false,
+    });
+    const deleteDriveSpy = vi.spyOn(api, 'deleteDrive').mockResolvedValue({ ok: true });
+
+    rerender(
+      <AccountsListTabHarness
+        accounts={[oauth]}
+        drives={[personalDrive]}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '移除个人盘' }));
+    expect(screen.getByText('移除个人盘', { selector: 'h3' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认移除' }));
+    await waitFor(() => {
+      expect(deleteDriveSpy).toHaveBeenCalledWith('root');
+    });
+    expect(notify).toHaveBeenCalledWith('info', '已取消添加个人云端硬盘');
+  });
+
+  it('confirms before deleting an account and supports cancelling deletion', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const deleteAccountSpy = vi.spyOn(api, 'deleteAccount').mockResolvedValue({ ok: true });
+    const oauth = makeAccount({ id: 'oauth-1', name: 'Disposable OAuth' });
+
+    render(
+      <AccountsListTabHarness accounts={[oauth]} onRefreshAll={onRefreshAll} notify={notify} />
+    );
+
+    // Cancel first
+    await user.click(screen.getByRole('button', { name: '删除账号 Disposable OAuth' }));
+    expect(screen.getByText('删除本地账号')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(deleteAccountSpy).not.toHaveBeenCalled();
+
+    // Confirm second
+    await user.click(screen.getByRole('button', { name: '删除账号 Disposable OAuth' }));
+    await user.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(deleteAccountSpy).toHaveBeenCalledWith('oauth-1');
+    });
+    expect(notify).toHaveBeenCalledWith('info', '账号已删除并从号池移出');
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+  });
+});
