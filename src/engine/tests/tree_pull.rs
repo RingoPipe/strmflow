@@ -1467,9 +1467,9 @@ async fn test_pull_drive_full_tree_two_phase_concurrent_sync_applies_window_atom
         coord.gdrive.set_test_drive_api_base(base_url);
 
         let res = coord
-            .pull_drive_full_tree_two_phase(
+            .pull_drive_full_tree_two_phase_with_control(
                 drive_id, None, false, true, // defer_window_token = true
-                false,
+                false, None,
             )
             .await;
         srv.abort();
