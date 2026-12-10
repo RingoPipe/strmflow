@@ -1217,7 +1217,11 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         .unwrap();
     assert_eq!(stats.strm_deleted, 1);
     assert!(!target.exists());
-    assert!(db.get_pending_approval("batch_dup_1").await.unwrap().is_none());
+    assert!(db
+        .get_pending_approval("batch_dup_1")
+        .await
+        .unwrap()
+        .is_none());
     assert!(!coord.has_active_work());
 }
 
@@ -1317,7 +1321,10 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         .expect("approval cancelled by shutdown_drain must exit promptly")
         .unwrap();
     assert!(res2.is_err());
-    assert!(target.exists(), "shutdown-cancelled approval must delete zero files");
+    assert!(
+        target.exists(),
+        "shutdown-cancelled approval must delete zero files"
+    );
     assert!(
         db.get_pending_approval("batch_cancel_1")
             .await
@@ -1331,5 +1338,9 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
     let stats = coord.approve_pending_batch("batch_cancel_1").await.unwrap();
     assert_eq!(stats.strm_deleted, 1);
     assert!(!target.exists());
-    assert!(db.get_pending_approval("batch_cancel_1").await.unwrap().is_none());
+    assert!(db
+        .get_pending_approval("batch_cancel_1")
+        .await
+        .unwrap()
+        .is_none());
 }

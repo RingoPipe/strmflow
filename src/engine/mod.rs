@@ -168,7 +168,10 @@ impl SyncCoordinator {
         self.drain_notify.notify_waiters();
     }
 
-    pub(super) fn try_claim_pending_approval(&self, batch_id: &str) -> Option<InFlightApprovalGuard> {
+    pub(super) fn try_claim_pending_approval(
+        &self,
+        batch_id: &str,
+    ) -> Option<InFlightApprovalGuard> {
         let mut active = self.in_flight_approvals.lock();
         if active.insert(batch_id.to_string()) {
             Some(InFlightApprovalGuard {

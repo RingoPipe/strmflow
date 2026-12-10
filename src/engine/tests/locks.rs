@@ -456,12 +456,19 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
             }),
         );
 
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{}", addr);
-    let srv = tokio::spawn(async move {
+    let srv = AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
-    });
+    }));
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -636,7 +643,12 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
             b.wait().await;
             for _ in 0..3 {
                 let _ = c
-                    .run_task_full_sync("task_parent_stress", SyncTriggerMode::FullTree, false, false)
+                    .run_task_full_sync(
+                        "task_parent_stress",
+                        SyncTriggerMode::FullTree,
+                        false,
+                        false,
+                    )
                     .await;
             }
         }));
@@ -649,7 +661,12 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
             b.wait().await;
             for _ in 0..3 {
                 let _ = c
-                    .run_task_full_sync("task_child_stress", SyncTriggerMode::FullTree, false, false)
+                    .run_task_full_sync(
+                        "task_child_stress",
+                        SyncTriggerMode::FullTree,
+                        false,
+                        false,
+                    )
                     .await;
             }
         }));
@@ -677,12 +694,18 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
     .await
     .expect("multi-operation stress test must finish without deadlock");
 
-    srv.abort();
+    drop(srv);
 
     // All active jobs and locks must be completely released after the stress run.
     assert!(!coord.has_active_work());
-    assert!(coord.maintenance_lock_for_drive("drv_stress").try_lock().is_ok());
-    assert!(coord.incremental_lock_for_drive("drv_stress").try_lock().is_ok());
+    assert!(coord
+        .maintenance_lock_for_drive("drv_stress")
+        .try_lock()
+        .is_ok());
+    assert!(coord
+        .incremental_lock_for_drive("drv_stress")
+        .try_lock()
+        .is_ok());
     assert!(coord.try_lock_strm_dir(&parent_strm).is_some());
     assert!(coord.lock_for_drive("drv_stress").try_lock().is_ok());
 }

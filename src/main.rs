@@ -179,8 +179,12 @@ async fn run_shutdown_sequence(
     // Drain active Google Drive webhook debouncer tasks within their own bounded budget.
     let mut pending_webhook_tasks = std::mem::take(&mut *webhook_tasks.lock());
     let webhook_budget = remaining().min(budgets.webhook_max);
-    let webhook_timed_out =
-        !drain_join_set(&mut pending_webhook_tasks, webhook_budget, "webhook debouncer").await;
+    let webhook_timed_out = !drain_join_set(
+        &mut pending_webhook_tasks,
+        webhook_budget,
+        "webhook debouncer",
+    )
+    .await;
 
     // Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
     let coord_drained = coord.shutdown_drain(remaining()).await;

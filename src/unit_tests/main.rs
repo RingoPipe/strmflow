@@ -286,7 +286,9 @@ async fn test_run_shutdown_sequence_stalled_scheduler_does_not_starve_downstream
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("shutdown_budget.db");
     let db = Database::open(&db_path).unwrap();
-    db.set_kv("shutdown_budget_marker", "written").await.unwrap();
+    db.set_kv("shutdown_budget_marker", "written")
+        .await
+        .unwrap();
 
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -375,11 +377,17 @@ async fn test_run_shutdown_sequence_flushes_logs_before_wal_checkpoint_truncates
     let db = Database::open(&db_path).unwrap();
     db.set_kv("shutdown_order_marker", "val").await.unwrap();
 
+    let log_dir = tmp.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
     let coord = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
-    );
+    )
+    .with_allowed_local_roots(vec![tmp.path().to_path_buf()]);
+    let mut log_cfg = coord.logging_config();
+    log_cfg.log_dir = log_dir.to_string_lossy().to_string();
+    coord.update_logging_config(log_cfg);
     coord.emit_log("INFO", "ShutdownTest", "buffered log before shutdown");
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
